@@ -38,7 +38,9 @@ O script:
 - cria a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
   (scripts/plex-library.py): a API HTTP do Plex recusa criar seção (400), então
   a inserção é feita no SQLite do Plex com o container parado e um scan é
-  disparado. Se o Plex ainda estiver subindo no momento, rode o script depois.
+  disparado. Também seta `customConnections=https://<IP da LAN>:32400` (o app
+  mobile conecta pelo TLS nativo do Plex). Se o Plex ainda estiver subindo no
+  momento, rode o script depois.
 
 Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
@@ -99,7 +101,16 @@ preferida não existir, cai a menos-pior (o −10000 não bloqueia, só rebaixa)
 
 A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
 consulta o AniList e prioriza Star+/Disney → Crunchyroll → Amazon → Netflix.
-Requer network pro graphql.anilist.co de dentro do container (ok por padrão).
+O script também seta `seasonFolder: false` na série (pastas flat, sem subpasta
+Season). Requer network pro graphql.anilist.co de dentro do container (ok por
+padrão).
+
+O customize também replica o Release Profile **'Legenda múltipla (MultiSub)
+preferida'** com as mesmas regras do stack de origem — **desabilitado**
+(`enabled: false` no sonarr/releaseprofile.json, como está no original). Se
+quiser exigir multi-legenda no título do release, mude pra `true` no json e
+rode `python3 scripts/sonarr-customize.py` de novo (ou ative na UI em
+Settings > Release Profiles).
 
 ## Arquitetura / decisões
 

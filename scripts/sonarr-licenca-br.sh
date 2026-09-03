@@ -78,9 +78,9 @@ if [ -z "$PROFILE_ID" ]; then
     exit 1
 fi
 
-# Aplica o perfil na série
+# Aplica o perfil na série (+ pastas flat: sem subpasta Season, padrao do stack)
 SERIES_JSON=$(sonarr_api "/api/v3/series/$SERIES_ID")
-UPDATED=$(echo "$SERIES_JSON" | jq --argjson pid "$PROFILE_ID" '.qualityProfileId = $pid')
+UPDATED=$(echo "$SERIES_JSON" | jq --argjson pid "$PROFILE_ID" '.qualityProfileId = $pid | .seasonFolder = false')
 RESULT=$(curl -s -X PUT "$SONARR_URL/api/v3/series/$SERIES_ID" \
     -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
     -d "$UPDATED" | jq -r '.qualityProfileId // "ERRO"')

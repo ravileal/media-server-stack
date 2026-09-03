@@ -106,7 +106,21 @@ def main():
         else:
             print(f"  perfil {prof['name']}: FALHOU HTTP {s} {j}")
 
-    # 3) remove perfis padrao nao usados — SO depois de todos os alvos existirem
+    # 3) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
+    rp_file = os.path.join(ROOT, "sonarr", "releaseprofile.json")
+    if os.path.exists(rp_file):
+        rp = json.load(open(rp_file))
+        existing_rp = {x["name"]: x for x in get("/releaseprofile")}
+        if rp["name"] in existing_rp:
+            print(f"  release profile {rp['name']}: ja existe (enabled={existing_rp[rp['name']]['enabled']})")
+        else:
+            body = {"name": rp["name"], "enabled": rp["enabled"],
+                    "required": rp["required"], "ignored": rp["ignored"],
+                    "tags": [], "indexerId": 0}
+            s, j = post("/releaseprofile", body)
+            print(f"  release profile {rp['name']}: {'criado' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+
+    # 4) remove perfis padrao nao usados — SO depois de todos os alvos existirem
     fresh = get("/qualityprofile")
     have = {p["name"] for p in fresh}
     if TARGETS <= have:
@@ -119,7 +133,7 @@ def main():
     else:
         print(f"  perfis alvo incompletos ({len(have & TARGETS)}/4) — nada removido")
 
-    # 4) script de licenca PRIMEIRO (a notification valida o path no container)
+    # 5) script de licenca PRIMEIRO (a notification valida o path no container)
     os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
     if not os.path.exists(SCRIPT_DST):
         shutil.copy(SCRIPT_SRC, SCRIPT_DST)
@@ -128,7 +142,7 @@ def main():
     else:
         print("  script de licenca: ja instalado")
 
-    # 5) notification CustomScript (onSeriesAdd)
+    # 6) notification CustomScript (onSeriesAdd)
     existing_n = {n["name"] for n in get("/notification")}
     if "Licença BR → Perfil" not in existing_n:
         body = {"name": "Licença BR → Perfil", "implementation": "CustomScript",

@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -130,6 +131,25 @@ def main() -> int:
             print(f"Scan disparado (HTTP {r.status}).")
     else:
         print("Sem PlexOnlineToken (server nao claimado) — scan quando logar.")
+
+    # 4) customConnections: app mobile conecta via https://IP_LAN:PORTA (TLS nativo do plex)
+    lan = os.environ.get("PLEX_LAN_IP", "")
+    if tok and lan:
+        cc = f"https://{lan}:{PORT}"
+        try:
+            req = urllib.request.Request(
+                f"http://localhost:{PORT}/:/prefs"
+                f"?customConnections={urllib.parse.quote(cc, safe='')}"
+                f"&X-Plex-Token={tok}", method="PUT")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                print(f"customConnections={cc} (HTTP {r.status})")
+        except Exception as e:  # noqa: BLE001
+            print(f"AVISO: falha ao setar customConnections: {e}")
+    elif lan:
+        print("customConnections: sem token ainda — setar depois do claim "
+              "(ou manual em Settings > Network)")
+    else:
+        print("customConnections: PLEX_LAN_IP nao informado — pule")
     print("Biblioteca 'Animes' pronta.")
     return 0
 

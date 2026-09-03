@@ -208,8 +208,8 @@ fi
 if command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
-  python3 scripts/plex-library.py \
-    || echo "  plex ainda subindo? rode depois: python3 scripts/plex-library.py"
+  PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
+    || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
 fi
 
 echo ""
