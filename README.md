@@ -5,34 +5,39 @@ numa rede docker `media_net`.
 
 ## Requisitos
 
-- Linux com Docker Engine + plugin compose (`docker compose version`)
+- Linux com Docker Engine + plugin compose (`docker compose version`) + curl
 - Disco com espaço pra mídia (recomendado ext4 — NTFS não suporta hardlink e
   o Sonarr duplica arquivo em vez de linkar; se for NTFS, veja nota no fim)
 - Portas livres: 80, 32400, 32560 (80 dá pra trocar no compose)
 
-## Setup (uma vez)
+## Setup
 
 ```bash
 ./setup.sh
 ```
 
 O script:
-- detecta PUID/PGID do seu usuário (id -u / id -g)
-- detecta a subnet da sua LAN e monta a whitelist RPC do Transmission
-- pergunta onde ficam a **biblioteca de mídia** (vira `/animes` no Plex/Sonarr)
-  e os **downloads de torrent** (viram `/downloads`)
-- pergunta o **PLEX_CLAIM** (opcional — só pra servidor novo; código em
-  https://plex.tv/claim, expira em ~4 min)
-- gera `.env` e `transmission/config/settings.json` (nunca commitar o .env)
+- detecta PUID/PGID do seu usuário (id -u / id -g) e a subnet da sua LAN
+  (whitelist RPC do Transmission)
+- pergunta onde ficam a **biblioteca de mídia** (vira `/animes` no Plex/Sonarr),
+  os **downloads de torrent** (viram `/downloads`) e o **PLEX_CLAIM**
+  (opcional — só pra servidor novo; código em https://plex.tv/claim, expira
+  em ~4 min)
+- gera `.env` e `transmission/config/settings.json`
+- sobe o stack (`docker compose up -d`) e configura o Sonarr via API:
+  download client Transmission (host `transmission`, categoria `tv-sonarr`) e
+  indexer Nyaa (categoria anime) — testa as duas conexões
 
-Depois:
+Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
+`./setup.sh --no-up` (só gera as configs; suba depois com
+`docker compose up -d` e configure o Sonarr pela UI).
 
-```bash
-docker compose up -d
-```
+Único passo manual: criar a biblioteca no Plex (UI em http://localhost:32400/web
+ou app.plex.tv) — seção tipo **TV Shows** apontando pra `/animes`. A API do
+Plex recusa criar seção (HTTP 400), então não dá pra automatizar com segurança.
 
-Primeiro boot: Plex com claim demora alguns minutos pra subir. Se usou claim,
-remova depois que o servidor aparecer em app.plex.tv:
+Primeiro boot: Plex com claim demora alguns minutos. Se usou claim, remova
+depois que o servidor aparecer em app.plex.tv:
 
 ```bash
 sed -i '/^PLEX_CLAIM=/d' .env

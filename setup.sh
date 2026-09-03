@@ -1,17 +1,28 @@
 #!/usr/bin/env bash
 # Setup do media stack reproduzível.
 # Detecta o que da (PUID/PGID/whitelist da LAN), pergunta o que nao da
-# (paths de midia/downloads, claim do Plex) e gera .env + settings do transmission.
+# (paths de midia/downloads, claim do Plex) e sobe o stack ja configurado:
+# .env + settings.json do transmission + (opcional) compose up + Sonarr
+# apontando pro Transmission (download client) com o indexer Nyaa.
 #
 # Uso:
-#   ./setup.sh                 # interativo (usa env vars ja exportadas como default)
-#   ./setup.sh --yes           # aceita todos os defaults sem perguntar
-#   MEDIA_DIR=/x DOWNLOAD_DIR=/y ./setup.sh --yes   # 100% nao-interativo
+#   ./setup.sh                 # interativo: pergunta e oferece subir o stack
+#   ./setup.sh --yes           # aceita defaults, sobe e configura (1 comando)
+#   ./setup.sh --no-up         # so gera configs, nao sobe o stack
+#   MEDIA_DIR=/x DOWNLOAD_DIR=/y ./setup.sh --yes
 set -euo pipefail
 cd "$(dirname "$0")"
 
 AUTOYES=0
-[ "${1:-}" = "--yes" ] && AUTOYES=1
+DO_UP=ask
+for a in "$@"; do
+  case "$a" in
+    --yes) AUTOYES=1 ;;
+    --up)  DO_UP=yes ;;
+    --no-up) DO_UP=no ;;
+    *) echo "opcao desconhecida: $a" >&2; exit 2 ;;
+  esac
+done
 
 ask() { # ask <varname> <prompt> <default> [--secret]
   local var="$1" prompt="$2" def="${3:-}" val=""
@@ -91,17 +102,92 @@ for d in config transcode sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
 
-# --- 8. Resumo / proximos passos ---
+# --- 8. Sobe o stack? ---
+if [ "$DO_UP" = "ask" ]; then
+  if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
+    read -rp "Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: " r || true
+    case "${r:-s}" in s|S|"") DO_UP=yes ;; *) DO_UP=no ;; esac
+  fi
+fi
+
+if [ "$DO_UP" = "no" ]; then
+  echo ""
+  echo "== Configs prontas. Suba com: docker compose up -d =="
+  echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
+  exit 0
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+  echo "ERRO: docker nao encontrado. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
+  exit 1
+fi
+
+echo ""
+echo "== Subindo o stack =="
+docker compose up -d
+
+# --- 9. Pós-up: Sonarr apontando pro Transmission + indexer Nyaa ---
+API="http://127.0.0.1:32560/api/v3"
+HOST_H="Host: sonarr.localhost"
+
+echo "== Aguardando Sonarr subir (config.xml com ApiKey) =="
+CFG=""
+for i in $(seq 1 60); do
+  CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
+  [ -n "$CFG" ] && break
+  sleep 3
+done
+if [ -z "$CFG" ]; then
+  echo "ERRO: Sonarr nao gerou a config em 3min — confira 'docker compose ps' e o README." >&2
+  exit 1
+fi
+echo "  ApiKey ok. Aguardando API responder..."
+UP=0
+for i in $(seq 1 60); do
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/system/status" || true)"
+  [ "$CODE" = "200" ] && UP=1 && break
+  sleep 2
+done
+if [ "$UP" != "1" ]; then
+  echo "ERRO: Sonarr nao respondeu a API em 2min — configure o download client manualmente (README)." >&2
+  exit 1
+fi
+echo "  Sonarr no ar."
+
+# Download client: Transmission (mesma config do stack de origem)
+CLIENT_JSON='{"enable":true,"priority":1,"name":"Transmission","implementation":"Transmission","implementationName":"Transmission","configContract":"TransmissionSettings","fields":[{"name":"host","value":"transmission"},{"name":"port","value":9091},{"name":"useSsl","value":false},{"name":"urlBase","value":"/transmission"},{"name":"username","value":"transmission"},{"name":"password","value":"transmission"},{"name":"tvCategory","value":"tv-sonarr"},{"name":"addPaused","value":false},{"name":"recentTvPriority","value":0},{"name":"olderTvPriority","value":0}]}'
+if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/downloadclient" | grep -q '"implementation":"Transmission"'; then
+  echo "  Download client Transmission: ja existe"
+else
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient")"
+  echo "  Download client Transmission: $([ "$CODE" = "201" ] && echo criado || echo "FALHOU (HTTP $CODE)")"
+fi
+
+# Indexer: Nyaa (categoria anime, sem filtro)
+IDX_JSON='{"enable":true,"name":"Nyaa","implementation":"Nyaa","implementationName":"Nyaa","configContract":"NyaaSettings","fields":[{"name":"baseUrl","value":"https://nyaa.si"},{"name":"animeStandardFormatSearch","value":true},{"name":"additionalParameters","value":"&c=1_2&f=0"},{"name":"minimumSeeders","value":1},{"name":"rejectBlocklistedTorrentHashesWhileGrabbing","value":true},{"name":"multiLanguages","value":[0]},{"name":"failDownloads","value":[0]}]}'
+if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/indexer" | grep -q '"implementation":"Nyaa"'; then
+  echo "  Indexer Nyaa: ja existe"
+else
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer")"
+  echo "  Indexer Nyaa: $([ "$CODE" = "201" ] && echo criado || echo "FALHOU (HTTP $CODE)")"
+fi
+
+# Testes (nao persistem nada)
+echo "== Testando conexoes =="
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient/test")"
+echo "  Transmission (download client): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer/test")"
+echo "  Nyaa (indexer): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
+
 echo ""
 echo "== Pronto =="
-echo "  Midia:    $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
+echo "  Midia:     $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
-echo "  Proximos passos:"
-echo "   1) docker compose up -d   (primeiro boot do plex com claim demora alguns minutos)"
 if [ -n "$PLEX_CLAIM" ]; then
-  echo "   2) apos o plex aparecer em app.plex.tv, rode: sed -i '/^PLEX_CLAIM=/d' .env"
+  echo "  Plex: claim aplicado no primeiro boot. Quando aparecer em app.plex.tv,"
+  echo "        rode: sed -i '/^PLEX_CLAIM=/d' .env"
 else
-  echo "   2) configure o Plex em http://localhost:32400/web (primeiro acesso pede claim)"
+  echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
 fi
-echo "   3) UIs pelo navegador: veja a seccao 'Acesso' do README.md (nginx roteia por Host header)"
-echo "   4) se a porta 80 estiver ocupada, troque '80:80' por '8080:80' no compose"
+echo "  Falta so criar a biblioteca no Plex (UI): secao TV Shows apontando /animes"
+echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
