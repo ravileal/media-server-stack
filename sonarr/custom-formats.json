@@ -1,0 +1,11 @@
+[
+  {"name": "WEB-DL", "regex": "WEB-?DL"},
+  {"name": "1080p", "regex": "1080p"},
+  {"name": "MultiSub", "regex": "MULTi|MultiSub|multi-sub|Multi.?Audio|MultiLang"},
+  {"name": "Erai-raws", "regex": "Erai-raws|Erai raws"},
+  {"name": "ToonsHub", "regex": "ToonsHub"},
+  {"name": "DSNP", "regex": "DSNP|Disney\\+?"},
+  {"name": "CR", "regex": "CR\\.?WEB|Crunchyroll"},
+  {"name": "AMZ", "regex": "AMZN|Amazon|Prime\\s?Video"},
+  {"name": "NF", "regex": "\\bNF\\b|NETFLIX|Netflix"}
+]

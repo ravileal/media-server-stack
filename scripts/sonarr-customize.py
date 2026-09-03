@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""sonarr-customize.py — aplica a arquitetura de perfis por fonte no Sonarr.
+
+Idempotente: cria custom formats, os 4 perfis (CR padrão/DSNP/AMZ/Genérico) com
+os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
+cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
+
+Uso (repo root):  python3 scripts/sonarr-customize.py
+Env: SONARR_BASE (default http://127.0.0.1:32560) — via nginx com Host header;
+     aponte direto pro container (ex: http://localhost:8989) em testes.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import urllib.request
+from typing import Any
+from urllib.error import HTTPError
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
+API = BASE + "/api/v3"
+CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
+TARGETS = {"CR padrão", "DSNP", "AMZ", "Genérico"}
+SCRIPT_SRC = os.path.join(ROOT, "scripts", "sonarr-licenca-br.sh")
+SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-licenca-br.sh")
+_key: str = ""
+
+
+def api(method: str, path: str, body: Any = None) -> tuple[int, Any]:
+    """Retorna (status, json|None). Levanta erro se a API nao responder."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        f"{API}{path}", data=data, method=method,
+        headers={"X-Api-Key": _key, "Host": "sonarr.localhost",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except HTTPError as e:
+        raw = e.read().decode()[:200]
+        return e.code, raw
+
+
+def get(path: str) -> Any:
+    s, j = api("GET", path)
+    if s != 200:
+        raise SystemExit(f"GET {path} -> HTTP {s}: {j}")
+    return j
+
+
+def post(path: str, body: Any) -> tuple[int, Any]:
+    return api("POST", path, body)
+
+
+def main():
+    global _key
+    if not os.path.exists(CONFIG_XML):
+        raise SystemExit(f"sem {CONFIG_XML} — rode o setup.sh / compose up primeiro")
+    m = re.search(r"<ApiKey>([^<]+)</ApiKey>", open(CONFIG_XML).read())
+    if not m:
+        raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
+    _key = m.group(1)
+
+    formats = json.load(open(os.path.join(ROOT, "sonarr", "custom-formats.json")))
+    profiles = json.load(open(os.path.join(ROOT, "sonarr", "profiles.json")))
+
+    # 1) custom formats
+    existing = {f["name"]: f["id"] for f in get("/customformat")}
+    for cf in formats:
+        if cf["name"] in existing:
+            print(f"  format {cf['name']}: ja existe")
+            continue
+        body = {"name": cf["name"], "includeCustomFormatWhenRenaming": False,
+                "specifications": [{"name": cf["name"],
+                                    "implementation": "ReleaseTitleSpecification",
+                                    "negate": False, "required": False,
+                                    "fields": [{"name": "value", "value": cf["regex"]}]}]}
+        s, j = post("/customformat", body)
+        if s == 201:
+            existing[cf["name"]] = j["id"]
+            print(f"  format {cf['name']}: criado (id={j['id']})")
+        else:
+            print(f"  format {cf['name']}: FALHOU HTTP {s} {j}")
+
+    # 2) perfis: clone VERBATIM do template (items com ids — o cutoff referencia
+    #    ids internos; remover quebra o POST com NullReference) + formatItems novos
+    all_profiles = get("/qualityprofile")
+    names = {p["name"] for p in all_profiles}
+    template = next((p for p in all_profiles if p["name"] not in TARGETS), all_profiles[0])
+    for prof in profiles:
+        if prof["name"] in names:
+            print(f"  perfil {prof['name']}: ja existe")
+            continue
+        body = json.loads(json.dumps(template))
+        body["id"] = 0
+        body["name"] = prof["name"]
+        body["formatItems"] = [{"format": existing[f], "score": sc}
+                               for f, sc in prof["scores"].items() if f in existing]
+        s, j = post("/qualityprofile", body)
+        if s == 201:
+            names.add(prof["name"])
+            print(f"  perfil {prof['name']}: criado (id={j['id']})")
+        else:
+            print(f"  perfil {prof['name']}: FALHOU HTTP {s} {j}")
+
+    # 3) remove perfis padrao nao usados — SO depois de todos os alvos existirem
+    fresh = get("/qualityprofile")
+    have = {p["name"] for p in fresh}
+    if TARGETS <= have:
+        used = {s["qualityProfileId"] for s in get("/series")}
+        keep = {p["id"] for p in fresh if p["name"] in TARGETS}
+        for p in fresh:
+            if p["id"] not in keep and p["id"] not in used:
+                s, _ = api("DELETE", f"/qualityprofile/{p['id']}")
+                print(f"  perfil {p['name']} (padrao, sem uso): {'removido' if s == 200 else f'HTTP {s}'}")
+    else:
+        print(f"  perfis alvo incompletos ({len(have & TARGETS)}/4) — nada removido")
+
+    # 4) script de licenca PRIMEIRO (a notification valida o path no container)
+    os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
+    if not os.path.exists(SCRIPT_DST):
+        shutil.copy(SCRIPT_SRC, SCRIPT_DST)
+        os.chmod(SCRIPT_DST, 0o755)
+        print(f"  script copiado pra {SCRIPT_DST}")
+    else:
+        print("  script de licenca: ja instalado")
+
+    # 5) notification CustomScript (onSeriesAdd)
+    existing_n = {n["name"] for n in get("/notification")}
+    if "Licença BR → Perfil" not in existing_n:
+        body = {"name": "Licença BR → Perfil", "implementation": "CustomScript",
+                "configContract": "CustomScriptSettings",
+                "onGrab": False, "onDownload": False, "onImport": False,
+                "onRename": False, "onSeriesAdd": True, "onEpisodeFileDelete": False,
+                "fields": [{"name": "path", "value": "/config/scripts/sonarr-licenca-br.sh"},
+                           {"name": "arguments", "value": ""}]}
+        s, j = post("/notification", body)
+        print(f"  notification Licença BR → Perfil: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+    else:
+        print("  notification Licença BR → Perfil: ja existe")
+
+    print("== Sonarr customizado (formats/perfis/notification prontos) ==")
+
+
+if __name__ == "__main__":
+    main()

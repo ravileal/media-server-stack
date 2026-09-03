@@ -2,8 +2,9 @@
 # Setup do media stack reproduzível.
 # Detecta o que da (PUID/PGID/whitelist da LAN), pergunta o que nao da
 # (paths de midia/downloads, claim do Plex) e sobe o stack ja configurado:
-# .env + settings.json do transmission + (opcional) compose up + Sonarr
-# apontando pro Transmission (download client) com o indexer Nyaa.
+# .env + settings.json do transmission + compose up + Sonarr (download client
+# Transmission, indexer Nyaa, custom formats, perfis por fonte e script de
+# licenca BR via scripts/sonarr-customize.py).
 #
 # Uso:
 #   ./setup.sh                 # interativo: pergunta e oferece subir o stack
@@ -178,6 +179,17 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Ke
 echo "  Transmission (download client): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
 CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer/test")"
 echo "  Nyaa (indexer): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
+
+# --- 10. Arquitetura de perfis por fonte (formats + perfis + licenca BR) ---
+if command -v python3 >/dev/null 2>&1; then
+  echo ""
+  echo "== Customizando Sonarr (formats, perfis CR/DSNP/AMZ/Genérico, licenca BR) =="
+  python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
+else
+  echo ""
+  echo "AVISO: python3 nao instalado — pulei a customizacao de perfis/formats."
+  echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
+fi
 
 echo ""
 echo "== Pronto =="

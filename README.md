@@ -25,8 +25,15 @@ O script:
   em ~4 min)
 - gera `.env` e `transmission/config/settings.json`
 - sobe o stack (`docker compose up -d`) e configura o Sonarr via API:
-  download client Transmission (host `transmission`, categoria `tv-sonarr`) e
-  indexer Nyaa (categoria anime) — testa as duas conexões
+  download client Transmission (host `transmission`, categoria `tv-sonarr`),
+  indexer Nyaa (categoria anime) — e aplica a **arquitetura de perfis por
+  fonte** (scripts/sonarr-customize.py): 9 custom formats, 4 perfis
+  (CR padrão / DSNP / AMZ / Genérico), remoção dos perfis padrão não usados,
+  e a notification `Licença BR → Perfil` (onSeriesAdd) que roda o script
+  `sonarr-licenca-br.sh` — ao adicionar uma série, o script consulta o AniList,
+  descobre quem licencia o anime no Brasil (Star+/Disney > Crunchyroll >
+  Amazon > Netflix) e troca a série pro perfil da fonte certa automaticamente.
+  Requer python3 no host.
 
 Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
@@ -66,12 +73,32 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 1. **Plex**: login, criar biblioteca TV Shows apontando pra `/animes`
    (pastas por série em romaji, ex: `/animes/Bleach/`). Tipo da seção TEM que
    ser TV Shows (`type=2`) — seção tipo Movies trata cada episódio como filme.
-2. **Sonarr**: `Settings > Download Clients` → Transmission, host `transmission`,
-   porta `9091`, usuário/senha `transmission`/`transmission`; `Test` tem que dar
-   verde. Adicionar indexer (ex: Nyaa) e as séries.
+2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
+   4 perfis por fonte configurados. Basta adicionar as séries — o perfil certo
+   é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).
 3. **Transmission**: já vem com proxy dos trackers via WARP (`socks5h://warp:1080`),
    DHT ligado e cleanup automático (torrent para de semear após 60min ocioso e
    é removido com os dados — o Sonarr move a cópia pra biblioteca antes).
+
+## Perfis por fonte (por que existe)
+
+Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e
+vice-versa. Cada perfil bane as fontes erradas com score −10000:
+
+| Perfil | Ganha | Perde |
+|---|---|---|
+| CR padrão (default) | CR +100 | DSNP/AMZ/NF −10000 |
+| DSNP | DSNP +100 | CR/AMZ/NF −10000 |
+| AMZ | AMZ +100 | CR/DSNP/NF −10000 |
+| Genérico | — | (todas 0; p/ anime sem licença BR) |
+
+Scores comuns (todas): Erai-raws +200, ToonsHub +100, WEB-DL +100, 1080p +50,
+MultiSub +25. A fonte certa vence mesmo com qualidade idêntica; se a fonte
+preferida não existir, cai a menos-pior (o −10000 não bloqueia, só rebaixa).
+
+A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
+consulta o AniList e prioriza Star+/Disney → Crunchyroll → Amazon → Netflix.
+Requer network pro graphql.anilist.co de dentro do container (ok por padrão).
 
 ## Arquitetura / decisões
 
