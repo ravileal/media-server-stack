@@ -1,0 +1,16 @@
+# gerado pelo setup.sh — nunca commitar
+.env
+
+# dados de runtime dos containers
+/config/
+/transcode/
+/sonarr/config/
+/transmission/config/settings.json
+/transmission/config/*.log
+/transmission/config/dht.dat
+/transmission/config/stats.json
+/transmission/config/bandwidth-groups.json
+/transmission/config/queue.json
+/transmission/config/torrents/
+/transmission/config/resume/
+/transmission/config/blocklists/
