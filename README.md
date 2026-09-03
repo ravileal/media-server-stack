@@ -1,7 +1,7 @@
 # Media Stack reproduzível
 
 Plex + Sonarr + Transmission + nginx (reverse proxy) + WARP (proxy p/ trackers),
-numa rede docker `media_net`. Baseado no setup de produção de ~/opt/stacks/plex.
+numa rede docker `media_net`.
 
 ## Requisitos
 
@@ -92,9 +92,10 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 
 ## Dicas
 
-- Aliases `.local` na LAN (celular/TV) exigem avahi + publicação de subdomínios
-  (`<serviço>.ravipc-cachy.local` → IP do host) — fora do escopo do compose,
-  ver skill `mdns-avahi-publishing`.
+- Aliases `.local` na LAN (celular/TV) exigem avahi publicando o hostname e os
+  subdomínios (`<serviço>.<hostname>.local` → IP do host) — fora do escopo do
+  compose; pra funcionar, adicione `<serviço>.<seu-hostname>.local` aos
+  server_names do nginx (nginx/nginx.conf).
 - Windows não resolve `.local` nativamente (sem Bonjour): usar o IP/nome curto
   ou entrada no hosts.
 - Logs do Transmission: `docker logs transmission`; o cleanup loga em
