@@ -14,3 +14,6 @@
 /transmission/config/torrents/
 /transmission/config/resume/
 /transmission/config/blocklists/
+
+__pycache__/
+*.pyc
