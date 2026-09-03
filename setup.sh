@@ -64,8 +64,21 @@ ask WHITELIST "Whitelist RPC do Transmission" "$WHITELIST_DETECTED"
 # --- 3. Paths de armazenamento ---
 echo ""
 echo "Onde ficam os dados? (diretorios sao criados se nao existirem)"
-ask MEDIA_DIR   "Biblioteca de midia (vira /animes no Plex/Sonarr)" "${MEDIA_DIR:-$HOME/media}"
+ask MEDIA_DIR   "Biblioteca de midia (vira /animes no Plex/Sonarr; default: ./animes)" "${MEDIA_DIR:-./animes}"
 ask DOWNLOAD_DIR "Downloads de torrent (vira /downloads no Transmission/Sonarr)" "${DOWNLOAD_DIR:-$HOME/downloads}"
+
+# absolutiza (compose e .env precisam de path absoluto; ./animes = pasta do stack)
+case "$MEDIA_DIR" in
+  /*) ;;
+  ./*) MEDIA_DIR="$(pwd)/${MEDIA_DIR#./}" ;;
+  *)   MEDIA_DIR="$(pwd)/$MEDIA_DIR" ;;
+esac
+case "$DOWNLOAD_DIR" in
+  /*) ;;
+  ./*) DOWNLOAD_DIR="$(pwd)/${DOWNLOAD_DIR#./}" ;;
+  *)   DOWNLOAD_DIR="$(pwd)/$DOWNLOAD_DIR" ;;
+esac
+echo "  -> MEDIA_DIR=$MEDIA_DIR"
 
 # --- 4. Plex claim (opcional, so primeiro boot) ---
 echo ""
@@ -191,6 +204,14 @@ else
   echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
 fi
 
+# --- 11. Biblioteca 'Animes' no Plex (SQLite — a API do Plex recusa criar secao) ---
+if command -v python3 >/dev/null 2>&1; then
+  echo ""
+  echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
+  python3 scripts/plex-library.py \
+    || echo "  plex ainda subindo? rode depois: python3 scripts/plex-library.py"
+fi
+
 echo ""
 echo "== Pronto =="
 echo "  Midia:     $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
@@ -201,5 +222,6 @@ if [ -n "$PLEX_CLAIM" ]; then
 else
   echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
 fi
-echo "  Falta so criar a biblioteca no Plex (UI): secao TV Shows apontando /animes"
+echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
+echo "        senao: python3 scripts/plex-library.py quando o plex subir"
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"

@@ -19,8 +19,9 @@ numa rede docker `media_net`.
 O script:
 - detecta PUID/PGID do seu usuário (id -u / id -g) e a subnet da sua LAN
   (whitelist RPC do Transmission)
-- pergunta onde ficam a **biblioteca de mídia** (vira `/animes` no Plex/Sonarr),
-  os **downloads de torrent** (viram `/downloads`) e o **PLEX_CLAIM**
+- pergunta onde ficam a **biblioteca de mídia** (vira `/animes` no Plex/Sonarr;
+  default: `./animes`, uma pasta dentro do stack — pode apontar pra outro
+  disco), os **downloads de torrent** (viram `/downloads`) e o **PLEX_CLAIM**
   (opcional — só pra servidor novo; código em https://plex.tv/claim, expira
   em ~4 min)
 - gera `.env` e `transmission/config/settings.json`
@@ -34,14 +35,14 @@ O script:
   descobre quem licencia o anime no Brasil (Star+/Disney > Crunchyroll >
   Amazon > Netflix) e troca a série pro perfil da fonte certa automaticamente.
   Requer python3 no host.
+- cria a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
+  (scripts/plex-library.py): a API HTTP do Plex recusa criar seção (400), então
+  a inserção é feita no SQLite do Plex com o container parado e um scan é
+  disparado. Se o Plex ainda estiver subindo no momento, rode o script depois.
 
 Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
 `docker compose up -d` e configure o Sonarr pela UI).
-
-Único passo manual: criar a biblioteca no Plex (UI em http://localhost:32400/web
-ou app.plex.tv) — seção tipo **TV Shows** apontando pra `/animes`. A API do
-Plex recusa criar seção (HTTP 400), então não dá pra automatizar com segurança.
 
 Primeiro boot: Plex com claim demora alguns minutos. Se usou claim, remova
 depois que o servidor aparecer em app.plex.tv:
@@ -70,9 +71,9 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 
 ## Pós-setup obrigatório (UI)
 
-1. **Plex**: login, criar biblioteca TV Shows apontando pra `/animes`
-   (pastas por série em romaji, ex: `/animes/Bleach/`). Tipo da seção TEM que
-   ser TV Shows (`type=2`) — seção tipo Movies trata cada episódio como filme.
+1. **Plex**: se o setup criou a biblioteca, confira em app.plex.tv que a seção
+   'Animes' (TV Shows → /animes) apareceu e escaneou. Se não (plex ainda
+   subindo durante o setup), rode `python3 scripts/plex-library.py`.
 2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
    4 perfis por fonte configurados. Basta adicionar as séries — o perfil certo
    é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).

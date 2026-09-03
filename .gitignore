@@ -15,5 +15,8 @@
 /transmission/config/resume/
 /transmission/config/blocklists/
 
+# biblioteca de midia default (./animes) e downloads se ficarem no stack
+/animes/
+/downloads/
 __pycache__/
 *.pyc
