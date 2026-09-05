@@ -52,13 +52,11 @@ QUERY='{"query":"query($s:String){Media(search:$s,type:ANIME){title{romaji engli
 ANILIST=""
 ANILIST_ERR=""
 for attempt in 1 2 3; do
-    # Headers tipo Apollo Studio (origin/referer + UA Chrome): o AniList bloqueia
-    # trafego nao-browser com 403 "temporarily disabled" (gate anti-bot).
+    # Referer do Apollo Studio: o AniList bloqueia trafego nao-browser com 403
+    # "temporarily disabled" (gate anti-bot) — o referer e a chave minima.
     ANILIST=$(curl -s -X POST "https://graphql.anilist.co/" \
         -H "Content-Type: application/json" \
-        -H "Origin: https://studio.apollographql.com" \
         -H "Referer: https://studio.apollographql.com/" \
-        -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36" \
         -d "$QUERY")
     ANILIST_ERR=$(echo "$ANILIST" | jq -r '.errors[0].message // empty' 2>/dev/null)
     [ -z "$ANILIST_ERR" ] && break
