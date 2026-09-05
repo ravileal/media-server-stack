@@ -44,6 +44,7 @@ def rep(old, new, label):
     src = src.replace(old, new, 1)
 rep("    container_name: plex\n", "    container_name: e2e-plex\n", "plex")
 rep('      - "32400:32400"\n', '      - "32401:32400"\n', "plex port")
+rep("    container_name: warp\n", "    container_name: e2e-warp\n", "warp")
 rep("    container_name: transmission\n", "    container_name: e2e-transmission\n", "transmission")
 rep("    container_name: nginx\n", "    container_name: e2e-nginx\n", "nginx")
 rep('      - "80:80"          # se a porta 80 estiver ocupada, troque para 8080:80\n', '', "porta 80")
