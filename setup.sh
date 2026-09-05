@@ -142,7 +142,9 @@ docker compose up -d
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
 #        cria download client/indexer/formats/perfis de forma idempotente ---
-API="http://127.0.0.1:32560/api/v3"
+# SONARR_BASE: override p/ testes/portas alternativas (default: nginx do stack)
+export SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
+API="$SONARR_BASE/api/v3"
 HOST_H="Host: sonarr.localhost"
 
 echo "== Aguardando Sonarr subir (config.xml com ApiKey) =="
