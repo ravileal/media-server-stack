@@ -107,22 +107,11 @@ else
     log "❌ Falha ao aplicar perfil: resposta=$RESULT"
 fi
 
-# ============================================================
-# Busca os episódios monitorados sem arquivo (com o perfil já correto)
-# Isso garante que o download use o perfil certo mesmo se a busca
-# automática do add começou antes do script aplicar o perfil.
-# ============================================================
-MISSING=$(sonarr_api "/api/v3/episode?seriesId=$SERIES_ID" | \
-    jq -r '[.[] | select(.monitored==true and .hasFile==false) | .id] | join(",")')
-
-if [ -n "$MISSING" ]; then
-    log "Episódios faltantes monitorados: $MISSING"
-    SEARCH_RESULT=$(curl -s -X POST "$SONARR_URL/api/v3/command" \
-        -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
-        -d "{\"name\":\"EpisodeSearch\",\"episodeIds\":[$MISSING]}" | jq -r '.status // "ERRO"')
-    log "🔍 Busca disparada ($SEARCH_RESULT) para episódios: $MISSING"
-else
-    log "Nenhum episódio faltante monitorado (monitor=future cobre os próximos)"
-fi
+# NOTA: nao dispara EpisodeSearch aqui. O Sonarr aplica a politica de monitor
+# (all/future/none) ~1min DEPOIS do add (episodios nascem monitorados por
+# padrao); buscar aqui corria na frente da politica e saia caçando a serie
+# INTEIRA (ex: add com future pegava packs de temporadas antigas). A busca
+# correta e o addOptions.searchForMissingEpisodes NATIVO, que roda depois da
+# politica e so procura os episodios que ficaram monitorados de verdade.
 
 exit 0
