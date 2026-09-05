@@ -72,8 +72,10 @@ CLIENT = {"enable": True, "priority": 1, "name": "Transmission",
                      {"name": "recentTvPriority", "value": 0},
                      {"name": "olderTvPriority", "value": 0}]}
 
-INDEXER = {"enable": True, "name": "Nyaa", "implementation": "Nyaa",
+INDEXER = {"name": "Nyaa", "implementation": "Nyaa",
            "implementationName": "Nyaa", "configContract": "NyaaSettings",
+           "enableRss": True, "enableAutomaticSearch": True,
+           "enableInteractiveSearch": True,
            "fields": [{"name": "baseUrl", "value": "https://nyaa.si"},
                       {"name": "animeStandardFormatSearch", "value": True},
                       {"name": "additionalParameters", "value": "&c=1_2&f=0"},
@@ -118,11 +120,21 @@ def _post_retry(path: str, body: dict, label: str) -> tuple[int, Any]:
     return s, j
 
 
-def _ensure(kind: str, plural: str, name: str, payload: dict) -> None:
-    """Cria se nao existir (por nome); 'should be unique' no POST = ja existe."""
+def _ensure(kind: str, plural: str, name: str, payload: dict,
+             flags: tuple[str, ...] = ()) -> None:
+    """Cria se nao existir (por nome); repara flags desabilitadas de instalacoes
+    antigas (payload pre-enableRss); 'should be unique' no POST = ja existe."""
     items = get(f"/{plural}")
-    if any(c.get("name") == name for c in items):
-        print(f"  {kind} {name}: ja existe")
+    item = next((c for c in items if c.get("name") == name), None)
+    if item:
+        if flags and any(not item.get(f) for f in flags):
+            body = dict(item)
+            for f in flags:
+                body[f] = True
+            s, j = api("PUT", f"/{plural}/{item['id']}", body)
+            print(f"  {kind} {name}: corrigido ({', '.join(flags)} ligados) HTTP {s}")
+        else:
+            print(f"  {kind} {name}: ja existe")
         return
     s, j = _post_retry(f"/{plural}", payload, f"criando {kind} {name}")
     if s == 201:
@@ -150,7 +162,8 @@ def ensure_download_client() -> None:
 
 
 def ensure_indexer() -> None:
-    _ensure("Indexer", "indexer", "Nyaa", INDEXER)
+    _ensure("Indexer", "indexer", "Nyaa", INDEXER,
+            flags=("enableRss", "enableAutomaticSearch", "enableInteractiveSearch"))
 
 
 def main():

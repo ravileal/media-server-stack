@@ -111,7 +111,7 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete"; do
+for d in config transcode sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
