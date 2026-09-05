@@ -167,17 +167,28 @@ def ensure_indexer() -> None:
 
 
 def ensure_ui_auth_off() -> None:
-    """Desliga a autenticacao da UI (method=none, required=disabled) — o Sonarr
-    fresco bloqueia o 1o acesso pedindo config de auth; API (ApiKey) segue intacta.
-    Enums numericos no PUT (0=none/disabled); GET devolve strings."""
+    """Acesso LAN sem login: forms + disabledForLocalAddresses (o Sonarr fresco
+    bloqueia o 1o acesso com 'configure authentication'; method=none NAO resolve —
+    o Sonarr normaliza required=enabled e mostra o gate). Quem vem de fora da
+    LAN ainda e recebido pelo login forms (credencial de reserva gerada aqui).
+    API (ApiKey) segue intacta. Enums numericos no PUT; GET devolve strings."""
     s, h = api("GET", "/config/host")
-    if h.get("authenticationMethod") == "none":
-        print("  Auth da UI: ja desligada")
+    ok = (h.get("authenticationMethod") == "forms"
+          and h.get("authenticationRequired") == "disabledForLocalAddresses")
+    if ok and h.get("username"):
+        print("  Auth da UI: LAN sem login (forms + disabledForLocalAddresses)")
         return
-    h["authenticationMethod"] = 0
-    h["authenticationRequired"] = 0
+    if not h.get("username"):
+        h["username"] = "admin"
+    if not h.get("password"):
+        reserve = uuid.uuid4().hex[:10]
+        h["password"] = h["passwordConfirmation"] = reserve
+    h["authenticationMethod"] = 2   # forms
+    h["authenticationRequired"] = 1  # disabledForLocalAddresses
     s, j = api("PUT", "/config/host", h)
-    print(f"  Auth da UI: {'desligada' if s in (200, 202) else f'FALHOU HTTP {s} {j}'}")
+    nova = f" (reserva: admin / {reserve})" if "reserve" in locals() else ""
+    print(f"  Auth da UI: LAN sem login aplicado{nova}" if s in (200, 202)
+          else f"  Auth da UI: FALHOU HTTP {s} {j}")
 
 
 def ensure_root_folder(path: str = "/animes") -> None:
