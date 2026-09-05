@@ -45,12 +45,26 @@ for name in "CR padrão" "DSNP" "AMZ" "Genérico"; do
 done
 log "Perfis: CR=${PROFILE_IDS[CR padrão]} DSNP=${PROFILE_IDS[DSNP]} AMZ=${PROFILE_IDS[AMZ]} Genérico=${PROFILE_IDS[Genérico]}"
 
-# Consulta o AniList (GraphQL) pelo título
+# Consulta o AniList (GraphQL) pelo título — com retry: a API vive em
+# instabilidade ("temporarily disabled") e cair na rede acontece; erro da API
+# NAO pode virar troca de perfil (mantem o escolhido + avisa).
 QUERY='{"query":"query($s:String){Media(search:$s,type:ANIME){title{romaji english} streamingEpisodes{site} externalLinks{site}}}","variables":{"s":"'"$SERIES_TITLE"'"}}'
-ANILIST=$(curl -s -X POST "https://graphql.anilist.co" \
-    -H "Content-Type: application/json" \
-    -H "User-Agent: sonarr-licenca-br/1.0" \
-    -d "$QUERY")
+ANILIST=""
+ANILIST_ERR=""
+for attempt in 1 2 3; do
+    ANILIST=$(curl -s -X POST "https://graphql.anilist.co" \
+        -H "Content-Type: application/json" \
+        -H "User-Agent: sonarr-licenca-br/1.0" \
+        -d "$QUERY")
+    ANILIST_ERR=$(echo "$ANILIST" | jq -r '.errors[0].message // empty' 2>/dev/null)
+    [ -z "$ANILIST_ERR" ] && break
+    log "AniList tentativa $attempt/3: $ANILIST_ERR"
+    sleep 5
+done
+if [ -n "$ANILIST_ERR" ]; then
+    log "AVISO: AniList indisponível — perfil MANTIDO (sem alteracao). Ajuste manual se precisar."
+    exit 0
+fi
 
 # Extrai os sites (streaming + external links)
 SITES=$(echo "$ANILIST" | jq -r '[.data.Media.streamingEpisodes[].site, .data.Media.externalLinks[].site] | unique | join("|")' 2>/dev/null)
