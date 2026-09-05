@@ -46,8 +46,16 @@ Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
 `docker compose up -d` e configure o Sonarr pela UI).
 
-Primeiro boot: Plex com claim demora alguns minutos. Se usou claim, remova
-depois que o servidor aparecer em app.plex.tv:
+Primeiro boot: Plex com claim demora alguns minutos. O setup.sh verifica o
+claim ao final e avisa se falhou (código expira em ~4 min e o boot precisa
+alcançar plex.tv). Se o Plex não claimou, gere um código novo em
+https://plex.tv/claim e aplique (validade ~4 min):
+
+```bash
+curl -X PUT 'http://localhost:32400/:/claim?token=CODIGO_NOVO'
+```
+
+Depois que o servidor aparecer em app.plex.tv, remova o claim do .env:
 
 ```bash
 sed -i '/^PLEX_CLAIM=/d' .env

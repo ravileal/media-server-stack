@@ -173,8 +173,14 @@ CLIENT_JSON='{"enable":true,"priority":1,"name":"Transmission","implementation":
 if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/downloadclient" | grep -q '"implementation":"Transmission"'; then
   echo "  Download client Transmission: ja existe"
 else
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient")"
-  echo "  Download client Transmission: $([ "$CODE" = "201" ] && echo criado || echo "FALHOU (HTTP $CODE)")"
+  RESP="$(mktemp)"
+  CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient")"
+  if [ "$CODE" = "201" ]; then
+    echo "  Download client Transmission: criado"
+  else
+    echo "  Download client Transmission: FALHOU (HTTP $CODE): $(head -c 300 "$RESP")"
+  fi
+  rm -f "$RESP"
 fi
 
 # Indexer: Nyaa (categoria anime, sem filtro)
@@ -182,16 +188,26 @@ IDX_JSON='{"enable":true,"name":"Nyaa","implementation":"Nyaa","implementationNa
 if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/indexer" | grep -q '"implementation":"Nyaa"'; then
   echo "  Indexer Nyaa: ja existe"
 else
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer")"
-  echo "  Indexer Nyaa: $([ "$CODE" = "201" ] && echo criado || echo "FALHOU (HTTP $CODE)")"
+  RESP="$(mktemp)"
+  CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer")"
+  if [ "$CODE" = "201" ]; then
+    echo "  Indexer Nyaa: criado"
+  else
+    echo "  Indexer Nyaa: FALHOU (HTTP $CODE): $(head -c 300 "$RESP")"
+  fi
+  rm -f "$RESP"
 fi
 
 # Testes (nao persistem nada)
 echo "== Testando conexoes =="
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient/test")"
-echo "  Transmission (download client): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer/test")"
-echo "  Nyaa (indexer): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE")"
+RESP="$(mktemp)"
+CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient/test")"
+echo "  Transmission (download client): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE: $(head -c 200 "$RESP")")"
+rm -f "$RESP"
+RESP="$(mktemp)"
+CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer/test")"
+echo "  Nyaa (indexer): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE: $(head -c 200 "$RESP")")"
+rm -f "$RESP"
 
 # --- 10. Arquitetura de perfis por fonte (formats + perfis + licenca BR) ---
 if command -v python3 >/dev/null 2>&1; then
@@ -213,12 +229,35 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 echo ""
+# --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
+PLEX_PREFS="config/Library/Application Support/Plex Media Server/Preferences.xml"
+if [ -n "$PLEX_CLAIM" ]; then
+  echo "== Verificando claim do Plex =="
+  PLEXTOK=""
+  for i in $(seq 1 40); do  # ate ~2min
+    PLEXTOK="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$PLEX_PREFS" 2>/dev/null || true)"
+    [ -n "$PLEXTOK" ] && break
+    sleep 3
+  done
+  if [ -n "$PLEXTOK" ]; then
+    echo "  Plex claimado (token presente)."
+    echo "  Depois que aparecer em app.plex.tv: sed -i '/^PLEX_CLAIM=/d' .env"
+  else
+    echo "  AVISO: Plex NAO claimado (sem PlexOnlineToken em Preferences.xml)."
+    echo "  Causas comuns: codigo PLEX_CLAIM expirou (~4min de validade) antes do"
+    echo "  1o boot, ou sem acesso a plex.tv na rede. Fix: gere codigo novo em"
+    echo "  https://www.plex.tv/claim/ e rode no host:"
+    echo "    curl -X PUT 'http://localhost:32400/:/claim?token=CODIGO_NOVO'"
+    echo "  (validade ~4min; alternativamente recrie o plex com PLEX_CLAIM novo)"
+  fi
+fi
+
+echo ""
 echo "== Pronto =="
 echo "  Midia:     $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
 if [ -n "$PLEX_CLAIM" ]; then
-  echo "  Plex: claim aplicado no primeiro boot. Quando aparecer em app.plex.tv,"
-  echo "        rode: sed -i '/^PLEX_CLAIM=/d' .env"
+  echo "  Plex: ver status do claim na secao acima"
 else
   echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
 fi
