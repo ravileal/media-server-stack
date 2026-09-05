@@ -94,6 +94,11 @@ def _conn_error(s: int, j: Any) -> bool:
 
 def _msg(j: Any) -> str:
     """Extrai errorMessage do body de erro do Sonarr p/ print limpo."""
+    if isinstance(j, str):  # api() devolve string crua em HTTPError — tenta parsear
+        try:
+            j = json.loads(j)
+        except (ValueError, TypeError):
+            return j[:200]
     if isinstance(j, list) and j and isinstance(j[0], dict):
         return str(j[0].get("errorMessage", j))
     if isinstance(j, dict):
