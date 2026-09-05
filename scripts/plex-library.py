@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -34,6 +35,17 @@ SECTION = "Animes"
 
 def docker(*args: str) -> None:
     subprocess.run(["docker", *args], check=True, capture_output=True)
+
+
+def http_get(url: str, timeout: int = 10) -> tuple[int | None, bytes]:
+    """GET sem excecao: devolve (status, body). HTTPError -> (code, b'')."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+    except Exception:  # noqa: BLE001 — rede caiu etc: status None
+        return None, b""
 
 
 def colmap(ts: int) -> dict:
@@ -115,24 +127,59 @@ def main() -> int:
             pass
         time.sleep(2)
     if not up:
-        print("Plex religado mas API nao respondeu em 2min — scan manual:")
-        print(f"  GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+        print("Plex religado mas API nao respondeu em 2min.")
+        print(f"  Scan manual: GET http://localhost:{PORT}/library/sections/{sid}/refresh")
         return 1
 
-    # 3) scan (so com token — server nao claimado nao tem)
+    # 3) token do claim — no primeiro boot (PLEX_CLAIM) ele e gravado depois
     tok = None
-    if os.path.exists(PREFS):
-        m = re.search(r'PlexOnlineToken="([^"]+)"', open(PREFS).read())
-        tok = m.group(1) if m else None
-    if tok:
-        with urllib.request.urlopen(
-                f"http://localhost:{PORT}/library/sections/{sid}/refresh"
-                f"?X-Plex-Token={tok}", timeout=15) as r:
-            print(f"Scan disparado (HTTP {r.status}).")
-    else:
-        print("Sem PlexOnlineToken (server nao claimado) — scan quando logar.")
+    for _ in range(60):  # ate ~2min
+        if os.path.exists(PREFS):
+            m = re.search(r'PlexOnlineToken="([^"]+)"', open(PREFS).read())
+            tok = m.group(1) if m else None
+        if tok:
+            break
+        time.sleep(2)
+    if not tok:
+        print("Sem PlexOnlineToken (claim em andamento?). A biblioteca foi criada;")
+        print(f"  scan manual: GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+        return 0
 
-    # 4) customConnections: app mobile conecta via https://IP_LAN:PORTA (TLS nativo do plex)
+    # 4) espera a secao aparecer na API — valida o token e o fim do boot
+    #    (refresh cedo demais apos restart/claim pode devolver 403)
+    seen = False
+    bad = 0
+    st = None
+    for _ in range(30):  # ate ~60s
+        st, body = http_get(
+            f"http://localhost:{PORT}/library/sections?X-Plex-Token={tok}")
+        if st == 200 and f'id="{sid}"' in body.decode("utf-8", "ignore"):
+            seen = True
+            break
+        bad = bad + 1 if st in (401, 403) else 0
+        if bad >= 5:
+            break
+        time.sleep(2)
+    if not seen:
+        print(f"AVISO: token nao autorizado ou secao ainda invisivel (HTTP {st}).")
+        print("A biblioteca foi criada no SQLite; se o claim terminou agora, rode o")
+        print(f"  scan na UI do Plex ou: GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+        return 0
+
+    # 5) scan (best-effort — a secao ja existe; scan so preenche metadata)
+    for _ in range(3):
+        st, _ = http_get(
+            f"http://localhost:{PORT}/library/sections/{sid}/refresh"
+            f"?X-Plex-Token={tok}", timeout=15)
+        if st == 200:
+            print("Scan disparado (HTTP 200).")
+            break
+        time.sleep(5)
+    else:
+        print(f"AVISO: scan falhou (HTTP {st}) — a secao foi criada; scan pela UI:")
+        print(f"  GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+
+    # 6) customConnections: app mobile conecta via https://IP_LAN:PORTA (TLS nativo do plex)
     lan = os.environ.get("PLEX_LAN_IP", "")
     if tok and lan:
         cc = f"https://{lan}:{PORT}"
