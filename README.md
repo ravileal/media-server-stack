@@ -1,7 +1,16 @@
 # Media Stack reproduzível
 
-Plex + Sonarr + Transmission + nginx (reverse proxy) + WARP (proxy p/ trackers),
-numa rede docker `media_net`.
+Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
+(proxy p/ trackers), numa rede docker `media_net`.
+
+## Flavors
+
+- `plex` (default): `./setup.sh` — Plex com claim opcional (conta plex.tv).
+- `jellyfin`: `STACK=jellyfin ./setup.sh` — Jellyfin no lugar do Plex: sem claim,
+  sem conta, sem Plex Pass. O compose troca o serviço (docker-compose.jellyfin.yml
+  + nginx/nginx.conf.jellyfin, default server → jellyfin:8096). 1º acesso em
+  http://localhost:32560 (ou :8096 direto) → define o admin e adiciona a
+  biblioteca apontando pra `/animes` (path DENTRO do container).
 
 ## Requisitos
 
