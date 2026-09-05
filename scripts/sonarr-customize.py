@@ -90,10 +90,16 @@ def _ensure(kind: str, plural: str, name: str, payload: dict) -> None:
     s, j = post(f"/{plural}", payload)
     if s == 201:
         print(f"  {kind} {name}: criado (id={j['id'] if isinstance(j, dict) else '?'})")
-        s2, j2 = post(f"/{plural}/test", payload)
-        ok = "OK" if s2 == 200 else f"FALHOU HTTP {s2} {j2}"
-        print(f"  {kind} {name}: teste de conexao {ok}")
-    elif s == 400 and "should be unique" in str(j):
+        # /test valida unicidade de nome — usa nome temporario unico p/ testar
+        # a CONEXAO de verdade (o nome recem-criado ocuparia o proprio teste)
+        probe = dict(payload)
+        probe["name"] = f"{name}-test-{uuid.uuid4().hex[:6]}"
+        s2, j2 = post(f"/{plural}/test", probe)
+        if s2 == 200 and (not isinstance(j2, dict) or j2.get("isValid", True)):
+            print(f"  {kind} {name}: teste de conexao OK")
+        else:
+            print(f"  {kind} {name}: teste FALHOU (HTTP {s2}) {j2}")
+    elif s == 400 and "should be unique" in str(j).lower():
         print(f"  {kind} {name}: ja existe (criado em run anterior)")
     else:
         print(f"  {kind} {name}: FALHOU HTTP {s} {j}")
