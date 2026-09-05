@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+import time
 import urllib.request
 import uuid
 from typing import Any
@@ -82,28 +83,61 @@ INDEXER = {"enable": True, "name": "Nyaa", "implementation": "Nyaa",
                       {"name": "failDownloads", "value": [0]}]}
 
 
+def _conn_error(s: int, j: Any) -> bool:
+    """400 com excecao de conexao = servico ainda subindo (ex: transmission atras do warp)."""
+    if s != 400:
+        return False
+    t = str(j).lower()
+    return any(k in t for k in ("connection refused", "timed out", "timeout",
+                                "unable to connect", "no connection could be made"))
+
+
+def _msg(j: Any) -> str:
+    """Extrai errorMessage do body de erro do Sonarr p/ print limpo."""
+    if isinstance(j, list) and j and isinstance(j[0], dict):
+        return str(j[0].get("errorMessage", j))
+    if isinstance(j, dict):
+        return str(j.get("errorMessage", j))
+    return str(j)[:200]
+
+
+def _post_retry(path: str, body: dict, label: str) -> tuple[int, Any]:
+    """POST com retry (~2min) p/ servicos que sobem devagar (warp/transmission)."""
+    for i in range(12):
+        s, j = post(path, body)
+        if s in (200, 201) or not _conn_error(s, j):
+            return s, j
+        print(f"    {label}: servico ainda subindo ({_msg(j)}) — "
+              f"tentativa {i + 1}/12")
+        time.sleep(10)
+    return s, j
+
+
 def _ensure(kind: str, plural: str, name: str, payload: dict) -> None:
     """Cria se nao existir (por nome); 'should be unique' no POST = ja existe."""
     items = get(f"/{plural}")
     if any(c.get("name") == name for c in items):
         print(f"  {kind} {name}: ja existe")
         return
-    s, j = post(f"/{plural}", payload)
+    s, j = _post_retry(f"/{plural}", payload, f"criando {kind} {name}")
     if s == 201:
         print(f"  {kind} {name}: criado (id={j['id'] if isinstance(j, dict) else '?'})")
         # /test valida unicidade de nome — usa nome temporario unico p/ testar
         # a CONEXAO de verdade (o nome recem-criado ocuparia o proprio teste)
         probe = dict(payload)
         probe["name"] = f"{name}-test-{uuid.uuid4().hex[:6]}"
-        s2, j2 = post(f"/{plural}/test", probe)
+        s2, j2 = _post_retry(f"/{plural}/test", probe, f"testando {kind} {name}")
         if s2 == 200 and (not isinstance(j2, dict) or j2.get("isValid", True)):
             print(f"  {kind} {name}: teste de conexao OK")
         else:
-            print(f"  {kind} {name}: teste FALHOU (HTTP {s2}) {j2}")
+            print(f"  {kind} {name}: teste FALHOU (HTTP {s2}) {_msg(j2)}")
     elif s == 400 and "should be unique" in str(j).lower():
         print(f"  {kind} {name}: ja existe (criado em run anterior)")
     else:
-        print(f"  {kind} {name}: FALHOU HTTP {s} {j}")
+        print(f"  {kind} {name}: FALHOU HTTP {s} {_msg(j)}")
+        if _conn_error(s, j):
+            print("    o servico nao respondeu em ~2min — confira 'docker compose ps'")
+            print("    (o transmission espera o warp ficar healthy; warp registra na Cloudflare)")
 
 
 def ensure_download_client() -> None:
