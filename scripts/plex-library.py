@@ -48,6 +48,29 @@ def http_get(url: str, timeout: int = 10) -> tuple[int | None, bytes]:
         return None, b""
 
 
+def read_token() -> str | None:
+    """PlexOnlineToken atual do Preferences.xml (None se ausente/vazio)."""
+    if not os.path.exists(PREFS):
+        return None
+    m = re.search(r'PlexOnlineToken="([^"]+)"', open(PREFS).read())
+    return m.group(1) if m else None
+
+
+def refresh_section(sid: int, tok: str) -> None:
+    """Scan best-effort da secao (retry 3x) — nunca levanta excecao."""
+    st = None
+    for _ in range(3):
+        st, _ = http_get(
+            f"http://localhost:{PORT}/library/sections/{sid}/refresh"
+            f"?X-Plex-Token={tok}", timeout=15)
+        if st == 200:
+            print(f"Scan disparado (HTTP 200).")
+            return
+        time.sleep(5)
+    print(f"AVISO: scan falhou (HTTP {st}) — rode pela UI do Plex ou:")
+    print(f"  GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+
+
 def colmap(ts: int) -> dict:
     """Valores por coluna da library_sections (filtrar pelo schema real)."""
     return {
@@ -70,14 +93,20 @@ def main() -> int:
         print("Rode de novo quando o plex estiver no ar: python3 scripts/plex-library.py")
         return 1
 
-    # 0) idempotente: secao ja existe?
+    # 0) idempotente: secao ja existe? (ainda assim tenta o scan, se houver token)
     con = sqlite3.connect(f"file:{PLEX_DB}?mode=ro", uri=True)
     row = con.execute(
         "SELECT id FROM library_sections WHERE name=? AND section_type=2",
         (SECTION,)).fetchone()
     con.close()
     if row:
-        print(f"Biblioteca '{SECTION}' ja existe (id={row[0]}) — nada a fazer.")
+        sid = row[0]
+        print(f"Biblioteca '{SECTION}' ja existe (id={sid}) — nada a criar.")
+        tok = read_token()
+        if tok:
+            refresh_section(sid, tok)
+        else:
+            print("Sem PlexOnlineToken (server nao claimado) — scan quando logar.")
         return 0
 
     # 1) para o plex (db precisa estar consistente p/ escrita)
@@ -97,6 +126,7 @@ def main() -> int:
              f"({','.join('?' * len(vals))})")
         cur.execute(q, list(vals.values()))
         sid = cur.lastrowid
+        assert sid is not None  # insert executado acima
         lcols = [r[1] for r in cur.execute("PRAGMA table_info(section_locations)")]
         if "library_section_id" in lcols:
             cur.execute(
@@ -134,9 +164,7 @@ def main() -> int:
     # 3) token do claim — no primeiro boot (PLEX_CLAIM) ele e gravado depois
     tok = None
     for _ in range(60):  # ate ~2min
-        if os.path.exists(PREFS):
-            m = re.search(r'PlexOnlineToken="([^"]+)"', open(PREFS).read())
-            tok = m.group(1) if m else None
+        tok = read_token()
         if tok:
             break
         time.sleep(2)
@@ -167,17 +195,7 @@ def main() -> int:
         return 0
 
     # 5) scan (best-effort — a secao ja existe; scan so preenche metadata)
-    for _ in range(3):
-        st, _ = http_get(
-            f"http://localhost:{PORT}/library/sections/{sid}/refresh"
-            f"?X-Plex-Token={tok}", timeout=15)
-        if st == 200:
-            print("Scan disparado (HTTP 200).")
-            break
-        time.sleep(5)
-    else:
-        print(f"AVISO: scan falhou (HTTP {st}) — a secao foi criada; scan pela UI:")
-        print(f"  GET http://localhost:{PORT}/library/sections/{sid}/refresh")
+    refresh_section(sid, tok)
 
     # 6) customConnections: app mobile conecta via https://IP_LAN:PORTA (TLS nativo do plex)
     lan = os.environ.get("PLEX_LAN_IP", "")
