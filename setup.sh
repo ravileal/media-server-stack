@@ -140,7 +140,8 @@ echo ""
 echo "== Subindo o stack =="
 docker compose up -d
 
-# --- 9. Pós-up: Sonarr apontando pro Transmission + indexer Nyaa ---
+# --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
+#        cria download client/indexer/formats/perfis de forma idempotente ---
 API="http://127.0.0.1:32560/api/v3"
 HOST_H="Host: sonarr.localhost"
 
@@ -168,48 +169,7 @@ if [ "$UP" != "1" ]; then
 fi
 echo "  Sonarr no ar."
 
-# Download client: Transmission (mesma config do stack de origem)
-CLIENT_JSON='{"enable":true,"priority":1,"name":"Transmission","implementation":"Transmission","implementationName":"Transmission","configContract":"TransmissionSettings","fields":[{"name":"host","value":"transmission"},{"name":"port","value":9091},{"name":"useSsl","value":false},{"name":"urlBase","value":"/transmission"},{"name":"username","value":"transmission"},{"name":"password","value":"transmission"},{"name":"tvCategory","value":"tv-sonarr"},{"name":"addPaused","value":false},{"name":"recentTvPriority","value":0},{"name":"olderTvPriority","value":0}]}'
-if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/downloadclient" | grep -q '"implementation":"Transmission"'; then
-  echo "  Download client Transmission: ja existe"
-else
-  RESP="$(mktemp)"
-  CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient")"
-  if [ "$CODE" = "201" ]; then
-    echo "  Download client Transmission: criado"
-  else
-    echo "  Download client Transmission: FALHOU (HTTP $CODE): $(head -c 300 "$RESP")"
-  fi
-  rm -f "$RESP"
-fi
-
-# Indexer: Nyaa (categoria anime, sem filtro)
-IDX_JSON='{"enable":true,"name":"Nyaa","implementation":"Nyaa","implementationName":"Nyaa","configContract":"NyaaSettings","fields":[{"name":"baseUrl","value":"https://nyaa.si"},{"name":"animeStandardFormatSearch","value":true},{"name":"additionalParameters","value":"&c=1_2&f=0"},{"name":"minimumSeeders","value":1},{"name":"rejectBlocklistedTorrentHashesWhileGrabbing","value":true},{"name":"multiLanguages","value":[0]},{"name":"failDownloads","value":[0]}]}'
-if curl -s -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/indexer" | grep -q '"implementation":"Nyaa"'; then
-  echo "  Indexer Nyaa: ja existe"
-else
-  RESP="$(mktemp)"
-  CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer")"
-  if [ "$CODE" = "201" ]; then
-    echo "  Indexer Nyaa: criado"
-  else
-    echo "  Indexer Nyaa: FALHOU (HTTP $CODE): $(head -c 300 "$RESP")"
-  fi
-  rm -f "$RESP"
-fi
-
-# Testes (nao persistem nada)
-echo "== Testando conexoes =="
-RESP="$(mktemp)"
-CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$CLIENT_JSON" "$API/downloadclient/test")"
-echo "  Transmission (download client): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE: $(head -c 200 "$RESP")")"
-rm -f "$RESP"
-RESP="$(mktemp)"
-CODE="$(curl -s -o "$RESP" -w '%{http_code}' -X POST -H "$HOST_H" -H "X-Api-Key: $CFG" -H 'Content-Type: application/json' --data "$IDX_JSON" "$API/indexer/test")"
-echo "  Nyaa (indexer): $([ "$CODE" = "200" ] && echo OK || echo "FALHOU HTTP $CODE: $(head -c 200 "$RESP")")"
-rm -f "$RESP"
-
-# --- 10. Arquitetura de perfis por fonte (formats + perfis + licenca BR) ---
+# --- 10. Customize: download client + indexer + perfis por fonte + licenca BR ---
 if command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Customizando Sonarr (formats, perfis CR/DSNP/AMZ/Genérico, licenca BR) =="

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""sonarr-customize.py — aplica a arquitetura de perfis por fonte no Sonarr.
+"""sonarr-customize.py — configura o Sonarr inteiro (idempotente).
 
-Idempotente: cria custom formats, os 4 perfis (CR padrão/DSNP/AMZ/Genérico) com
+Garante o download client Transmission + indexer Nyaa (cria se faltar, testa
+na criação), custom formats, os 4 perfis (CR padrão/DSNP/AMZ/Genérico) com
 os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
 cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
 
@@ -55,6 +56,57 @@ def post(path: str, body: Any) -> tuple[int, Any]:
     return api("POST", path, body)
 
 
+CLIENT = {"enable": True, "priority": 1, "name": "Transmission",
+          "implementation": "Transmission", "implementationName": "Transmission",
+          "configContract": "TransmissionSettings",
+          "fields": [{"name": "host", "value": "transmission"},
+                     {"name": "port", "value": 9091},
+                     {"name": "useSsl", "value": False},
+                     {"name": "urlBase", "value": "/transmission"},
+                     {"name": "username", "value": "transmission"},
+                     {"name": "password", "value": "transmission"},
+                     {"name": "tvCategory", "value": "tv-sonarr"},
+                     {"name": "addPaused", "value": False},
+                     {"name": "recentTvPriority", "value": 0},
+                     {"name": "olderTvPriority", "value": 0}]}
+
+INDEXER = {"enable": True, "name": "Nyaa", "implementation": "Nyaa",
+           "implementationName": "Nyaa", "configContract": "NyaaSettings",
+           "fields": [{"name": "baseUrl", "value": "https://nyaa.si"},
+                      {"name": "animeStandardFormatSearch", "value": True},
+                      {"name": "additionalParameters", "value": "&c=1_2&f=0"},
+                      {"name": "minimumSeeders", "value": 1},
+                      {"name": "rejectBlocklistedTorrentHashesWhileGrabbing", "value": True},
+                      {"name": "multiLanguages", "value": [0]},
+                      {"name": "failDownloads", "value": [0]}]}
+
+
+def _ensure(kind: str, plural: str, name: str, payload: dict) -> None:
+    """Cria se nao existir (por nome); 'should be unique' no POST = ja existe."""
+    items = get(f"/{plural}")
+    if any(c.get("name") == name for c in items):
+        print(f"  {kind} {name}: ja existe")
+        return
+    s, j = post(f"/{plural}", payload)
+    if s == 201:
+        print(f"  {kind} {name}: criado (id={j['id'] if isinstance(j, dict) else '?'})")
+        s2, j2 = post(f"/{plural}/test", payload)
+        ok = "OK" if s2 == 200 else f"FALHOU HTTP {s2} {j2}"
+        print(f"  {kind} {name}: teste de conexao {ok}")
+    elif s == 400 and "should be unique" in str(j):
+        print(f"  {kind} {name}: ja existe (criado em run anterior)")
+    else:
+        print(f"  {kind} {name}: FALHOU HTTP {s} {j}")
+
+
+def ensure_download_client() -> None:
+    _ensure("Download client", "downloadclient", "Transmission", CLIENT)
+
+
+def ensure_indexer() -> None:
+    _ensure("Indexer", "indexer", "Nyaa", INDEXER)
+
+
 def main():
     global _key
     if not os.path.exists(CONFIG_XML):
@@ -64,10 +116,14 @@ def main():
         raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
     _key = m.group(1)
 
+    # 1) download client + indexer (cria se faltar; idempotente por nome)
+    ensure_download_client()
+    ensure_indexer()
+
     formats = json.load(open(os.path.join(ROOT, "sonarr", "custom-formats.json")))
     profiles = json.load(open(os.path.join(ROOT, "sonarr", "profiles.json")))
 
-    # 1) custom formats
+    # 2) custom formats
     existing = {f["name"]: f["id"] for f in get("/customformat")}
     for cf in formats:
         if cf["name"] in existing:
@@ -85,7 +141,7 @@ def main():
         else:
             print(f"  format {cf['name']}: FALHOU HTTP {s} {j}")
 
-    # 2) perfis: clone VERBATIM do template (items com ids — o cutoff referencia
+    # 3) perfis: clone VERBATIM do template (items com ids — o cutoff referencia
     #    ids internos; remover quebra o POST com NullReference) + formatItems novos
     all_profiles = get("/qualityprofile")
     names = {p["name"] for p in all_profiles}
@@ -106,7 +162,7 @@ def main():
         else:
             print(f"  perfil {prof['name']}: FALHOU HTTP {s} {j}")
 
-    # 3) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
+    # 4) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
     rp_file = os.path.join(ROOT, "sonarr", "releaseprofile.json")
     if os.path.exists(rp_file):
         rp = json.load(open(rp_file))
@@ -120,7 +176,7 @@ def main():
             s, j = post("/releaseprofile", body)
             print(f"  release profile {rp['name']}: {'criado' if s == 201 else f'FALHOU HTTP {s} {j}'}")
 
-    # 4) remove perfis padrao nao usados — SO depois de todos os alvos existirem
+    # 5) remove perfis padrao nao usados — SO depois de todos os alvos existirem
     fresh = get("/qualityprofile")
     have = {p["name"] for p in fresh}
     if TARGETS <= have:
@@ -133,7 +189,7 @@ def main():
     else:
         print(f"  perfis alvo incompletos ({len(have & TARGETS)}/4) — nada removido")
 
-    # 5) script de licenca PRIMEIRO (a notification valida o path no container)
+    # 6) script de licenca PRIMEIRO (a notification valida o path no container)
     os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
     if not os.path.exists(SCRIPT_DST):
         shutil.copy(SCRIPT_SRC, SCRIPT_DST)
@@ -142,7 +198,7 @@ def main():
     else:
         print("  script de licenca: ja instalado")
 
-    # 6) notification CustomScript (onSeriesAdd)
+    # 7) notification CustomScript (onSeriesAdd)
     existing_n = {n["name"] for n in get("/notification")}
     if "Licença BR → Perfil" not in existing_n:
         body = {"name": "Licença BR → Perfil", "implementation": "CustomScript",
