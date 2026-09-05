@@ -65,7 +65,7 @@ ask WHITELIST "Whitelist RPC do Transmission" "$WHITELIST_DETECTED"
 echo ""
 echo "Onde ficam os dados? (diretorios sao criados se nao existirem)"
 ask MEDIA_DIR   "Biblioteca de midia (vira /animes no Plex/Sonarr; default: ./animes)" "${MEDIA_DIR:-./animes}"
-ask DOWNLOAD_DIR "Downloads de torrent (vira /downloads no Transmission/Sonarr)" "${DOWNLOAD_DIR:-$HOME/downloads}"
+ask DOWNLOAD_DIR "Downloads de torrent (vira /downloads no Transmission/Sonarr; default: ./downloads)" "${DOWNLOAD_DIR:-./downloads}"
 
 # absolutiza (compose e .env precisam de path absoluto; ./animes = pasta do stack)
 case "$MEDIA_DIR" in
