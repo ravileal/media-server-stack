@@ -3,8 +3,10 @@
 #
 # Sobe o stack NUM CLONE TEMPORARIO com nomes/portas/rede renomeados
 # (e2e-*, 32401/32561) — NADA toca um stack vivo na mesma maquina — e roda o
-# setup.sh DUAS vezes: RUN 1 (do zero) + RUN 2 (re-run, o cenario de quem ja
-# provisionou). Falha se qualquer run tiver FALHOU/ERRO/Traceback.
+# setup.sh DUAS vezes (RUN 1 do zero + RUN 2 re-run, o cenario de quem ja
+# provisionou) + RUN 3 funcional (scripts/e2e-functional.py: health, auth da
+# UI, script de licenca com mock do AniList, regression da corrida do
+# monitor=future e plex claimado se E2E_PLEX_CLAIM). Falha se algo falhar.
 #
 # Inclui o warp de verdade (transmission espera warp healthy + wait-warp) —
 # cobre o atraso real de startup que o customize resolve com retry.
@@ -106,6 +108,22 @@ if run_setup 2; then
     && grep -q "ja existe (id=1)" "$WORK/run2.log" \
     && PASS=$((PASS+1)) || { echo "  RUN 2 sem os 'ja existe' esperados"; FAIL=$((FAIL+1)); }
 else
+  FAIL=$((FAIL+1))
+fi
+
+# RUN 3: validacoes funcionais (health, auth UI, script de licenca com mock,
+# regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
+echo ""
+echo "########## RUN 3 (funcional) ##########"
+(cd "$WORK/stack" && timeout "$RUN_TIMEOUT" python3 scripts/e2e-functional.py > "$WORK/run3.log" 2>&1)
+rc=$?
+echo "RUN3_EXIT=$rc"
+if [ "$rc" -eq 0 ]; then
+  echo "  RUN 3: funcional OK ✓"
+  PASS=$((PASS+1))
+else
+  echo "  RUN 3 falhou — log:"
+  tail -25 "$WORK/run3.log"
   FAIL=$((FAIL+1))
 fi
 

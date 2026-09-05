@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""e2e-functional.py — RUN 3 do E2E: validacoes funcionais pos-setup.
+
+Rodar de dentro do stack e2e (cd <stack> && python3 scripts/e2e-functional.py)
+com o compose no ar (RUN 1/2 ja feitos). Nada aqui toca stack vivo: tudo via
+nomes/portas e2e-*.
+
+Valida:
+  1. health do Sonarr limpo (RSS/auto-search/tv-sonarr resolvidos)
+  2. auth da UI: forms + SPA abre sem login
+  3. script de licenca (mock do AniList no proprio nginx e2e -> flip DSNP
+     deterministico, sem depender da API real)
+  4. regression da corrida do monitor: add monitor=future -> politica aplica
+     (~90s), SO eps futuros monitorados, fila 0 (nenhum pack antigo)
+  5. Plex: com E2E_PLEX_CLAIM setado, claima e valida scan HTTP 200 via
+     plex-library.py (o caminho claimado completo)
+
+Env: SONARR_BASE, PLEX_PORT, PLEX_CONTAINER, E2E_PLEX_CLAIM (opcional).
+Exit != 0 se qualquer check falhar.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Any
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+SONARR = os.environ.get("SONARR_BASE", "http://127.0.0.1:32561").rstrip("/")
+PLEX_PORT = os.environ.get("PLEX_PORT", "32401")
+PLEX_CT = os.environ.get("PLEX_CONTAINER", "e2e-plex")
+CLAIM = os.environ.get("E2E_PLEX_CLAIM", "")
+
+PASS = 0
+FAIL = 0
+
+
+def ok(msg: str) -> None:
+    global PASS
+    PASS += 1
+    print(f"  PASS: {msg}")
+
+
+def bad(msg: str) -> None:
+    global FAIL
+    FAIL += 1
+    print(f"  FAIL: {msg}")
+
+
+def api(method: str, path: str, body: Any = None, timeout: int = 90,
+        host: str = "sonarr.localhost") -> tuple[int, Any]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(f"{SONARR}/api/v3{path}", data=data, method=method,
+                                 headers={"X-Api-Key": _key, "Host": host,
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()[:200]
+    except Exception as e:  # noqa: BLE001
+        return 0, str(e)
+
+
+def dkr(*args: str, timeout: int = 90) -> str:
+    return subprocess.run(["docker", *args], capture_output=True, text=True,
+                          timeout=timeout).stdout.strip()
+
+
+def wait_cmds_idle(timeout: int = 150) -> bool:
+    for _ in range(timeout // 10):
+        s, cmds = api("GET", "/command")
+        if isinstance(cmds, list) and not [c for c in cmds
+                                           if c.get("status") in ("started", "queued")]:
+            return True
+        time.sleep(10)
+    return False
+
+
+# ---------------------------------------------------------------- config.xml
+m = re.search(r"<ApiKey>([^<]+)</ApiKey>", open("sonarr/config/config.xml").read())
+assert m, "sem ApiKey em sonarr/config/config.xml"
+_key = m.group(1)
+
+print("== RUN 3 funcional ==")
+
+# ---------------------------------------------------------------- 1. health
+s, hl = api("GET", "/health")
+if isinstance(hl, list):
+    real = [h for h in hl if h["type"] != "Ok" and "update is available" not in h["message"].lower()]
+    if real:
+        bad(f"health com avisos: {[h['message'][:80] for h in real]}")
+    else:
+        ok("health do Sonarr limpo (RSS/auto-search/tv-sonarr OK)")
+else:
+    bad(f"health: resposta {s}")
+
+# ---------------------------------------------------------------- 2. auth/UI
+s, h = api("GET", "/config/host")
+if isinstance(h, dict) and h.get("authenticationMethod") == "forms":
+    ok("auth da UI: forms (LAN sem login)")
+else:
+    bad(f"auth da UI: method={h.get('authenticationMethod') if isinstance(h, dict) else s}")
+try:
+    html = urllib.request.urlopen(urllib.request.Request(f"{SONARR}/",
+                                                         headers={"Host": "sonarr.localhost"}),
+                                  timeout=30).read().decode("utf-8", "replace")
+    if "window.Sonarr" in html:
+        ok("UI do Sonarr abre direto (SPA, sem gate/login)")
+    else:
+        bad("UI do Sonarr nao e a SPA")
+except Exception as e:  # noqa: BLE001
+    bad(f"UI do Sonarr: {e}")
+
+# ---------------------------------------------------------------- 3+4. mock + licenca + corrida
+# 3a. mock do AniList no proprio nginx do teste (location fixa -> Disney+/Star+)
+conf = "nginx/nginx.conf"
+src = open(conf).read()
+if "/anilist-mock" not in src:
+    mock_json = ('{"data":{"Media":{"title":{"romaji":"Bleach","english":"Bleach"},'
+                 '"streamingEpisodes":[],"externalLinks":[{"site":"Star+"},'
+                 '{"site":"Crunchyroll"}]}}}')
+    anchor = "    }\n\n    # SONARR (UI usa SignalR"
+    assert anchor in src, "anchor do default server no nginx.conf"
+    block = (f"        location = /anilist-mock {{\n"
+             f"            default_type application/json;\n"
+             f"            return 200 '{mock_json}';\n"
+             f"        }}\n    }}\n\n    # SONARR (UI usa SignalR")
+    open(conf, "w").write(src.replace(anchor, block, 1))
+    subprocess.run(["docker", "restart", "e2e-nginx"], check=True, timeout=120)
+    time.sleep(5)
+# o script dentro do sonarr aponta pro mock
+dkr("exec", "e2e-sonarr", "sh", "-c",
+    "sed -i 's|https://graphql.anilist.co/|http://e2e-nginx/anilist-mock|' "
+    "/config/scripts/sonarr-licenca-br.sh")
+
+# limpa series/fila existentes
+for ser in (api("GET", "/series")[1] or []):
+    api("DELETE", f"/series/{ser['id']}?deleteFiles=false")
+q = (api("GET", "/queue?pageSize=50")[1] or {})
+for item in q.get("records", []):
+    api("DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true")
+time.sleep(2)
+
+# add Bleach: monitor=future + search nativo (perfil inicial CR padrao; script -> DSNP)
+profiles = {p["name"]: p["id"] for p in api("GET", "/qualityprofile")[1]}
+rev = {v: k for k, v in profiles.items()}
+_, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
+cand = next(x for x in lookup if x["title"].lower() == "bleach")
+body = {k: v for k, v in cand.items() if k not in ("id", "images", "seasons")}
+body.update({"qualityProfileId": profiles["CR padrão"], "rootFolderPath": "/animes",
+             "seasonFolder": False, "monitored": True, "seriesType": "anime",
+             "addOptions": {"monitor": "future", "searchForMissingEpisodes": True}})
+s, created = api("POST", "/series", body)
+if s != 201:
+    bad(f"add Bleach: HTTP {s}")
+    sys.exit(1)
+SID = created["id"]
+print("  (serie Bleach id=%s adicionada com monitor=future)" % SID)
+
+# aguarda o onSeriesAdd (perfil via mock ~40s) + politica de monitor (~90s)
+time.sleep(50)
+s, ser = api("GET", f"/series/{SID}")
+if isinstance(ser, dict):
+    got = rev.get(ser.get("qualityProfileId"))
+    if got == "DSNP":
+        ok("script de licenca aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
+    else:
+        bad(f"perfil apos onSeriesAdd: {got} (esperado DSNP)")
+else:
+    bad(f"GET series: {s}")
+
+# regression da corrida: politica future precisa desmonitorar o passado e a fila ficar 0
+time.sleep(40)  # politica normalmente aplica ~60-90s
+mon = []
+for _ in range(8):
+    eps = api("GET", f"/episode?seriesId={SID}", timeout=120)[1]
+    mon = sorted(e["episodeNumber"] for e in eps
+                 if e["monitored"] and e["seasonNumber"] == 17)
+    s, q = api("GET", "/queue?pageSize=20")
+    nq = q.get("totalRecords") if isinstance(q, dict) else -1
+    if len(mon) <= 6 and nq == 0:
+        break
+    time.sleep(15)
+if 1 <= len(mon) <= 6:
+    ok(f"monitor=future aplicou: so {len(mon)} eps futuros monitorados {mon} "
+       f"(nao a S17 inteira)")
+else:
+    bad(f"monitor=future nao aplicou: {len(mon)} eps monitorados")
+s, q = api("GET", "/queue?pageSize=20")
+nq = q.get("totalRecords") if isinstance(q, dict) else -1
+if nq == 0:
+    ok("fila 0 — nenhum pack antigo gravado (regression da corrida)")
+else:
+    bad(f"fila com {nq} itens (pack antigo foi gravado!)")
+
+# ---------------------------------------------------------------- 5. plex
+if CLAIM:
+    # claima via env (init-plex-claim do linuxserver) e roda o plex-library
+    env = ".env"
+    e = open(env).read()
+    e = re.sub(r"^PLEX_CLAIM=.*$", f"PLEX_CLAIM={CLAIM}", e, flags=re.M) or e
+    if "PLEX_CLAIM=" not in e:
+        e += f"\nPLEX_CLAIM={CLAIM}\n"
+    open(env, "w").write(e)
+    subprocess.run(["docker", "compose", "up", "-d", "plex"], check=True, timeout=300)
+    claimed = False
+    for _ in range(40):  # ate ~2min (claim code expira ~4min; gere perto do run)
+        time.sleep(3)
+        try:
+            idn = urllib.request.urlopen(f"http://127.0.0.1:{PLEX_PORT}/identity",
+                                         timeout=5).read().decode()
+            if 'claimed="1"' in idn:
+                claimed = True
+                break
+        except Exception:  # noqa: BLE001
+            pass
+    if claimed:
+        ok("Plex claimado (claimed=1)")
+        r = subprocess.run(["python3", "scripts/plex-library.py"], capture_output=True,
+                           text=True, timeout=600, env={**os.environ,
+                                                        "PLEX_CONTAINER": PLEX_CT,
+                                                        "PLEX_PORT": PLEX_PORT})
+        if "HTTP 200" in r.stdout:
+            ok("plex-library com token real: scan HTTP 200")
+        else:
+            bad(f"plex-library sem scan 200: {r.stdout[-200:]} {r.stderr[-200:]}")
+    else:
+        bad("Plex nao claimou (codigo expirado? gere E2E_PLEX_CLAIM perto do run)")
+else:
+    print("  (Plex claimado: skip — passe E2E_PLEX_CLAIM p/ cobrir o caminho claimado)")
+
+# ---------------------------------------------------------------- cleanup
+for ser in (api("GET", "/series")[1] or []):
+    api("DELETE", f"/series/{ser['id']}?deleteFiles=false")
+q = (api("GET", "/queue?pageSize=50")[1] or {})
+for item in q.get("records", []):
+    api("DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=false")
+
+print("")
+print(f"== RUN 3: {PASS} passaram, {FAIL} falharam ==")
+sys.exit(0 if FAIL == 0 else 1)
