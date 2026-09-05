@@ -10,6 +10,7 @@
 # cobre o atraso real de startup que o customize resolve com retry.
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
+#      E2E_KEEP=1 scripts/e2e-rerun.sh   (preserva o stack no fim p/ inspecao)
 # Env: E2E_TIMEOUT (default 1200s p/ cada run)
 set -uo pipefail
 
@@ -20,10 +21,21 @@ export COMPOSE_PROJECT_NAME SONARR_BASE=http://127.0.0.1:32561 \
        PLEX_PORT=32401 PLEX_CONTAINER=e2e-plex \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
+KEEP="${E2E_KEEP:-0}"
 PASS=0
 FAIL=0
 
 cleanup() {
+  if [ "$KEEP" = "1" ]; then
+    echo ""
+    echo "== E2E_KEEP=1 — stack PRESERVADO p/ inspecao =="
+    echo "  stack dir: $WORK/stack"
+    echo "  UIs (nginx :32561, Host header): sonarr.localhost / transmission.localhost"
+    echo "  Plex: http://localhost:32401/web (primeiro acesso pede claim)"
+    echo "  logs: cd $WORK/stack && docker compose logs -f"
+    echo "  limpar depois: cd $WORK/stack && docker compose down -v && rm -rf $WORK"
+    return
+  fi
   (cd "$WORK/stack" 2>/dev/null && docker compose down -v >/dev/null 2>&1) || true
   rm -rf "$WORK"
 }
