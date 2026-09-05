@@ -53,7 +53,8 @@ open(p, "w").write(src)
 PY
 
 run_setup() { # run_setup <label>
-  local label="$1" log="$WORK/run$label.log"
+  local label="$1"
+  local log="$WORK/run$label.log"
   echo ""
   echo "########## RUN $label ##########"
   (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" ./setup.sh --yes > "$log" 2>&1)
