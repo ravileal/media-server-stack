@@ -91,8 +91,8 @@ if [ "$STACK" = "plex" ]; then
   ask PLEX_CLAIM "PLEX_CLAIM" ""
 else
   echo ""
-  echo "Jellyfin: sem claim — o 1o acesso em http://localhost:32560 pede pra"
-  echo "definir o admin e adicionar a biblioteca (monte /animes dentro dela)."
+  echo "Jellyfin: sem claim — o setup configura o admin e a biblioteca via API."
+  ask JELLYFIN_PASSWORD "Senha do admin do Jellyfin (LAN; marque Remember me no 1o login)" "${JELLYFIN_PASSWORD:-admin123}"
   PLEX_CLAIM=""
 fi
 
@@ -107,10 +107,11 @@ MEDIA_DIR=$MEDIA_DIR
 DOWNLOAD_DIR=$DOWNLOAD_DIR
 STACK=$STACK
 PLEX_CLAIM=$PLEX_CLAIM
+JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 EOF
 echo ""
 echo ".env gerado:"
-sed 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 mkdir -p transmission/config/custom-cont-init.d
@@ -193,13 +194,20 @@ else
   echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
 fi
 
-# --- 11. Biblioteca 'Animes' no Plex (SQLite — a API do Plex recusa criar secao) ---
-#      (flavor jellyfin: a biblioteca se cria no 1o acesso da UI — sem script)
+# --- 11. Media server pos-up ---
+#      plex: biblioteca 'Animes' via SQLite (a API do Plex recusa criar secao)
+#      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
 if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
   PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
     || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
+elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
+  echo ""
+  echo "== Configurando Jellyfin (wizard automatico: admin + biblioteca) =="
+  JELLYFIN_URL="${JELLYFIN_URL:-$SONARR_BASE}" JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
+    python3 scripts/jellyfin-setup.py \
+    || echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
 fi
 
 echo ""
@@ -240,7 +248,7 @@ if [ "$STACK" = "plex" ]; then
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
 else
-  echo "  Jellyfin: 1o acesso em http://localhost:32560 — define o admin e adiciona"
-  echo "            a biblioteca apontando pra /animes (nao precisa de claim/conta)"
+  echo "  Jellyfin: admin + biblioteca 'Animes' configurados automaticamente;"
+  echo "            login: admin / ${JELLYFIN_PASSWORD:-admin123} (marque Remember me p/ abrir direto)"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
