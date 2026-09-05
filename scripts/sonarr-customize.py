@@ -16,6 +16,7 @@ import re
 import shutil
 import sys
 import urllib.request
+import uuid
 from typing import Any
 from urllib.error import HTTPError
 
