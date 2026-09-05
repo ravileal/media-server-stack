@@ -55,8 +55,6 @@ services:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - TZ=${TZ:-America/Fortaleza}
-      - USER=transmission
-      - PASS=transmission
       - WHITELIST=${WHITELIST:-127.0.0.1,::1,172.*}
       - PEERPORT=48931
     volumes:

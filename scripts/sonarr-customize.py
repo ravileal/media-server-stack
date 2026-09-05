@@ -166,6 +166,20 @@ def ensure_indexer() -> None:
             flags=("enableRss", "enableAutomaticSearch", "enableInteractiveSearch"))
 
 
+def ensure_ui_auth_off() -> None:
+    """Desliga a autenticacao da UI (method=none, required=disabled) — o Sonarr
+    fresco bloqueia o 1o acesso pedindo config de auth; API (ApiKey) segue intacta.
+    Enums numericos no PUT (0=none/disabled); GET devolve strings."""
+    s, h = api("GET", "/config/host")
+    if h.get("authenticationMethod") == "none":
+        print("  Auth da UI: ja desligada")
+        return
+    h["authenticationMethod"] = 0
+    h["authenticationRequired"] = 0
+    s, j = api("PUT", "/config/host", h)
+    print(f"  Auth da UI: {'desligada' if s in (200, 202) else f'FALHOU HTTP {s} {j}'}")
+
+
 def ensure_root_folder(path: str = "/animes") -> None:
     """Registra a root folder de midia (sem ela o Add Series da UI falha com
     'Root Folder Path must not be empty')."""
@@ -186,7 +200,8 @@ def main():
         raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
     _key = m.group(1)
 
-    # 1) root folder + download client + indexer (criam se faltar; idempotente)
+    # 1) auth da UI off + root folder + download client + indexer (idempotente)
+    ensure_ui_auth_off()
     ensure_root_folder()
     ensure_download_client()
     ensure_indexer()
