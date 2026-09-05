@@ -166,6 +166,17 @@ def ensure_indexer() -> None:
             flags=("enableRss", "enableAutomaticSearch", "enableInteractiveSearch"))
 
 
+def ensure_root_folder(path: str = "/animes") -> None:
+    """Registra a root folder de midia (sem ela o Add Series da UI falha com
+    'Root Folder Path must not be empty')."""
+    folders = get("/rootfolder")
+    if any(r.get("path") == path for r in folders):
+        print(f"  Root folder {path}: ja existe")
+        return
+    s, j = post("/rootfolder", {"path": path})
+    print(f"  Root folder {path}: {'registrada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+
+
 def main():
     global _key
     if not os.path.exists(CONFIG_XML):
@@ -175,7 +186,8 @@ def main():
         raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
     _key = m.group(1)
 
-    # 1) download client + indexer (cria se faltar; idempotente por nome)
+    # 1) root folder + download client + indexer (criam se faltar; idempotente)
+    ensure_root_folder()
     ensure_download_client()
     ensure_indexer()
 
