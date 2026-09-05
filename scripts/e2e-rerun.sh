@@ -24,6 +24,7 @@ export COMPOSE_PROJECT_NAME SONARR_BASE=http://127.0.0.1:32561 \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
 KEEP="${E2E_KEEP:-0}"
+export E2E_NO_WARP="${E2E_NO_WARP:-0}"
 PASS=0
 FAIL=0
 
@@ -47,8 +48,11 @@ echo "== E2E re-run (warp incluso) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
-# isola o compose: so nomes de container + portas do host mudam (warp FICA)
+# isola o compose: so nomes de container + portas do host mudam (warp FICA);
+# E2E_NO_WARP=1 remove o warp (registro na Cloudflare pode falhar em CI/IP de
+# datacenter) + depends_on + wait-warp + proxy_url do transmission
 python3 - "$WORK/stack/docker-compose.yml" <<'PY'
+import os
 import sys
 p = sys.argv[1]
 src = open(p).read()
@@ -58,14 +62,29 @@ def rep(old, new, label):
     src = src.replace(old, new, 1)
 rep("    container_name: plex\n", "    container_name: e2e-plex\n", "plex")
 rep('      - "32400:32400"\n', '      - "32401:32400"\n', "plex port")
-rep("    container_name: warp\n", "    container_name: e2e-warp\n", "warp")
 rep("    container_name: transmission\n", "    container_name: e2e-transmission\n", "transmission")
 rep("    container_name: nginx\n", "    container_name: e2e-nginx\n", "nginx")
 rep('      - "80:80"          # se a porta 80 estiver ocupada, troque para 8080:80\n', '', "porta 80")
 rep('      - "32560:80"\n', '      - "32561:80"\n', "nginx port")
 rep("    container_name: sonarr\n", "    container_name: e2e-sonarr\n", "sonarr")
+if os.environ.get("E2E_NO_WARP") == "1":
+    lines = src.splitlines(keepends=True)
+    start = next(i for i, l in enumerate(lines) if l.startswith("  # Proxy SOCKS5 interno"))
+    end = next(i for i, l in enumerate(lines) if "start_period: 30s" in l)
+    del lines[start:end + 1]
+    if lines[start].strip() == "":
+        del lines[start]
+    src = "".join(lines)
+    rep("    depends_on:\n      warp:\n        condition: service_healthy\n", "", "depends_on warp")
+    rep("      - ./transmission/config/custom-cont-init.d:/custom-cont-init.d:ro\n", "", "cont-init warp")
+    print("E2E_NO_WARP=1: warp removido do compose")
+else:
+    rep("    container_name: warp\n", "    container_name: e2e-warp\n", "warp")
 open(p, "w").write(src)
 PY
+if [ "$E2E_NO_WARP" = "1" ]; then
+  sed -i '/proxy_url/d' "$WORK/stack/transmission/settings.template.json"
+fi
 
 run_setup() { # run_setup <label>
   local label="$1"

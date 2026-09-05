@@ -1,0 +1,29 @@
+name: e2e
+
+# E2E completo do stack (RUN 1 setup do zero + RUN 2 re-run + RUN 3 funcional)
+# em ambiente isolado (containers e2e-*, portas 32401/32561 — nada de stack vivo).
+# Requer docker + compose v2 + python3 (ubuntu-latest tem tudo).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: E2E (RUN 1 + RUN 2 + RUN 3)
+        run: scripts/e2e-rerun.sh
+        # O teste roda COM warp por padrao (topologia real: transmission espera o
+        # warp registrar na Cloudflare). Se o registro falhar no runner (IP de
+        # datacenter), descomente para rodar sem warp:
+        # env:
+        #   E2E_NO_WARP: "1"
+        # Opcional: claim do Plex (valida scan HTTP 200) — gere o codigo em
+        # plex.tv/claim momentos antes do run (expira em ~4 min):
+        #   E2E_PLEX_CLAIM: "claim-XXXX"
