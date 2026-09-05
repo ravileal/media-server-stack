@@ -80,11 +80,21 @@ case "$DOWNLOAD_DIR" in
 esac
 echo "  -> MEDIA_DIR=$MEDIA_DIR"
 
-# --- 4. Plex claim (opcional, so primeiro boot) ---
-echo ""
-echo "Plex: se ja tem servidor, deixe vazio. Se for novo, gere um codigo em"
-echo "https://plex.tv/claim e cole abaixo (expira em ~4 minutos)."
-ask PLEX_CLAIM "PLEX_CLAIM" ""
+# --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
+ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
+COMPOSE_F=""
+[ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
+if [ "$STACK" = "plex" ]; then
+  echo ""
+  echo "Plex: se ja tem servidor, deixe vazio. Se for novo, gere um codigo em"
+  echo "https://plex.tv/claim e cole abaixo (expira em ~4 minutos)."
+  ask PLEX_CLAIM "PLEX_CLAIM" ""
+else
+  echo ""
+  echo "Jellyfin: sem claim — o 1o acesso em http://localhost:32560 pede pra"
+  echo "definir o admin e adicionar a biblioteca (monte /animes dentro dela)."
+  PLEX_CLAIM=""
+fi
 
 # --- 5. Gera .env ---
 cat > .env <<EOF
@@ -95,6 +105,7 @@ TZ=$TZ
 WHITELIST=$WHITELIST
 MEDIA_DIR=$MEDIA_DIR
 DOWNLOAD_DIR=$DOWNLOAD_DIR
+STACK=$STACK
 PLEX_CLAIM=$PLEX_CLAIM
 EOF
 echo ""
@@ -111,7 +122,7 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+for d in config transcode jellyfin/config sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
@@ -137,8 +148,8 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "== Subindo o stack =="
-docker compose up -d
+echo "== Subindo o stack (STACK=$STACK) =="
+docker compose $COMPOSE_F up -d
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
 #        cria download client/indexer/formats/perfis de forma idempotente ---
@@ -183,7 +194,8 @@ else
 fi
 
 # --- 11. Biblioteca 'Animes' no Plex (SQLite — a API do Plex recusa criar secao) ---
-if command -v python3 >/dev/null 2>&1; then
+#      (flavor jellyfin: a biblioteca se cria no 1o acesso da UI — sem script)
+if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
   PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
@@ -192,10 +204,11 @@ fi
 
 echo ""
 # --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
-PLEX_PREFS="config/Library/Application Support/Plex Media Server/Preferences.xml"
-if [ -n "$PLEX_CLAIM" ]; then
+#      (flavor jellyfin: sem claim — nada a verificar)
+if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="
   PLEXTOK=""
+  PLEX_PREFS="config/Library/Application Support/Plex Media Server/Preferences.xml"
   for i in $(seq 1 40); do  # ate ~2min
     PLEXTOK="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$PLEX_PREFS" 2>/dev/null || true)"
     [ -n "$PLEXTOK" ] && break
@@ -218,11 +231,16 @@ echo ""
 echo "== Pronto =="
 echo "  Midia:     $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
-if [ -n "$PLEX_CLAIM" ]; then
-  echo "  Plex: ver status do claim na secao acima"
+if [ "$STACK" = "plex" ]; then
+  if [ -n "$PLEX_CLAIM" ]; then
+    echo "  Plex: ver status do claim na secao acima"
+  else
+    echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
+  fi
+  echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
+  echo "        senao: python3 scripts/plex-library.py quando o plex subir"
 else
-  echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
+  echo "  Jellyfin: 1o acesso em http://localhost:32560 — define o admin e adiciona"
+  echo "            a biblioteca apontando pra /animes (nao precisa de claim/conta)"
 fi
-echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
-echo "        senao: python3 scripts/plex-library.py quando o plex subir"
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
