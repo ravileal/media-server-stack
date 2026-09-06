@@ -37,6 +37,25 @@ log() {
   echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null || true
 }
 
+# sonarr_restart — reinicia o app do Sonarr por dentro (POST /system/shutdown;
+# o s6 do container sobe de novo em ~5s). Limpa o CACHE EM MEMORIA de tracked
+# downloads: sem isso, re-grab de um release cujo hash JA foi importado nasce
+# com stage=Imported e nunca importa (bug Sonarr v4 #8770, fix so no v5).
+# So faz sentido no SeriesDelete: o ciclo deletar->re-adicionar->buscar e o
+# gatilho exato do bug. (EpisodeFileDelete NAO reinicia: upgrades disparam o
+# evento e reiniciar a cada upgrade seria pior que o bug.)
+sonarr_restart() {
+  local key
+  key="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' /config/config.xml 2>/dev/null | head -1)"
+  if [ -z "$key" ]; then
+    log "sonarr_restart sem_apikey"
+    return
+  fi
+  log "sonarr_restart disparado (cache de tracked downloads)"
+  curl -s -o /dev/null -w '' --max-time 10 -X POST \
+    -H "X-Api-Key: ${key}" http://localhost:8989/api/v3/system/shutdown 2>/dev/null || true
+}
+
 case "${sonarr_eventtype:-}" in
   Download|Upgrade)
     # import concluido (arquivo ja movido pra /animes) -> refresh na hora;
@@ -60,6 +79,9 @@ case "${sonarr_eventtype:-}" in
     else
       log "event=SeriesDelete series=${sonarr_series_title:-?} sem_tvdbid"
     fi
+    # limpa o cache de tracked downloads (bug #8770): o proximo re-add/busca
+    # do mesmo release re-importa em vez de nascer morto na fila
+    sonarr_restart
     ;;
   EpisodeFileDelete)
     path="${sonarr_episodefile_path:-}"
