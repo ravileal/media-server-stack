@@ -250,6 +250,12 @@ def main():
         body = json.loads(json.dumps(template))
         body["id"] = 0
         body["name"] = prof["name"]
+        # upgrades: sem upgradeAllowed o 1o grab e FINAL — release melhor que
+        # posta depois (ex: DSNP apos CR, bug Bleach EP46) e rejeitado com
+        # 'meets cutoff'. cutoff = grupo WEB 1080p (id 1000+ no template).
+        body["upgradeAllowed"] = True
+        body["cutoff"] = next((it["id"] for it in body.get("items", [])
+                               if it.get("name") == "WEB 1080p"), 1002)
         body["formatItems"] = [{"format": existing[f], "score": sc}
                                for f, sc in prof["scores"].items() if f in existing]
         s, j = post("/qualityprofile", body)
@@ -258,6 +264,24 @@ def main():
             print(f"  perfil {prof['name']}: criado (id={j['id']})")
         else:
             print(f"  perfil {prof['name']}: FALHOU HTTP {s} {j}")
+
+    # 3b) repara instalacoes antigas: perfis alvo precisam de upgradeAllowed
+    #     + cutoff WEB 1080p (criados antes deste fix nascem desligados)
+    all_profiles = get("/qualityprofile")
+    by_name = {p["name"]: p for p in all_profiles}
+    for prof in profiles:
+        p = by_name.get(prof["name"])
+        if not p:
+            continue
+        cutoff = next((it["id"] for it in p.get("items", [])
+                       if it.get("name") == "WEB 1080p"), 1002)
+        if not p.get("upgradeAllowed") or p.get("cutoff") != cutoff:
+            p["upgradeAllowed"] = True
+            p["cutoff"] = cutoff
+            s, j = api("PUT", f"/qualityprofile/{p['id']}", p)
+            print(f"  perfil {prof['name']}: reparado (upgradeAllowed+cutoff) HTTP {s}")
+        else:
+            print(f"  perfil {prof['name']}: upgradeAllowed/cutoff ok")
 
     # 4) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
     rp_file = os.path.join(ROOT, "sonarr", "releaseprofile.json")
