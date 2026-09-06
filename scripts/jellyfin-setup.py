@@ -216,20 +216,39 @@ if os.path.exists(SCRIPT_SRC):
 else:
     bad(f"template ausente: {SCRIPT_SRC}")
 
+# notification CustomScript (cria se faltar; REPARA se existir sem algum
+# evento — instalacoes feitas antes da sincronizacao de remocao precisam
+# de PUT pra ligar onSeriesDelete/onEpisodeFileDelete)
+EVENTS = ("onDownload", "onUpgrade", "onSeriesDelete", "onEpisodeFileDelete")
+EVT_LABEL = "refresh no import; delete sincronizado (serie/ep)"
 s, notifs = sonarr_api("GET", "/notification")
-names = {n.get("name") for n in notifs} if isinstance(notifs, list) else set()
-if SONARR_NAME in names:
-    ok(f"notification '{SONARR_NAME}' ja existe (onDownload)")
+notif = None
+if isinstance(notifs, list):
+    notif = next((n for n in notifs if n.get("name") == SONARR_NAME), None)
+if notif:
+    missing = [f for f in EVENTS if not notif.get(f)]
+    if missing:
+        body = dict(notif)
+        for f in missing:
+            body[f] = True
+        s, j = sonarr_api("PUT", f"/notification/{notif['id']}", body)
+        if s in (200, 202):
+            ok(f"notification '{SONARR_NAME}' reparada (ligados: {', '.join(missing)})")
+        else:
+            bad(f"reparar notification: HTTP {s} {j}")
+    else:
+        ok(f"notification '{SONARR_NAME}' ja existe com todos os eventos")
 else:
     body = {"name": SONARR_NAME, "implementation": "CustomScript",
             "configContract": "CustomScriptSettings",
             "onGrab": False, "onDownload": True, "onUpgrade": True,
-            "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+            "onSeriesDelete": True, "onEpisodeFileDelete": True,
+            "onRename": False, "onSeriesAdd": False,
             "fields": [{"name": "path", "value": "/config/scripts/jellyfin-refresh.sh"},
                        {"name": "arguments", "value": ""}]}
     s, j = sonarr_api("POST", "/notification", body)
     if s == 201:
-        ok(f"notification '{SONARR_NAME}' criada (refresh no import do Sonarr)")
+        ok(f"notification '{SONARR_NAME}' criada ({EVT_LABEL})")
     else:
         bad(f"criar notification: HTTP {s} {j}")
 
