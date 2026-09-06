@@ -13,7 +13,9 @@ Idempotente: tudo ja feito -> nada a fazer.
 Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
      JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
      SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
-     do refresh do Jellyfin; aponte pra outra porta em testes, ex: 32561).
+     do refresh do Jellyfin; aponte pra outra porta em testes, ex: 32561),
+     JELLYFIN_AUDIO_LANG (default jpn), JELLYFIN_SUBTITLE_LANG (default por),
+     JELLYFIN_SUBTITLE_MODE (default Always — legenda sempre visivel).
 """
 import json
 import os
@@ -28,6 +30,9 @@ BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
 PASSWORDLESS = os.environ.get("JELLYFIN_USER", "semsenha")
 SCAN_MIN = int(os.environ.get("JELLYFIN_SCAN_MIN", "5"))
+AUDIO_LANG = os.environ.get("JELLYFIN_AUDIO_LANG", "jpn")
+SUBTITLE_LANG = os.environ.get("JELLYFIN_SUBTITLE_LANG", "por")
+SUBTITLE_MODE = os.environ.get("JELLYFIN_SUBTITLE_MODE", "Always")
 SONARR_BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
@@ -281,6 +286,36 @@ if suid:
         ok(f"'{PASSWORDLESS}' visivel na tela de login (tile de 1 clique)")
     else:
         bad(f"policy do '{PASSWORDLESS}': HTTP {s} {j}")
+
+
+# 4b) playback padrao (anime): audio em japones + legenda pt-BR sempre visivel.
+#     PlayDefaultAudioTrack=False e obrigatorio — com True o Jellyfin toca o
+#     track default do arquivo e IGNORA a preferencia de audio (release dual
+#     audio costuma ter default em ingles).
+def _set_playback(uid: str, label: str) -> None:
+    s, u = api("GET", f"/Users/{uid}", token=tok)
+    cfg = dict(cast(dict, (u or {}).get("Configuration") or {}))
+    want = {"AudioLanguagePreference": AUDIO_LANG,
+            "PlayDefaultAudioTrack": False,
+            "SubtitleLanguagePreference": SUBTITLE_LANG,
+            "SubtitleMode": SUBTITLE_MODE}
+    if all(cfg.get(k) == v for k, v in want.items()):
+        ok(f"playback {label}: audio {AUDIO_LANG} + legenda {SUBTITLE_LANG} "
+           f"({SUBTITLE_MODE}) ja ok")
+        return
+    cfg.update(want)
+    s, j = api("POST", f"/Users/{uid}/Configuration", cfg, token=tok)
+    if s == 204:
+        ok(f"playback {label}: audio {AUDIO_LANG}, legenda {SUBTITLE_LANG} "
+           f"({SUBTITLE_MODE})")
+    else:
+        bad(f"playback {label}: HTTP {s} {j}")
+
+
+s, users = api("GET", "/Users", token=tok)
+for u in (users or []):
+    if u.get("Name") in ("admin", PASSWORDLESS):
+        _set_playback(u["Id"], f"do user '{u.get('Name')}'")
 
 print("")
 print(f"== Jellyfin: {PASS} passaram, {FAIL} falharam ==")

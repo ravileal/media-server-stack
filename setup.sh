@@ -252,5 +252,7 @@ else
   echo "            (so digita o nome); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
   echo "  Jellyfin: refresh automatico quando o Sonarr importar (notification 'Jellyfin Refresh');"
   echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como rede de seguranca"
+  echo "  Jellyfin: playback padrao audio japones + legenda pt-BR sempre (override:"
+  echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
