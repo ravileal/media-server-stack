@@ -11,10 +11,13 @@ Faz o que o wizard faria, via API, sem tela:
 Idempotente: tudo ja feito -> nada a fazer.
 
 Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
-     JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN).
+     JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
+     SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
+     do refresh do Jellyfin; aponte pra outra porta em testes, ex: 32561).
 """
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -25,6 +28,12 @@ BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
 PASSWORDLESS = os.environ.get("JELLYFIN_USER", "semsenha")
 SCAN_MIN = int(os.environ.get("JELLYFIN_SCAN_MIN", "5"))
+SONARR_BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
+SONARR_NAME = "Jellyfin Refresh"
+SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
+SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -55,6 +64,27 @@ def api(method: str, path: str, body: Any = None,
         with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()[:200]
+    except Exception as e:  # noqa: BLE001
+        return 0, str(e)
+
+
+def sonarr_api(method: str, path: str, body: Any = None) -> tuple[int, Any]:
+    """API do Sonarr (Host header sonarr.localhost + ApiKey do config.xml)."""
+    m = re.search(r"<ApiKey>([^<]+)</ApiKey>", open(CONFIG_XML).read())
+    if not m:
+        return 0, f"sem ApiKey em {CONFIG_XML} (sonarr subiu?)"
+    key = m.group(1)
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        f"{SONARR_BASE}/api/v3{path}", data=data, method=method,
+        headers={"X-Api-Key": key, "Host": "sonarr.localhost",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()[:200]
     except Exception as e:  # noqa: BLE001
@@ -139,6 +169,69 @@ if scan_id:
         bad(f"scan interval: HTTP {s} {j}")
 else:
     bad("task de scan nao encontrada")
+
+# 3c) refresh na hora: notification CustomScript onDownload/Upgrade no Sonarr
+#     -> scripts/jellyfin-refresh.sh -> POST /Library/Refresh no Jellyfin.
+#     O scan de SCAN_MIN (3b) vira so rede de seguranca.
+
+# API key (idempotente: procura por AppName antes de criar; o POST nao
+# devolve a key no body — 204 — entao lista depois)
+def _jellyfin_key(token: str) -> str:
+    s, keys = api("GET", "/Auth/Keys", token=token)
+    if isinstance(keys, dict):
+        it = next((k for k in keys.get("Items", [])
+                   if k.get("AppName") == "sonarr-refresh"), None)
+        if it and it.get("AccessToken"):
+            return it["AccessToken"]
+    api("POST", "/Auth/Keys?app=sonarr-refresh", token=token)
+    s, keys = api("GET", "/Auth/Keys", token=token)
+    if isinstance(keys, dict):
+        it = next((k for k in keys.get("Items", [])
+                   if k.get("AppName") == "sonarr-refresh"), None)
+        if it:
+            return it.get("AccessToken", "")
+    return ""
+
+
+jf_key = _jellyfin_key(tok)
+if jf_key:
+    ok("API key 'sonarr-refresh' ok no Jellyfin")
+else:
+    bad(f"API key do Jellyfin nao criada (GET /Auth/Keys -> HTTP {s})")
+
+if os.path.exists(SCRIPT_SRC):
+    content = open(SCRIPT_SRC, encoding="utf-8").read() \
+        .replace("__JELLYFIN_API_KEY__", jf_key)
+    os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
+    if not os.path.exists(SCRIPT_DST) or \
+            open(SCRIPT_DST, encoding="utf-8").read() != content:
+        tmp = SCRIPT_DST + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, SCRIPT_DST)
+        ok(f"script instalado em {SCRIPT_DST}")
+    else:
+        ok("script jellyfin-refresh.sh ja instalado")
+else:
+    bad(f"template ausente: {SCRIPT_SRC}")
+
+s, notifs = sonarr_api("GET", "/notification")
+names = {n.get("name") for n in notifs} if isinstance(notifs, list) else set()
+if SONARR_NAME in names:
+    ok(f"notification '{SONARR_NAME}' ja existe (onDownload)")
+else:
+    body = {"name": SONARR_NAME, "implementation": "CustomScript",
+            "configContract": "CustomScriptSettings",
+            "onGrab": False, "onDownload": True, "onUpgrade": True,
+            "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+            "fields": [{"name": "path", "value": "/config/scripts/jellyfin-refresh.sh"},
+                       {"name": "arguments", "value": ""}]}
+    s, j = sonarr_api("POST", "/notification", body)
+    if s == 201:
+        ok(f"notification '{SONARR_NAME}' criada (refresh no import do Sonarr)")
+    else:
+        bad(f"criar notification: HTTP {s} {j}")
 
 # 4) usuario SEM senha (o admin tem senha obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin

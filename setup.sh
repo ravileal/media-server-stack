@@ -250,5 +250,7 @@ if [ "$STACK" = "plex" ]; then
 else
   echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-semsenha}' SEM senha"
   echo "            (so digita o nome); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
+  echo "  Jellyfin: refresh automatico quando o Sonarr importar (notification 'Jellyfin Refresh');"
+  echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como rede de seguranca"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
