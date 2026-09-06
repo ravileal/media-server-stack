@@ -12,6 +12,20 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
   http://localhost:32560 (ou :8096 direto) → define o admin e adiciona a
   biblioteca apontando pra `/animes` (path DENTRO do container).
 
+## Bugs conhecidos
+
+- **Sonarr v4 — re-grab não re-importa (issue #8770):** se um release (mesmo
+  info-hash) já foi importado uma vez e for gravado de novo depois (ex: apagou o
+  arquivo do ep e re-baixou, ou deletou/re-adicionou a série), o item some da
+  fila, nunca importa e nada notifica o Jellyfin. O download até completa no
+  Transmission, mas o arquivo não vai pra biblioteca. Fix só no **Sonarr v5**
+  (PR #8781). Workaround no v4: `docker restart sonarr` — o torrent completo é
+  re-rastreado e importa. O customize avisa a versão em cada execução.
+
+- **Sonarr v4 — DownloadedEpisodesScan sem path lança exceção:** o scan manual
+  "all" quebra com "A path must be provided" (regressão do 4.0.16). Item preso
+  na fila nessa versão = restart resolve.
+
 ## Requisitos
 
 - Linux com Docker Engine + plugin compose (`docker compose version`) + curl

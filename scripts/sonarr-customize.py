@@ -211,6 +211,19 @@ def main():
         raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
     _key = m.group(1)
 
+    # 0) versao do Sonarr (aviso do bug v4 #8770 — re-grab de hash ja importado)
+    try:
+        st = get("/system/status")
+        ver = str((st or {}).get("version", "?"))
+        if ver.startswith("4."):
+            print(f"  Sonarr v{ver} — bug conhecido #8770 (re-grab de release ja "
+                  f"importado nao re-importa): resolvido no v5; workaround: "
+                  f"restart do sonarr")
+        else:
+            print(f"  Sonarr v{ver}")
+    except Exception:  # noqa: BLE001
+        pass
+
     # 1) auth da UI off + root folder + download client + indexer (idempotente)
     ensure_ui_auth_off()
     ensure_root_folder()
