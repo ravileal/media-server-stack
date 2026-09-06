@@ -22,6 +22,7 @@ import urllib.request
 
 BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
+PASSWORDLESS = os.environ.get("JELLYFIN_USER", "semsenha")
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -117,9 +118,24 @@ else:
     else:
         bad(f"criar biblioteca: HTTP {s} {j}")
 
+# 4) usuario SEM senha (o admin tem senha obrigatoria; este entra so com o nome)
+s, users = api("GET", "/Users", token=tok)
+exists = isinstance(users, list) and any(
+    u.get("Name") == PASSWORDLESS for u in users)
+if not exists:
+    s, j = api("POST", "/Users/New", {"Name": PASSWORDLESS}, token=tok)
+    if s in (200, 201) and isinstance(j, dict) and j.get("HasPassword") is False:
+        ok(f"usuario sem senha '{PASSWORDLESS}' criado")
+    else:
+        bad(f"criar usuario sem senha: HTTP {s} {j}")
+else:
+    ok(f"usuario sem senha '{PASSWORDLESS}' ja existe")
+
 print("")
 print(f"== Jellyfin: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
-    print("Acesso: http://localhost:32560 — usuario admin / senha definida no setup")
-    print("  (marque 'Remember me' no 1o login: as proximas visitas abrem direto)")
+    print(f"Acesso: http://localhost:32560 — user '{PASSWORDLESS}' SEM senha "
+          f"(so digita o nome e entra)")
+    print(f"  admin p/ configurar: admin / {PASSWORD} — marque 'Remember me' no "
+          f"1o login e os proximos abrem direto")
 sys.exit(0 if FAIL == 0 else 1)

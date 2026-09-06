@@ -248,7 +248,7 @@ if [ "$STACK" = "plex" ]; then
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
 else
-  echo "  Jellyfin: admin + biblioteca 'Animes' configurados automaticamente;"
-  echo "            login: admin / ${JELLYFIN_PASSWORD:-admin123} (marque Remember me p/ abrir direto)"
+  echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-semsenha}' SEM senha"
+  echo "            (so digita o nome); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
