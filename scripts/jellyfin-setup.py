@@ -24,6 +24,7 @@ from typing import Any, cast
 BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
 PASSWORDLESS = os.environ.get("JELLYFIN_USER", "semsenha")
+SCAN_MIN = int(os.environ.get("JELLYFIN_SCAN_MIN", "5"))
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -43,8 +44,8 @@ def bad(msg: str) -> None:
     print(f"  FAIL: {msg}")
 
 
-def api(method: str, path: str, body: dict | None = None,
-        token: str = "", timeout: int = 20) -> tuple[int, object]:
+def api(method: str, path: str, body: Any = None,
+        token: str = "", timeout: int = 20) -> tuple[int, Any]:
     data = json.dumps(body).encode() if body is not None else None
     h = {"Content-Type": "application/json", "X-Emby-Authorization": EMBY}
     if token:
@@ -115,9 +116,29 @@ else:
                "&refreshLibrary=true&paths=/animes",
                {"LibraryOptions": {}}, token=tok)
     if s in (200, 204):
-        ok("biblioteca 'Animes' criada (TV Shows, /animes)")
+        ok(f"biblioteca 'Animes' criada (TV Shows, /animes)")
     else:
         bad(f"criar biblioteca: HTTP {s} {j}")
+
+# 3b) scan da biblioteca a cada SCAN_MIN (Jellyfin nao watcheia o filesystem;
+#     o default de 12h demora demais p/ episodio novo do Sonarr)
+s, tasks = api("GET", "/ScheduledTasks", token=tok)
+scan_id = ""
+if isinstance(tasks, list):
+    for t in tasks:
+        if t.get("Key") == "ScanLibrary" or "scan" in t.get("Name", "").lower():
+            scan_id = t.get("Id", "")
+            break
+if scan_id:
+    s, j = api("POST", f"/ScheduledTasks/{scan_id}/Triggers",
+               [{"Type": "IntervalTrigger",
+                 "IntervalTicks": SCAN_MIN * 60 * 10_000_000}], token=tok)
+    if s in (200, 204):
+        ok(f"scan da biblioteca a cada {SCAN_MIN} min")
+    else:
+        bad(f"scan interval: HTTP {s} {j}")
+else:
+    bad("task de scan nao encontrada")
 
 # 4) usuario SEM senha (o admin tem senha obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin
