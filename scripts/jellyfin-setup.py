@@ -19,6 +19,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from typing import Any, cast
 
 BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
@@ -118,24 +119,40 @@ else:
     else:
         bad(f"criar biblioteca: HTTP {s} {j}")
 
-# 4) usuario SEM senha (o admin tem senha obrigatoria; este entra so com o nome)
+# 4) usuario SEM senha (o admin tem senha obrigatoria; este entra com 1 clique
+#    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin
+#    deixa o login do user sem atrito)
 s, users = api("GET", "/Users", token=tok)
-exists = isinstance(users, list) and any(
-    u.get("Name") == PASSWORDLESS for u in users)
-if not exists:
+suid = None
+if isinstance(users, list):
+    for u in users:
+        if u.get("Name") == PASSWORDLESS:
+            suid = u.get("Id")
+            break
+if not suid:
     s, j = api("POST", "/Users/New", {"Name": PASSWORDLESS}, token=tok)
     if s in (200, 201) and isinstance(j, dict) and j.get("HasPassword") is False:
         ok(f"usuario sem senha '{PASSWORDLESS}' criado")
+        suid = j.get("Id")
     else:
         bad(f"criar usuario sem senha: HTTP {s} {j}")
 else:
     ok(f"usuario sem senha '{PASSWORDLESS}' ja existe")
+if suid:
+    s, u = api("GET", f"/Users/{suid}", token=tok)
+    pol = dict(cast(dict, (u or {})).get("Policy") or {})
+    pol["IsHidden"] = False
+    pol["EnableAutoLogin"] = True
+    s, j = api("POST", f"/Users/{suid}/Policy", pol, token=tok)
+    if s in (200, 204):
+        ok(f"'{PASSWORDLESS}' visivel na tela de login (tile de 1 clique)")
+    else:
+        bad(f"policy do '{PASSWORDLESS}': HTTP {s} {j}")
 
 print("")
 print(f"== Jellyfin: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
-    print(f"Acesso: http://localhost:32560 — user '{PASSWORDLESS}' SEM senha "
-          f"(so digita o nome e entra)")
-    print(f"  admin p/ configurar: admin / {PASSWORD} — marque 'Remember me' no "
-          f"1o login e os proximos abrem direto")
+    print(f"Acesso: http://localhost:32560 — 1 clique no tile '{PASSWORDLESS}'")
+    print(f"  (SEM senha; se nao aparecer, o browser pode estar com cache — hard refresh)")
+    print(f"  admin p/ configurar: admin / {PASSWORD}")
 sys.exit(0 if FAIL == 0 else 1)
