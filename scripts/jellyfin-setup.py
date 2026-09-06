@@ -28,7 +28,7 @@ from typing import Any, cast
 
 BASE = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:32560").rstrip("/")
 PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
-PASSWORDLESS = os.environ.get("JELLYFIN_USER", "semsenha")
+PASSWORDLESS = os.environ.get("JELLYFIN_USER", "default")
 SCAN_MIN = int(os.environ.get("JELLYFIN_SCAN_MIN", "5"))
 AUDIO_LANG = os.environ.get("JELLYFIN_AUDIO_LANG", "jpn")
 SUBTITLE_LANG = os.environ.get("JELLYFIN_SUBTITLE_LANG", "por")
