@@ -69,18 +69,19 @@ Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
 `docker compose up -d` e configure o Sonarr pela UI).
 
-**Reset do ambiente:** pra voltar ao estado pós-clone (setup do zero de novo)
-sem apagar nada na mão — derruba os containers/volumes/rede e apaga tudo que
-foi gerado (`.env`, configs dos apps, `animes/` e `downloads/` inclusive os que
-ficam fora do stack). Os arquivos do repo ficam intactos:
+**Reset do ambiente:** volta a ficar de pé, limpo e provisionado — derruba os
+containers/volumes/rede, apaga tudo que foi gerado (`.env`, configs dos apps,
+`animes/` e `downloads/` inclusive os que ficam fora do stack) e REINSTALA com
+as mesmas configs do `.env` anterior. Os arquivos do repo ficam intactos:
 
 ```bash
-./reset.sh        # lista o que vai apagar e pede confirmação
-./reset.sh --yes  # direto (p/ scripts/E2E)
+./reset.sh                # limpa + reinstala (pede confirmação da limpeza)
+./reset.sh --yes          # limpa + reinstala direto (p/ scripts/E2E)
+./reset.sh --clean-only   # só limpa (uninstall) — setup fica pra depois
 ```
 
-Depois é só `./setup.sh` de novo — as perguntas voltam e o `.env` é
-regenerado.
+Sem `.env` no diretório (ambiente já limpo), passe os envs: `STACK=jellyfin
+MEDIA_DIR=/x DOWNLOAD_DIR=/y ./reset.sh --yes`.
 
 Primeiro boot: Plex com claim demora alguns minutos. O setup.sh verifica o
 claim ao final e avisa se falhou (código expira em ~4 min e o boot precisa

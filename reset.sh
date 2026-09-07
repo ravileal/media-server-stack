@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
-# reset.sh — volta o diretorio ao estado pos-clone: derruba os containers e
-# apaga TUDO que o setup.sh/stack gerou (configs dos apps, .env, biblioteca e
-# torrents). Os arquivos do repo (compose, templates nginx/transmission,
-# sonarr/*.json, scripts, setup.sh) ficam INTACTOS.
+# reset.sh — volta o ambiente a ficar DE PE, limpo e provisionado: derruba os
+# containers, apaga TUDO que o setup.sh/stack gerou (configs dos apps, .env,
+# biblioteca e torrents) e REINSTALA na sequencia com as MESMAS configs do
+# .env anterior (setup.sh --yes). Os arquivos do repo (compose, templates
+# nginx/transmission, sonarr/*.json, scripts, setup.sh) ficam INTACTOS.
 #
 # Uso:
-#   ./reset.sh           lista o que vai apagar e pede confirmacao
-#   ./reset.sh --yes     apaga direto (p/ scripts/E2E)
+#   ./reset.sh             limpa + reinstala (pede confirmacao da limpeza)
+#   ./reset.sh --yes       limpa + reinstala direto (p/ scripts/E2E)
+#   ./reset.sh --clean-only  SO limpa (uninstall) — setup fica pra depois
 #
-# Depois: ./setup.sh provisiona do zero (as perguntas voltam, .env regenerado).
+# Depois do reset (com reinstall): ambiente identico ao anterior, do zero.
 set -uo pipefail
 
 cd "$(dirname "$0")"
 [ -f setup.sh ] || { echo "ERRO: rode de dentro do diretorio do stack (o mesmo do ./setup.sh)"; exit 1; }
 YES=0
-REINSTALL=0
+# reset POR PADRAO reinstala (limpa + setup do zero com as configs do .env);
+# --clean-only so limpa (uninstall) e para
+REINSTALL=1
 case "${1:-}" in
   --yes) YES=1 ;;
-  --reinstall) YES=1; REINSTALL=1 ;;
+  --clean-only) REINSTALL=0 ;;
+  *) echo "uso: ./reset.sh [--yes|--clean-only]" >&2; exit 2 ;;
 esac
 
 # flavor + media dirs: .env atual manda (biblioteca/torrents podem viver FORA
@@ -75,7 +80,11 @@ if [ "$YES" != "1" ]; then
   echo "Vai APAGAR (sem volta):"
   printf '  - %s\n' "${RM_DIRS[@]}" "${RM_FILES[@]}" "${RM_GLOBS[@]}" 2>/dev/null
   echo ""
-  read -r -p "Confirmar reset completo? [s/N] " ans
+  if [ "$REINSTALL" = "1" ]; then
+    read -r -p "Confirmar reset completo (depois REINSTALA com as configs atuais)? [s/N] " ans
+  else
+    read -r -p "Confirmar reset completo (SO limpa, nao reinstala)? [s/N] " ans
+  fi
   case "$ans" in
     s|S|y|Y) ;;
     *) echo "cancelado — nada foi apagado"; exit 0 ;;
@@ -87,16 +96,9 @@ cd /
 rm -rf "${RM_DIRS[@]}" 2>/dev/null || true
 rm -f "${RM_FILES[@]}" "${RM_GLOBS[@]}" 2>/dev/null || true
 
-# --- 5. reinstala? (reset de verdade = limpar + voltar a ficar de pe) ---
+# --- 5. reinstala? (reset de verdade = limpar + voltar a ficar de pe; padrao) ---
 #    Repassa pro setup.sh as MESMAS configs do .env apagado (variaveis nao
 #    vazias; PLEX_CLAIM vazio nao e exportado — claim expira e o setup pede)
-REINSTALL_ASK=0
-if [ "$REINSTALL" != "1" ] && [ "$YES" != "1" ]; then
-  read -r -p "Reinstalar agora (mesmas configs do .env)? [s/N] " ans2
-  case "$ans2" in
-    s|S|y|Y) REINSTALL=1 ;;
-  esac
-fi
 if [ "$REINSTALL" = "1" ]; then
   echo ""
   echo "== Reinstalando (setup.sh --yes, configs do .env anterior) =="
@@ -116,5 +118,5 @@ if [ "$REINSTALL" = "1" ]; then
   echo "== Reset completo — stack reinstalado =="
 else
   echo ""
-  echo "== Ambiente limpo. Rode ./setup.sh pra provisionar (ou: ./reset.sh --reinstall) =="
+  echo "== Ambiente limpo (uninstall). Rode ./setup.sh pra provisionar =="
 fi
