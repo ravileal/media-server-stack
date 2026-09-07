@@ -10,7 +10,13 @@
    "MultiSub": 25,
    "NF": -10000,
    "AMZ": -10000,
-   "DSNP": -10000
+   "DSNP": -10000,
+   "Yameii": -100,
+   "English-Sub": -100,
+   "B-Global": -100,
+   "DKB": 100,
+   "VARYG": 100,
+   "NanDesuKa": 100
   }
  },
  {
@@ -25,7 +31,13 @@
    "NF": -10000,
    "AMZ": -10000,
    "CR": -10000,
-   "Judas": 100
+   "Judas": 100,
+   "Yameii": -100,
+   "English-Sub": -100,
+   "B-Global": -100,
+   "DKB": 100,
+   "VARYG": 100,
+   "NanDesuKa": 100
   }
  },
  {
@@ -39,7 +51,13 @@
    "MultiSub": 25,
    "NF": -10000,
    "CR": -10000,
-   "DSNP": -10000
+   "DSNP": -10000,
+   "Yameii": -100,
+   "English-Sub": -100,
+   "B-Global": -100,
+   "DKB": 100,
+   "VARYG": 100,
+   "NanDesuKa": 100
   }
  },
  {
@@ -53,7 +71,13 @@
    "NF": 0,
    "AMZ": 0,
    "CR": 0,
-   "DSNP": 0
+   "DSNP": 0,
+   "Yameii": -100,
+   "English-Sub": -100,
+   "B-Global": -100,
+   "DKB": 100,
+   "VARYG": 100,
+   "NanDesuKa": 100
   }
  }
 ]

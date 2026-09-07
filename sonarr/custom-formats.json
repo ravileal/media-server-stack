@@ -38,5 +38,29 @@
  {
   "name": "Judas",
   "regex": "Judas"
+ },
+ {
+  "name": "Yameii",
+  "regex": "Yameii"
+ },
+ {
+  "name": "English-Sub",
+  "regex": "English[- ]?(Dub|Sub)|ENG[- ]?Dub"
+ },
+ {
+  "name": "B-Global",
+  "regex": "B-Global|BGlobal"
+ },
+ {
+  "name": "DKB",
+  "regex": "\\[DKB\\]|DKB"
+ },
+ {
+  "name": "VARYG",
+  "regex": "VARYG"
+ },
+ {
+  "name": "NanDesuKa",
+  "regex": "NanDesuKa"
  }
 ]
