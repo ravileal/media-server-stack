@@ -107,11 +107,20 @@ else
     log "❌ Falha ao aplicar perfil: resposta=$RESULT"
 fi
 
-# NOTA: nao dispara EpisodeSearch aqui. O Sonarr aplica a politica de monitor
-# (all/future/none) ~1min DEPOIS do add (episodios nascem monitorados por
-# padrao); buscar aqui corria na frente da politica e saia caçando a serie
-# INTEIRA (ex: add com future pegava packs de temporadas antigas). A busca
-# correta e o addOptions.searchForMissingEpisodes NATIVO, que roda depois da
-# politica e so procura os episodios que ficaram monitorados de verdade.
+# Busca automatica dos episodios faltantes DEPOIS do perfil (a politica de
+# monitor all/future/none so assenta ~60-80s pos-add — buscar antes corria na
+# frente e caçava a serie INTEIRA, packs antigos inclusos; ver d68e6f2).
+# MissingEpisodeSearch procura SO os episodios MONITORADOS sem arquivo no
+# momento em que roda (~2min): add com future busca so o que sobrou
+# monitorado (futuro), add com all busca o backlog inteiro — sem corrida.
+(
+    sleep 120
+    curl -s -X POST "$SONARR_URL/api/v3/command" \
+        -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \
+        -d "{\"name\": \"MissingEpisodeSearch\", \"seriesId\": $SERIES_ID}" \
+        -o /dev/null 2>&1
+    echo "$(date '+%Y-%m-%d %H:%M:%S') | Busca de faltantes disparada (series $SERIES_ID)" >> "$LOG"
+) >/dev/null 2>&1 &
+disown 2>/dev/null || true
 
 exit 0
