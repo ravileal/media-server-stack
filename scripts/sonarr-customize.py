@@ -233,23 +233,42 @@ def main():
     formats = json.load(open(os.path.join(ROOT, "sonarr", "custom-formats.json")))
     profiles = json.load(open(os.path.join(ROOT, "sonarr", "profiles.json")))
 
-    # 2) custom formats
+    # 2) custom formats (cria faltantes; REPARA regex se o template mudou —
+    #    instalacoes antigas precisam do sync p/ keywords novas pegarem)
     existing = {f["name"]: f["id"] for f in get("/customformat")}
+    by_name_cf = {f["name"]: f for f in get("/customformat")}
     for cf in formats:
-        if cf["name"] in existing:
-            print(f"  format {cf['name']}: ja existe")
+        old = by_name_cf.get(cf["name"])
+        if not old:
+            body = {"name": cf["name"], "includeCustomFormatWhenRenaming": False,
+                    "specifications": [{"name": cf["name"],
+                                        "implementation": "ReleaseTitleSpecification",
+                                        "negate": False, "required": False,
+                                        "fields": [{"name": "value", "value": cf["regex"]}]}]}
+            s, j = post("/customformat", body)
+            if s == 201:
+                existing[cf["name"]] = j["id"]
+                print(f"  format {cf['name']}: criado (id={j['id']})")
+            else:
+                print(f"  format {cf['name']}: FALHOU HTTP {s} {j}")
             continue
-        body = {"name": cf["name"], "includeCustomFormatWhenRenaming": False,
-                "specifications": [{"name": cf["name"],
-                                    "implementation": "ReleaseTitleSpecification",
-                                    "negate": False, "required": False,
-                                    "fields": [{"name": "value", "value": cf["regex"]}]}]}
-        s, j = post("/customformat", body)
-        if s == 201:
-            existing[cf["name"]] = j["id"]
-            print(f"  format {cf['name']}: criado (id={j['id']})")
+        # ja existe: regex do template mudou? PUT so quando diferente
+        specs = old.get("specifications") or []
+        cur_re = (specs[0].get("fields") or [{}])[0].get("value", "") if specs else ""
+        if cur_re != cf["regex"]:
+            body = dict(old)
+            body["id"] = old["id"]
+            for sp in body.get("specifications", []):
+                for fld in sp.get("fields", []):
+                    if fld.get("name") == "value":
+                        fld["value"] = cf["regex"]
+            s, j = api("PUT", f"/customformat/{old['id']}", body)
+            if s in (200, 202):
+                print(f"  format {cf['name']}: regex sincronizada (HTTP {s})")
+            else:
+                print(f"  format {cf['name']}: sync FALHOU HTTP {s} {j}")
         else:
-            print(f"  format {cf['name']}: FALHOU HTTP {s} {j}")
+            print(f"  format {cf['name']}: ja existe")
 
     # 3) perfis: clone VERBATIM do template (items com ids — o cutoff referencia
     #    ids internos; remover quebra o POST com NullReference) + formatItems novos
@@ -278,8 +297,11 @@ def main():
         else:
             print(f"  perfil {prof['name']}: FALHOU HTTP {s} {j}")
 
-    # 3b) repara instalacoes antigas: perfis alvo precisam de upgradeAllowed
-    #     + cutoff WEB 1080p (criados antes deste fix nascem desligados)
+    # 3b) repara instalacoes antigas: sync de scores + upgradeAllowed/cutoff.
+    #     Scores: merge da matriz do profiles.json (so soma/altera os CFs da
+    #     matriz, preserva qualquer CF extra que o user tenha adicionado na
+    #     UI); upgradeAllowed/cutoff: perfis criados antes do fix nascem
+    #     desligados. Idempotente: PUT so quando algo difere.
     all_profiles = get("/qualityprofile")
     by_name = {p["name"]: p for p in all_profiles}
     for prof in profiles:
@@ -288,13 +310,34 @@ def main():
             continue
         cutoff = next((it["id"] for it in p.get("items", [])
                        if it.get("name") == "WEB 1080p"), 1002)
-        if not p.get("upgradeAllowed") or p.get("cutoff") != cutoff:
-            p["upgradeAllowed"] = True
-            p["cutoff"] = cutoff
-            s, j = api("PUT", f"/qualityprofile/{p['id']}", p)
-            print(f"  perfil {prof['name']}: reparado (upgradeAllowed+cutoff) HTTP {s}")
+        wanted = {f: sc for f, sc in prof["scores"].items() if f in existing}
+        # GET devolve formatItems como format:object OU format:id+name no
+        # mesmo nivel (espelho do ultimo PUT) — normaliza pelas duas formas
+        cur = {}
+        for it in p.get("formatItems", []):
+            f = it.get("format")
+            name = f.get("name") if isinstance(f, dict) else it.get("name")
+            if name:
+                cur[name] = it["score"]
+        body = dict(p)
+        # comparacao por MAPA nome->score; PUT so soma/altera (nunca remove
+        # item — API 400 se o PUT omitir um CF que o perfil ja tem)
+        if any(cur.get(f) != sc for f, sc in wanted.items()):
+            cur.update(wanted)  # merge — preserva CFs fora da matriz
+            body["formatItems"] = [{"format": existing[f], "score": sc}
+                                   for f, sc in cur.items()]
+            needs_put = True
         else:
-            print(f"  perfil {prof['name']}: upgradeAllowed/cutoff ok")
+            needs_put = False
+        if not p.get("upgradeAllowed") or p.get("cutoff") != cutoff:
+            body["upgradeAllowed"] = True
+            body["cutoff"] = cutoff
+            needs_put = True
+        if needs_put:
+            s, j = api("PUT", f"/qualityprofile/{p['id']}", body)
+            print(f"  perfil {prof['name']}: scores/cutoff sincronizados (HTTP {s})")
+        else:
+            print(f"  perfil {prof['name']}: scores ok")
 
     # 4) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
     rp_file = os.path.join(ROOT, "sonarr", "releaseprofile.json")

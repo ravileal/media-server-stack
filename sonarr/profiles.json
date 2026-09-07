@@ -1,18 +1,59 @@
 [
-  {
-    "name": "CR padr\u00e3o",
-    "scores": {"Erai-raws": 200, "CR": 100, "ToonsHub": 100, "WEB-DL": 100, "1080p": 50, "MultiSub": 25, "NF": -10000, "AMZ": -10000, "DSNP": -10000}
-  },
-  {
-    "name": "DSNP",
-    "scores": {"Erai-raws": 200, "DSNP": 100, "ToonsHub": 100, "WEB-DL": 100, "1080p": 50, "MultiSub": 25, "NF": -10000, "AMZ": -10000, "CR": -10000}
-  },
-  {
-    "name": "AMZ",
-    "scores": {"Erai-raws": 200, "AMZ": 100, "ToonsHub": 100, "WEB-DL": 100, "1080p": 50, "MultiSub": 25, "NF": -10000, "CR": -10000, "DSNP": -10000}
-  },
-  {
-    "name": "Gen\u00e9rico",
-    "scores": {"Erai-raws": 200, "ToonsHub": 100, "WEB-DL": 100, "1080p": 50, "MultiSub": 25, "NF": 0, "AMZ": 0, "CR": 0, "DSNP": 0}
+ {
+  "name": "CR padrão",
+  "scores": {
+   "Erai-raws": 200,
+   "CR": 100,
+   "ToonsHub": 100,
+   "WEB-DL": 100,
+   "1080p": 50,
+   "MultiSub": 25,
+   "NF": -10000,
+   "AMZ": -10000,
+   "DSNP": -10000
   }
+ },
+ {
+  "name": "DSNP",
+  "scores": {
+   "Erai-raws": 200,
+   "DSNP": 100,
+   "ToonsHub": 100,
+   "WEB-DL": 100,
+   "1080p": 50,
+   "MultiSub": 25,
+   "NF": -10000,
+   "AMZ": -10000,
+   "CR": -10000,
+   "Judas": 100
+  }
+ },
+ {
+  "name": "AMZ",
+  "scores": {
+   "Erai-raws": 200,
+   "AMZ": 100,
+   "ToonsHub": 100,
+   "WEB-DL": 100,
+   "1080p": 50,
+   "MultiSub": 25,
+   "NF": -10000,
+   "CR": -10000,
+   "DSNP": -10000
+  }
+ },
+ {
+  "name": "Genérico",
+  "scores": {
+   "Erai-raws": 200,
+   "ToonsHub": 100,
+   "WEB-DL": 100,
+   "1080p": 50,
+   "MultiSub": 25,
+   "NF": 0,
+   "AMZ": 0,
+   "CR": 0,
+   "DSNP": 0
+  }
+ }
 ]
