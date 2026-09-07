@@ -4,6 +4,7 @@
 # dados de runtime dos containers
 /config/
 /transcode/
+/jellyfin/
 /sonarr/config/
 /transmission/config/settings.json
 /transmission/config/*.log

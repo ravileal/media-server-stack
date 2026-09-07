@@ -69,6 +69,19 @@ Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
 `docker compose up -d` e configure o Sonarr pela UI).
 
+**Reset do ambiente:** pra voltar ao estado pós-clone (setup do zero de novo)
+sem apagar nada na mão — derruba os containers/volumes/rede e apaga tudo que
+foi gerado (`.env`, configs dos apps, `animes/` e `downloads/` inclusive os que
+ficam fora do stack). Os arquivos do repo ficam intactos:
+
+```bash
+./reset.sh        # lista o que vai apagar e pede confirmação
+./reset.sh --yes  # direto (p/ scripts/E2E)
+```
+
+Depois é só `./setup.sh` de novo — as perguntas voltam e o `.env` é
+regenerado.
+
 Primeiro boot: Plex com claim demora alguns minutos. O setup.sh verifica o
 claim ao final e avisa se falhou (código expira em ~4 min e o boot precisa
 alcançar plex.tv). Se o Plex não claimou, gere um código novo em
