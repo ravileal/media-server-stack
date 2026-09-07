@@ -81,6 +81,8 @@ esac
 echo "  -> MEDIA_DIR=$MEDIA_DIR"
 
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
+PLEX_CLAIM="${PLEX_CLAIM:-}"
+JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
@@ -159,26 +161,20 @@ export SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
 API="$SONARR_BASE/api/v3"
 HOST_H="Host: sonarr.localhost"
 
-echo "== Aguardando Sonarr subir (config.xml com ApiKey) =="
-CFG=""
-for i in $(seq 1 60); do
-  CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
-  [ -n "$CFG" ] && break
-  sleep 3
-done
-if [ -z "$CFG" ]; then
-  echo "ERRO: Sonarr nao gerou a config em 3min — confira 'docker compose ps' e o README." >&2
-  exit 1
-fi
-echo "  ApiKey ok. Aguardando API responder..."
+echo "== Aguardando Sonarr subir (config.xml com ApiKey + API) =="
+# boot FRIO (config zerada) roda a migracao do DB e pode levar 2-3min ate a
+# API abrir — loop unico (ate 6min) lendo a key do config.xml a cada tick
 UP=0
-for i in $(seq 1 60); do
-  CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/system/status" || true)"
-  [ "$CODE" = "200" ] && UP=1 && break
-  sleep 2
+for i in $(seq 1 90); do
+  CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
+  if [ -n "$CFG" ]; then
+    CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/system/status" || true)"
+    [ "$CODE" = "200" ] && UP=1 && break
+  fi
+  sleep 4
 done
 if [ "$UP" != "1" ]; then
-  echo "ERRO: Sonarr nao respondeu a API em 2min — configure o download client manualmente (README)." >&2
+  echo "ERRO: Sonarr nao respondeu a API em 6min — configure o download client manualmente (README)." >&2
   exit 1
 fi
 echo "  Sonarr no ar."

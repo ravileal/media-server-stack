@@ -25,7 +25,7 @@
  },
  {
   "name": "CR",
-  "regex": "CR\\.?WEB|Crunchyroll"
+  "regex": "CR[. ]?WEB|Crunchyroll"
  },
  {
   "name": "AMZ",

@@ -14,13 +14,17 @@ set -uo pipefail
 cd "$(dirname "$0")"
 [ -f setup.sh ] || { echo "ERRO: rode de dentro do diretorio do stack (o mesmo do ./setup.sh)"; exit 1; }
 YES=0
-[ "${1:-}" = "--yes" ] && YES=1
+REINSTALL=0
+case "${1:-}" in
+  --yes) YES=1 ;;
+  --reinstall) YES=1; REINSTALL=1 ;;
+esac
 
-# flavor + media dirs do .env atual: a biblioteca/torrents podem viver FORA do
-# stack (setup absolutiza ./animes etc.); o STACK escolhe o compose do down
-STACK=""
-MEDIA_DIR=""
-DOWNLOAD_DIR=""
+# flavor + media dirs: .env atual manda (biblioteca/torrents podem viver FORA
+# do stack); sem .env, preserva envs externos (setup absolutiza ./animes etc.)
+STACK="${STACK:-}"
+MEDIA_DIR="${MEDIA_DIR:-}"
+DOWNLOAD_DIR="${DOWNLOAD_DIR:-}"
 if [ -f .env ]; then
   # shellcheck disable=SC1091
   . ./.env 2>/dev/null || true
@@ -83,15 +87,34 @@ cd /
 rm -rf "${RM_DIRS[@]}" 2>/dev/null || true
 rm -f "${RM_FILES[@]}" "${RM_GLOBS[@]}" 2>/dev/null || true
 
-# --- 5. avisos finais ---
-if [ -d "$ROOT/.git" ]; then
-  DIRTY="$(git -C "$ROOT" status --porcelain | head -5)"
-  if [ -n "$DIRTY" ]; then
-    echo ""
-    echo "Nota: arquivos TRACKED modificados (ex: transform E2E):"
-    echo "$DIRTY" | sed 's/^/  /'
-    echo "  para o estado vanilla: git -C \"$ROOT\" restore ."
-  fi
+# --- 5. reinstala? (reset de verdade = limpar + voltar a ficar de pe) ---
+#    Repassa pro setup.sh as MESMAS configs do .env apagado (variaveis nao
+#    vazias; PLEX_CLAIM vazio nao e exportado — claim expira e o setup pede)
+REINSTALL_ASK=0
+if [ "$REINSTALL" != "1" ] && [ "$YES" != "1" ]; then
+  read -r -p "Reinstalar agora (mesmas configs do .env)? [s/N] " ans2
+  case "$ans2" in
+    s|S|y|Y) REINSTALL=1 ;;
+  esac
 fi
-echo ""
-echo "== Ambiente limpo. Rode ./setup.sh pra provisionar do zero =="
+if [ "$REINSTALL" = "1" ]; then
+  echo ""
+  echo "== Reinstalando (setup.sh --yes, configs do .env anterior) =="
+  # repassa so variaveis nao vazias (vazias deixam o setup detectar/perguntar)
+  E=()
+  for v in PUID PGID TZ WHITELIST STACK MEDIA_DIR DOWNLOAD_DIR \
+           JELLYFIN_PASSWORD PLEX_CLAIM; do
+    if [ -n "${!v:-}" ]; then E+=("$v=${!v}"); fi
+  done
+  (cd "$ROOT" && env "${E[@]}" ./setup.sh --yes)
+  RC=$?
+  if [ "$RC" -ne 0 ]; then
+    echo "ERRO: reinstall falhou (setup.sh exit $RC) — confira o log acima" >&2
+    exit "$RC"
+  fi
+  echo ""
+  echo "== Reset completo — stack reinstalado =="
+else
+  echo ""
+  echo "== Ambiente limpo. Rode ./setup.sh pra provisionar (ou: ./reset.sh --reinstall) =="
+fi

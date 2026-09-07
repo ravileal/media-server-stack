@@ -288,8 +288,11 @@ def main():
         body["upgradeAllowed"] = True
         body["cutoff"] = next((it["id"] for it in body.get("items", [])
                                if it.get("name") == "WEB 1080p"), 1002)
-        body["formatItems"] = [{"format": existing[f], "score": sc}
-                               for f, sc in prof["scores"].items() if f in existing]
+        # POST exige TODOS os CFs no formatItems (senao 400: 'All Custom
+        # Formats and no extra ones need to be present') — matriz + 0 pros
+        # CFs fora dela (ex: Judas num perfil que nao pontua o grupo)
+        body["formatItems"] = [{"format": existing[f], "score": prof["scores"].get(f, 0)}
+                               for f in existing]
         s, j = post("/qualityprofile", body)
         if s == 201:
             names.add(prof["name"])
