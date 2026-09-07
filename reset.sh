@@ -20,6 +20,7 @@ YES=0
 # --clean-only so limpa (uninstall) e para
 REINSTALL=1
 case "${1:-}" in
+  "") ;;
   --yes) YES=1 ;;
   --clean-only) REINSTALL=0 ;;
   *) echo "uso: ./reset.sh [--yes|--clean-only]" >&2; exit 2 ;;
