@@ -11,12 +11,13 @@
    "NF": -10000,
    "AMZ": -10000,
    "DSNP": -10000,
-   "Yameii": -100,
+   "Yameii": -10000,
    "English-Sub": -100,
-   "B-Global": -100,
+   "B-Global": -10000,
    "DKB": 100,
    "VARYG": 100,
-   "NanDesuKa": 100
+   "NanDesuKa": 100,
+   "Tsundere-Raws": -10000
   }
  },
  {
@@ -32,12 +33,13 @@
    "AMZ": -10000,
    "CR": -10000,
    "Judas": 100,
-   "Yameii": -100,
+   "Yameii": -10000,
    "English-Sub": -100,
-   "B-Global": -100,
+   "B-Global": -10000,
    "DKB": 100,
    "VARYG": 100,
-   "NanDesuKa": 100
+   "NanDesuKa": 100,
+   "Tsundere-Raws": -10000
   }
  },
  {
@@ -52,12 +54,13 @@
    "NF": -10000,
    "CR": -10000,
    "DSNP": -10000,
-   "Yameii": -100,
+   "Yameii": -10000,
    "English-Sub": -100,
-   "B-Global": -100,
+   "B-Global": -10000,
    "DKB": 100,
    "VARYG": 100,
-   "NanDesuKa": 100
+   "NanDesuKa": 100,
+   "Tsundere-Raws": -10000
   }
  },
  {
@@ -72,12 +75,13 @@
    "AMZ": 0,
    "CR": 0,
    "DSNP": 0,
-   "Yameii": -100,
+   "Yameii": -10000,
    "English-Sub": -100,
-   "B-Global": -100,
+   "B-Global": -10000,
    "DKB": 100,
    "VARYG": 100,
-   "NanDesuKa": 100
+   "NanDesuKa": 100,
+   "Tsundere-Raws": -10000
   }
  }
 ]

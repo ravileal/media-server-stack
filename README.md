@@ -141,21 +141,26 @@ vice-versa. Cada perfil bane as fontes erradas com score −10000:
 | Genérico | — | (todas 0; p/ anime sem licença BR) |
 
 Scores comuns (todas): Erai-raws +200, ToonsHub +100, WEB-DL +100, 1080p +50,
-MultiSub +25. A fonte certa vence mesmo com qualidade idêntica; se a fonte
-preferida não existir, cai a menos-pior (o −10000 não bloqueia, só rebaixa).
+MultiSub +25; grupos sem pt-br são BANIDOS (Yameii/BILI/B-Global/Tsundere-Raws
+= −10000, English-Sub = −100); grupos multi-idioma levam bônus (DKB/VARYG/
+NanDesuKa +100). O −10000 **rejeita** de verdade (total fica negativo, abaixo
+do minFormatScore 0 do perfil) — release da fonte errada nunca entra, mesmo
+sem alternativa.
 
 A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
 consulta o AniList e prioriza Star+/Disney → Crunchyroll → Amazon → Netflix.
 O script também seta `seasonFolder: false` na série (pastas flat, sem subpasta
-Season). Requer network pro graphql.anilist.co de dentro do container (ok por
-padrão).
+Season) e dispara a busca dos episódios faltantes ~2min depois do add (depois
+da política de monitor assentar — só o que ficou monitorado). Requer network
+pro graphql.anilist.co de dentro do container (ok por padrão).
 
 O customize também replica o Release Profile **'Legenda múltipla (MultiSub)
-preferida'** com as mesmas regras do stack de origem — **desabilitado**
-(`enabled: false` no sonarr/releaseprofile.json, como está no original). Se
-quiser exigir multi-legenda no título do release, mude pra `true` no json e
-rode `python3 scripts/sonarr-customize.py` de novo (ou ative na UI em
-Settings > Release Profiles).
+preferida'** do stack de origem — **desabilitado** (`enabled: false` no
+sonarr/releaseprofile.json). Ele ficou de fora de propósito: filtro global
+exigindo termos literais no título (MULTi/MultiSub/...) quebra releases
+legítimos com outra grafia e a matriz de CFs acima já resolve o mesmo com mais
+precisão. Se um dia quiser o filtro global, edite o json (os termos já estão
+limpos: sem HEVC/x265 — DKB/Judas usam — e com DUAL) e rode o customize.
 
 ## Arquitetura / decisões
 
