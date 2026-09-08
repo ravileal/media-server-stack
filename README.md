@@ -141,11 +141,13 @@ vice-versa. Cada perfil bane as fontes erradas com score −10000:
 | Genérico | — | (todas 0; p/ anime sem licença BR) |
 
 Scores comuns (todas): Erai-raws +200, ToonsHub +100, WEB-DL +100, 1080p +50,
-MultiSub +25; grupos sem pt-br são BANIDOS (Yameii/BILI/B-Global/Tsundere-Raws
-= −10000, English-Sub = −100); grupos multi-idioma levam bônus (DKB/VARYG/
-NanDesuKa +100). O −10000 **rejeita** de verdade (total fica negativo, abaixo
-do minFormatScore 0 do perfil) — release da fonte errada nunca entra, mesmo
-sem alternativa.
+MultiSub +25; grupos multi-idioma levam bônus (DKB/VARYG/NanDesuKa +100;
+Judas +100 só no DSNP). O −10000 do perfil **rejeita** de verdade (total fica
+negativo, abaixo do minFormatScore 0) — release da fonte errada nunca entra,
+mesmo sem alternativa.
+
+Grupos sem pt-br (Yameii, Tsundere-Raws, BILI/B-Global, English-Sub/Dub) NÃO
+pontuam nos perfis — são banidos globalmente pelo Release Profile (abaixo).
 
 A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
 consulta o AniList e prioriza Star+/Disney → Crunchyroll → Amazon → Netflix.
@@ -155,12 +157,12 @@ da política de monitor assentar — só o que ficou monitorado). Requer network
 pro graphql.anilist.co de dentro do container (ok por padrão).
 
 O customize também replica o Release Profile **'Legenda múltipla (MultiSub)
-preferida'** do stack de origem — **desabilitado** (`enabled: false` no
-sonarr/releaseprofile.json). Ele ficou de fora de propósito: filtro global
-exigindo termos literais no título (MULTi/MultiSub/...) quebra releases
-legítimos com outra grafia e a matriz de CFs acima já resolve o mesmo com mais
-precisão. Se um dia quiser o filtro global, edite o json (os termos já estão
-limpos: sem HEVC/x265 — DKB/Judas usam — e com DUAL) e rode o customize.
+preferida'** — **ativo como blacklist global** (`enabled: true`, `required:
+[]` no sonarr/releaseprofile.json): sem Must Contain (não bloqueia release sem
+tag de legenda), só Must Not Contain: `720p, 480p, Tsundere-Raws, BILI,
+Yameii, English Dub, English-Sub, B-Global`. HEVC/x265 ficam de fora de
+propósito (DKB/Judas usam). O customize sincroniza enabled/required/ignored em
+instalações existentes no re-run.
 
 ## Arquitetura / decisões
 

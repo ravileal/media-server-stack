@@ -1,6 +1,6 @@
 {
   "name": "Legenda múltipla (MultiSub) preferida",
-  "enabled": false,
-  "required": ["MULTi", "MultiSub", "Multi Subs", "multi-sub", "Multi Audio", "MultiLang", "MSubs", "DUAL", "Dual-Audio"],
-  "ignored": ["720p", "480p", "Tsundere-Raws", "BILI", "Yameii", "English Dub"]
+  "enabled": true,
+  "required": [],
+  "ignored": ["720p", "480p", "Tsundere-Raws", "BILI", "Yameii", "English Dub", "English-Sub", "B-Global"]
 }
