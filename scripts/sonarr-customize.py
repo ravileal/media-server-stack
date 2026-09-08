@@ -58,6 +58,10 @@ def post(path: str, body: Any) -> tuple[int, Any]:
     return api("POST", path, body)
 
 
+def put(path: str, body: Any) -> tuple[int, Any]:
+    return api("PUT", path, body)
+
+
 CLIENT = {"enable": True, "priority": 1, "name": "Transmission",
           "implementation": "Transmission", "implementationName": "Transmission",
           "configContract": "TransmissionSettings",
@@ -342,13 +346,25 @@ def main():
         else:
             print(f"  perfil {prof['name']}: scores ok")
 
-    # 4) release profile MultiSub (espelho do live — desabilitado; ative no json p/ exigir)
+    # 4) release profile MultiSub — SYNC: cria se faltar, repara se existir
+    #    (enabled/required/ignored do json; termos sao regex case-insensitive)
     rp_file = os.path.join(ROOT, "sonarr", "releaseprofile.json")
     if os.path.exists(rp_file):
         rp = json.load(open(rp_file))
         existing_rp = {x["name"]: x for x in get("/releaseprofile")}
         if rp["name"] in existing_rp:
-            print(f"  release profile {rp['name']}: ja existe (enabled={existing_rp[rp['name']]['enabled']})")
+            cur = existing_rp[rp["name"]]
+            if (cur["enabled"] != rp["enabled"] or cur["required"] != rp["required"]
+                    or cur["ignored"] != rp["ignored"]):
+                body = {"name": rp["name"], "enabled": rp["enabled"],
+                        "required": rp["required"], "ignored": rp["ignored"],
+                        "preferred": cur.get("preferred", []),
+                        "tags": cur.get("tags", []), "indexerId": cur.get("indexerId", 0)}
+                s, j = put(f"/releaseprofile/{cur['id']}", body)
+                print(f"  release profile {rp['name']}: sincronizado (enabled={rp['enabled']})"
+                      + ("" if s in (200, 202) else f" FALHOU HTTP {s} {j}"))
+            else:
+                print(f"  release profile {rp['name']}: ok (enabled={cur['enabled']})")
         else:
             body = {"name": rp["name"], "enabled": rp["enabled"],
                     "required": rp["required"], "ignored": rp["ignored"],
