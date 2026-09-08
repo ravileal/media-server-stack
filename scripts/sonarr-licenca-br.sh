@@ -1,8 +1,8 @@
 #!/bin/bash
 # ============================================================
 # sonarr-licenca-br.sh
-# Detecta a licença BR do anime recém-adicionado no Sonarr e
-# aplica o Quality Profile de fonte correto automaticamente.
+# Detecta a licença BR do anime recém-adicionado no Sonarr (via JustWatch —
+# ofertas de streaming por país) e aplica o Quality Profile de fonte correto.
 #
 # Acionado pelo Sonarr via Custom Script (evento: On Series Add)
 # Variáveis fornecidas pelo Sonarr:
@@ -45,45 +45,51 @@ for name in "CR padrão" "DSNP" "AMZ" "Genérico"; do
 done
 log "Perfis: CR=${PROFILE_IDS[CR padrão]} DSNP=${PROFILE_IDS[DSNP]} AMZ=${PROFILE_IDS[AMZ]} Genérico=${PROFILE_IDS[Genérico]}"
 
-# Consulta o AniList (GraphQL) pelo título — com retry: a API vive em
-# instabilidade ("temporarily disabled") e cair na rede acontece; erro da API
-# NAO pode virar troca de perfil (mantem o escolhido + avisa).
-QUERY='{"query":"query($s:String){Media(search:$s,type:ANIME){title{romaji english} streamingEpisodes{site} externalLinks{site}}}","variables":{"s":"'"$SERIES_TITLE"'"}}'
-ANILIST=""
-ANILIST_ERR=""
+# Consulta o JustWatch (GraphQL) pelas ofertas de streaming NO BRASIL —
+# licenca real por pais, muito mais precisa que o heurístico antigo do
+# AniList (que via so os sites dos eps e errava fonte). Com retry 3x:
+# cair na rede acontece; erro da API NAO pode virar troca de perfil
+# (mantem o escolhido + avisa).
+JW_PAYLOAD=$(jq -nc --arg t "$SERIES_TITLE" '{
+  "operationName": "GetSuggestedTitles",
+  "variables": {"country": "BR", "first": 1, "filter": {"searchQuery": $t}},
+  "query": "query GetSuggestedTitles($country: Country!, $first: Int!, $filter: TitleFilter) { popularTitles(country: $country, filter: $filter, first: $first) { edges { node { offers(country: $country, platform: WEB) { package { clearName } } } } } }"
+}')
+JW_RESP=""
+JW_ERR=""
 for attempt in 1 2 3; do
-    # Referer do Apollo Studio: o AniList bloqueia trafego nao-browser com 403
-    # "temporarily disabled" (gate anti-bot) — o referer e a chave minima.
-    ANILIST=$(curl -s -X POST "https://graphql.anilist.co/" \
+    JW_RESP=$(curl -s -X POST "https://apis.justwatch.com/graphql" \
         -H "Content-Type: application/json" \
-        -H "Referer: https://studio.apollographql.com/" \
-        -d "$QUERY")
-    ANILIST_ERR=$(echo "$ANILIST" | jq -r '.errors[0].message // empty' 2>/dev/null)
-    [ -z "$ANILIST_ERR" ] && break
-    log "AniList tentativa $attempt/3: $ANILIST_ERR"
+        -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" \
+        -d "$JW_PAYLOAD")
+    JW_ERR=$(echo "$JW_RESP" | jq -r '.errors[0].message // empty' 2>/dev/null)
+    [ -z "$JW_ERR" ] && [ -n "$(echo "$JW_RESP" | jq -r '.data.popularTitles // empty' 2>/dev/null)" ] && break
+    log "JustWatch tentativa $attempt/3: ${JW_ERR:-resposta invalida}"
     sleep 5
 done
-if [ -n "$ANILIST_ERR" ]; then
-    log "AVISO: AniList indisponível — perfil MANTIDO (sem alteracao). Ajuste manual se precisar."
+JW_EDGES=$(echo "$JW_RESP" | jq -r '.data.popularTitles.edges | length' 2>/dev/null)
+if [ -n "$JW_ERR" ] || [ "$JW_EDGES" = "0" ] || [ -z "$JW_EDGES" ]; then
+    log "AVISO: JustWatch sem resposta/match — perfil MANTIDO (sem alteracao). Ajuste manual se precisar."
     exit 0
 fi
 
-# Extrai os sites (streaming + external links)
-SITES=$(echo "$ANILIST" | jq -r '[.data.Media.streamingEpisodes[].site, .data.Media.externalLinks[].site] | unique | join("|")' 2>/dev/null)
-log "Sites AniList: $SITES"
+# Ofertas do 1o match (o search do JustWatch ja ordena por relevancia)
+OFFERS=$(echo "$JW_RESP" | jq -r '[.data.popularTitles.edges[0].node.offers[].package.clearName] | unique | join("|")' 2>/dev/null)
+log "JustWatch BR: $OFFERS"
 
-# Regra de prioridade BR
+# Regra de prioridade (a ordem importa: "Crunchyroll Amazon Channel" contem
+# "Amazon" — CR tem que vir antes do AMZ; Netflix nao tem perfil dedicado)
 PROFILE=""
-if echo "$SITES" | grep -q "Star+\|Disney"; then
+if echo "$OFFERS" | grep -qi "disney"; then
     PROFILE="DSNP"
-elif echo "$SITES" | grep -q "Crunchyroll"; then
+elif echo "$OFFERS" | grep -qi "crunchyroll"; then
     PROFILE="CR padrão"
-elif echo "$SITES" | grep -q "Amazon\|Prime Video"; then
+elif echo "$OFFERS" | grep -qiE "prime video|amazon"; then
     PROFILE="AMZ"
-elif echo "$SITES" | grep -q "Netflix"; then
+elif echo "$OFFERS" | grep -qi "netflix"; then
     PROFILE="Genérico"  # Netflix: sem perfil dedicado, cai no genérico
 else
-    PROFILE="Genérico"
+    PROFILE="Genérico"  # sem oferta BR de streaming WEB
 fi
 
 PROFILE_ID="${PROFILE_IDS[$PROFILE]}"

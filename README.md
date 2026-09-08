@@ -150,11 +150,13 @@ Grupos sem pt-br (Yameii, Tsundere-Raws, BILI/B-Global, English-Sub/Dub) NÃO
 pontuam nos perfis — são banidos globalmente pelo Release Profile (abaixo).
 
 A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
-consulta o AniList e prioriza Star+/Disney → Crunchyroll → Amazon → Netflix.
+consulta o JustWatch (ofertas de streaming no BR — licença real por país, mais
+precisa que o antigo heurístico do AniList) e prioriza Disney+ → Crunchyroll →
+Amazon → Netflix (Netflix cai no genérico). Sem match/oferta = perfil mantido.
 O script também seta `seasonFolder: false` na série (pastas flat, sem subpasta
 Season) e dispara a busca dos episódios faltantes ~2min depois do add (depois
 da política de monitor assentar — só o que ficou monitorado). Requer network
-pro graphql.anilist.co de dentro do container (ok por padrão).
+pro apis.justwatch.com de dentro do container (ok por padrão).
 
 O customize também replica o Release Profile **'Legenda múltipla (MultiSub)
 preferida'** — **ativo como blacklist global** (`enabled: true`, `required:
