@@ -125,7 +125,7 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode jellyfin/config sonarr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+for d in config transcode jellyfin/config sonarr/config jellyseerr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
@@ -204,6 +204,13 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   JELLYFIN_URL="${JELLYFIN_URL:-$SONARR_BASE}" JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
     python3 scripts/jellyfin-setup.py \
     || echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
+
+  echo ""
+  echo "== Configurando Jellyseerr (pedidos de midia: Jellyfin + Sonarr) =="
+  JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+  JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
+    python3 scripts/jellyseerr-setup.py \
+    || echo "  jellyseerr ainda subindo? rode depois: python3 scripts/jellyseerr-setup.py"
 fi
 
 echo ""
@@ -250,5 +257,7 @@ else
   echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como rede de seguranca"
   echo "  Jellyfin: playback padrao audio japones + legenda pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
+  echo "  Jellyseerr: pedidos de midia (Jellyfin atras dele) — http://localhost:32560"
+  echo "              com Host: jellyseerr.localhost; ja configurado com Jellyfin+Sonarr"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"

@@ -1,7 +1,8 @@
 # Media Stack reproduzível
 
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
-(proxy p/ trackers), numa rede docker `media_net`.
+(proxy p/ trackers) — e, no flavor jellyfin, **Jellyseerr** (pedidos de mídia)
+— numa rede docker `media_net`.
 
 ## Flavors
 
@@ -11,6 +12,8 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
   + nginx/nginx.conf.jellyfin, default server → jellyfin:8096). 1º acesso em
   http://localhost:32560 (ou :8096 direto) → define o admin e adiciona a
   biblioteca apontando pra `/animes` (path DENTRO do container).
+  Inclui o **Jellyseerr** (pedidos de mídia, fork do Overseerr p/ Jellyfin) —
+  rota `jellyseerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
 
 ## Bugs conhecidos
 
@@ -106,12 +109,13 @@ sed -i '/^PLEX_CLAIM=/d' .env
 | Plex (via nginx) | `http://SEU_IP:32560` | default server — qualquer device da LAN |
 | Sonarr | `http://localhost:32560` com `Host: sonarr.localhost` | ou hosts entry abaixo |
 | Transmission | `http://localhost:32560` com `Host: transmission.localhost` | RPC em `/transmission/rpc` |
+| Jellyseerr | `http://localhost:32560` com `Host: jellyseerr.localhost` | só flavor jellyfin — pedidos de mídia |
 
 Pra abrir Sonarr/Transmission no navegador do próprio host sem plugin, adicione
 ao `/etc/hosts` (Linux) ou `C:\Windows\System32\drivers\etc\hosts` (Windows):
 
 ```
-127.0.0.1 sonarr.localhost transmission.localhost plex.localhost
+127.0.0.1 sonarr.localhost transmission.localhost plex.localhost jellyseerr.localhost
 ```
 
 e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
@@ -127,6 +131,32 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 3. **Transmission**: já vem com proxy dos trackers via WARP (`socks5h://warp:1080`),
    DHT ligado e cleanup automático (torrent para de semear após 60min ocioso e
    é removido com os dados — o Sonarr move a cópia pra biblioteca antes).
+4. **Jellyseerr** (jellyfin): já vem linkado com o Jellyfin e o Sonarr
+   (`scripts/jellyseerr-setup.py` roda no pós-up). Login = admin do Jellyfin.
+   Quem pede série, o Jellyseerr adiciona no Sonarr com o perfil default
+   ('CR padrão') — o script de licença BR corrige o perfil por série no
+   onSeriesAdd. A API key (integrações/automações) sai no fim do setup.
+
+## Jellyseerr (pedidos de mídia — flavor jellyfin)
+
+Serviço `jellyseerr` (`fallenbagel/jellyseerr`), rota
+`http://localhost:32560` com `Host: jellyseerr.localhost`. O wizard de 1º
+acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
+
+1. aponta o Jellyfin interno (`jellyfin:8096`) e autentica com o admin —
+   o 1º login vira o dono/admin do Jellyseerr e o Jellyseerr cria a própria
+   API key no Jellyfin;
+2. valida a conexão com o Sonarr (`sonarr:8989` + ApiKey do
+   `sonarr/config/config.xml`) e adiciona como servidor de séries usando os
+   perfis/root folder reais (default: perfil `CR padrão`, pasta `/animes`;
+   séries/anime em modo `standard`, pastas flat — igual ao Sonarr do stack);
+3. imprime a API key do Jellyseerr pro uso em integrações.
+
+Idempotente (re-rodar não duplica nada). Overrides por env:
+`JELLYSEERR_URL`, `JELLYSEERR_HOST`, `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT`,
+`SONARR_HOSTNAME`/`SONARR_PORT`, `SONARR_PROFILE`, `JELLYSEERR_EMAIL`.
+Rota alternativa sem nginx: publique a porta no compose
+(`5055:5055`) e acesse `http://host:5055`.
 
 ## Perfis por fonte (por que existe)
 
