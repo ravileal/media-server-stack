@@ -13,7 +13,9 @@ Faz o que o wizard de 1o acesso faria, via API, sem tela:
      = ja + discoverRegion = JP), sliders de FILME/trending desligados (sem
      Radarr no stack nao teria como atender, e o Trending do TMDB nao aceita
      filtro de idioma) e um slider "Anime" (genero Animation) no topo
-  5. imprime o acesso e a API key do Jellyseerr (integracao externa)
+  5. auto-approve dos pedidos (default ON): defaultPermissions = 160
+     (REQUEST|AUTO_APPROVE) e AUTO_APPROVE nos usuarios comuns ja existentes
+  6. imprime o acesso e a API key do Jellyseerr (integracao externa)
 
 Idempotente: setup completo + Sonarr configurado + foco em anime -> nada a fazer.
 
@@ -27,7 +29,8 @@ Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      SONARR_HOSTNAME / SONARR_PORT (default sonarr / 8989),
      SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o perfil),
      JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
-     JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP).
+     JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP),
+     JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe).
 """
 import json
 import os
@@ -54,6 +57,8 @@ SONARR_PROFILE = os.environ.get("SONARR_PROFILE", "CR padrão")
 ANIME_FOCUS = os.environ.get("JELLYSEERR_ANIME_FOCUS", "1").lower() not in ("0", "false", "no")
 ORIG_LANG = os.environ.get("JELLYSEERR_ORIGINAL_LANG", "ja" if ANIME_FOCUS else "")
 DISCOVER_REGION = os.environ.get("JELLYSEERR_DISCOVER_REGION", "JP" if ANIME_FOCUS else "")
+# auto-approve: 160 = REQUEST(32)|AUTO_APPROVE(128); 0 desliga a etapa
+PERMS = int(os.environ.get("JELLYSEERR_DEFAULT_PERMISSIONS", "160"))
 PORT = urllib.parse.urlparse(BASE).port or 80
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
@@ -281,7 +286,42 @@ if ANIME_FOCUS:
         else:
             ok("sliders do Discover ja em modo anime")
 
-# 6) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
+# 6) auto-approve: pedido de usuario comum cai aprovado direto no Sonarr (sem
+#    fila de aprovacao no Jellyseerr). REQUEST=32, AUTO_APPROVE=128; a checagem
+#    do MediaRequest.ts e OR (AUTO_APPROVE || AUTO_APPROVE_TV || MANAGE_REQUESTS)
+#    — AUTO_APPROVE basta p/ serie nao-4K.
+if PERMS:
+    s, m = api("GET", "/settings/main")
+    if isinstance(m, dict) and m.get("defaultPermissions") != PERMS:
+        m["defaultPermissions"] = PERMS
+        m.pop("apiKey", None)              # read-only na API
+        s, r = api("POST", "/settings/main", m)
+        if s in (200, 201):
+            ok(f"defaultPermissions = {PERMS} (novos usuarios: REQUEST|AUTO_APPROVE)")
+        else:
+            bad(f"aplicar defaultPermissions: HTTP {s} {r}")
+    elif isinstance(m, dict):
+        ok(f"defaultPermissions ja = {PERMS}")
+
+    s, usuarios = api("GET", "/user?take=100")
+    comuns = [u for u in ((usuarios or {}).get("results", [])
+                          if isinstance(usuarios, dict) else [])
+              if not ((u.get("permissions") or 0) & 2)]        # 2 = ADMIN
+    faltando = [u for u in comuns if ((u.get("permissions") or 0) & PERMS) != PERMS]
+    for u in faltando:
+        novo = (u.get("permissions") or 0) | PERMS
+        s, r = api("PUT", f"/user/{u['id']}", {"permissions": novo})
+        if s in (200, 204):
+            ok(f"auto-approve no usuario '{u.get('username') or u.get('jellyfinUsername')}' ({novo})")
+        else:
+            bad(f"auto-approve no usuario {u['id']}: HTTP {s} {r}")
+    if not faltando:
+        if comuns:
+            ok(f"auto-approve ja ativo nos {len(comuns)} usuario(s) comum(ns)")
+        else:
+            ok("sem usuario comum ainda — novos herdam defaultPermissions")
+
+# 7) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
 #    interface fica presa na tela /setup mesmo com tudo configurado
 s, public2 = api("GET", "/settings/public")
 if isinstance(public2, dict) and public2.get("initialized"):
@@ -300,6 +340,8 @@ if FAIL == 0:
     if ANIME_FOCUS:
         print(f"Foco em anime: Discover filtrado ({ORIG_LANG or '-'}/"
               f"{DISCOVER_REGION or '-'}) + slider 'Anime' no topo")
+    if PERMS:
+        print(f"Pedidos: auto-approve ativo (permissions {PERMS} = REQUEST|AUTO_APPROVE)")
     if api_key:
         print(f"API key (integracao externa): {api_key}")
     print(f"Obs: perfil default do Sonarr na requisicao = '{SONARR_PROFILE}'; o "

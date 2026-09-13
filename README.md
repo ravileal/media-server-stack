@@ -158,7 +158,11 @@ acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
    desliga as sliders de filme (Popular Movies / Movie Genres / Upcoming
    Movies / Studios — sem Radarr no stack não teria como atender) e o
    Trending (única rota do TMDB que NÃO aceita `with_original_language`) e
-   cria um slider **"Anime"** (gênero Animation) no topo do Discover.
+   cria um slider **"Anime"** (gênero Animation) no topo do Discover;
+5. **auto-approve dos pedidos** (default on): `defaultPermissions = 160`
+   (`REQUEST|AUTO_APPROVE`) — quem logar já pede e o pedido entra **aprovado
+   direto no Sonarr**, sem fila de aprovação no Jellyseerr (usuários comuns
+   que já existem também recebem `AUTO_APPROVE`, idempotente).
 
 Busca em **romaji funciona nativamente** (verificado): o TMDB casa títulos
 alternativos — "Ore dake Level Up na Ken" acha Solo Leveling, "Kimetsu no
@@ -170,7 +174,8 @@ Idempotente (re-rodar não duplica nada). Overrides por env:
 `JELLYSEERR_URL`, `JELLYSEERR_HOST`, `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT`,
 `SONARR_HOSTNAME`/`SONARR_PORT`, `SONARR_PROFILE`,
 `JELLYSEERR_ANIME_FOCUS` (`0` desliga o foco em anime),
-`JELLYSEERR_ORIGINAL_LANG` / `JELLYSEERR_DISCOVER_REGION` (default `ja`/`JP`).
+`JELLYSEERR_ORIGINAL_LANG` / `JELLYSEERR_DISCOVER_REGION` (default `ja`/`JP`),
+`JELLYSEERR_DEFAULT_PERMISSIONS` (default `160`; `0` não mexe em permissões).
 Rota alternativa sem nginx: publique a porta no compose
 (`5055:5055`) e acesse `http://host:5055`.
 
