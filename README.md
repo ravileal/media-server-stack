@@ -136,6 +136,7 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
    Quem pede série, o Jellyseerr adiciona no Sonarr com o perfil default
    ('CR padrão') — o script de licença BR corrige o perfil por série no
    onSeriesAdd. A API key (integrações/automações) sai no fim do setup.
+   O Discover já vem em **modo anime** (filtro JP + slider 'Anime').
 
 ## Jellyseerr (pedidos de mídia — flavor jellyfin)
 
@@ -150,11 +151,26 @@ acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
    `sonarr/config/config.xml`) e adiciona como servidor de séries usando os
    perfis/root folder reais (default: perfil `CR padrão`, pasta `/animes`;
    séries/anime em modo `standard`, pastas flat — igual ao Sonarr do stack);
-3. imprime a API key do Jellyseerr pro uso em integrações.
+3. imprime a API key do Jellyseerr pro uso em integrações;
+4. **foco em anime** (default on): filtra o Discover por idioma original
+   japonês + região JP (`originalLanguage=ja` + `discoverRegion=JP` no
+   `/settings/main` — é filtro global do TMDB em todas as rotas do Discover),
+   desliga as sliders de filme (Popular Movies / Movie Genres / Upcoming
+   Movies / Studios — sem Radarr no stack não teria como atender) e o
+   Trending (única rota do TMDB que NÃO aceita `with_original_language`) e
+   cria um slider **"Anime"** (gênero Animation) no topo do Discover.
+
+Busca em **romaji funciona nativamente** (verificado): o TMDB casa títulos
+alternativos — "Ore dake Level Up na Ken" acha Solo Leveling, "Kimetsu no
+Yaiba" acha Demon Slayer, "Sousou no Frieren" acha Frieren. Nada a configurar.
+O filtro de idioma deixa passar JP live-action ocasional nas sliders genéricas
+(Popular/Upcoming Series) — o slider "Anime" (gênero Animation) é o estrito.
 
 Idempotente (re-rodar não duplica nada). Overrides por env:
 `JELLYSEERR_URL`, `JELLYSEERR_HOST`, `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT`,
-`SONARR_HOSTNAME`/`SONARR_PORT`, `SONARR_PROFILE`, `JELLYSEERR_EMAIL`.
+`SONARR_HOSTNAME`/`SONARR_PORT`, `SONARR_PROFILE`,
+`JELLYSEERR_ANIME_FOCUS` (`0` desliga o foco em anime),
+`JELLYSEERR_ORIGINAL_LANG` / `JELLYSEERR_DISCOVER_REGION` (default `ja`/`JP`).
 Rota alternativa sem nginx: publique a porta no compose
 (`5055:5055`) e acesse `http://host:5055`.
 

@@ -9,9 +9,13 @@ Faz o que o wizard de 1o acesso faria, via API, sem tela:
   3. adiciona o Sonarr como servidor de series: valida a conexao
      (POST /settings/sonarr/test) e usa os perfis/root folders REAIS que o
      Jellyseerr ve na API do Sonarr
-  4. imprime o acesso e a API key do Jellyseerr (integracao externa)
+  4. foco em anime (default ON): filtro global de Discover (originalLanguage
+     = ja + discoverRegion = JP), sliders de FILME/trending desligados (sem
+     Radarr no stack nao teria como atender, e o Trending do TMDB nao aceita
+     filtro de idioma) e um slider "Anime" (genero Animation) no topo
+  5. imprime o acesso e a API key do Jellyseerr (integracao externa)
 
-Idempotente: setup completo + Sonarr ja configurado -> nada a fazer.
+Idempotente: setup completo + Sonarr configurado + foco em anime -> nada a fazer.
 
 Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      JELLYSEERR_HOST (default jellyseerr.localhost — Host header da rota),
@@ -21,7 +25,9 @@ Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      Jellyseerr fala com o Jellyfin dentro da rede do compose),
      SONARR_BASE (default http://127.0.0.1:32560 — API do Sonarr),
      SONARR_HOSTNAME / SONARR_PORT (default sonarr / 8989),
-     SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o perfil).
+     SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o perfil),
+     JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
+     JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP).
 """
 import json
 import os
@@ -29,6 +35,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.cookiejar import CookieJar
 from typing import Any
@@ -43,6 +50,11 @@ SONARR_BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/"
 SONARR_HOSTNAME = os.environ.get("SONARR_HOSTNAME", "sonarr")
 SONARR_PORT = int(os.environ.get("SONARR_PORT", "8989"))
 SONARR_PROFILE = os.environ.get("SONARR_PROFILE", "CR padrão")
+# foco em anime: filtro global do Discover + sliders (ver step 5)
+ANIME_FOCUS = os.environ.get("JELLYSEERR_ANIME_FOCUS", "1").lower() not in ("0", "false", "no")
+ORIG_LANG = os.environ.get("JELLYSEERR_ORIGINAL_LANG", "ja" if ANIME_FOCUS else "")
+DISCOVER_REGION = os.environ.get("JELLYSEERR_DISCOVER_REGION", "JP" if ANIME_FOCUS else "")
+PORT = urllib.parse.urlparse(BASE).port or 80
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 
@@ -221,7 +233,55 @@ else:
     else:
         bad(f"adicionar Sonarr: HTTP {s} {j}")
 
-# 5) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
+# 5) foco em anime (default ON — ver docstring). O originalLanguage e filtro
+#    GLOBAL do TMDB em todas as rotas do Discover; o Trending e a unica slider
+#    que nao aceita esse filtro (desligada). Sem Radarr, as sliders de filme
+#    nao teriam como ser atendidas.
+if ANIME_FOCUS:
+    s, m = api("GET", "/settings/main")
+    if isinstance(m, dict):
+        changed = False
+        if ORIG_LANG and m.get("originalLanguage") != ORIG_LANG:
+            m["originalLanguage"] = ORIG_LANG
+            changed = True
+        if DISCOVER_REGION and m.get("discoverRegion") != DISCOVER_REGION:
+            m["discoverRegion"] = DISCOVER_REGION
+            changed = True
+        if changed:
+            m.pop("apiKey", None)          # read-only na API
+            s, r = api("POST", "/settings/main", m)
+            if s in (200, 201):
+                ok(f"Discover filtrado (idioma '{ORIG_LANG or '-'}', regiao '{DISCOVER_REGION or '-'}')")
+            else:
+                bad(f"aplicar filtro de Discover: HTTP {s} {r}")
+        else:
+            ok(f"filtro de Discover ja aplicado ({ORIG_LANG or '-'}/{DISCOVER_REGION or '-'})")
+
+    # sliders (enum @server/constants/discover): 4=Trending 5=Popular Movies
+    # 6=Movie Genres 7=Upcoming Movies 8=Studios; 9/10/11 = series; 12=Networks.
+    # 16 = TMDB TV genre (data = id do genero; 16 = Animation).
+    OFF_TYPES = {4, 5, 6, 7, 8}
+    s, disc = api("GET", "/settings/discover")
+    if isinstance(disc, list) and disc:
+        changed = False
+        for sl in disc:
+            want = sl.get("type") not in OFF_TYPES
+            if sl.get("enabled") != want:
+                sl["enabled"] = want
+                changed = True
+        if not any((sl.get("title") or "").strip().lower() == "anime" for sl in disc):
+            disc = [{"type": 16, "title": "Anime", "data": "16", "enabled": True}] + disc
+            changed = True
+        if changed:
+            s, r = api("POST", "/settings/discover", disc)
+            if s in (200, 201):
+                ok("sliders do Discover em modo anime (Anime no topo; filmes/trending off)")
+            else:
+                bad(f"ajustar sliders do Discover: HTTP {s} {r}")
+        else:
+            ok("sliders do Discover ja em modo anime")
+
+# 6) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
 #    interface fica presa na tela /setup mesmo com tudo configurado
 s, public2 = api("GET", "/settings/public")
 if isinstance(public2, dict) and public2.get("initialized"):
@@ -235,8 +295,11 @@ else:
 print("")
 print(f"== Jellyseerr: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
-    print("Acesso: http://localhost:32560 (Host: jellyseerr.localhost) — "
+    print(f"Acesso: http://localhost:{PORT} (Host: {HOST}) — "
           "login com o admin do Jellyfin")
+    if ANIME_FOCUS:
+        print(f"Foco em anime: Discover filtrado ({ORIG_LANG or '-'}/"
+              f"{DISCOVER_REGION or '-'}) + slider 'Anime' no topo")
     if api_key:
         print(f"API key (integracao externa): {api_key}")
     print(f"Obs: perfil default do Sonarr na requisicao = '{SONARR_PROFILE}'; o "
