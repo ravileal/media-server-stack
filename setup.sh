@@ -99,6 +99,14 @@ else
 fi
 
 # --- 5. Gera .env ---
+# O .env e reescrito a cada run: preserva a flag do Litefin do .env anterior
+# (a menos que venha no ambiente) pra um reprovisionamento nao perder o plugin.
+if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
+  LITEFIN_PLUGIN="$(sed -n 's/^LITEFIN_PLUGIN=//p' .env | head -1)"
+fi
+LITEFIN_PLUGIN="${LITEFIN_PLUGIN:-0}"
+export LITEFIN_PLUGIN
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -110,6 +118,7 @@ DOWNLOAD_DIR=$DOWNLOAD_DIR
 STACK=$STACK
 PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
+LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 EOF
 echo ""
 echo ".env gerado:"
@@ -211,6 +220,18 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
     python3 scripts/jellyseerr-setup.py \
     || echo "  jellyseerr ainda subindo? rode depois: python3 scripts/jellyseerr-setup.py"
+
+  # Plugin companion do Litefin (cliente de TV Tizen/webOS). Instala codigo de
+  # terceiro (md5 conferido contra o manifesto), por isso e opt-in: LITEFIN_PLUGIN=1.
+  # Sem ele o app mostra "o servidor nao encontra o seerr".
+  if [ "${LITEFIN_PLUGIN:-0}" = "1" ]; then
+    echo ""
+    echo "== Plugin do Litefin no Jellyfin (integração Seerr do client de TV) =="
+    JELLYFIN_URL="${JELLYFIN_URL:-http://127.0.0.1:8096}" \
+    JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
+      python3 scripts/litefin-plugin-setup.py \
+      || echo "  rode depois: LITEFIN_PLUGIN=1 python3 scripts/litefin-plugin-setup.py"
+  fi
 fi
 
 echo ""

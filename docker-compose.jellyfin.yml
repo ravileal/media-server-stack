@@ -78,7 +78,12 @@ services:
       - ./nginx:/etc/nginx:ro
       - ./nginx/nginx.conf.jellyfin:/etc/nginx/nginx.conf:ro   # default server -> jellyfin
     networks:
-      - media_net
+      media_net:
+        # alias consumido pelo plugin do Litefin (cliente de TV Tizen/webOS):
+        # com SeerrUrl=http://litefin-seerr o bloco `server_name litefin-seerr`
+        # do nginx serve um Discover só de anime (ver nginx/nginx.conf.jellyfin).
+        aliases:
+          - litefin-seerr
     restart: unless-stopped
 
   sonarr:
@@ -101,6 +106,9 @@ services:
   # O wizard de 1o acesso pede o Jellyfin (http://jellyfin:8096) e o Sonarr
   # (http://sonarr:8989 + ApiKey de sonarr/config/config.xml) — o
   # scripts/jellyseerr-setup.py faz isso automaticamente no pos-up.
+  # Cliente de TV/app (Litefin etc.) que espera o seerr na PORTA PADRAO e nao
+  # manda Host header: descomente as `ports` abaixo (e libere 5055 no firewall
+  # do host) — o acesso direto e http://SEU_IP:5055.
   jellyseerr:
     image: fallenbagel/jellyseerr:latest
     container_name: jellyseerr
@@ -113,6 +121,8 @@ services:
       - TZ=${TZ:-America/Fortaleza}
     volumes:
       - ./jellyseerr/config:/app/config
+    # ports:
+    #   - "5055:5055"
     networks:
       - media_net
     restart: unless-stopped

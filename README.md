@@ -179,6 +179,36 @@ Idempotente (re-rodar não duplica nada). Overrides por env:
 Rota alternativa sem nginx: publique a porta no compose
 (`5055:5055`) e acesse `http://host:5055`.
 
+### Cliente de TV: Litefin (Tizen/webOS) — plugin companion + Discover só de anime
+
+O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
+(`MoazSalem/litefin-plugin`, guid `f5c68360-ca47-4648-b47c-3da5f112aa8f`) no
+**servidor Jellyfin**, que guarda a URL+API key do Seerr e expõe `Litefin/Seerr/*`.
+
+1. **Plugin**: `LITEFIN_PLUGIN=1 ./setup.sh` já faz tudo com
+   `scripts/litefin-plugin-setup.py` (idempotente): lê o manifesto, escolhe a
+   versão compatível com o Jellyfin instalado, baixa o zip, **confere o md5**,
+   extrai em **`<data-dir>/plugins/Litefin/`** — na imagem linuxserver o data dir
+   é `/config/data`, ou seja **`/config/data/plugins/Litefin/`** (em
+   `/config/plugins` o Jellyfin ignora, sem log de erro) — reinicia o Jellyfin
+   pela API e grava a config do Seerr. É opt-in porque instala código de
+   terceiro. Pra fazer na mão: baixe `Litefin.Plugin_<versão>.zip` do release,
+   confira o md5 contra `.../litefin-plugin/release/manifest.json` e extraia no
+   caminho acima, depois reinicie o Jellyfin.
+2. **`SeerrUrl` = `http://litefin-seerr`** (alias de rede do nginx no compose).
+   Esse bloco `server_name litefin-seerr` do `nginx/nginx.conf.jellyfin` entrega
+   um **Discover só de anime**: linhas de filme/trending/studios/networks vêm
+   vazias (o app não renderiza linha com 0 itens), séries vêm com `genre=16`
+   (Animation) — que junto com `originalLanguage=ja` do Jellyseerr dá anime —,
+   "Upcoming Series" vira Animation ordenado por estreia e "Series Genres"
+   mostra só Animation.
+   ⚠️ Precisa ser `http://litefin-seerr`: *"o servidor não encontra o seerr"* é
+   o erro do app quando a URL do plugin não é alcançável **de dentro do
+   container do Jellyfin** (use o nome/alias do serviço, não o IP:porta do host
+   nem a rota por Host do nginx).
+3. **Conferir**: `GET /Litefin/Seerr/Status` com token de admin →
+   `{"configured":true,"available":true}` (config: `GET/POST /Plugins/{guid}/Configuration`).
+
 ## Perfis por fonte (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e

@@ -113,4 +113,65 @@ http {
             proxy_cookie_path / "/";
         }
     }
+
+    # SEERR INTERNO pro plugin do Litefin (client de TV Tizen/webOS). O app NÃO
+    # tem opção de esconder linha, então o plugin aponta SeerrUrl pra
+    # http://litefin-seerr (alias de rede do nginx) e este bloco entrega um
+    # Discover SÓ de anime:
+    #  - trending / filmes / upcoming de filme / studios / networks / gêneros de
+    #    filme -> lista vazia (o app não renderiza linha com 0 itens);
+    #  - séries -> genre=16 (Animation) forçado; com originalLanguage=ja do
+    #    Jellyseerr dá anime de verdade;
+    #  - "Upcoming Series" -> Animation ordenado por estreia (a rota /tv/upcoming
+    #    do Seerr não aceita gênero e trazia drama japonês junto);
+    #  - gêneros de série -> só o tile "Animation";
+    #  - todo o resto (status, busca, detalhes, pedidos, auth) passa direto.
+    server {
+        listen 80;
+        server_name litefin-seerr;
+
+        location ~ ^/api/v1/discover/(trending|movies|movies/upcoming|studios|networks|genreslider/movie)$ {
+            default_type application/json;
+            return 200 '{"page":1,"totalPages":0,"totalResults":0,"results":[]}';
+        }
+
+        location = /api/v1/discover/genreslider/tv {
+            default_type application/json;
+            return 200 '[{"id":16,"name":"Animation","backdrops":["/3wztM15Bq7TX3Kc8IzApqsOQQjK.jpg","/l7wShoIdIUwaDIbsHno9pO5MZXT.jpg","/c2oiRa7V3bQzof4wVGzLXtWJ5QU.jpg","/ncQ8D4j8GSuL9CzncLEXnhHDxHy.jpg","/iixxhk3ycXmFqBn616pAsC3lu53.jpg","/o0NsbcIvsllg6CJX0FBFY8wWbsn.jpg","/5BDNWWHweQL0q1fmTv7gmRXfnl4.jpg","/htGeuCcNhlBe8GTx3izKOsd8frw.jpg","/7NWAe3Bc7s3hYDKdarkwGuxT1GM.jpg","/j9fRIimor0AMFJR9kjZubXcABzZ.jpg","/bIHCUqaapZdRjd2kzSDiwzYyrpC.jpg","/4kQiFnWtwndtCyKMszVJNPEE1kY.jpg","/lH22EnM0ofC7GsVGU8dAA2RXV1c.jpg","/buKkvlJm3Hth9bnQxFUr0GLGIbp.jpg","/4NRBKA8qVzCvuD3WeLieiLGmIjm.jpg","/3UviYOlhn8EgXMBuiT6MnUuo1w9.jpg","/pe4B3OYBb7qYCdkAz7nKWordbls.jpg","/7OrV2aAH5Yp7hA9zCCvUloLvZtl.jpg","/bhF63Jd90gRYyTHd4y5GCGA2vX6.jpg","/hdlpSh7NstYZSVmuoeVENJdNaLR.jpg"]}]';
+        }
+
+        location = /api/v1/discover/tv {
+            set $js_upstream jellyseerr:5055;
+            proxy_pass http://$js_upstream/api/v1/discover/tv?genre=16&$args;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location = /api/v1/discover/tv/upcoming {
+            set $js_upstream jellyseerr:5055;
+            proxy_pass http://$js_upstream/api/v1/discover/tv?genre=16&sortBy=first_air_date.desc&$args;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        location / {
+            set $js_upstream jellyseerr:5055;
+            proxy_pass http://$js_upstream;
+
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+        }
+    }
 }
