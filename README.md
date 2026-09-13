@@ -202,6 +202,13 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
    (Animation) — que junto com `originalLanguage=ja` do Jellyseerr dá anime —,
    "Upcoming Series" vira Animation ordenado por estreia e "Series Genres"
    mostra só Animation.
+   O app monta as linhas numa ordem **fixa** (recentlyAdded, requests, watchlist,
+   trending, movies, genreMovies, upcomingMovies, studios, **series**,
+   genreSeries, upcomingSeries, networks) e pula as vazias — então a 1ª linha de
+   conteúdo anime é a `series` ("Popular Series"): o shim a ordena por **data de
+   estreia (animes mais recentes)** pra liderar o Discover, e a `upcomingSeries`
+   ("Upcoming Series") fica com os **animes populares** pra não repetir. Os
+   títulos das linhas são do app (i18n) — o conteúdo é que foi escolhido aqui.
    ⚠️ Precisa ser `http://litefin-seerr`: *"o servidor não encontra o seerr"* é
    o erro do app quando a URL do plugin não é alcançável **de dentro do
    container do Jellyfin** (use o nome/alias do serviço, não o IP:porta do host
