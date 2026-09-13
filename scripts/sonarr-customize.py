@@ -5,6 +5,8 @@ Garante o download client Transmission + indexer Nyaa (cria se faltar, testa
 na criação), custom formats, os 4 perfis (CR padrão/DSNP/AMZ/Genérico) com
 os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
 cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
+Com PTBR_SUBS=1 instala também o notify do ptbr-subs (onDownload/onUpgrade), que
+pede a tradução EN->PT-BR da legenda embutida no evento de import.
 
 Uso (repo root):  python3 scripts/sonarr-customize.py
 Env: SONARR_BASE (default http://127.0.0.1:32560) — via nginx com Host header;
@@ -28,6 +30,9 @@ CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 TARGETS = {"CR padrão", "DSNP", "AMZ", "Genérico"}
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "sonarr-licenca-br.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-licenca-br.sh")
+PTBR_SRC = os.path.join(ROOT, "scripts", "ptbr-subs-notify.sh")
+PTBR_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "ptbr-subs-notify.sh")
+PTBR_ON = os.environ.get("PTBR_SUBS", "0") == "1"
 _key: str = ""
 
 
@@ -407,6 +412,31 @@ def main():
         print(f"  notification Licença BR → Perfil: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
     else:
         print("  notification Licença BR → Perfil: ja existe")
+
+    # 8) ptbr-subs (opcional: PTBR_SUBS=1): notification que avisa o servico
+    #    ptbr-subs no import (onDownload/onUpgrade). O servico so traduz quando
+    #    NAO ha trilha em portugues e ha ao menos uma em ingles.
+    if PTBR_ON:
+        if not os.path.exists(PTBR_DST):
+            shutil.copy(PTBR_SRC, PTBR_DST)
+            os.chmod(PTBR_DST, 0o755)
+            print(f"  script ptbr-subs-notify.sh copiado pra {PTBR_DST}")
+        else:
+            print("  script ptbr-subs-notify.sh: ja instalado")
+        if "PT-BR Subs → Tradução" not in existing_n:
+            body = {"name": "PT-BR Subs → Tradução", "implementation": "CustomScript",
+                    "configContract": "CustomScriptSettings",
+                    "onGrab": False, "onDownload": True, "onImport": False,
+                    "onUpgrade": True, "onRename": False, "onSeriesAdd": False,
+                    "onEpisodeFileDelete": False,
+                    "fields": [{"name": "path", "value": "/config/scripts/ptbr-subs-notify.sh"},
+                               {"name": "arguments", "value": ""}]}
+            s, j = post("/notification", body)
+            print(f"  notification PT-BR Subs → Tradução: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+        else:
+            print("  notification PT-BR Subs → Tradução: ja existe")
+    else:
+        print("  ptbr-subs: notify nao instalado (rode com PTBR_SUBS=1 pra ativar)")
 
     print("== Sonarr customizado (formats/perfis/notification prontos) ==")
 

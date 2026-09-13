@@ -127,6 +127,29 @@ services:
       - media_net
     restart: unless-stopped
 
+  # ptbr-subs: traduz a legenda embutida (EN -> PT-BR) dos episodios importados.
+  # O Sonarr avisa no import (notification CustomScript, scripts/ptbr-subs-notify.sh)
+  # e o servico injeta a faixa PT-BR NO PROPRIO arquivo — so quando NAO existe
+  # trilha em portugues e existe ao menos uma em ingles (senao pula).
+  # Opt-in: `PTBR_SUBS=1 ./setup.sh` (ou `docker compose --profile ptbr up -d --build`).
+  # Imagem construida local (ptbr-subs/Dockerfile): ffmpeg estatico + modelo Argos
+  # en->pb + mkvtoolnix, com smoke test de traducao no proprio build.
+  ptbr-subs:
+    profiles: ["ptbr"]
+    build:
+      context: .
+      dockerfile: ptbr-subs/Dockerfile
+    image: ptbr-subs:latest
+    container_name: ptbr-subs
+    environment:
+      - TRADUZ_NOME=PT-BR
+      - TZ=${TZ:-America/Fortaleza}
+    volumes:
+      - ${MEDIA_DIR}:/animes
+    networks:
+      - media_net
+    restart: unless-stopped
+
   # qbittorrent: desativado por padrao (Transmission e o cliente ativo).
   # Reativar: descomentar + conferir proxy do qBittorrent.conf (Proxy\IP=warp,
   # Proxy\Port=1080) e adicionar ./qbittorrent/config:/config.

@@ -216,6 +216,35 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
 3. **Conferir**: `GET /Litefin/Seerr/Status` com token de admin →
    `{"configured":true,"available":true}` (config: `GET/POST /Plugins/{guid}/Configuration`).
 
+## ptbr-subs — tradução automática da legenda (EN→PT-BR)
+
+Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
+Fluxo: notification CustomScript do Sonarr no import (`onDownload`/`onUpgrade`) →
+`scripts/ptbr-subs-notify.sh` avisa o serviço (`http://ptbr-subs:8080/translate`, fire-and-forget)
+→ o serviço roda `scripts/traduz-ep.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
+porteiro de QA) → mux com **mkvmerge** e **verificação antes de substituir** (duração,
+nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o arquivo fica intacto.
+
+**Só traduz quando falta português E existe inglês:**
+
+| Situação do arquivo | Ação |
+|---|---|
+| já tem trilha `por`/`pt`/`pt-BR`/`pob`/`pb` | **pula** (idempotente — re-import não duplica) |
+| não tem nenhuma trilha `eng` | **pula** (release sem legenda inglesa, ex.: só imagem) |
+| tem inglês e não tem português | **traduz** e injeta a faixa chamada `PT-BR` |
+
+Opt-in, porque o build baixa ~100 MB (ffmpeg estático + modelo Argos) e roda um
+smoke test de tradução no próprio build:
+
+    PTBR_SUBS=1 ./setup.sh     # ou: docker compose --profile ptbr up -d --build ptbr-subs
+
+- O serviço mora no profile `ptbr` do compose — um `docker compose up -d` normal não o sobe.
+- Estado/log: `docker logs ptbr-subs` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
+- Testar o hook sem importar nada:
+  `docker exec -e sonarr_eventtype=Test sonarr /config/scripts/ptbr-subs-notify.sh`.
+- Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
+  e o arquivo é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
+
 ## Perfis por fonte (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e

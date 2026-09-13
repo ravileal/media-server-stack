@@ -1,0 +1,79 @@
+# ptbr-subs — servico de traducao de legenda embutida EN->PT-BR (Argos pb)
+#
+# Opcao A: MANTEM o ffmpeg (generalidade total — MKV, MP4, AVI, TS) e aplica so a
+# limpeza de baixo risco no pip (fruto baixo):
+#   - remove numpy (~69 MB): medido — o ctranslate2 infere sem ele (o servico so usa
+#     translate_batch com lista de tokens, caminho que nao toca numpy)
+#   - remove pip (~11 MB): nao e usado em runtime
+#   - strip nos .so (~10 MB): binutils entra so para isso e sai na MESMA camada
+#   - smoke test de traducao no build: se a limpeza/strip quebrar o motor, o build FALHA
+#
+# O estagio "fetch" baixa ffmpeg/ffprobe ESTATICOS (~80 MB) em vez de instalar o pacote
+# do Debian (~470 MB com as libs) e tambem baixa o modelo Argos.
+
+# ---------- estagio 1: binarios estaticos + modelo (descartavel) ----------
+FROM debian:bookworm-slim AS fetch
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      curl xz-utils unzip ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG FFMPEG_URL=https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+RUN mkdir -p /out/bin && curl -sSL --retry 3 -o /tmp/ff.tar.xz "$FFMPEG_URL" \
+ && tar -xJf /tmp/ff.tar.xz -C /tmp \
+ && cp "$(find /tmp -maxdepth 2 -type f -name ffmpeg  | head -1)" /out/bin/ffmpeg \
+ && cp "$(find /tmp -maxdepth 2 -type f -name ffprobe | head -1)" /out/bin/ffprobe \
+ && chmod +x /out/bin/ffmpeg /out/bin/ffprobe && rm -rf /tmp/ff.tar.xz
+
+ARG ARGOS_URL=https://argos-net.com/v1/translate-en_pb-1_9.argosmodel
+RUN mkdir -p /tmp/am && curl -sSL --retry 3 -o /tmp/am/p.argosmodel "$ARGOS_URL" \
+ && unzip -q /tmp/am/p.argosmodel -d /tmp/am/x \
+ && SRC="$(dirname "$(find /tmp/am/x -name sentencepiece.model | head -1)")" \
+ && mkdir -p /out/model && cp -a "$SRC"/. /out/model/ && rm -rf /tmp/am \
+ && ls /out/model
+
+# ---------- estagio 2: imagem final ----------
+FROM python:3.12-slim
+
+# mkvtoolnix: NECESSARIO para injetar (re-testado 13/09/2026 em release real com trilhas ASS+PGS:
+# o ffmpeg 7.0.2 E o 9.0 muxam a legenda com pacotes corretos, mas o mpv/Haruna desenha apenas a
+# PRIMEIRA trilha e ignora a adicionada -> legenda invisivel no player. Reproduzido tambem em
+# arquivo com ASS: e a familia de arquivo, nao a versao do ffmpeg). O ffmpeg fica para extrair/ler
+# e como fallback de mux (MP4/AVI). binutils entra so para o strip.
+RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binutils \
+ && pip install --no-cache-dir ctranslate2 sentencepiece pysubs2 \
+ && pip uninstall -y numpy pip \
+ && find /usr/local/lib/python3.12/site-packages -name '*.so' -exec strip -s {} + \
+ && apt-get purge -y binutils && apt-get autoremove -y \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
+COPY --from=fetch /out/model/ /root/.local/share/argos-translate/packages/translate-en_pb-1_9/
+
+WORKDIR /app
+COPY scripts/traduz-ep.sh /app/traduz-ep.sh
+COPY ptbr-subs/app.py /app/app.py
+RUN chmod +x /app/traduz-ep.sh
+
+# SMOKE TEST do build: prova que o motor traduz de verdade depois da limpeza e do strip.
+# (se falhar, o build aborta — nao existe imagem quebrada chegando em producao)
+RUN python3 -c "\
+import glob, pathlib, ctranslate2, sentencepiece as spm; \
+p = glob.glob(str(pathlib.Path.home()) + '/.local/share/argos-translate/packages/translate-en_pb-*')[0]; \
+sp = spm.SentencePieceProcessor(model_file=p + '/sentencepiece.model'); \
+tr = ctranslate2.Translator(p + '/model', device='cpu', inter_threads=1, intra_threads=0, compute_type='auto'); \
+h = tr.translate_batch([sp.encode('Where is the Soul Reaper?', out_type=str)], beam_size=4)[0].hypotheses[0]; \
+out = sp.decode(h).replace(chr(0x2581), ' ').strip(); \
+print('SMOKE OK:', out); \
+assert out and 'Ceifador' in out, 'traducao inesperada: ' + repr(out)"
+
+# no container: python do sistema e mkvmerge local (sem docker-in-docker)
+ENV TRADUZ_PY=/usr/local/bin/python3 \
+    TRADUZ_EP=/app/traduz-ep.sh \
+    TRADUZ_NOME=PT-BR \
+    PYTHONUNBUFFERED=1
+
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD python3 -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=4).status==200 else 1)"
+
+CMD ["python3", "/app/app.py"]

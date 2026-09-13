@@ -99,13 +99,18 @@ else
 fi
 
 # --- 5. Gera .env ---
-# O .env e reescrito a cada run: preserva a flag do Litefin do .env anterior
-# (a menos que venha no ambiente) pra um reprovisionamento nao perder o plugin.
+# O .env e reescrito a cada run: preserva as flags opcionais do .env anterior
+# (a menos que venham no ambiente) pra um reprovisionamento nao perde-las.
 if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
   LITEFIN_PLUGIN="$(sed -n 's/^LITEFIN_PLUGIN=//p' .env | head -1)"
 fi
 LITEFIN_PLUGIN="${LITEFIN_PLUGIN:-0}"
 export LITEFIN_PLUGIN
+if [ -z "${PTBR_SUBS:-}" ] && [ -f .env ]; then
+  PTBR_SUBS="$(sed -n 's/^PTBR_SUBS=//p' .env | head -1)"
+fi
+PTBR_SUBS="${PTBR_SUBS:-0}"
+export PTBR_SUBS
 
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
@@ -119,6 +124,7 @@ STACK=$STACK
 PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
+PTBR_SUBS=$PTBR_SUBS
 EOF
 echo ""
 echo ".env gerado:"
@@ -232,6 +238,30 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
       python3 scripts/litefin-plugin-setup.py \
       || echo "  rode depois: LITEFIN_PLUGIN=1 python3 scripts/litefin-plugin-setup.py"
   fi
+
+  # ptbr-subs (opt-in PTBR_SUBS=1): traduz a legenda embutida EN->PT-BR no import.
+  # O build baixa ffmpeg estatico + modelo Argos (~100 MB) e roda um smoke test de
+  # traducao — por isso so e construido quando pedido. A notification que dispara
+  # isso no Sonarr e criada pelo sonarr-customize.py (mesma flag).
+  if [ "${PTBR_SUBS:-0}" = "1" ]; then
+    echo ""
+    echo "== ptbr-subs (traducao EN->PT-BR da legenda embutida no import) =="
+    echo "  construindo a imagem (pode levar alguns minutos na 1a vez)..."
+    docker compose $COMPOSE_F --profile ptbr up -d --build ptbr-subs \
+      || echo "  falhou — rode depois: docker compose --profile ptbr up -d --build ptbr-subs"
+    CID="$(docker compose $COMPOSE_F --profile ptbr ps -q ptbr-subs 2>/dev/null || true)"
+    PT_ST=""
+    for i in $(seq 1 60); do  # ate ~3min
+      PT_ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
+      [ "$PT_ST" = "healthy" ] && break
+      sleep 3
+    done
+    if [ "$PT_ST" = "healthy" ]; then
+      echo "  ptbr-subs no ar (healthcheck ok) — traduz so quando falta PT e existe EN"
+    else
+      echo "  AVISO: ptbr-subs ainda sem healthcheck ok (veja: docker logs ptbr-subs)"
+    fi
+  fi
 fi
 
 echo ""
@@ -280,5 +310,7 @@ else
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
   echo "  Jellyseerr: pedidos de midia (Jellyfin atras dele) — http://localhost:32560"
   echo "              com Host: jellyseerr.localhost; ja configurado com Jellyfin+Sonarr"
+  [ "${PTBR_SUBS:-0}" = "1" ] && echo "  ptbr-subs: traducao EN->PT-BR automatica no import (log: docker logs ptbr-subs)"
+  [ "${LITEFIN_PLUGIN:-0}" = "1" ] && echo "  Litefin (TV): plugin companion instalado + Discover so de anime"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
