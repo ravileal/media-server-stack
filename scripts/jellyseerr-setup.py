@@ -211,20 +211,24 @@ if SERVER == "plex":
         bad(f"conectar no servidor Plex ({PLEX_HOSTNAME}:{PLEX_PORT}): HTTP {s} {j}")
         sys.exit(1)
 
-    s, libs = api("GET", "/settings/plex/library", timeout=60)
+    # bibliotecas: a rota so lista o que ja esta salvo — sincroniza com ?sync=1
+    # e habilita com ?enable=<id>,<id> (e o que a UI do wizard faz)
+    s, libs = api("GET", "/settings/plex/library?sync=1", timeout=120)
     if isinstance(libs, list) and libs:
         escolhidas = [x.get("id") for x in libs
                       if not PLEX_LIBRARIES or x.get("name") in PLEX_LIBRARIES]
-        corpo = dict(j)
-        corpo["libraries"] = escolhidas
-        s, r = api("POST", "/settings/plex", corpo, timeout=60)
+        if not escolhidas:          # nenhum nome de PLEX_LIBRARIES bateu -> todas
+            escolhidas = [x.get("id") for x in libs]
+        s, r = api("GET", "/settings/plex/library?enable=" + ",".join(escolhidas),
+                   timeout=60)
         nomes = ", ".join(str(x.get("name")) for x in libs if x.get("id") in escolhidas)
-        if s in (200, 201):
+        if s == 200 and isinstance(r, list):
             ok(f"bibliotecas sincronizadas ({len(escolhidas)}): {nomes or '-'}")
         else:
-            bad(f"salvar bibliotecas do Plex: HTTP {s} {r}")
+            bad(f"habilitar bibliotecas do Plex: HTTP {s} {r}")
     else:
-        print(f"  (aviso) sem bibliotecas em GET /settings/plex/library: HTTP {s} {libs}")
+        print(f"  (aviso) sem bibliotecas em GET /settings/plex/library?sync=1: "
+              f"HTTP {s} {libs}")
 else:
     # -- Jellyfin (default). Tenta primeiro SO usuario/senha (instancia ja
     #    configurada; mandar hostname da 500 'already configured'). Se o
@@ -451,8 +455,8 @@ else:
 print("")
 print(f"== Jellyseerr: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
-    print(f"Acesso: http://localhost:{PORT} (Host: {HOST}) — "
-          "login com o admin do Jellyfin")
+    print(f"Acesso: http://localhost:{PORT} (Host: {HOST}) — login com o admin do "
+          f"{'Plex' if SERVER == 'plex' else 'Jellyfin'}")
     if ANIME_FOCUS:
         print(f"Foco em anime: Discover filtrado ({ORIG_LANG or '-'}/"
               f"{DISCOVER_REGION or '-'}) + slider 'Anime' no topo")
