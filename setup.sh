@@ -213,6 +213,16 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
   PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
     || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
+
+  # Jellyseerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
+  # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
+  # PLEX_TOKEN=... pra forcar outro token). Media server = plex.
+  echo ""
+  echo "== Configurando Jellyseerr/Seerr (pedidos de midia: Plex + Sonarr) =="
+  JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+  JELLYSEERR_SERVER=plex \
+    python3 scripts/jellyseerr-setup.py \
+    || echo "  jellyseerr ainda subindo? rode depois: JELLYSEERR_SERVER=plex python3 scripts/jellyseerr-setup.py"
 elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Configurando Jellyfin (wizard automatico: admin + biblioteca) =="
@@ -301,6 +311,9 @@ if [ "$STACK" = "plex" ]; then
   fi
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
+  echo "  Jellyseerr/Seerr: pedidos de midia (Discover + busca) — http://localhost:32560"
+  echo "                    com Host: jellyseerr.localhost; ja configurado com Plex+Sonarr"
+  echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
 else
   echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM senha"
   echo "            (so digita o nome); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"

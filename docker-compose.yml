@@ -92,6 +92,25 @@ services:
       - media_net
     restart: unless-stopped
 
+  # jellyseerr (Seerr): pedidos de midia — Discover proprio + busca + requests,
+  # integrado ao Plex (biblioteca/usuarios) e ao Sonarr (downloads).
+  # Rota: Host: jellyseerr.localhost (nginx/nginx.conf). Setup automatico por API:
+  # scripts/jellyseerr-setup.py (server type Plex) roda no pos-up do setup.sh.
+  jellyseerr:
+    image: fallenbagel/jellyseerr:latest
+    container_name: jellyseerr
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-America/Fortaleza}
+    volumes:
+      - ./jellyseerr/config:/app/config
+    # ports:
+    #   - "5055:5055"   # clientes de TV que esperam a porta padrao (ver README)
+    networks:
+      - media_net
+    restart: unless-stopped
+
   # qbittorrent: desativado por padrao (Transmission e o cliente ativo).
   # Reativar: descomentar + conferir proxy do qBittorrent.conf (Proxy\IP=warp,
   # Proxy\Port=1080) e adicionar ./qbittorrent/config:/config.

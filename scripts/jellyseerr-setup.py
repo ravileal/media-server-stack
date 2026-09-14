@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""jellyseerr-setup.py — configuracao automatica do Jellyseerr (flavor STACK=jellyfin).
+"""jellyseerr-setup.py — configuracao automatica do Jellyseerr (Seerr).
 
-Faz o que o wizard de 1o acesso faria, via API, sem tela:
+Faz o que o wizard de 1o acesso faria, via API, sem tela. O media server e o
+JELLYSEERR_SERVER (default jellyfin):
   1. espera a API subir
-  2. setup pendente: autentica no Jellyfin (hostname/porta internos do compose,
-     serverType=JELLYFIN) — o Jellyseerr grava as settings do servidor, cria a
-     API key dele no Jellyfin e cria o dono/admin (1o login)
+  2. autentica e configura o media server:
+     - jellyfin: login por usuario/senha (hostname/porta internos do compose,
+       serverType=JELLYFIN) — o Jellyseerr grava as settings do servidor, cria a
+       API key dele no Jellyfin e cria o dono/admin (1o login)
+     - plex: login com o token do plex.tv do dono (PLEX_TOKEN ou lido do
+       Preferences.xml do Plex do stack) — valida a conta, testa o servidor
+       (grava machineId/nome) e salva as bibliotecas sincronizadas
   3. adiciona o Sonarr como servidor de series: valida a conexao
      (POST /settings/sonarr/test) e usa os perfis/root folders REAIS que o
      Jellyseerr ve na API do Sonarr
@@ -15,7 +20,9 @@ Faz o que o wizard de 1o acesso faria, via API, sem tela:
      filtro de idioma) e um slider "Anime" (genero Animation) no topo
   5. auto-approve dos pedidos (default ON): defaultPermissions = 160
      (REQUEST|AUTO_APPROVE) e AUTO_APPROVE nos usuarios comuns ja existentes
-  6. imprime o acesso e a API key do Jellyseerr (integracao externa)
+  6. (plex) Plex Watchlist Sync: liga watchlistSyncMovies/Tv nos usuarios com
+     conta Plex vinculada — item novo no Watchlist do Plex vira pedido sozinho
+  7. imprime o acesso e a API key do Jellyseerr (integracao externa)
 
 Idempotente: setup completo + Sonarr configurado + foco em anime -> nada a fazer.
 
@@ -30,7 +37,14 @@ Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o perfil),
      JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
      JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP),
-     JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe).
+     JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe),
+     JELLYSEERR_SERVER (jellyfin|plex, default jellyfin),
+     PLEX_TOKEN (token do plex.tv; default: le PlexOnlineToken de PLEX_CONFIG),
+     PLEX_CONFIG (default <stack>/plex/config/.../Preferences.xml),
+     PLEX_HOSTNAME / PLEX_PORT (default plex / 32400 — como o Jellyseerr fala
+     com o Plex dentro da rede do compose),
+     PLEX_LIBRARIES (nomes separados por virgula; default = todas),
+     JELLYSEERR_WATCHLIST_SYNC (default 1 no plex, 0 no jellyfin).
 """
 import json
 import os
@@ -63,8 +77,41 @@ PORT = urllib.parse.urlparse(BASE).port or 80
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 
+# media server (JELLYSEERR_SERVER): jellyfin (default) ou plex
+SERVER = os.environ.get("JELLYSEERR_SERVER", "jellyfin").strip().lower()
+PLEX_HOSTNAME = os.environ.get("PLEX_HOSTNAME", "plex")
+PLEX_PORT = int(os.environ.get("PLEX_PORT", "32400"))
+# onde o Plex guarda o Preferences.xml: o compose do template monta
+# ./plex/config:/config, alguns deploys montam ./config:/config — vale o
+# primeiro que existir (PLEX_CONFIG manda)
+_PLEX_PREFS = os.path.join("Library", "Application Support", "Plex Media Server",
+                           "Preferences.xml")
+PLEX_CONFIGS = [c for c in (os.environ.get("PLEX_CONFIG", ""),
+                            os.path.join(ROOT, "plex", "config", _PLEX_PREFS),
+                            os.path.join(ROOT, "config", _PLEX_PREFS)) if c]
+PLEX_LIBRARIES = [x.strip() for x in os.environ.get("PLEX_LIBRARIES", "").split(",")
+                  if x.strip()]
+WATCHLIST_SYNC = os.environ.get(
+    "JELLYSEERR_WATCHLIST_SYNC", "1" if SERVER == "plex" else "0"
+).strip().lower() not in ("0", "false", "no")
+
 # MediaServerType do Jellyseerr (server/constants/server.ts): PLEX=1, JELLYFIN=2
 SERVER_TYPE_JELLYFIN = 2
+
+
+def plex_token() -> str:
+    """Token do plex.tv do dono do servidor: PLEX_TOKEN ou o PlexOnlineToken do
+    Preferences.xml do Plex do stack (nunca eh impresso)."""
+    tok = os.environ.get("PLEX_TOKEN", "").strip()
+    if tok:
+        return tok
+    for caminho in PLEX_CONFIGS:
+        if os.path.exists(caminho):
+            txt = open(caminho, encoding="utf-8", errors="replace").read()
+            m = re.search(r'PlexOnlineToken="([^"]+)"', txt)
+            if m:
+                return m.group(1)
+    return ""
 
 PASS = 0
 FAIL = 0
@@ -136,43 +183,85 @@ if not isinstance(public, dict):
     sys.exit(1)
 initialized = bool(public.get("initialized"))
 
-# 2) autentica no Jellyfin.
-#    Tenta primeiro SO usuario/senha (instancia ja configurada; mandar
-#    hostname da 500 'already configured'). Se o Jellyseerr responder que
-#    falta hostname, e setup pendente: manda hostname/porta + serverType
-#    (grava as settings do servidor, cria a API key dele no Jellyfin e o
-#    dono/admin).
-creds: dict[str, Any] = {"username": JELLYFIN_ADMIN_USER,
-                         "password": JELLYFIN_PASSWORD}
-setup_body = dict(creds)
-setup_body.update({"hostname": JELLYFIN_HOSTNAME, "port": JELLYFIN_PORT,
-                   "useSsl": False, "urlBase": "",
-                   "serverType": SERVER_TYPE_JELLYFIN,
-                   "email": os.environ.get("JELLYSEERR_EMAIL",
-                                           f"{JELLYFIN_ADMIN_USER}@lan.local")})
-s, j = api("POST", "/auth/jellyfin", creds)
-if s in (200, 201) and isinstance(j, dict):
-    pass
+# 2) autentica e configura o media server (Plex ou Jellyfin).
+if SERVER == "plex":
+    # -- Plex: o token do plex.tv do dono autentica (grava o plexToken no admin);
+    #    o POST /settings/plex testa a conexao (grava machineId + nome) e o
+    #    GET /settings/plex/library lista as bibliotecas do servidor.
+    tok = plex_token()
+    if not tok:
+        bad("sem token do Plex (defina PLEX_TOKEN ou aponte PLEX_CONFIG; "
+            "procurado em: " + "; ".join(PLEX_CONFIGS or ["(nenhum)"]))
+        sys.exit(1)
+    s, j = api("POST", "/auth/plex", {"authToken": tok})
+    authed = isinstance(j, dict) and (j.get("id") is not None or j.get("user"))
+    if s in (200, 201) and authed:
+        ok("login com a conta Plex ok (admin vinculado ao plex.tv)")
+    else:
+        bad(f"autenticar com a conta Plex: HTTP {s} {j}")
+        sys.exit(1)
+
+    s, j = api("POST", "/settings/plex",
+               {"ip": PLEX_HOSTNAME, "port": PLEX_PORT, "useSsl": False},
+               timeout=60)
+    if s in (200, 201) and isinstance(j, dict) and j.get("machineId"):
+        ok(f"servidor Plex conectado ({PLEX_HOSTNAME}:{PLEX_PORT} — "
+           f"'{j.get('name') or '?'}')")
+    else:
+        bad(f"conectar no servidor Plex ({PLEX_HOSTNAME}:{PLEX_PORT}): HTTP {s} {j}")
+        sys.exit(1)
+
+    s, libs = api("GET", "/settings/plex/library", timeout=60)
+    if isinstance(libs, list) and libs:
+        escolhidas = [x.get("id") for x in libs
+                      if not PLEX_LIBRARIES or x.get("name") in PLEX_LIBRARIES]
+        corpo = dict(j)
+        corpo["libraries"] = escolhidas
+        s, r = api("POST", "/settings/plex", corpo, timeout=60)
+        nomes = ", ".join(str(x.get("name")) for x in libs if x.get("id") in escolhidas)
+        if s in (200, 201):
+            ok(f"bibliotecas sincronizadas ({len(escolhidas)}): {nomes or '-'}")
+        else:
+            bad(f"salvar bibliotecas do Plex: HTTP {s} {r}")
+    else:
+        print(f"  (aviso) sem bibliotecas em GET /settings/plex/library: HTTP {s} {libs}")
 else:
-    msg = json.dumps(j) if isinstance(j, (dict, list)) else str(j)
-    if "hostname" in msg.lower() or s in (500,):
-        s, j = api("POST", "/auth/jellyfin", setup_body)
-        initialized = False
+    # -- Jellyfin (default). Tenta primeiro SO usuario/senha (instancia ja
+    #    configurada; mandar hostname da 500 'already configured'). Se o
+    #    Jellyseerr responder que falta hostname, e setup pendente: manda
+    #    hostname/porta + serverType (grava as settings do servidor, cria a
+    #    API key dele no Jellyfin e o dono/admin).
+    creds: dict[str, Any] = {"username": JELLYFIN_ADMIN_USER,
+                             "password": JELLYFIN_PASSWORD}
+    setup_body = dict(creds)
+    setup_body.update({"hostname": JELLYFIN_HOSTNAME, "port": JELLYFIN_PORT,
+                       "useSsl": False, "urlBase": "",
+                       "serverType": SERVER_TYPE_JELLYFIN,
+                       "email": os.environ.get("JELLYSEERR_EMAIL",
+                                               f"{JELLYFIN_ADMIN_USER}@lan.local")})
+    s, j = api("POST", "/auth/jellyfin", creds)
+    if s in (200, 201) and isinstance(j, dict):
+        pass
+    else:
+        msg = json.dumps(j) if isinstance(j, (dict, list)) else str(j)
+        if "hostname" in msg.lower() or s in (500,):
+            s, j = api("POST", "/auth/jellyfin", setup_body)
+            initialized = False
+        else:
+            bad(f"autenticar no Jellyfin: HTTP {s} {j}")
+            sys.exit(1)
+    # o 2.x devolve o user direto ({id, permissions, jellyfinUsername...});
+    # alguns builds embrulham em {user: {...}} — aceita os dois
+    authed = isinstance(j, dict) and (j.get("id") is not None or j.get("user"))
+    if s in (200, 201) and authed:
+        if initialized:
+            ok("login ok (sessao de admin)")
+        else:
+            ok(f"Jellyseerr inicializado (Jellyfin {JELLYFIN_HOSTNAME}:{JELLYFIN_PORT}, "
+               f"dono '{JELLYFIN_ADMIN_USER}')")
     else:
         bad(f"autenticar no Jellyfin: HTTP {s} {j}")
         sys.exit(1)
-# o 2.x devolve o user direto ({id, permissions, jellyfinUsername...}); alguns
-# builds embrulham em {user: {...}} — aceita os dois
-authed = isinstance(j, dict) and (j.get("id") is not None or j.get("user"))
-if s in (200, 201) and authed:
-    if initialized:
-        ok("login ok (sessao de admin)")
-    else:
-        ok(f"Jellyseerr inicializado (Jellyfin {JELLYFIN_HOSTNAME}:{JELLYFIN_PORT}, "
-           f"dono '{JELLYFIN_ADMIN_USER}')")
-else:
-    bad(f"autenticar no Jellyfin: HTTP {s} {j}")
-    sys.exit(1)
 
 # 3) API key do Jellyseerr (integracao externa / API)
 s, main = api("GET", "/settings/main")
@@ -321,7 +410,34 @@ if PERMS:
         else:
             ok("sem usuario comum ainda — novos herdam defaultPermissions")
 
-# 7) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
+# 7) (plex) Plex Watchlist Sync: item novo no Watchlist do Plex vira pedido.
+#    O job 'plex-watchlist-sync' processa os usuarios com watchlistSyncMovies/
+#    watchlistSyncTv ligados e conta Plex vinculada.
+if SERVER == "plex" and WATCHLIST_SYNC:
+    s, usuarios = api("GET", "/user?take=100")
+    alvos = [u for u in ((usuarios or {}).get("results", [])
+                         if isinstance(usuarios, dict) else [])
+             if u.get("plexId") or u.get("plexUsername")]
+    if not alvos:
+        print("  (aviso) nenhum usuario com conta Plex vinculada — watchlist sync nao ligado")
+    for u in alvos:
+        s, st = api("GET", f"/user/{u['id']}/settings/main")
+        quem = u.get("plexUsername") or u.get("username") or u["id"]
+        if not isinstance(st, dict):
+            bad(f"ler settings do usuario {quem}: HTTP {s} {st}")
+            continue
+        if st.get("watchlistSyncMovies") and st.get("watchlistSyncTv"):
+            ok(f"watchlist sync ja ligado ('{quem}')")
+            continue
+        st["watchlistSyncMovies"] = True
+        st["watchlistSyncTv"] = True
+        s, r = api("POST", f"/user/{u['id']}/settings/main", st)
+        if s in (200, 201):
+            ok(f"watchlist sync ligado ('{quem}')")
+        else:
+            bad(f"ligar watchlist sync em {quem}: HTTP {s} {r}")
+
+# 8) finaliza o wizard (equivale ao botao 'Continue' da UI) — sem isso a
 #    interface fica presa na tela /setup mesmo com tudo configurado
 s, public2 = api("GET", "/settings/public")
 if isinstance(public2, dict) and public2.get("initialized"):

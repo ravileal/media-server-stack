@@ -216,6 +216,33 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
 3. **Conferir**: `GET /Litefin/Seerr/Status` com token de admin →
    `{"configured":true,"available":true}` (config: `GET/POST /Plugins/{guid}/Configuration`).
 
+## Jellyseerr/Seerr no flavor Plex (pedidos de mídia com o Plex)
+
+O mesmo serviço do flavor jellyfin, agora apontado pro **Plex**:
+
+- `docker-compose.yml`: serviço `jellyseerr` (imagem `fallenbagel/jellyseerr`, config em `./jellyseerr/config`)
+- `nginx/nginx.conf`: rota `Host: jellyseerr.localhost` → `jellyseerr:5055`
+- no pós-up, o `setup.sh` chama o script com `JELLYSEERR_SERVER=plex`
+
+É o **mesmo** `scripts/jellyseerr-setup.py`, só muda o caminho do media server:
+
+    JELLYSEERR_SERVER=plex python3 scripts/jellyseerr-setup.py
+
+1. **Login sem tela e sem PIN**: lê o `PlexOnlineToken` do `Preferences.xml` do Plex do stack (o Plex já
+   claimado) e chama `POST /auth/plex` — o admin do Seerr fica vinculado à conta do plex.tv.
+   `PLEX_TOKEN=...` força outro token; `PLEX_CONFIG=...` aponta outro `Preferences.xml`.
+2. **Servidor**: `POST /settings/plex {ip, port}` (default `plex:32400`; `PLEX_HOSTNAME`/`PLEX_PORT`) — o Seerr
+   testa a conexão e grava `machineId`/nome sozinho.
+3. **Bibliotecas**: `GET /settings/plex/library` → sincroniza todas (ou só `PLEX_LIBRARIES=Nome1,Nome2`).
+4. Igual ao fluxo jellyfin: Sonarr (test + add), foco em anime (`originalLanguage=ja`, slider "Anime"),
+   auto-approve (`defaultPermissions` 160) e `POST /settings/initialize`.
+5. **Plex Watchlist Sync**: liga `watchlistSyncMovies/Tv` nos usuários com conta Plex vinculada — item novo no
+   **Watchlist do Plex** vira pedido automático (job `plex-watchlist-sync`). `JELLYSEERR_WATCHLIST_SYNC=0` desliga.
+
+⚠️ O passo 2 exige que o Plex **responda requisições autenticadas** (o Seerr chama `GET /` com o token). Se o
+request handler do Plex estiver travado (o log do Plex mostra `GET /` com token sem `Completed`, e o contador
+`(N live)` crescendo), reinicie o container do Plex e rode o setup de novo.
+
 ## ptbr-subs — tradução automática da legenda (EN→PT-BR)
 
 Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
