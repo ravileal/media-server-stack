@@ -232,11 +232,26 @@ dando **prioridade alta de banda** aos primeiros N. Com a fila de downloads do T
 Bônus: torrents que cobrem **vários episódios** (season pack) recebem `sequential_download` — os
 pedaços vêm em ordem e o ep 1 fica pronto antes do resto.
 
-Verificado no e2e com grabs reais: `pos=0 prio=1 E01 | pos=1 prio=1 E02 | pos=2 prio=1 E03 | pos=3 prio=0 E04`.
+**Anime antigo que só existe em pack da temporada**: o Sonarr não tem download por ep, então o
+script marca **arquivo por arquivo dentro do pack** — os primeiros eps ficam com prioridade alta e
+o resto vai pra prioridade baixa (baixa depois, em ordem). Todos os arquivos seguem marcados como
+*wanted*, então o pack completa normalmente e o Sonarr importa no fim — sem armadilha de download
+parcial.
+
+Verificado no e2e com grabs reais:
+
+- episódios soltos: `pos=0 prio=1 E01 | pos=1 prio=1 E02 | pos=2 prio=1 E03 | pos=3 prio=0 E04`
+- season pack (12 eps num torrent): `[0] prio=1 E01 | [1] prio=1 E02 | [2..11] prio=-1 E03..E12` + `seq=true`
+
+⚠️ O import do Sonarr acontece quando o **torrent** completa — ou seja, os primeiros eps *baixam*
+primeiro, mas só aparecem na biblioteca (Jellyfin/Plex) no fim do pack. Pra assistir o E01 antes
+disso seria preciso um passo de importação progressiva (dá pra fazer — é o próximo passo natural).
 
 Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
 alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a fila do Transmission estiver
 desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
+`PRIORIZA_EPS_POR_ARQUIVO=0` (não selecionar arquivo por arquivo no pack),
+`PRIORIZA_EPS_PRIMEIROS_PACK=2` (quantos arquivos do pack entram na frente),
 `PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a fila). Desligar a feature:
 `PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioriza-eps.log`.
 

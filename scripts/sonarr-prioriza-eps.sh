@@ -25,6 +25,10 @@
 #                              a fila do Transmission esta desligada e tudo baixa
 #                              junto — assim os primeiros ganham a banda)
 #   PRIORIZA_EPS_SEQUENCIAL=1  1 = pack de episodios baixa os pedacos em ordem
+#   PRIORIZA_EPS_POR_ARQUIVO=1 1 = em season pack, marca ARQUIVO por arquivo:
+#                              os primeiros eps com prioridade alta, o resto
+#                              baixa depois (em ordem) — ou seja, ep por ep
+#   PRIORIZA_EPS_PRIMEIROS_PACK=2  quantos arquivos do pack entram na frente
 #   PRIORIZA_EPS_TENTATIVAS=24 tentativas de 5s esperando a fila do Sonarr
 #
 # Idempotente: reordenar de novo converge pro mesmo estado.
@@ -35,6 +39,8 @@ SONARR_URL="http://localhost:8989"
 TRPC="http://transmission:9091/transmission/rpc"
 PRIMEIROS="${PRIORIZA_EPS_PRIMEIROS:-3}"
 SEQUENCIAL="${PRIORIZA_EPS_SEQUENCIAL:-1}"
+POR_ARQUIVO="${PRIORIZA_EPS_POR_ARQUIVO:-1}"
+PRIMEIROS_PACK="${PRIORIZA_EPS_PRIMEIROS_PACK:-2}"
 TENTATIVAS="${PRIORIZA_EPS_TENTATIVAS:-24}"
 
 # o Sonarr entrega as variaveis em minusculas no Linux; aceita as duas formas
@@ -95,6 +101,7 @@ trabalha() {
       | sort_by(.s, .e)
       | .[] | "\(.s) \(.e) \(.h) \(.n)"' 2>/dev/null)
     if [ "${#itens[@]}" -gt 0 ]; then
+      read -r s0 e0 _ <<< "${itens[0]}"
       i=0; packs=0
       for item in "${itens[@]}"; do
         read -r _ _ hash qtd <<< "$item"
@@ -106,11 +113,35 @@ trabalha() {
           prio=0                                 # normal
         fi
         extra=""
-        if [ "${qtd:-1}" -gt 1 ] && [ "$SEQUENCIAL" = "1" ]; then
-          extra=',"sequential_download":true'    # pack: ep 1 pronto primeiro
+        if [ "${qtd:-1}" -gt 1 ]; then
+          [ "$SEQUENCIAL" = "1" ] && extra=',"sequential_download":true'
           packs=$((packs + 1))
         fi
         tr_call "{\"method\":\"torrent-set\",\"arguments\":{\"ids\":[\"$hash\"],\"queuePosition\":$i,\"bandwidthPriority\":$prio$extra}}" >/dev/null
+
+        # season pack: prioridade ARQUIVO por arquivo (varios eps num torrent so).
+        # Os primeiros arquivos = primeiros episodios (a ordem dos arquivos no
+        # torrent segue a ordem dos eps); os demais vao pra prioridade baixa e
+        # baixam depois, na ordem.
+        if [ "${qtd:-1}" -gt 1 ] && [ "$POR_ARQUIVO" = "1" ]; then
+          lista=$(tr_call "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$hash\"],\"fields\":[\"files\"]}}" \
+                  | jq -r '.arguments.torrents[0].files // [] | to_entries[]
+                           | select(.value.name | test("\\.(mkv|mp4|m4v|avi|ts)$"; "i"))
+                           | "\(.key)\t\(.value.name)"' 2>/dev/null)
+          idx=(); nomes=()
+          while IFS=$'\t' read -r k n; do
+            [ -n "$k" ] && { idx+=("$k"); nomes+=("$n"); }
+          done <<< "$lista"
+          total=${#idx[@]}
+          if [ "$total" -gt 1 ]; then
+            altos=$PRIMEIROS_PACK
+            [ "$altos" -ge "$total" ] && altos=$((total - 1))
+            a_arr=$(printf '%s,' "${idx[@]:0:$altos}" | sed 's/,$//')
+            b_arr=$(printf '%s,' "${idx[@]:$altos}" | sed 's/,$//')
+            tr_call "{\"method\":\"torrent-set\",\"arguments\":{\"ids\":[\"$hash\"],\"priority-high\":[$a_arr],\"priority-low\":[$b_arr]}}" >/dev/null
+            log "  pack S${s0:-?}: ${total} arq(s) de video | alta: ${altos} primeiro(s) ($(basename "${nomes[0]}")) | baixa: resto (ultimo: $(basename "${nomes[total-1]}"))"
+          fi
+        fi
         i=$((i + 1))
       done
       read -r s0 e0 _ <<< "${itens[0]}"
