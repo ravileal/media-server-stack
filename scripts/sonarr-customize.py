@@ -7,6 +7,9 @@ os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
 cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
 Com PTBR_SUBS=1 instala também o notify do ptbr-subs (onDownload/onUpgrade), que
 pede a tradução EN->PT-BR da legenda embutida no evento de import.
+Instala também o sonarr-prioriza-eps.sh (onGrab), que reordena a fila do
+Transmission por episódio — os primeiros eps de uma série nova baixam primeiro
+(PRIORIZA_EPS=0 desliga).
 
 Uso (repo root):  python3 scripts/sonarr-customize.py
 Env: SONARR_BASE (default http://127.0.0.1:32560) — via nginx com Host header;
@@ -33,6 +36,9 @@ SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-licenca-b
 PTBR_SRC = os.path.join(ROOT, "scripts", "ptbr-subs-notify.sh")
 PTBR_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "ptbr-subs-notify.sh")
 PTBR_ON = os.environ.get("PTBR_SUBS", "0") == "1"
+PRIORIZA_SRC = os.path.join(ROOT, "scripts", "sonarr-prioriza-eps.sh")
+PRIORIZA_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-prioriza-eps.sh")
+PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
 _key: str = ""
 
 
@@ -437,6 +443,32 @@ def main():
             print("  notification PT-BR Subs → Tradução: ja existe")
     else:
         print("  ptbr-subs: notify nao instalado (rode com PTBR_SUBS=1 pra ativar)")
+
+    # 9) prioriza os primeiros episodios na fila do download client (default ON):
+    #    no Grab, o script reordena a fila do Transmission por SxxExx e da
+    #    prioridade alta de banda aos primeiros. PRIORIZA_EPS=0 desliga.
+    if PRIORIZA_ON:
+        if not os.path.exists(PRIORIZA_DST):
+            shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
+            os.chmod(PRIORIZA_DST, 0o755)
+            print(f"  script sonarr-prioriza-eps.sh copiado pra {PRIORIZA_DST}")
+        else:
+            print("  script sonarr-prioriza-eps.sh: ja instalado")
+        if "Prioriza Episodios (fila)" not in existing_n:
+            body = {"name": "Prioriza Episodios (fila)", "implementation": "CustomScript",
+                    "configContract": "CustomScriptSettings",
+                    "onGrab": True, "onDownload": False, "onImport": False,
+                    "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+                    "fields": [{"name": "path",
+                                "value": "/config/scripts/sonarr-prioriza-eps.sh"},
+                               {"name": "arguments", "value": ""}]}
+            s, j = post("/notification", body)
+            print(f"  notification Prioriza Episodios (fila): "
+                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+        else:
+            print("  notification Prioriza Episodios (fila): ja existe")
+    else:
+        print("  prioriza-eps: desligado (PRIORIZA_EPS=0)")
 
     print("== Sonarr customizado (formats/perfis/notification prontos) ==")
 

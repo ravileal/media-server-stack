@@ -216,6 +216,30 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
 3. **Conferir**: `GET /Litefin/Seerr/Status` com token de admin →
    `{"configured":true,"available":true}` (config: `GET/POST /Plugins/{guid}/Configuration`).
 
+## Primeiros episódios primeiro (fila do download)
+
+Quando uma série com vários episódios já lançados é adicionada, o Sonarr dispara os grabs quase
+juntos e o cliente de download escolhe a ordem — às vezes o último ep vem primeiro, e quem quer
+assistir desde o ep 1 acaba esperando a fila inteira.
+
+O `scripts/sonarr-prioriza-eps.sh` (Custom Script, evento **On Grab**, instalado pelo
+`sonarr-customize.py`) resolve: a cada grab, um worker em **background com retry** (no instante do
+grab a fila do Sonarr ainda não tem o item — leva alguns segundos) lê a fila *daquela série*,
+ordena por temporada/episódio e reescreve as posições na fila do Transmission (`queuePosition`),
+dando **prioridade alta de banda** aos primeiros N. Com a fila de downloads do Transmission ligada
+(`download-queue-size`), são justamente os primeiros a rodar — e em ordem.
+
+Bônus: torrents que cobrem **vários episódios** (season pack) recebem `sequential_download` — os
+pedaços vêm em ordem e o ep 1 fica pronto antes do resto.
+
+Verificado no e2e com grabs reais: `pos=0 prio=1 E01 | pos=1 prio=1 E02 | pos=2 prio=1 E03 | pos=3 prio=0 E04`.
+
+Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
+alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a fila do Transmission estiver
+desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
+`PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a fila). Desligar a feature:
+`PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioriza-eps.log`.
+
 ## Jellyseerr/Seerr no flavor Plex (pedidos de mídia com o Plex)
 
 O mesmo serviço do flavor jellyfin, agora apontado pro **Plex**:
