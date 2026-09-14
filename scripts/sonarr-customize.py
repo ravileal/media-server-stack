@@ -10,6 +10,9 @@ pede a tradução EN->PT-BR da legenda embutida no evento de import.
 Instala também o sonarr-prioriza-eps.sh (onGrab), que reordena a fila do
 Transmission por episódio — os primeiros eps de uma série nova baixam primeiro
 (PRIORIZA_EPS=0 desliga).
+E o sonarr-import-progressivo.sh (onGrab), que importa os eps de um season pack
+conforme cada arquivo termina, pra assistir o ep 1 sem esperar o pack inteiro
+(IMPORT_PROGRESSIVO=0 desliga).
 
 Uso (repo root):  python3 scripts/sonarr-customize.py
 Env: SONARR_BASE (default http://127.0.0.1:32560) — via nginx com Host header;
@@ -39,6 +42,9 @@ PTBR_ON = os.environ.get("PTBR_SUBS", "0") == "1"
 PRIORIZA_SRC = os.path.join(ROOT, "scripts", "sonarr-prioriza-eps.sh")
 PRIORIZA_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-prioriza-eps.sh")
 PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
+IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-import-progressivo.sh")
+IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-import-progressivo.sh")
+IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
 _key: str = ""
 
 
@@ -469,6 +475,32 @@ def main():
             print("  notification Prioriza Episodios (fila): ja existe")
     else:
         print("  prioriza-eps: desligado (PRIORIZA_EPS=0)")
+
+    # 10) import progressivo: num season pack em andamento, importa cada ep na
+    #     biblioteca assim que o arquivo termina de baixar — da pra assistir o
+    #     ep 1 sem esperar o pack inteiro. IMPORT_PROGRESSIVO=0 desliga.
+    if IMP_ON:
+        if not os.path.exists(IMP_DST):
+            shutil.copy(IMP_SRC, IMP_DST)
+            os.chmod(IMP_DST, 0o755)
+            print(f"  script sonarr-import-progressivo.sh copiado pra {IMP_DST}")
+        else:
+            print("  script sonarr-import-progressivo.sh: ja instalado")
+        if "Import Progressivo (pack)" not in existing_n:
+            body = {"name": "Import Progressivo (pack)", "implementation": "CustomScript",
+                    "configContract": "CustomScriptSettings",
+                    "onGrab": True, "onDownload": False, "onImport": False,
+                    "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+                    "fields": [{"name": "path",
+                                "value": "/config/scripts/sonarr-import-progressivo.sh"},
+                               {"name": "arguments", "value": ""}]}
+            s, j = post("/notification", body)
+            print(f"  notification Import Progressivo (pack): "
+                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+        else:
+            print("  notification Import Progressivo (pack): ja existe")
+    else:
+        print("  import-progressivo: desligado (IMPORT_PROGRESSIVO=0)")
 
     print("== Sonarr customizado (formats/perfis/notification prontos) ==")
 

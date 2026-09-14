@@ -243,9 +243,32 @@ Verificado no e2e com grabs reais:
 - episódios soltos: `pos=0 prio=1 E01 | pos=1 prio=1 E02 | pos=2 prio=1 E03 | pos=3 prio=0 E04`
 - season pack (12 eps num torrent): `[0] prio=1 E01 | [1] prio=1 E02 | [2..11] prio=-1 E03..E12` + `seq=true`
 
-⚠️ O import do Sonarr acontece quando o **torrent** completa — ou seja, os primeiros eps *baixam*
-primeiro, mas só aparecem na biblioteca (Jellyfin/Plex) no fim do pack. Pra assistir o E01 antes
-disso seria preciso um passo de importação progressiva (dá pra fazer — é o próximo passo natural).
+### Import progressivo (assistir o E01 sem esperar o pack)
+
+O Sonarr só importa um torrent quando ele **completa**. Num pack de 12 eps o ep 1 termina de baixar
+em minutos, mas só apareceria na biblioteca no fim. O `scripts/sonarr-import-progressivo.sh` (Custom
+Script, **On Grab**, instalado pelo `sonarr-customize.py`) resolve: a cada
+`IMPORT_PROGRESSIVO_INTERVALO=60`s ele olha a fila da série, pega os arquivos do pack **100%
+baixados** (`bytesCompleted == length`) e manda um `ManualImport` (API v3) só dos que ainda não estão
+na biblioteca — com o `downloadId` junto, então quando o pack completar o Sonarr entende que aqueles
+eps já foram importados (não vira "import falhou" nem re-importa).
+
+Roda em background, com **lock por série** (um watcher por série) e sai sozinho quando a série sai da
+fila. Idempotente: pula episódios que já têm arquivo (`episodeFileId > 0`) — o `filterExistingFiles`
+do Sonarr **não** bastou (re-submetia o mesmo ep a cada ciclo).
+
+Verificado no e2e com o pack real (12 eps, ~1,4 GB por ep): com o pack em ~7% e só o E01 completo,
+o E01 foi importado e apareceu na biblioteca, com o pack seguindo normalmente.
+
+⚠️ Dois detalhes honestos:
+
+- O import sai como **cópia** (link count 1) mesmo pedindo `importMode=hardlink` — essa versão do
+  Sonarr ignora o campo. É seguro; o espaço extra volta quando o download é limpo.
+- Em setups com `copyUsingHardlinks=false` (import por *move* — o padrão de alguns deploys), vale
+  ligar `copyUsingHardlinks` pra importar por hardlink: sem espaço extra e sem quebrar o seed.
+
+Envs: `IMPORT_PROGRESSIVO=0` (no `sonarr-customize.py`) desliga; `IMPORT_PROGRESSIVO_INTERVALO`,
+`IMPORT_PROGRESSIVO_MAX_CICLOS`. Log: `sonarr/config/import-progressivo.log`.
 
 Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
 alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a fila do Transmission estiver
