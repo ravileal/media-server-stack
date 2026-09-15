@@ -356,6 +356,41 @@ saía como só `"Mas ele está me enganando."`).
 
 (no e2e o projeto é `e2e` — sem `-p e2e` o `up` tenta criar container duplicado e falha).
 
+## Sablier — escala para zero (experimento validado no e2e)
+
+Serviço que **acorda containers sob demanda** e os **para depois de um tempo sem uso**.
+Só vale para o que **não tem trabalho agendado próprio** (container dormindo não roda job nenhum):
+Sonarr/Transmission/Plex/Jellyfin ficam de fora; Jellyseerr, Filebrowser e o **ambiente de teste
+inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usado 1x/semana" do projeto.
+
+| peça | o que é |
+|---|---|
+| `nginx-wasm/Dockerfile` | nginx com **Proxy-WASM** (Kong `ngx_wasm_module` *prerelease* 0.6.0) — o nginx oficial **não** carrega o plugin |
+| bloco `wasm { module proxywasm_sablier_plugin /wasm/sablierproxywasm.wasm; }` | VM principal do nginx, no topo do conf |
+| `proxy_wasm proxywasm_sablier_plugin '{...}'` | por **bloco `server`** (contexto aceito: http/server/location) — não precisa repetir em cada location |
+| serviço `sablier` | `sablierapp/sablier:1.18.0` + `/var/run/docker.sock`; acha os alvos pelos labels |
+| labels no alvo | `sablier.enable=true` + `sablier.group=<grupo>` |
+| healthcheck no alvo | **obrigatório**: sem ele o Sablier não distingue "iniciou" de "pronto" |
+
+⚠️ O bloco `wasm {}` **quebra o nginx padrão** (imagem oficial) — por isso isto é **opt-in**: o conf com
+Sablier é uma variante e o `nginx:latest` continua valendo no caminho padrão. Estratégia: `dynamic` =
+página de espera com auto-refresh (navegador); `blocking` = segura a conexão (consumidor de API).
+
+### Resultado medido no e2e (`scripts/e2e-sablier.sh`, alvo Jellyseerr, sessão 1m)
+
+| passo | medição |
+|---|---|
+| 1º request com o container parado | HTTP **200 em 7ms** (página de espera) + container subindo |
+| cold start até servir o app | **4s** → `{"version":"2.7.3",...}` pelo proxy, healthcheck `healthy` |
+| rota do shim Litefin (`litefin-seerr`) | responde junto (HTTP 401 = app no ar, API pede chave) |
+| volta a dormir sozinho | **65s** (sessão de 1m) |
+
+**Pegadinhas (reproduzidas):** o Sablier **adota** o alvo no start e já o **para** (`autostop.go:
+"instance is enabled but not started by Sablier"` — estado inicial dormindo, é esperado); **toda rota**
+que consome o serviço dormindo precisa da diretiva (o shim do Litefin devolvia **502** sem ela — foi o
+E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
+`nginx -t` **antes** de trocar o container (`docker run --rm -v "$PWD/nginx":/etc/nginx:ro -v "$PWD/nginx/nginx.conf.jellyfin":/etc/nginx/nginx.conf:ro e2e-nginx-wasm:latest /opt/nginx-wasm/nginx -t -c /etc/nginx/nginx.conf`).
+
 ## Perfis por fonte (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e
