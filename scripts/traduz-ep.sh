@@ -73,6 +73,23 @@ def traduz_linha(t):
     h = _tr.translate_batch([_sp.encode(t, out_type=str)], beam_size=4)[0].hypotheses[0]
     return re.sub(r"\s+", " ", _sp.decode(h).replace("\u2581", " ")).strip()
 
+ABREV = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|vs|etc|Jr|Sr|no|No|Inc|Ltd)\.$")
+def traduz_trecho(t):
+    """Traduz por FRASE e remonta o bloco. O modelo en->pb as vezes engole o fim de
+    um bloco com varias frases ("Don't fight him? But he's tricking me." -> so
+    "Mas ele esta me enganando."); fatiar por frase devolve o bloco inteiro.
+    Abreviacoes (Mr. Smith) nao quebram."""
+    partes = [p for p in re.split(r"(?<=[.!?\u2026])\s+(?=[A-Z\u00c1\u00c9\u00cd\u00d3\u00da\u00c2\u00ca\u00d4\u00c3\u00d5\"'\u201c])", t) if p.strip()]
+    juntas = []
+    for p in partes:
+        if juntas and ABREV.search(juntas[-1].strip()):
+            juntas[-1] = juntas[-1] + " " + p
+        else:
+            juntas.append(p)
+    if len(juntas) <= 1:
+        return traduz_linha(t)
+    return " ".join(traduz_linha(p).strip() for p in juntas).strip()
+
 LEX = {"telemóvel":"celular","casa de banho":"banheiro","autocarro":"ônibus","pequeno-almoço":"café da manhã",
        "ecrã":"tela","utilizador":"usuário","rapariga":"garota","frigorífico":"geladeira","autoclismo":"descarga",
        "comboio":"trem","sumo":"suco","connosco":"conosco","convosco":"com vocês","contigo":"com você",
@@ -105,10 +122,15 @@ def caixa_alta(t):
     return bool(L) and sum(1 for c in L if c.isupper()) / len(L) > 0.85
 
 def limpa_texto(t):
-    """Tira estilo do ASS ({\\i1}, {\\pos(...)}, {\\p1}...) e marcadores antes de traduzir."""
-    t = re.sub(r"\{[^}]*\}", " ", t)                                  # blocos de override do ASS
-    t = t.replace(chr(92) + "N", " ").replace(chr(92) + "n", " ")      # quebra de linha
-    t = t.replace(chr(92) + "h", " ")                                  # hard space
+    """Tira estilo antes de traduzir: override de ASS ({\\i1}, {\\pos(...)}), tags
+    HTML/fonte (<font ...>, <b>, <br>) e entidades (&nbsp;). Nao e cosmetico:
+    release com typeset traz <font ...> NO TEXTO e a tag vaza pra traducao
+    (a fala vira 'Rudeus Greyrat' / 'D i a ry' - visto no [MTBB] em 14/09/2026)."""
+    t = re.sub(r"\{[^}]*\}", " ", t)                                        # override de ASS
+    t = re.sub(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,120})?/?>", " ", t)    # <font ...>, <b>, <br/>
+    t = re.sub(r"&[A-Za-z]{2,8};|&#\d{2,5};", " ", t)                       # &nbsp; &amp; &#160;
+    t = t.replace(chr(92) + "N", " ").replace(chr(92) + "n", " ")            # quebra de linha
+    t = t.replace(chr(92) + "h", " ")                                        # hard space
     return re.sub(r"\s+", " ", t.replace("\n", " ")).strip()
 
 subs = pysubs2.load(f"{D}/en.srt", encoding="utf-8")
@@ -120,7 +142,7 @@ for txt in en:
         pt.append(""); continue
     caps = caixa_alta(txt)
     src = " ".join(w.capitalize() if (len(w) > 3 and w.isupper()) else w for w in txt.split()) if caps else txt
-    out = normaliza(traduz_linha(src))
+    out = normaliza(traduz_trecho(src))
     if caps:
         out, cards = out.upper(), cards + 1
     if not out:
@@ -145,31 +167,53 @@ D = os.environ["TRADUZ_TMP"]
 def ev(p): return [e for e in pysubs2.load(p, encoding="utf-8") if e.type == "Dialogue"]
 def _limpa(t):
     t = re.sub(r"\{[^}]*\}", " ", t)
+    t = re.sub(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,120})?/?>", " ", t)
+    t = re.sub(r"&[A-Za-z]{2,8};|&#\d{2,5};", " ", t)
     t = t.replace(chr(92) + "N", " ").replace(chr(92) + "n", " ").replace(chr(92) + "h", " ")
     return re.sub(r"\s+", " ", t.replace("\n", " ")).strip()
+
+def prosa(t):
+    """So DIALOGO conta pro QA. Letreiro/typeset/placa/musica ficam fora: releases
+    como [MTBB] repetem placas de nome e cartelas que o Argos devolve iguais, e elas
+    derrubavam o portao (796 defeitos) com o dialogo traduzido corretamente."""
+    if not t:
+        return False
+    letras = [c for c in t if c.isalpha()]
+    if len(letras) < 6 or len(t) < 12 or len(t.split()) < 3:
+        return False
+    if sum(1 for c in letras if c.isupper()) / len(letras) > 0.8:
+        return False
+    return True
+
 en = [_limpa(e.text) for e in ev(f"{D}/en.srt")]
 pt = [_limpa(e.text) for e in ev(f"{D}/ptbr.srt")]
 EN_SO = re.compile(r"\b(the|and|you|your|what|are|is|don't|it's|with|from|they|hey|yeah|okay)\b", re.I)
 EN_NEG = re.compile(r"\b(not|no|don't|doesn't|didn't|can't|won't|never|nothing|nobody)\b", re.I)
-PT_NEG = re.compile(r"\b(n[ãa]o|nunca|jamais|sem|nem|nada|nenhum|ningu[ée]m)\b", re.I)
+PT_NEG = re.compile(r"\b(n[ãa]o|nunca|jamais|sem|nem|nada|nenhum|nenhuma|ningu[ée]m|tampouco)\b", re.I)
 PT_PT = re.compile(r"\b(queres|est[áa]s|tens|podes|vais|fazes|achas|sabes|preciso de|estou a|contigo|connosco|a minha|o meu|equipa)\b", re.I)
 # nomes proprios / cards curtos nao contam como "nao traduzida"
 def nome(t): return len(t.split()) <= 3 and all(w[:1].isupper() or w.isupper() for w in t.split() if w)
-ingles = [i for i, t in enumerate(pt) if EN_SO.search(t)]
-negs = [i for i, (a, b) in enumerate(zip(en, pt)) if EN_NEG.search(a) and b and not PT_NEG.search(b)]
-enc = [i for i, (a, b) in enumerate(zip(en, pt)) if b and len(b) < 0.45 * len(a)]
-ptpt = [i for i, t in enumerate(pt) if PT_PT.search(t)]
-idn = [i for i, (a, b) in enumerate(zip(en, pt)) if a.strip().lower() == b.strip().lower() and not nome(a)]
-print(f"  blocos={len(pt)} | ingles_cru={len(ingles)} | negacao_perdida={len(negs)} | linhas_encolhidas={len(enc)} | marcadores_PT-PT={len(ptpt)} | nao_traduzidas={len(idn)}")
+PROSA = [i for i, a in enumerate(en) if prosa(a)]
+ingles = [i for i in PROSA if i < len(pt) and EN_SO.search(pt[i])]
+negs = [i for i in PROSA if i < len(pt) and EN_NEG.search(en[i]) and pt[i] and not PT_NEG.search(pt[i])]
+enc = [i for i in PROSA if i < len(pt) and pt[i] and len(pt[i]) < 0.45 * len(en[i])]
+ptpt = [i for i in PROSA if i < len(pt) and PT_PT.search(pt[i])]
+idn = [i for i in PROSA if i < len(pt) and en[i].strip().lower() == pt[i].strip().lower() and not nome(en[i])]
+print(f"  blocos={len(en)} | dialogo={len(PROSA)} | letreiro/typeset (fora do QA)={len(en)-len(PROSA)}")
+print(f"  defeitos no dialogo: ingles_cru={len(ingles)} | negacao_perdida={len(negs)} | linhas_encolhidas={len(enc)} | marcadores_PT-PT={len(ptpt)} | nao_traduzidas={len(idn)}")
 for rot, lst in (("ingles_cru", ingles), ("negacao_perdida", negs), ("linhas_encolhidas", enc), ("PT-PT", ptpt), ("nao_traduzidas", idn)):
     for i in lst[:3]:
         print(f"    [{rot}] {pt[i][:60]!r}   <- EN: {en[i][:48]!r}")
 falhas = len(ingles) + len(negs) + len(enc) + len(ptpt) + len(idn)
-limite = max(5, int(0.15 * len(pt)))
-if falhas > limite:
-    print(f"  ERRO: {falhas} linhas com defeito (limite {limite}) - traducao suspeita, abortando sem alterar o arquivo")
+pct = float(os.environ.get("QA_LIMITE_PCT", "15").replace(",", "."))
+limite = max(5, int(pct / 100.0 * max(1, len(PROSA))))
+if os.environ.get("QA_FORCE", "").strip().lower() in ("1", "true", "sim", "yes"):
+    print(f"  QA_FORCE ativo: seguindo com {falhas} defeito(s) no dialogo (limite {limite})")
+elif falhas > limite:
+    print(f"  ERRO: {falhas} defeitos no dialogo (limite {limite} = {pct}% de {len(PROSA)} falas) - traducao suspeita, abortando sem alterar o arquivo")
     sys.exit(3)
-print(f"  ok: {falhas} defeitos <= limite {limite}")
+else:
+    print(f"  ok: {falhas} defeitos <= limite {limite} ({pct}% de {len(PROSA)} falas)")
 PY
 echo "== [3/4] checagem (porteiro)           : $(($(date +%s)-T))s"
 

@@ -334,6 +334,28 @@ smoke test de tradução no próprio build:
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
   e o arquivo é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
 
+### Porteiro de QA (o que decide se a tradução vai pro arquivo)
+
+Conta defeitos **no diálogo** — inglês cru, negação perdida, linha encolhida, marca de PT-PT e linha
+não traduzida — e aborta **sem tocar no arquivo** se passar de `QA_LIMITE_PCT`% (default **15%**) das
+**falas de diálogo**. Letreiro/typeset (placa, cartela, maiúscula espaçada, linha de música) é contado
+à parte e **não** entra no QA: release typeset-pesado (`[MTBB]` e vários grupos de anime) derrubava o
+portão com o diálogo traduzido corretamente (caso real: 796 "defeitos" que eram letreiro → **0** depois
+do ajuste; as falas seguem verificadas). Escapes: `QA_LIMITE_PCT=<n>` e `QA_FORCE=1` (segue mesmo com
+defeito — nada fica 100% bloqueado).
+
+O motor também limpa **tags HTML/fonte** (`<font ...>`, `<b>`, `<br/>`) e entidades (`&nbsp;`) antes de
+traduzir — era o que vazava como `Rudeus Greyrat` / `D i a ry` na saída — e traduz **por frase**
+(o modelo en→pb engolia o fim de blocos com várias frases: `"Don't fight him? But he's tricking me."`
+saía como só `"Mas ele está me enganando."`).
+
+⚠️ O motor é copiado pra imagem **no build**: depois de editar `scripts/traduz-ep.sh`,
+
+    docker compose --profile ptbr build ptbr-subs
+    docker compose -p <projeto> --profile ptbr up -d --force-recreate --no-deps ptbr-subs
+
+(no e2e o projeto é `e2e` — sem `-p e2e` o `up` tenta criar container duplicado e falha).
+
 ## Perfis por fonte (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e
