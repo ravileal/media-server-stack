@@ -84,8 +84,21 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
+# Sablier (opt-in): escala o jellyseerr para zero — acorda no request e para por inatividade.
+# SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e aplica o
+# override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
+if [ -z "${SABLIER:-}" ] && [ -f .env ]; then
+  SABLIER="$(sed -n 's/^SABLIER=//p' .env | head -1)"
+fi
+SABLIER="${SABLIER:-0}"
+SABLIER_GRUPO="${SABLIER_GRUPO:-jellyseerr}"
+SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
+export SABLIER SABLIER_GRUPO SABLIER_SESSAO
+
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
+# os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
+[ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe vazio. Se for novo, gere um codigo em"
@@ -125,10 +138,23 @@ PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
+SABLIER=$SABLIER
 EOF
 echo ""
 echo ".env gerado:"
 sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
+
+# --- 5b. Sablier: gera o conf do nginx a partir do conf padrao ---
+# O conf padrao nunca e editado: com SABLIER=0 nao existe wasm{} nem proxy_wasm (o nginx
+# oficial nao carrega WASM) e o arquivo gerado e removido — idempotente e reversivel.
+if [ "$SABLIER" = "1" ]; then
+  CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="jellyseerr.localhost"
+  [ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="jellyseerr.localhost litefin-seerr"; }
+  python3 scripts/sablier-render-conf.py "$CONF_BASE" nginx/nginx.sablier.conf \
+    "$SABLIER_GRUPO" "$SABLIER_SESSAO" $CONF_SERVERS
+else
+  rm -f nginx/nginx.sablier.conf
+fi
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 mkdir -p transmission/config/custom-cont-init.d
@@ -167,7 +193,13 @@ fi
 
 echo ""
 echo "== Subindo o stack (STACK=$STACK) =="
+# com Sablier o nginx e a imagem com Proxy-WASM (nginx-wasm/Dockerfile)
+[ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 docker compose $COMPOSE_F up -d
+if [ "$SABLIER" = "1" ]; then
+  echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (sessao $SABLIER_SESSAO)."
+  echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
+fi
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
 #        cria download client/indexer/formats/perfis de forma idempotente ---

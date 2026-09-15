@@ -391,6 +391,23 @@ que consome o serviço dormindo precisa da diretiva (o shim do Litefin devolvia 
 E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
 `nginx -t` **antes** de trocar o container (`docker run --rm -v "$PWD/nginx":/etc/nginx:ro -v "$PWD/nginx/nginx.conf.jellyfin":/etc/nginx/nginx.conf:ro e2e-nginx-wasm:latest /opt/nginx-wasm/nginx -t -c /etc/nginx/nginx.conf`).
 
+### Como ligar/desligar (opt-in idempotente)
+
+    SABLIER=1 ./setup.sh     # liga: gera o conf + aplica o override + constrói o nginx com WASM
+    SABLIER=0 ./setup.sh     # desliga: remove o conf gerado e o nginx volta ao padrão
+
+- `SABLIER=1` acrescenta `-f docker-compose.sablier.yml` ao `COMPOSE_F` (todos os usos herdam),
+  gera `nginx/nginx.sablier.conf` a partir do conf do flavor via `scripts/sablier-render-conf.py`
+  (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no caminho normal)
+  e roda `docker compose build nginx`.
+- Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
+  `SABLIER_CONTAINER` (nome do container do sablier, default `sablier`).
+- Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/warp/jellyfin/plex: eles
+  transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
+  tráfego BitTorrent nem passa pelo nginx — pararia download no meio).
+- Para outro alvo: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
+  labels + healthcheck no `docker-compose.sablier.yml`.
+
 ## Perfis por fonte (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e
