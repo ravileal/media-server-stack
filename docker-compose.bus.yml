@@ -17,8 +17,9 @@ services:
     command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30",
               "--backup-dir", "/dados/backups", "--backup-manter", "7",
               "--docker-socket", "/var/run/docker.sock",
-              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}",
-              "--executor-rede", "media_net"]
+              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}"]
+              # para o comando alcançar os serviços do stack, aponte BUS_EXECUTOR_REDE para a rede
+              # de verdade (ex.: e2e_media_net) — o nome curto do compose nao vale na API do Docker
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
       # para a entrega por comando: o hub cria um container descartavel do executor por execucao

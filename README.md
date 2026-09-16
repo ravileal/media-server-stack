@@ -516,6 +516,28 @@ log de tentativas e **retenção de 30 dias** com limpeza automática. O código
 | entrega em voo + `kill -9` | boot loga `1 entregas presas em 'em_entrega' devolvidas para 'pendente'` → a entrega é **refeita e concluída** |
 | RAM do serviço | **~2,2 MB** (1 container, SQLite + cache em memória) |
 
+### Entrega por comando (container descartável)
+
+Um assinante pode ser `tipo=comando` em vez de webhook: em vez de POSTar num URL, o hub **cria um
+container descartável** da imagem do executor, roda o comando com o evento no ambiente, espera com
+timeout, **lê stdout+stderr** e **remove o container**. `exit 0` = entregue; senão entra no retry do
+assinante (mesmo backoff, mesmo `/entregas`).
+
+    docker build -t bus-executor:local executor/    # python + os teus scripts
+    # assinante: {"tipo":"comando","comando":"<nome-do-script>","timeout_ms":60000}
+
+- O comando recebe `WEBHOOK_BUS_EVENTO` (JSON), `WEBHOOK_BUS_EVENTO_ID` e `WEBHOOK_BUS_TENTATIVA`;
+  o stdout/stderr vira `tentativas.saida` (truncado) e o exit code vira `codigo_saida` — os dois no
+  `GET /entregas`.
+- **A allowlist é o diretório** `executor/scripts/`: só roda o que existe ali (nome do arquivo, sem
+  extensão). Comando desconhecido sai com 64.
+- Medido: **0 MB parado**, **0,42s** de startup e ~16 MB durante a execução (o container morre depois).
+- O hub precisa do `docker.sock` (já no `docker-compose.bus.yml`). Para o comando alcançar os
+  serviços do stack, defina `BUS_EXECUTOR_REDE` com o nome **real** da rede (ex.: `e2e_media_net`) —
+  o nome curto do compose não vale na API do Docker.
+- No e2e: `evento_id=2` → **3 consumidores de 2 tipos** (`executor-eco` entregue, `codigo=0`, saída
+  capturada; `ptbr-subs` e `consumidor-de-teste` por webhook).
+
 **Pegadinhas (reproduzidas):** a entrega é **at-least-once** — o consumidor deve deduplicar por
 `X-Webhook-Bus-Evento`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
 ptbr-subs); **não manter o caminho direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
