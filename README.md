@@ -538,6 +538,25 @@ assinante (mesmo backoff, mesmo `/entregas`).
 - No e2e: `evento_id=2` → **3 consumidores de 2 tipos** (`executor-eco` entregue, `codigo=0`, saída
   capturada; `ptbr-subs` e `consumidor-de-teste` por webhook).
 
+### Arquitetura de eventos (quem publica / quem consome)
+
+- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Bus: todos os eventos`): mapeia
+  `sonarr_eventtype` → tópico e publica. Tópicos: `midia.importada` (Download/Upgrade),
+  `episodio.prioridade` (Grab), `midia.adicionada` (SeriesAdd), `serie.removida` (SeriesDelete),
+  `arquivo.removido` (EpisodeFileDelete), `arquivo.renomeado` (Rename) e `legenda.status`
+  (publicado pelo próprio `ptbr-subs` depois de traduzir, ok ou falha).
+- **A topologia mora em `scripts/bus-provisionar.py`** (idempotente): cria os tópicos e os
+  assinantes. O tópico precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
+  evento se perde (o produtor é fire-and-forget).
+- **O caminho direto sai quando o hub entra:** com `BUS=1` o provisioner remove a notification
+  `PT-BR Subs → Tradução` (quem entrega é o hub, com o `ptbr-subs` assinante de `midia.importada`).
+  Com `BUS=0` o direto continua, senão o ptbr-subs ficaria sem entrega.
+- **Ainda no caminho direto** (viram comando do hub, um a um): `licenca-br`, `prioriza-eps` e
+  `import-progressivo` — cada um precisa do seu port (API do Sonarr, RPC do Transmission, mounts de
+  mídia).
+- **E2E:** `scripts/e2e-eventos.sh` dispara um evento de cada tipo pelo hook real e confere o tópico
+  de cada um, a entrega pelo hub e a ausência do caminho direto.
+
 **Pegadinhas (reproduzidas):** a entrega é **at-least-once** — o consumidor deve deduplicar por
 `X-Webhook-Bus-Evento`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
 ptbr-subs); **não manter o caminho direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
