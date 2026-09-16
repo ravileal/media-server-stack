@@ -58,8 +58,9 @@ PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
 IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-import-progressivo.sh")
 IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-import-progressivo.sh")
 IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
-BUS_SRC = os.path.join(ROOT, "scripts", "sonarr-bus-notify.sh")
-BUS_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-bus-notify.sh")
+# O hook `sonarr-bus-notify.sh` foi APOSENTADO: o Sonarr manda o payload dele por uma
+# notification Webhook nativa direto pro `POST /ingest` do hub, que roteia por
+# `eventType` pela tabela de rotas (scripts/rotas.json). Nenhum script mora no container.
 BUS_ON = os.environ.get("BUS", "0") == "1"
 SCRIPTS_DST = os.path.join(ROOT, "sonarr", "config", "scripts")
 # Scripts/logs que o hub aposenta quando BUS=1: sem eles nenhum hook antigo
@@ -238,6 +239,46 @@ def _ensure_custom_script(nome: str, caminho: str,
               + ("" if s in (200, 202) else f" {_msg(j)}"))
     else:
         print(f"  notification {nome}: ja existe")
+
+
+def _ensure_webhook(nome: str, url: str, eventos: tuple[str, ...]) -> None:
+    """Cria/atualiza uma notification Webhook NATIVA (configContract WebhookSettings).
+
+    Substitui o CustomScript do hub: o Sonarr passa a mandar o payload dele direto pro
+    `POST /ingest`, que roteia por `eventType`. Se existir uma notification com o mesmo
+    nome mas de outro tipo (CustomScript, do modelo antigo), ela sai antes: o PUT nao
+    troca a `implementation`.
+    """
+    item = next((n for n in get("/notification") if n.get("name") == nome), None)
+    if item is not None and item.get("implementation") != "Webhook":
+        api("DELETE", f"/notification/{item['id']}")
+        print(f"  notification {nome}: {item.get('implementation')} antiga removida "
+              "(vira Webhook nativa)")
+        item = None
+    quer = {e: e in eventos for e in EVENTOS_CUSTOM}
+    if item is None:
+        body = {"name": nome, "implementation": "Webhook",
+                "configContract": "WebhookSettings", **quer,
+                "fields": [{"name": "url", "value": url},
+                           {"name": "method", "value": 1}]}
+        s, j = post("/notification", body)
+        print(f"  notification {nome} (Webhook): "
+              f"{'criada' if s == 201 else f'FALHOU HTTP {s} {_msg(j)}'}")
+        return
+    atual: dict[str, Any] = {e: bool(item.get(e)) for e in EVENTOS_CUSTOM}
+    atual["url"] = next((f.get("value") for f in (item.get("fields") or [])
+                         if f.get("name") == "url"), None)
+    if atual != quer:
+        body = dict(item)
+        body.update({e: e in eventos for e in EVENTOS_CUSTOM})
+        for f in body.get("fields", []):
+            if f.get("name") == "url":
+                f["value"] = url
+        s, j = api("PUT", f"/notification/{item['id']}", body)
+        print(f"  notification {nome} (Webhook): atualizada (HTTP {s})"
+              + ("" if s in (200, 202) else f" {_msg(j)}"))
+    else:
+        print(f"  notification {nome} (Webhook): ja existe")
 
 
 def _remove_notification(nome: str, motivo: str = "") -> None:
@@ -599,15 +640,10 @@ def main():
                 s2, _ = api("DELETE", f"/notification/{n['id']}")
                 print(f"  notification legada 'Bus: midia.importada': "
                       f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
-        if not os.path.exists(BUS_DST):
-            shutil.copy(BUS_SRC, BUS_DST)
-            os.chmod(BUS_DST, 0o755)
-            print(f"  script sonarr-bus-notify.sh copiado pra {BUS_DST}")
-        else:
-            print("  script sonarr-bus-notify.sh: ja instalado")
-        _ensure_custom_script("Bus: todos os eventos",
-                              "/config/scripts/sonarr-bus-notify.sh",
-                              EVENTOS_CUSTOM)
+        _ensure_webhook("Bus: todos os eventos", "http://bus:8095/ingest",
+                        EVENTOS_CUSTOM)
+        _remove_file("sonarr-bus-notify.sh",
+                     "substituido pela Webhook nativa -> POST /ingest no hub")
     else:
         print("  bus: notify nao instalado (rode com BUS=1 pra ativar)")
 

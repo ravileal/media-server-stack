@@ -18,6 +18,9 @@ services:
               "--backup-dir", "/dados/backups", "--backup-manter", "7",
               "--docker-socket", "/var/run/docker.sock",
               "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}",
+              # tabela de rotas do `POST /ingest` (o Sonarr manda o payload dele e o hub
+              # decide o topico por `eventType`): copiada pro diretorio do stack no deploy
+              "--rotas", "/dados/rotas.json",
               # rede REAL do Docker onde o container descartavel do executor nasce: o nome
               # curto do compose nao vale na API do Docker (no e2e e e2e_media_net)
               "--executor-rede", "${BUS_EXECUTOR_REDE:-media_net}",
@@ -48,6 +51,8 @@ services:
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
+      # a tabela de rotas (versionada no repo, copiada pro diretorio do stack)
+      - ${BUS_ROTAS:-./rotas.json}:/dados/rotas.json:ro
       # para a entrega por comando: o hub cria um container descartavel do executor por execucao
       - /var/run/docker.sock:/var/run/docker.sock
     networks:

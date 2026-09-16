@@ -99,6 +99,20 @@ TOPOLOGIA = [
         "descricao": "Resultado da traducao de legenda (ptbr-subs)",
         "assinantes": [],
     },
+    # arquivo.renomeado: o Sonarr emite Rename e o /ingest roteia pra ca. Sem assinante
+    # (o evento fica guardado) — mas o topico PRECISA existir: topico inexistente
+    # derruba o evento na publicacao.
+    {
+        "nome": "arquivo.renomeado",
+        "descricao": "Arquivo renomeado pelo Sonarr (Rename)",
+        "assinantes": [],
+    },
+    # nao.classificado: destino dos eventos que nao casam com nenhuma rota do /ingest.
+    {
+        "nome": "nao.classificado",
+        "descricao": "Evento recebido no /ingest sem rota na tabela",
+        "assinantes": [],
+    },
 ]
 
 

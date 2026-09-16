@@ -491,7 +491,7 @@ log de tentativas e **retenção de 30 dias** com limpeza automática. O código
 | `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (imagem `webhook-bus:local`, SQLite em `./bus-dados`) |
 | rota `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a rota devolve 502 em vez de o nginx não subir |
 | `ptbr-subs` → `POST /eventos` | torna o serviço **assinante** de um tópico (o `GET /translate` continua igual) |
-| `scripts/sonarr-bus-notify.sh` | hook do Sonarr que publica `midia.importada` nos eventos Download/Upgrade |
+| `scripts/rotas.json` | tabela de rotas do `POST /ingest`: o Sonarr manda o payload dele (Webhook nativa do Sonarr) e o hub decide o tópico por `eventType` — nenhum script mora no container |
 
 ### Como ligar/desligar (opt-in idempotente)
 

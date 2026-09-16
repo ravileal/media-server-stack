@@ -1,0 +1,26 @@
+{
+  "produtores": {
+    "sonarr": {
+      "seletor": "/eventType",
+      "rotas": {
+        "Download": ["midia.importada"],
+        "Grab": ["episodio.prioridade"],
+        "SeriesAdd": ["midia.adicionada"],
+        "SeriesDelete": ["serie.removida"],
+        "EpisodeFileDelete": ["arquivo.removido"],
+        "Rename": ["arquivo.renomeado"]
+      },
+      "campos": {
+        "evento": "/eventType",
+        "titulo": "/series/title",
+        "series_id": "/series/id",
+        "tvdb_id": "/series/tvdbId",
+        "caminho": "/episodeFile/path",
+        "temporada": "/episodes/0/seasonNumber",
+        "episodios": "/episodes/0/episodeNumber",
+        "download_id": "/downloadId"
+      }
+    }
+  },
+  "topico_padrao": "nao.classificado"
+}
