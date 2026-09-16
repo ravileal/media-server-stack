@@ -47,8 +47,8 @@ PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
 IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-import-progressivo.sh")
 IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-import-progressivo.sh")
 IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
-BUS_SRC = os.path.join(ROOT, "scripts", "bus-notify.sh")
-BUS_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "bus-notify.sh")
+BUS_SRC = os.path.join(ROOT, "scripts", "sonarr-bus-notify.sh")
+BUS_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-bus-notify.sh")
 BUS_ON = os.environ.get("BUS", "0") == "1"
 _key: str = ""
 
@@ -473,16 +473,16 @@ def main():
         if not os.path.exists(BUS_DST):
             shutil.copy(BUS_SRC, BUS_DST)
             os.chmod(BUS_DST, 0o755)
-            print(f"  script bus-notify.sh copiado pra {BUS_DST}")
+            print(f"  script sonarr-bus-notify.sh copiado pra {BUS_DST}")
         else:
-            print("  script bus-notify.sh: ja instalado")
+            print("  script sonarr-bus-notify.sh: ja instalado")
         if "Bus: midia.importada" not in existing_n:
             body = {"name": "Bus: midia.importada", "implementation": "CustomScript",
                     "configContract": "CustomScriptSettings",
                     "onGrab": False, "onDownload": True, "onImport": False,
                     "onUpgrade": True, "onRename": False, "onSeriesAdd": False,
                     "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path", "value": "/config/scripts/bus-notify.sh"},
+                    "fields": [{"name": "path", "value": "/config/scripts/sonarr-bus-notify.sh"},
                                {"name": "arguments", "value": ""}]}
             s, j = post("/notification", body)
             print(f"  notification Bus: midia.importada: "

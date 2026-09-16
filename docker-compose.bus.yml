@@ -14,7 +14,8 @@ services:
     image: ${BUS_IMAGE:-webhook-bus:local}
     container_name: ${BUS_CONTAINER:-bus}
     restart: unless-stopped
-    command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30"]
+    command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30",
+              "--backup-dir", "/dados/backups", "--backup-manter", "7"]
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
     networks:

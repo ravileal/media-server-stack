@@ -491,7 +491,7 @@ log de tentativas e **retenção de 30 dias** com limpeza automática. O código
 | `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (imagem `webhook-bus:local`, SQLite em `./bus-dados`) |
 | rota `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a rota devolve 502 em vez de o nginx não subir |
 | `ptbr-subs` → `POST /eventos` | torna o serviço **assinante** de um tópico (o `GET /translate` continua igual) |
-| `scripts/bus-notify.sh` | hook do Sonarr que publica `midia.importada` nos eventos Download/Upgrade |
+| `scripts/sonarr-bus-notify.sh` | hook do Sonarr que publica `midia.importada` nos eventos Download/Upgrade |
 
 ### Como ligar/desligar (opt-in idempotente)
 
@@ -510,7 +510,7 @@ log de tentativas e **retenção de 30 dias** com limpeza automática. O código
 |---|---|
 | hook do Sonarr (Download, com o env que ele passa) | `http=202`; 1 evento → **2 entregas** |
 | retry por assinante | `ptbr-subs` tomou **HTTP 404** (endpoint ainda não existia) e foi retentado → **entregue na 4ª tentativa** |
-| falha permanente | o outro assinante morreu em 3 tentativas → `falha_permanente` |
+| falha permanente | o outro assinante (consumidor de teste) morreu em 3 tentativas → `falha_permanente` |
 | reenvio manual | `POST /entregas/{id}/reenviar` nas duas mortas → **4/4 entregue** |
 | sobrevive a restart | `/metricas` manteve 2 eventos / 4 entregas / 16 tentativas após recriar o container |
 | entrega em voo + `kill -9` | boot loga `1 entregas presas em 'em_entrega' devolvidas para 'pendente'` → a entrega é **refeita e concluída** |
