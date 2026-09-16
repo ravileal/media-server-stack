@@ -11,7 +11,7 @@
 #   Grab               episodio.prioridade   fonte, evento, titulo, series_id, episodios, download_id
 #   Download/Upgrade   midia.importada       fonte, evento, titulo, series_id, caminho, temporada
 #   SeriesAdd          midia.adicionada      fonte, evento, titulo, series_id, tvdb_id
-#   SeriesDelete       serie.removida        fonte, evento, titulo, series_id
+#   SeriesDelete       serie.removida        fonte, evento, titulo, series_id, tvdb_id
 #   EpisodeFileDelete  arquivo.removido      fonte, evento, titulo, caminho, temporada
 #   Rename             arquivo.renomeado     fonte, evento, titulo, caminho, temporada
 #   Test               (nao publica)         responde "ok (bus em <url>)"
@@ -67,12 +67,14 @@ case "${sonarr_eventtype:-}" in
     publica midia.adicionada "$corpo"
     ;;
   SeriesDelete)
+    # tvdb_id e o que o jellyfin-refresh usa pra achar o item no Jellyfin
     corpo=$(jq -nc \
       --arg fonte "sonarr" \
       --arg evento "${sonarr_eventtype}" \
       --arg titulo "${sonarr_series_title:-}" \
       --argjson series_id "${sonarr_series_id:-0}" \
-      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id}')
+      --argjson tvdb_id "${sonarr_series_tvdbid:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id, tvdb_id:$tvdb_id}')
     publica serie.removida "$corpo"
     ;;
   EpisodeFileDelete)

@@ -14,6 +14,8 @@ Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
      JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
      SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
      do refresh do Jellyfin; aponte pra outra porta em testes, ex: 32561),
+     BUS=1 (o refresh/delete vira comando do hub: nao instala o script no
+     container do Sonarr nem cria a notification direta),
      JELLYFIN_AUDIO_LANG (default jpn), JELLYFIN_SUBTITLE_LANG (default por),
      JELLYFIN_SUBTITLE_MODE (default Always — legenda sempre visivel).
 """
@@ -39,6 +41,7 @@ CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 SONARR_NAME = "Jellyfin Refresh"
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
+BUS_ON = os.environ.get("BUS", "0") == "1"
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -204,58 +207,68 @@ if jf_key:
 else:
     bad(f"API key do Jellyfin nao criada (GET /Auth/Keys -> HTTP {s})")
 
-if os.path.exists(SCRIPT_SRC):
-    content = open(SCRIPT_SRC, encoding="utf-8").read() \
-        .replace("__JELLYFIN_API_KEY__", jf_key)
-    os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
-    if not os.path.exists(SCRIPT_DST) or \
-            open(SCRIPT_DST, encoding="utf-8").read() != content:
-        tmp = SCRIPT_DST + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.chmod(tmp, 0o755)
-        os.replace(tmp, SCRIPT_DST)
-        ok(f"script instalado em {SCRIPT_DST}")
-    else:
-        ok("script jellyfin-refresh.sh ja instalado")
+if BUS_ON:
+    # 3c) BUS=1: o refresh/delete do Jellyfin vira comando do hub (o mesmo
+    #     comando jellyfin-refresh assina midia.importada, serie.removida e
+    #     arquivo.removido — topologia em scripts/bus-provisionar.py). Nao
+    #     instala o script no container do Sonarr nem cria a notification: a
+    #     acao nao pode rodar duas vezes. A API key 'sonarr-refresh' (acima)
+    #     segue sendo criada — e ela que o operador usa como JELLYFIN_API_KEY
+    #     no ambiente do hub/executor.
+    ok("jellyfin-refresh: caminho direto desligado (BUS=1 — vira comando do hub)")
 else:
-    bad(f"template ausente: {SCRIPT_SRC}")
-
-# notification CustomScript (cria se faltar; REPARA se existir sem algum
-# evento — instalacoes feitas antes da sincronizacao de remocao precisam
-# de PUT pra ligar onSeriesDelete/onEpisodeFileDelete)
-EVENTS = ("onDownload", "onUpgrade", "onSeriesDelete", "onEpisodeFileDelete")
-EVT_LABEL = "refresh no import; delete sincronizado (serie/ep)"
-s, notifs = sonarr_api("GET", "/notification")
-notif = None
-if isinstance(notifs, list):
-    notif = next((n for n in notifs if n.get("name") == SONARR_NAME), None)
-if notif:
-    missing = [f for f in EVENTS if not notif.get(f)]
-    if missing:
-        body = dict(notif)
-        for f in missing:
-            body[f] = True
-        s, j = sonarr_api("PUT", f"/notification/{notif['id']}", body)
-        if s in (200, 202):
-            ok(f"notification '{SONARR_NAME}' reparada (ligados: {', '.join(missing)})")
+    if os.path.exists(SCRIPT_SRC):
+        content = open(SCRIPT_SRC, encoding="utf-8").read() \
+            .replace("__JELLYFIN_API_KEY__", jf_key)
+        os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
+        if not os.path.exists(SCRIPT_DST) or \
+                open(SCRIPT_DST, encoding="utf-8").read() != content:
+            tmp = SCRIPT_DST + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(content)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, SCRIPT_DST)
+            ok(f"script instalado em {SCRIPT_DST}")
         else:
-            bad(f"reparar notification: HTTP {s} {j}")
+            ok("script jellyfin-refresh.sh ja instalado")
     else:
-        ok(f"notification '{SONARR_NAME}' ja existe com todos os eventos")
-else:
-    body = {"name": SONARR_NAME, "implementation": "CustomScript",
-            "configContract": "CustomScriptSettings",
-            "onGrab": False, "onDownload": True, "onUpgrade": True,
-            "onSeriesDelete": True, "onEpisodeFileDelete": True,
-            "onRename": False, "onSeriesAdd": False,
-            "fields": [{"name": "path", "value": "/config/scripts/jellyfin-refresh.sh"},
-                       {"name": "arguments", "value": ""}]}
-    s, j = sonarr_api("POST", "/notification", body)
-    if s == 201:
-        ok(f"notification '{SONARR_NAME}' criada ({EVT_LABEL})")
+        bad(f"template ausente: {SCRIPT_SRC}")
+
+    # notification CustomScript (cria se faltar; REPARA se existir sem algum
+    # evento — instalacoes feitas antes da sincronizacao de remocao precisam
+    # de PUT pra ligar onSeriesDelete/onEpisodeFileDelete)
+    EVENTS = ("onDownload", "onUpgrade", "onSeriesDelete", "onEpisodeFileDelete")
+    EVT_LABEL = "refresh no import; delete sincronizado (serie/ep)"
+    s, notifs = sonarr_api("GET", "/notification")
+    notif = None
+    if isinstance(notifs, list):
+        notif = next((n for n in notifs if n.get("name") == SONARR_NAME), None)
+    if notif:
+        missing = [f for f in EVENTS if not notif.get(f)]
+        if missing:
+            body = dict(notif)
+            for f in missing:
+                body[f] = True
+            s, j = sonarr_api("PUT", f"/notification/{notif['id']}", body)
+            if s in (200, 202):
+                ok(f"notification '{SONARR_NAME}' reparada (ligados: {', '.join(missing)})")
+            else:
+                bad(f"reparar notification: HTTP {s} {j}")
+        else:
+            ok(f"notification '{SONARR_NAME}' ja existe com todos os eventos")
     else:
-        bad(f"criar notification: HTTP {s} {j}")
+        body = {"name": SONARR_NAME, "implementation": "CustomScript",
+                "configContract": "CustomScriptSettings",
+                "onGrab": False, "onDownload": True, "onUpgrade": True,
+                "onSeriesDelete": True, "onEpisodeFileDelete": True,
+                "onRename": False, "onSeriesAdd": False,
+                "fields": [{"name": "path", "value": "/config/scripts/jellyfin-refresh.sh"},
+                           {"name": "arguments", "value": ""}]}
+        s, j = sonarr_api("POST", "/notification", body)
+        if s == 201:
+            ok(f"notification '{SONARR_NAME}' criada ({EVT_LABEL})")
+        else:
+            bad(f"criar notification: HTTP {s} {j}")
 
 # 4) usuario SEM senha (o admin tem senha obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin

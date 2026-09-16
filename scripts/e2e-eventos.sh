@@ -43,7 +43,11 @@ dispara SeriesAdd \
   -e sonarr_series_tvdbid=12345
 dispara SeriesDelete \
   -e sonarr_series_title="Teste Hub" \
-  -e sonarr_series_id=42
+  -e sonarr_series_id=42 \
+  -e sonarr_series_tvdbid=12345
+# o jellyfin-refresh (agora comando) reinicia o Sonarr neste evento — workaround do bug #8770
+# do cache de tracked downloads. Espera ele voltar antes do proximo evento.
+sleep 15
 dispara EpisodeFileDelete \
   -e sonarr_series_title="Teste Hub" \
   -e sonarr_episodefile_path="/animes/Teste Hub/S01E01.mkv" \

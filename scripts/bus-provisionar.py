@@ -8,11 +8,15 @@ serem criados:
     topico               assinante           tipo     destino
     midia.importada      ptbr-subs           webhook  http://ptbr-subs:8080/eventos (4 tent./5s)
     midia.importada      import-progressivo  comando  import-progressivo (300000 ms)
+    midia.importada      jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
     episodio.prioridade  prioriza-eps        comando  prioriza-eps (120000 ms)
     midia.adicionada     licenca-br          comando  licenca-br (120000 ms)
-    serie.removida       seerr-sync          webhook  (comentado — a fazer)
-    arquivo.removido     limpar-residuo      comando  (comentado — a fazer)
-    legenda.status       jellyfin-refresh    webhook  (comentado — a fazer)
+    serie.removida       jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
+    arquivo.removido     jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
+
+    O MESMO comando jellyfin-refresh assina midia.importada, serie.removida e
+    arquivo.removido; ele decide pelo campo `evento` do JSON. Era um CustomScript
+    direto no Sonarr com 4 eventos; agora o fan-out e do hub.
 
 Os TOPICOS existem antes de qualquer produtor publicar (topico inexistente ->
 HTTP 404 e o evento se perde, porque o produtor e fire-and-forget).
@@ -42,6 +46,10 @@ TOPOLOGIA = [
             # sincrono) — teto maior que o dos outros comandos.
             {"nome": "import-progressivo", "tipo": "comando",
              "comando": "import-progressivo", "timeout_ms": 300000},
+            # jellyfin-refresh: refresh da lib quando o arquivo foi importado
+            # (Download/Upgrade). Decide pelo campo `evento` do JSON.
+            {"nome": "jellyfin-refresh", "tipo": "comando",
+             "comando": "jellyfin-refresh", "timeout_ms": 120000},
         ],
     },
     # episodio.prioridade -> prioriza-eps (comando): script na allowlist do
@@ -64,19 +72,28 @@ TOPOLOGIA = [
              "comando": "licenca-br", "timeout_ms": 120000},
         ],
     },
-    # serie.removida -> seerr-sync (webhook): a fazer.
+    # serie.removida -> jellyfin-refresh (comando): apaga o item no Jellyfin
+    # (match por tvdb_id) e reinicia o Sonarr (bug #8770). O mesmo script
+    # (executor/scripts/jellyfin-refresh.sh) assina os tres topicos.
     {
         "nome": "serie.removida",
         "descricao": "Serie removida do Sonarr (SeriesDelete)",
-        "assinantes": [],
+        "assinantes": [
+            {"nome": "jellyfin-refresh", "tipo": "comando",
+             "comando": "jellyfin-refresh", "timeout_ms": 120000},
+        ],
     },
-    # arquivo.removido -> limpar-residuo (comando): a fazer.
+    # arquivo.removido -> jellyfin-refresh (comando): apaga o item Episode
+    # (match por caminho). Mesmo comando dos outros dois topicos.
     {
         "nome": "arquivo.removido",
         "descricao": "Arquivo de episodio removido (EpisodeFileDelete)",
-        "assinantes": [],
+        "assinantes": [
+            {"nome": "jellyfin-refresh", "tipo": "comando",
+             "comando": "jellyfin-refresh", "timeout_ms": 120000},
+        ],
     },
-    # legenda.status -> jellyfin-refresh (webhook): a fazer.
+    # legenda.status: ainda sem assinante.
     {
         "nome": "legenda.status",
         "descricao": "Resultado da traducao de legenda (ptbr-subs)",

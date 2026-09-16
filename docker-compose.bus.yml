@@ -26,18 +26,26 @@ services:
               # o hub loga o aviso e nao repassa
               "--executor-env", "SONARR_URL",
               "--executor-env", "SONARR_API_KEY",
+              "--executor-env", "JELLYFIN_URL",
+              "--executor-env", "JELLYFIN_API_KEY",
               "--executor-env", "TRANSMISSION_URL",
               "--executor-env", "TRANSMISSION_USER",
               "--executor-env", "TRANSMISSION_PASS"]
     environment:
-      # URL do stack (na mesma rede do hub); a chave e os usuarios do Transmission sao
-      # SEGREDO e nao tem valor no repo: preencha no .env do host (SONARR_API_KEY=...,
-      # TRANSMISSION_USER=..., TRANSMISSION_PASS=...) ou exporte antes de subir
+      # URL do stack (na mesma rede do hub); a chave do Sonarr, a do Jellyfin
+      # (usada pelo comando jellyfin-refresh) e os usuarios do Transmission sao
+      # SEGREDO e nao tem valor no repo: preencha no .env do host
+      # (SONARR_API_KEY=..., JELLYFIN_API_KEY=..., TRANSMISSION_USER=...,
+      # TRANSMISSION_PASS=...) ou exporte antes de subir
       - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
+      - JELLYFIN_URL=${JELLYFIN_URL:-http://jellyfin:8096}
       - TRANSMISSION_URL=${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
-      - SONARR_API_KEY
-      - TRANSMISSION_USER
-      - TRANSMISSION_PASS
+      # interpolacao EXPLICITA: item "seco" (`- VAR`) o Compose resolve do shell do host,
+      # nao do .env — e ai a variavel chega vazia no hub (e o guard `:?` do comando dispara)
+      - SONARR_API_KEY=${SONARR_API_KEY:-}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
+      - TRANSMISSION_USER=${TRANSMISSION_USER:-}
+      - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
       # para a entrega por comando: o hub cria um container descartavel do executor por execucao

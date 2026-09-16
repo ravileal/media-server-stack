@@ -9,11 +9,14 @@ Com BUS=1 instala a notification `Bus: todos os eventos` (CustomScript, todos os
 eventos) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por evento
 no hub — e DESLIGA o caminho direto: remove a notification `PT-BR Subs → Tradução`
 (quem entrega a tradução passa a ser o hub, com o ptbr-subs assinante de
-`midia.importada`; a topologia mora em scripts/bus-provisionar.py) e as três
+`midia.importada`; a topologia mora em scripts/bus-provisionar.py), as três
 notifications diretas que viram comando do hub (`Licença BR → Perfil`,
-`Prioriza Episodios (fila)`, `Import Progressivo (pack)`), sem instalar os
-scripts correspondentes no container do Sonarr (a ação não pode rodar duas
-vezes). Com BUS=0 as três continuam no caminho direto.
+`Prioriza Episodios (fila)`, `Import Progressivo (pack)`) e a `Jellyfin Refresh`
+(que vira o comando jellyfin-refresh), sem instalar os scripts correspondentes no
+container do Sonarr (a ação não pode rodar duas vezes). Também limpa os scripts
+mortos do container (sonarr-licenca-br.sh, sonarr-prioriza-eps.sh,
+sonarr-import-progressivo.sh, ptbr-subs-notify.sh) e o log bus-notify.log.
+Com BUS=0 as três continuam no caminho direto.
 Sem o hub (BUS=0) o ptbr-subs ainda usa o caminho direto: com PTBR_SUBS=1 instala
 o notify do ptbr-subs (onDownload/onUpgrade), que pede a tradução EN->PT-BR da
 legenda embutida no evento de import.
@@ -58,6 +61,12 @@ IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
 BUS_SRC = os.path.join(ROOT, "scripts", "sonarr-bus-notify.sh")
 BUS_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-bus-notify.sh")
 BUS_ON = os.environ.get("BUS", "0") == "1"
+SCRIPTS_DST = os.path.join(ROOT, "sonarr", "config", "scripts")
+# Scripts/logs que o hub aposenta quando BUS=1: sem eles nenhum hook antigo
+# pode rodar a acao de novo por fora do bus.
+MORTOS = ("sonarr-licenca-br.sh", "sonarr-prioriza-eps.sh",
+          "sonarr-import-progressivo.sh", "ptbr-subs-notify.sh",
+          "bus-notify.log")
 _key: str = ""
 
 
@@ -245,6 +254,25 @@ def _remove_notification(nome: str, motivo: str = "") -> None:
                   + (f"removida{extra}" if s == 200 else f"HTTP {s}"))
             return
     print(f"  notification direta '{nome}': ja ausente")
+
+
+def _remove_file(nome: str, motivo: str = "") -> None:
+    """Remove um script/log do container do Sonarr (idempotente).
+
+    Usada quando o hub assume a entrega (BUS=1): o script do caminho direto
+    nao pode sobrar no container, senao um hook antigo (ou um manual) chama a
+    acao de novo. Loga o que removeu.
+    """
+    caminho = os.path.join(SCRIPTS_DST, nome)
+    if os.path.exists(caminho):
+        try:
+            os.remove(caminho)
+            extra = f" — {motivo}" if motivo else ""
+            print(f"  script morto '{nome}': removido{extra}")
+        except OSError as exc:
+            print(f"  script morto '{nome}': FALHOU ({exc})")
+    else:
+        print(f"  script morto '{nome}': ja ausente")
 
 
 def ensure_download_client() -> None:
@@ -582,6 +610,17 @@ def main():
                               EVENTOS_CUSTOM)
     else:
         print("  bus: notify nao instalado (rode com BUS=1 pra ativar)")
+
+    # 8c) BUS=1: o jellyfin-refresh vira comando do hub (midia.importada,
+    #     serie.removida e arquivo.removido). A notification direta
+    #     'Jellyfin Refresh' sai e os scripts/logs que so existiam no caminho
+    #     direto sao removidos do container — senao um hook antigo os chama de
+    #     novo e a acao roda duas vezes. Com BUS=0 nada e tocado.
+    if BUS_ON:
+        _remove_notification("Jellyfin Refresh",
+                             "quem entrega e o hub (comando jellyfin-refresh)")
+        for morto in MORTOS:
+            _remove_file(morto, "caminho direto substituido pelo hub")
 
     # 9) prioriza os primeiros episodios na fila do download client (default ON):
     #    no Grab, o script reordena a fila do Transmission por SxxExx e da

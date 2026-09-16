@@ -27,8 +27,8 @@ Contexto do hub (sempre):
 | `WEBHOOK_BUS_EVENTO_ID` | id do evento |
 | `WEBHOOK_BUS_TENTATIVA` | numero da tentativa |
 
-Campos do evento (JSON) que os comandos usam: `titulo`, `series_id`, `episodios`,
-`download_id`, `caminho`, `temporada` (depende do topico).
+Campos do evento (JSON) que os comandos usam: `evento`, `titulo`, `series_id`,
+`episodios`, `download_id`, `caminho`, `temporada`, `tvdb_id` (depende do topico).
 
 APIs do stack (por env, **nunca fixas no codigo**; vem do hub/`.env`):
 
@@ -36,6 +36,8 @@ APIs do stack (por env, **nunca fixas no codigo**; vem do hub/`.env`):
 |----------|-------------|-----------|
 | `SONARR_URL` | sim | ex.: `http://sonarr:8989` |
 | `SONARR_API_KEY` | sim | chave da API do Sonarr (nao entra no repo) |
+| `JELLYFIN_URL` | sim* | ex.: `http://jellyfin:8096` (default `http://jellyfin:8096`) |
+| `JELLYFIN_API_KEY` | sim* | chave da API do Jellyfin (nao entra no repo) |
 | `TRANSMISSION_URL` | sim* | ex.: `http://transmission:9091/transmission/rpc` |
 | `TRANSMISSION_USER` | nao | vazio = sem auth |
 | `TRANSMISSION_PASS` | nao | vazio = sem auth |
@@ -63,6 +65,7 @@ foi feita, sai 0 com uma linha explicando.
 | `prioriza-eps` | `episodio.prioridade` | reordena a fila do Transmission da serie por temporada/episodio |
 | `licenca-br` | `midia.adicionada` | detecta a licenca BR no JustWatch e aplica o Quality Profile |
 | `import-progressivo` | `midia.importada` | importa os arquivos de um pack conforme terminam de baixar |
+| `jellyfin-refresh` | `midia.importada`, `serie.removida`, `arquivo.removido` | sincroniza o Jellyfin: refresh no import; apaga o item (serie por tvdb_id, ep por caminho) e reinicia o Sonarr no SeriesDelete |
 
 ## Adicionar um script
 
