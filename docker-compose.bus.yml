@@ -15,9 +15,14 @@ services:
     container_name: ${BUS_CONTAINER:-bus}
     restart: unless-stopped
     command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30",
-              "--backup-dir", "/dados/backups", "--backup-manter", "7"]
+              "--backup-dir", "/dados/backups", "--backup-manter", "7",
+              "--docker-socket", "/var/run/docker.sock",
+              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}",
+              "--executor-rede", "media_net"]
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
+      # para a entrega por comando: o hub cria um container descartavel do executor por execucao
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - media_net
     healthcheck:
