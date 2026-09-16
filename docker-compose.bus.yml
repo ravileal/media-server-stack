@@ -17,9 +17,27 @@ services:
     command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30",
               "--backup-dir", "/dados/backups", "--backup-manter", "7",
               "--docker-socket", "/var/run/docker.sock",
-              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}"]
-              # para o comando alcançar os serviços do stack, aponte BUS_EXECUTOR_REDE para a rede
-              # de verdade (ex.: e2e_media_net) — o nome curto do compose nao vale na API do Docker
+              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}",
+              # rede REAL do Docker onde o container descartavel do executor nasce: o nome
+              # curto do compose nao vale na API do Docker (no e2e e e2e_media_net)
+              "--executor-rede", "${BUS_EXECUTOR_REDE:-media_net}",
+              # repassa do ambiente do hub para o executor as variaveis que falam com as
+              # APIs do stack (mesmo contrato de `docker run -e NOME`); ausente no hub =
+              # o hub loga o aviso e nao repassa
+              "--executor-env", "SONARR_URL",
+              "--executor-env", "SONARR_API_KEY",
+              "--executor-env", "TRANSMISSION_URL",
+              "--executor-env", "TRANSMISSION_USER",
+              "--executor-env", "TRANSMISSION_PASS"]
+    environment:
+      # URL do stack (na mesma rede do hub); a chave e os usuarios do Transmission sao
+      # SEGREDO e nao tem valor no repo: preencha no .env do host (SONARR_API_KEY=...,
+      # TRANSMISSION_USER=..., TRANSMISSION_PASS=...) ou exporte antes de subir
+      - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
+      - TRANSMISSION_URL=${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
+      - SONARR_API_KEY
+      - TRANSMISSION_USER
+      - TRANSMISSION_PASS
     volumes:
       - ${BUS_DADOS:-./bus-dados}:/dados
       # para a entrega por comando: o hub cria um container descartavel do executor por execucao

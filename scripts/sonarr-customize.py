@@ -9,7 +9,11 @@ Com BUS=1 instala a notification `Bus: todos os eventos` (CustomScript, todos os
 eventos) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por evento
 no hub — e DESLIGA o caminho direto: remove a notification `PT-BR Subs → Tradução`
 (quem entrega a tradução passa a ser o hub, com o ptbr-subs assinante de
-`midia.importada`; a topologia mora em scripts/bus-provisionar.py).
+`midia.importada`; a topologia mora em scripts/bus-provisionar.py) e as três
+notifications diretas que viram comando do hub (`Licença BR → Perfil`,
+`Prioriza Episodios (fila)`, `Import Progressivo (pack)`), sem instalar os
+scripts correspondentes no container do Sonarr (a ação não pode rodar duas
+vezes). Com BUS=0 as três continuam no caminho direto.
 Sem o hub (BUS=0) o ptbr-subs ainda usa o caminho direto: com PTBR_SUBS=1 instala
 o notify do ptbr-subs (onDownload/onUpgrade), que pede a tradução EN->PT-BR da
 legenda embutida no evento de import.
@@ -225,6 +229,22 @@ def _ensure_custom_script(nome: str, caminho: str,
               + ("" if s in (200, 202) else f" {_msg(j)}"))
     else:
         print(f"  notification {nome}: ja existe")
+
+
+def _remove_notification(nome: str, motivo: str = "") -> None:
+    """Remove uma notification direta pelo nome (idempotente).
+
+    Usada quando o hub assume a entrega (BUS=1): o caminho direto precisa sair
+    pra acao nao rodar duas vezes. Loga o que removeu.
+    """
+    for n in get("/notification"):
+        if n.get("name") == nome:
+            s, _ = api("DELETE", f"/notification/{n['id']}")
+            extra = f" — {motivo}" if motivo else ""
+            print(f"  notification direta '{nome}': "
+                  + (f"removida{extra}" if s == 200 else f"HTTP {s}"))
+            return
+    print(f"  notification direta '{nome}': ja ausente")
 
 
 def ensure_download_client() -> None:
@@ -451,28 +471,44 @@ def main():
     else:
         print(f"  perfis alvo incompletos ({len(have & TARGETS)}/4) — nada removido")
 
-    # 6) script de licenca PRIMEIRO (a notification valida o path no container)
-    os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
-    if not os.path.exists(SCRIPT_DST):
-        shutil.copy(SCRIPT_SRC, SCRIPT_DST)
-        os.chmod(SCRIPT_DST, 0o755)
-        print(f"  script copiado pra {SCRIPT_DST}")
-    else:
-        print("  script de licenca: ja instalado")
-
-    # 7) notification CustomScript (onSeriesAdd)
+    # 6) as TRES acoes que o hub passa a entregar por comando (licenca-br em
+    #    midia.adicionada, prioriza-eps em episodio.prioridade, import-progressivo
+    #    em midia.importada — topologia em scripts/bus-provisionar.py) tem caminho
+    #    direto no Sonarr. Com BUS=1 as notifications diretas saem e os scripts
+    #    nao sao instalados no container (senao a acao roda duas vezes). Com BUS=0
+    #    o comportamento de hoje e mantido.
     existing_n = {n["name"] for n in get("/notification")}
-    if "Licença BR → Perfil" not in existing_n:
-        body = {"name": "Licença BR → Perfil", "implementation": "CustomScript",
-                "configContract": "CustomScriptSettings",
-                "onGrab": False, "onDownload": False, "onImport": False,
-                "onRename": False, "onSeriesAdd": True, "onEpisodeFileDelete": False,
-                "fields": [{"name": "path", "value": "/config/scripts/sonarr-licenca-br.sh"},
-                           {"name": "arguments", "value": ""}]}
-        s, j = post("/notification", body)
-        print(f"  notification Licença BR → Perfil: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+    if BUS_ON:
+        _remove_notification("Licença BR → Perfil",
+                             "quem entrega e o hub via midia.adicionada (comando licenca-br)")
+        _remove_notification("Prioriza Episodios (fila)",
+                             "quem entrega e o hub via episodio.prioridade (comando prioriza-eps)")
+        _remove_notification("Import Progressivo (pack)",
+                             "quem entrega e o hub via midia.importada (comando import-progressivo)")
+        print("  scripts de licenca/prioriza-eps/import-progressivo: nao instalados "
+              "(BUS=1 — viram comandos do hub)")
     else:
-        print("  notification Licença BR → Perfil: ja existe")
+        # 6a) script de licenca PRIMEIRO (a notification valida o path no container)
+        os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
+        if not os.path.exists(SCRIPT_DST):
+            shutil.copy(SCRIPT_SRC, SCRIPT_DST)
+            os.chmod(SCRIPT_DST, 0o755)
+            print(f"  script copiado pra {SCRIPT_DST}")
+        else:
+            print("  script de licenca: ja instalado")
+
+        # 6b) notification CustomScript (onSeriesAdd)
+        if "Licença BR → Perfil" not in existing_n:
+            body = {"name": "Licença BR → Perfil", "implementation": "CustomScript",
+                    "configContract": "CustomScriptSettings",
+                    "onGrab": False, "onDownload": False, "onImport": False,
+                    "onRename": False, "onSeriesAdd": True, "onEpisodeFileDelete": False,
+                    "fields": [{"name": "path", "value": "/config/scripts/sonarr-licenca-br.sh"},
+                               {"name": "arguments", "value": ""}]}
+            s, j = post("/notification", body)
+            print(f"  notification Licença BR → Perfil: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+        else:
+            print("  notification Licença BR → Perfil: ja existe")
 
     # 8) ptbr-subs: com o hub ligado (BUS=1) a entrega passa a ser por
     #    assinatura do topico midia.importada (scripts/bus-provisionar.py) e o
@@ -551,25 +587,29 @@ def main():
     #    no Grab, o script reordena a fila do Transmission por SxxExx e da
     #    prioridade alta de banda aos primeiros. PRIORIZA_EPS=0 desliga.
     if PRIORIZA_ON:
-        if not os.path.exists(PRIORIZA_DST):
-            shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
-            os.chmod(PRIORIZA_DST, 0o755)
-            print(f"  script sonarr-prioriza-eps.sh copiado pra {PRIORIZA_DST}")
+        if BUS_ON:
+            print("  prioriza-eps: caminho direto desligado (BUS=1 — vira comando "
+                  "prioriza-eps em episodio.prioridade); script nao instalado")
         else:
-            print("  script sonarr-prioriza-eps.sh: ja instalado")
-        if "Prioriza Episodios (fila)" not in existing_n:
-            body = {"name": "Prioriza Episodios (fila)", "implementation": "CustomScript",
-                    "configContract": "CustomScriptSettings",
-                    "onGrab": True, "onDownload": False, "onImport": False,
-                    "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path",
-                                "value": "/config/scripts/sonarr-prioriza-eps.sh"},
-                               {"name": "arguments", "value": ""}]}
-            s, j = post("/notification", body)
-            print(f"  notification Prioriza Episodios (fila): "
-                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-        else:
-            print("  notification Prioriza Episodios (fila): ja existe")
+            if not os.path.exists(PRIORIZA_DST):
+                shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
+                os.chmod(PRIORIZA_DST, 0o755)
+                print(f"  script sonarr-prioriza-eps.sh copiado pra {PRIORIZA_DST}")
+            else:
+                print("  script sonarr-prioriza-eps.sh: ja instalado")
+            if "Prioriza Episodios (fila)" not in existing_n:
+                body = {"name": "Prioriza Episodios (fila)", "implementation": "CustomScript",
+                        "configContract": "CustomScriptSettings",
+                        "onGrab": True, "onDownload": False, "onImport": False,
+                        "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+                        "fields": [{"name": "path",
+                                    "value": "/config/scripts/sonarr-prioriza-eps.sh"},
+                                   {"name": "arguments", "value": ""}]}
+                s, j = post("/notification", body)
+                print(f"  notification Prioriza Episodios (fila): "
+                      f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+            else:
+                print("  notification Prioriza Episodios (fila): ja existe")
     else:
         print("  prioriza-eps: desligado (PRIORIZA_EPS=0)")
 
@@ -577,25 +617,29 @@ def main():
     #     biblioteca assim que o arquivo termina de baixar — da pra assistir o
     #     ep 1 sem esperar o pack inteiro. IMPORT_PROGRESSIVO=0 desliga.
     if IMP_ON:
-        if not os.path.exists(IMP_DST):
-            shutil.copy(IMP_SRC, IMP_DST)
-            os.chmod(IMP_DST, 0o755)
-            print(f"  script sonarr-import-progressivo.sh copiado pra {IMP_DST}")
+        if BUS_ON:
+            print("  import-progressivo: caminho direto desligado (BUS=1 — vira comando "
+                  "import-progressivo em midia.importada); script nao instalado")
         else:
-            print("  script sonarr-import-progressivo.sh: ja instalado")
-        if "Import Progressivo (pack)" not in existing_n:
-            body = {"name": "Import Progressivo (pack)", "implementation": "CustomScript",
-                    "configContract": "CustomScriptSettings",
-                    "onGrab": True, "onDownload": False, "onImport": False,
-                    "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path",
-                                "value": "/config/scripts/sonarr-import-progressivo.sh"},
-                               {"name": "arguments", "value": ""}]}
-            s, j = post("/notification", body)
-            print(f"  notification Import Progressivo (pack): "
-                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-        else:
-            print("  notification Import Progressivo (pack): ja existe")
+            if not os.path.exists(IMP_DST):
+                shutil.copy(IMP_SRC, IMP_DST)
+                os.chmod(IMP_DST, 0o755)
+                print(f"  script sonarr-import-progressivo.sh copiado pra {IMP_DST}")
+            else:
+                print("  script sonarr-import-progressivo.sh: ja instalado")
+            if "Import Progressivo (pack)" not in existing_n:
+                body = {"name": "Import Progressivo (pack)", "implementation": "CustomScript",
+                        "configContract": "CustomScriptSettings",
+                        "onGrab": True, "onDownload": False, "onImport": False,
+                        "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
+                        "fields": [{"name": "path",
+                                    "value": "/config/scripts/sonarr-import-progressivo.sh"},
+                                   {"name": "arguments", "value": ""}]}
+                s, j = post("/notification", body)
+                print(f"  notification Import Progressivo (pack): "
+                      f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+            else:
+                print("  notification Import Progressivo (pack): ja existe")
     else:
         print("  import-progressivo: desligado (IMPORT_PROGRESSIVO=0)")
 

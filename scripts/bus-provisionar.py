@@ -5,13 +5,14 @@ Idempotente: cria TODOS os topicos e os assinantes ATIVOS. Os assinantes que
 ainda nao estao ligados ficam documentados (comentados) na tabela abaixo, sem
 serem criados:
 
-    topico               assinante         tipo     destino
-    midia.importada      ptbr-subs         webhook  http://ptbr-subs:8080/eventos (4 tent./5s)
-    episodio.prioridade  prioriza-eps      comando  prioriza-eps (comentado — portar o script)
-    midia.adicionada     licenca-br        comando  licenca-br (comentado — portar o script)
-    serie.removida       seerr-sync        webhook  (comentado — a fazer)
-    arquivo.removido     limpar-residuo    comando  (comentado — a fazer)
-    legenda.status       jellyfin-refresh  webhook  (comentado — a fazer)
+    topico               assinante           tipo     destino
+    midia.importada      ptbr-subs           webhook  http://ptbr-subs:8080/eventos (4 tent./5s)
+    midia.importada      import-progressivo  comando  import-progressivo (300000 ms)
+    episodio.prioridade  prioriza-eps        comando  prioriza-eps (120000 ms)
+    midia.adicionada     licenca-br          comando  licenca-br (120000 ms)
+    serie.removida       seerr-sync          webhook  (comentado — a fazer)
+    arquivo.removido     limpar-residuo      comando  (comentado — a fazer)
+    legenda.status       jellyfin-refresh    webhook  (comentado — a fazer)
 
 Os TOPICOS existem antes de qualquer produtor publicar (topico inexistente ->
 HTTP 404 e o evento se perde, porque o produtor e fire-and-forget).
@@ -37,20 +38,31 @@ TOPOLOGIA = [
             {"nome": "ptbr-subs", "tipo": "webhook",
              "url": "http://ptbr-subs:8080/eventos",
              "max_tentativas": 4, "backoff_ms": 5000},
+            # import-progressivo espera o pack terminar de baixar (polling
+            # sincrono) — teto maior que o dos outros comandos.
+            {"nome": "import-progressivo", "tipo": "comando",
+             "comando": "import-progressivo", "timeout_ms": 300000},
         ],
     },
-    # episodio.prioridade -> prioriza-eps (comando): ativar quando o script
-    # estiver na allowlist do executor (executor/scripts/prioriza-eps).
+    # episodio.prioridade -> prioriza-eps (comando): script na allowlist do
+    # executor (executor/scripts/prioriza-eps.sh).
     {
         "nome": "episodio.prioridade",
         "descricao": "Episodio ganhou prioridade na fila (Grab)",
-        "assinantes": [],
+        "assinantes": [
+            {"nome": "prioriza-eps", "tipo": "comando",
+             "comando": "prioriza-eps", "timeout_ms": 120000},
+        ],
     },
-    # midia.adicionada -> licenca-br (comando): ativar quando portado.
+    # midia.adicionada -> licenca-br (comando): script na allowlist do executor
+    # (executor/scripts/licenca-br.sh).
     {
         "nome": "midia.adicionada",
         "descricao": "Serie adicionada no Sonarr (SeriesAdd)",
-        "assinantes": [],
+        "assinantes": [
+            {"nome": "licenca-br", "tipo": "comando",
+             "comando": "licenca-br", "timeout_ms": 120000},
+        ],
     },
     # serie.removida -> seerr-sync (webhook): a fazer.
     {

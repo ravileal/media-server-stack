@@ -8,8 +8,8 @@
 # em background e so loga).
 #
 #   evento Sonarr      topico                campos
-#   Grab               episodio.prioridade   fonte, evento, titulo, episodios, download_id
-#   Download/Upgrade   midia.importada       fonte, evento, titulo, caminho, temporada
+#   Grab               episodio.prioridade   fonte, evento, titulo, series_id, episodios, download_id
+#   Download/Upgrade   midia.importada       fonte, evento, titulo, series_id, caminho, temporada
 #   SeriesAdd          midia.adicionada      fonte, evento, titulo, series_id, tvdb_id
 #   SeriesDelete       serie.removida        fonte, evento, titulo, series_id
 #   EpisodeFileDelete  arquivo.removido      fonte, evento, titulo, caminho, temporada
@@ -39,9 +39,10 @@ case "${sonarr_eventtype:-}" in
       --arg fonte "sonarr" \
       --arg evento "${sonarr_eventtype}" \
       --arg titulo "${sonarr_series_title:-}" \
+      --argjson series_id "${sonarr_series_id:-0}" \
       --arg episodios "${sonarr_release_episodenumbers:-}" \
       --arg download_id "${sonarr_download_id:-}" \
-      '{fonte:$fonte, evento:$evento, titulo:$titulo, episodios:$episodios, download_id:$download_id}')
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id, episodios:$episodios, download_id:$download_id}')
     publica episodio.prioridade "$corpo"
     ;;
   Download|Upgrade)
@@ -49,9 +50,10 @@ case "${sonarr_eventtype:-}" in
       --arg fonte "sonarr" \
       --arg evento "${sonarr_eventtype}" \
       --arg titulo "${sonarr_series_title:-}" \
+      --argjson series_id "${sonarr_series_id:-0}" \
       --arg caminho "${sonarr_episodefile_path:-}" \
       --argjson temporada "${sonarr_episodefile_seasonnumber:-0}" \
-      '{fonte:$fonte, evento:$evento, titulo:$titulo, caminho:$caminho, temporada:$temporada}')
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id, caminho:$caminho, temporada:$temporada}')
     publica midia.importada "$corpo"
     ;;
   SeriesAdd)

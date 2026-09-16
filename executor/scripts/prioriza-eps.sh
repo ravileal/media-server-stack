@@ -1,0 +1,151 @@
+#!/bin/bash
+# ============================================================
+# prioriza-eps.sh — comando do bus-executor (topico episodio.prioridade)
+#
+# Faz os PRIMEIROS episodios de um anime baixarem primeiro, EM ORDEM:
+# reordena a fila do Transmission DAQUELA serie por temporada/episodio
+# (S01E01, S01E02, ...), da prioridade alta de banda aos primeiros N e, para
+# torrents que cobrem varios episodios (season pack), liga o download
+# sequencial pra o ep 1 ficar pronto antes.
+#
+# Entrada: WEBHOOK_BUS_EVENTO (JSON) com titulo, series_id, episodios,
+#          download_id, temporada.
+# APIs por env (nunca fixas no codigo):
+#   SONARR_URL, SONARR_API_KEY, TRANSMISSION_URL,
+#   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth).
+# Saida: stdout/stderr (o hub guarda em tentativas.saida). Sem log em arquivo.
+# Sincrono: o polling roda em foreground; o timeout_ms do assinante cobre a
+# espera. Exit 0 no sucesso/no-op; != 0 em falha de configuracao.
+#
+# Env opcional (mesmos nomes de antes):
+#   PRIORIZA_EPS_PRIMEIROS=3   quantos eps ganham prioridade alta de banda
+#   PRIORIZA_EPS_BAIXOS=0      1 = o resto vai pra prioridade BAIXA
+#   PRIORIZA_EPS_SEQUENCIAL=1  1 = pack de episodios baixa os pedacos em ordem
+#   PRIORIZA_EPS_POR_ARQUIVO=1 1 = em season pack, marca ARQUIVO por arquivo
+#   PRIORIZA_EPS_PRIMEIROS_PACK=2 quantos arquivos do pack entram na frente
+#   PRIORIZA_EPS_TENTATIVAS=20 tentativas de 5s esperando a fila do Sonarr
+#
+# Idempotente: reordenar de novo converge pro mesmo estado.
+# ============================================================
+set -u
+
+SONARR_URL="${SONARR_URL:?SONARR_URL nao definido}"
+SONARR_API_KEY="${SONARR_API_KEY:?SONARR_API_KEY nao definido}"
+TRANSMISSION_URL="${TRANSMISSION_URL:?TRANSMISSION_URL nao definido}"
+PRIMEIROS="${PRIORIZA_EPS_PRIMEIROS:-3}"
+SEQUENCIAL="${PRIORIZA_EPS_SEQUENCIAL:-1}"
+POR_ARQUIVO="${PRIORIZA_EPS_POR_ARQUIVO:-1}"
+PRIMEIROS_PACK="${PRIORIZA_EPS_PRIMEIROS_PACK:-2}"
+TENTATIVAS="${PRIORIZA_EPS_TENTATIVAS:-20}"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
+
+# ---------- evento ----------
+EVENTO_JSON="${WEBHOOK_BUS_EVENTO:-}"
+if [ -z "$EVENTO_JSON" ]; then
+  log "sem WEBHOOK_BUS_EVENTO — nada a fazer"
+  exit 2
+fi
+SID=$(printf '%s' "$EVENTO_JSON" | jq -r '.series_id // empty' 2>/dev/null)
+TITULO=$(printf '%s' "$EVENTO_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
+EP_EPS=$(printf '%s' "$EVENTO_JSON" | jq -r '.episodios // "?"' 2>/dev/null)
+TMP_EPS=$(printf '%s' "$EVENTO_JSON" | jq -r '.temporada // 0' 2>/dev/null)
+DOWNLOAD_ID=$(printf '%s' "$EVENTO_JSON" | jq -r '.download_id // empty' 2>/dev/null)
+
+[ -n "$SID" ] || { log "sem series_id no evento — nada a fazer"; exit 0; }
+
+# ---------- RPC do Transmission (handshake do session-id) ----------
+TR_AUTH=()
+if [ -n "${TRANSMISSION_USER:-}" ]; then
+  TR_AUTH=(-u "${TRANSMISSION_USER}:${TRANSMISSION_PASS:-}")
+fi
+
+TR_SID=""
+tr_call() {  # tr_call '<json com method+arguments>' -> corpo da resposta
+  local body="$1" out code
+  out=$(curl -s -m 20 -w $'\n%{http_code}' "${TR_AUTH[@]}" \
+             -H "X-Transmission-Session-Id: $TR_SID" \
+             -H 'Content-Type: application/json' -d "$body" "$TRANSMISSION_URL" 2>/dev/null)
+  code=$(printf '%s' "$out" | tail -n1)
+  if [ "$code" = "409" ]; then
+    TR_SID=$(curl -s -m 20 -o /dev/null -D - "${TR_AUTH[@]}" \
+                  -H 'Content-Type: application/json' \
+                  -d '{"method":"session-get"}' "$TRANSMISSION_URL" 2>/dev/null \
+             | awk 'BEGIN{IGNORECASE=1} /^X-Transmission-Session-Id:/{print $2}' | tr -d '\r')
+    out=$(curl -s -m 20 -w $'\n%{http_code}' "${TR_AUTH[@]}" \
+               -H "X-Transmission-Session-Id: $TR_SID" \
+               -H 'Content-Type: application/json' -d "$body" "$TRANSMISSION_URL" 2>/dev/null)
+  fi
+  printf '%s' "$out" | sed '$d'
+}
+
+# ---------- trabalho (sincrono) ----------
+tent=0
+while [ "$tent" -lt "$TENTATIVAS" ]; do
+  fila=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
+          "$SONARR_URL/api/v3/queue?seriesId=$SID&includeEpisode=true&pageSize=250")
+  itens=()
+  while IFS= read -r linha; do
+    [ -n "$linha" ] && itens+=("$linha")
+  done < <(printf '%s' "$fila" | jq -r '
+    [ .records[]?
+      | select(.downloadId != null and (.downloadId | test("^[0-9a-fA-F]{40}$")))
+      | {s: (.episode.seasonNumber // 0), e: (.episode.episodeNumber // 0),
+         h: .downloadId} ]
+    | group_by(.h)                   # um torrent pode cobrir varios episodios
+    | map({s: (map(.s) | min), e: (map(.e) | min), h: .[0].h, n: length})
+    | sort_by(.s, .e)
+    | .[] | "\(.s) \(.e) \(.h) \(.n)"' 2>/dev/null)
+
+  if [ "${#itens[@]}" -gt 0 ]; then
+    read -r s0 e0 _ <<< "${itens[0]}"
+    i=0; packs=0
+    for item in "${itens[@]}"; do
+      read -r _ _ hash qtd <<< "$item"
+      if [ "$i" -lt "$PRIMEIROS" ]; then
+        prio=1                                 # alta
+      elif [ "${PRIORIZA_EPS_BAIXOS:-0}" = "1" ]; then
+        prio=-1                                # baixa
+      else
+        prio=0                                 # normal
+      fi
+      extra=""
+      if [ "${qtd:-1}" -gt 1 ]; then
+        [ "$SEQUENCIAL" = "1" ] && extra=',"sequential_download":true'
+        packs=$((packs + 1))
+      fi
+      tr_call "{\"method\":\"torrent-set\",\"arguments\":{\"ids\":[\"$hash\"],\"queuePosition\":$i,\"bandwidthPriority\":$prio$extra}}" >/dev/null
+
+      # season pack: prioridade ARQUIVO por arquivo (varios eps num torrent so).
+      # Os primeiros arquivos = primeiros episodios (a ordem dos arquivos no
+      # torrent segue a ordem dos eps); os demais vao pra prioridade baixa e
+      # baixam depois, na ordem.
+      if [ "${qtd:-1}" -gt 1 ] && [ "$POR_ARQUIVO" = "1" ]; then
+        lista=$(tr_call "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$hash\"],\"fields\":[\"files\"]}}" \
+                | jq -r '.arguments.torrents[0].files // [] | to_entries[]
+                         | select(.value.name | test("\\.(mkv|mp4|m4v|avi|ts)$"; "i"))
+                         | "\(.key)\t\(.value.name)"' 2>/dev/null)
+        idx=(); nomes=()
+        while IFS=$'\t' read -r k n; do
+          [ -n "$k" ] && { idx+=("$k"); nomes+=("$n"); }
+        done <<< "$lista"
+        total=${#idx[@]}
+        if [ "$total" -gt 1 ]; then
+          altos=$PRIMEIROS_PACK
+          [ "$altos" -ge "$total" ] && altos=$((total - 1))
+          a_arr=$(printf '%s,' "${idx[@]:0:$altos}" | sed 's/,$//')
+          b_arr=$(printf '%s,' "${idx[@]:$altos}" | sed 's/,$//')
+          tr_call "{\"method\":\"torrent-set\",\"arguments\":{\"ids\":[\"$hash\"],\"priority-high\":[$a_arr],\"priority-low\":[$b_arr]}}" >/dev/null
+          log "  pack S${s0:-?}: ${total} arq(s) de video | alta: ${altos} primeiro(s) ($(basename "${nomes[0]}")) | baixa: resto (ultimo: $(basename "${nomes[total-1]}"))"
+        fi
+      fi
+      i=$((i + 1))
+    done
+    log "serie=$TITULO grab=S${TMP_EPS}E${EP_EPS} download=${DOWNLOAD_ID:-?} | fila ordenada: ${#itens[@]} torrent(s), ${PRIMEIROS} com prioridade alta, ${packs} pack(s) sequencial (primeiro = S${s0}E${e0})"
+    exit 0
+  fi
+  tent=$((tent + 1))
+  sleep 5
+done
+log "serie=$TITULO grab=S${TMP_EPS}E${EP_EPS} | fila do Sonarr vazia apos ${TENTATIVAS} tentativas — nada feito"
+exit 0

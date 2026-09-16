@@ -8,7 +8,7 @@ O webhook-bus cria um container descartavel desta imagem por execucao e passa:
   WEBHOOK_BUS_EVENTO_ID      id do evento
   WEBHOOK_BUS_TENTATIVA      numero da tentativa
 
-O comando e resolvido em /scripts/<nome>.py (python3) ou /scripts/<nome>.sh (sh).
+O comando e resolvido em /scripts/<nome>.py (python3) ou /scripts/<nome>.sh (bash).
 A allowlist e o proprio diretorio: nada fora de /scripts roda. stdout/stderr sao
 herdados e o exit code do script e propagado (0 = sucesso, != 0 = falha -> o hub
 retenta pelo backoff do assinante). Nome inexistente -> 64.
@@ -21,7 +21,7 @@ DIR = os.environ.get("WEBHOOK_BUS_SCRIPTS_DIR", "/scripts")
 
 INTERPRETADOR = {
     ".py": ["python3"],
-    ".sh": ["sh"],
+    ".sh": ["bash"],
 }
 
 

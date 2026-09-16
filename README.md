@@ -534,7 +534,13 @@ assinante (mesmo backoff, mesmo `/entregas`).
 - Medido: **0 MB parado**, **0,42s** de startup e ~16 MB durante a execução (o container morre depois).
 - O hub precisa do `docker.sock` (já no `docker-compose.bus.yml`). Para o comando alcançar os
   serviços do stack, defina `BUS_EXECUTOR_REDE` com o nome **real** da rede (ex.: `e2e_media_net`) —
-  o nome curto do compose não vale na API do Docker.
+  o nome curto do compose não vale na API do Docker (default `media_net`).
+- O comando recebe o que estiver no **ambiente do hub** (`--executor-env`): `SONARR_URL` e
+  `TRANSMISSION_URL` (default `http://sonarr:8989` e `http://transmission:9091/transmission/rpc` no
+  `docker-compose.bus.yml`) e os segredos `SONARR_API_KEY`, `TRANSMISSION_USER`,
+  `TRANSMISSION_PASS`. **A chave do Sonarr não entra no repo**: exporte `SONARR_API_KEY=...` no host
+  antes de subir (ou ponha no `.env`) — `TRANSMISSION_USER`/`TRANSMISSION_PASS` são opcionais
+  (vazios = sem auth). Variável ausente no hub vira só um aviso no log, sem derrubar a entrega.
 - No e2e: `evento_id=2` → **3 consumidores de 2 tipos** (`executor-eco` entregue, `codigo=0`, saída
   capturada; `ptbr-subs` e `consumidor-de-teste` por webhook).
 
@@ -548,12 +554,11 @@ assinante (mesmo backoff, mesmo `/entregas`).
 - **A topologia mora em `scripts/bus-provisionar.py`** (idempotente): cria os tópicos e os
   assinantes. O tópico precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
   evento se perde (o produtor é fire-and-forget).
-- **O caminho direto sai quando o hub entra:** com `BUS=1` o provisioner remove a notification
-  `PT-BR Subs → Tradução` (quem entrega é o hub, com o `ptbr-subs` assinante de `midia.importada`).
-  Com `BUS=0` o direto continua, senão o ptbr-subs ficaria sem entrega.
-- **Ainda no caminho direto** (viram comando do hub, um a um): `licenca-br`, `prioriza-eps` e
-  `import-progressivo` — cada um precisa do seu port (API do Sonarr, RPC do Transmission, mounts de
-  mídia).
+- **O caminho direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
+  os scripts não são mais instalados no container do Sonarr — quem entrega é o hub, com um assinante
+  por ação (`ptbr-subs` e `import-progressivo` em `midia.importada`; `licenca-br` em
+  `midia.adicionada`; `prioriza-eps` em `episodio.prioridade`; topologia em
+  `scripts/bus-provisionar.py`). Com `BUS=0` o direto continua, senão o serviço ficaria sem entrega.
 - **E2E:** `scripts/e2e-eventos.sh` dispara um evento de cada tipo pelo hook real e confere o tópico
   de cada um, a entrega pelo hub e a ausência do caminho direto.
 
