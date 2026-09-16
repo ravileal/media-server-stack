@@ -29,6 +29,7 @@ SCRIPT = os.environ.get("TRADUZ_EP", "/app/traduz-ep.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
 PORTA = int(os.environ.get("PORT", "8080"))
 LOG = os.environ.get("TRADUZ_LOG", "/var/log/ptbr-subs.log")
+BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
 
 fila: "queue.Queue[str]" = queue.Queue()
 _lock = threading.Lock()
@@ -107,6 +108,26 @@ def alerta(titulo: str, corpo: str, tipo: str = "failure") -> None:
         log(f"alerta nao enviado: {exc}")
 
 
+def publica_status(arquivo: str, status: str, motivo: str, segundos: float) -> None:
+    """Publica o resultado da traducao em `legenda.status` (fire-and-forget).
+
+    Nunca pode derrubar a traducao: qualquer erro (bus fora do ar, topico
+    inexistente) vira so uma linha no log. Sem listener/servidor novo — e um
+    POST de saida no hub.
+    """
+    corpo = json.dumps({
+        "fonte": "ptbr-subs", "evento": "traducao", "status": status,
+        "arquivo": arquivo, "motivo": motivo, "segundos": round(segundos, 1),
+    }).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                f"{BUS}/eventos/legenda.status", data=corpo, method="POST",
+                headers={"Content-Type": "application/json"}), timeout=8) as r:
+            log(f"STATUS publicado (HTTP {r.status}) {status} {arquivo}")
+    except Exception as exc:  # nunca propaga
+        log(f"status nao publicado: {exc}")
+
+
 def processo_worker() -> None:
     while True:
         arq = fila.get()
@@ -135,6 +156,10 @@ def processo_worker() -> None:
             with _lock:
                 stats[key] += 1
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
+            if res == "ok":
+                publica_status(arq, "ok", "", dt)
+            elif res.startswith("falha"):
+                publica_status(arq, "falha", res, dt)
             if res.startswith("falha"):
                 alerta(f"PT-BR subs: falha ao traduzir {os.path.basename(arq)}", res)
         except Exception as exc:  # nunca deixa o worker morrer

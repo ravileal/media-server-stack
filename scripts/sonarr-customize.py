@@ -5,10 +5,14 @@ Garante o download client Transmission + indexer Nyaa (cria se faltar, testa
 na criação), custom formats, os 4 perfis (CR padrão/DSNP/AMZ/Genérico) com
 os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
 cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
-Com PTBR_SUBS=1 instala também o notify do ptbr-subs (onDownload/onUpgrade), que
-pede a tradução EN->PT-BR da legenda embutida no evento de import.
-Com BUS=1 instala o notify do webhook-bus (onDownload/onUpgrade), que publica o
-evento `midia.importada` no hub — os consumidores passam a assinar o tópico.
+Com BUS=1 instala a notification `Bus: todos os eventos` (CustomScript, todos os
+eventos) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por evento
+no hub — e DESLIGA o caminho direto: remove a notification `PT-BR Subs → Tradução`
+(quem entrega a tradução passa a ser o hub, com o ptbr-subs assinante de
+`midia.importada`; a topologia mora em scripts/bus-provisionar.py).
+Sem o hub (BUS=0) o ptbr-subs ainda usa o caminho direto: com PTBR_SUBS=1 instala
+o notify do ptbr-subs (onDownload/onUpgrade), que pede a tradução EN->PT-BR da
+legenda embutida no evento de import.
 Instala também o sonarr-prioriza-eps.sh (onGrab), que reordena a fila do
 Transmission por episódio — os primeiros eps de uma série nova baixam primeiro
 (PRIORIZA_EPS=0 desliga).
@@ -181,6 +185,46 @@ def _ensure(kind: str, plural: str, name: str, payload: dict,
         if _conn_error(s, j):
             print("    o servico nao respondeu em ~2min — confira 'docker compose ps'")
             print("    (o transmission espera o warp ficar healthy; warp registra na Cloudflare)")
+
+
+EVENTOS_CUSTOM = ("onGrab", "onDownload", "onImport", "onUpgrade", "onRename",
+                  "onSeriesAdd", "onSeriesDelete", "onEpisodeFileDelete")
+
+
+def _ensure_custom_script(nome: str, caminho: str,
+                          eventos: tuple[str, ...]) -> None:
+    """Cria/atualiza uma notification CustomScript com os eventos pedidos.
+
+    Idempotente (por nome): cria se faltar e repara flags/path divergentes —
+    instalacoes antigas (ex.: so onDownload/onUpgrade) precisam do PUT pra
+    passar a publicar todos os eventos.
+    """
+    quer = {e: e in eventos for e in EVENTOS_CUSTOM}
+    quer["path"] = caminho
+    item = next((n for n in get("/notification") if n.get("name") == nome), None)
+    if item is None:
+        body = {"name": nome, "implementation": "CustomScript",
+                "configContract": "CustomScriptSettings", **quer,
+                "fields": [{"name": "path", "value": caminho},
+                           {"name": "arguments", "value": ""}]}
+        s, j = post("/notification", body)
+        print(f"  notification {nome}: "
+              f"{'criada' if s == 201 else f'FALHOU HTTP {s} {_msg(j)}'}")
+        return
+    atual = {e: bool(item.get(e)) for e in EVENTOS_CUSTOM}
+    atual["path"] = next((f.get("value") for f in (item.get("fields") or [])
+                          if f.get("name") == "path"), None)
+    if atual != quer:
+        body = dict(item)
+        body.update({e: e in eventos for e in EVENTOS_CUSTOM})
+        for f in body.get("fields", []):
+            if f.get("name") == "path":
+                f["value"] = caminho
+        s, j = api("PUT", f"/notification/{item['id']}", body)
+        print(f"  notification {nome}: atualizada (HTTP {s})"
+              + ("" if s in (200, 202) else f" {_msg(j)}"))
+    else:
+        print(f"  notification {nome}: ja existe")
 
 
 def ensure_download_client() -> None:
@@ -430,10 +474,22 @@ def main():
     else:
         print("  notification Licença BR → Perfil: ja existe")
 
-    # 8) ptbr-subs (opcional: PTBR_SUBS=1): notification que avisa o servico
-    #    ptbr-subs no import (onDownload/onUpgrade). O servico so traduz quando
-    #    NAO ha trilha em portugues e ha ao menos uma em ingles.
-    if PTBR_ON:
+    # 8) ptbr-subs: com o hub ligado (BUS=1) a entrega passa a ser por
+    #    assinatura do topico midia.importada (scripts/bus-provisionar.py) e o
+    #    caminho DIRETO e desligado — a notification 'PT-BR Subs → Tradução'
+    #    (ptbr-subs-notify.sh) e removida (idempotente). Sem o hub (BUS=0) ele e
+    #    o unico caminho, entao continua sendo criado quando PTBR_SUBS=1.
+    if BUS_ON:
+        for n in get("/notification"):
+            if n.get("name") == "PT-BR Subs → Tradução":
+                s2, _ = api("DELETE", f"/notification/{n['id']}")
+                print("  notification direta 'PT-BR Subs → Tradução': "
+                      + ("removida (agora quem entrega e o hub via midia.importada)"
+                         if s2 == 200 else f"HTTP {s2}"))
+                break
+        else:
+            print("  notification direta 'PT-BR Subs → Tradução': ja ausente")
+    elif PTBR_ON:
         if not os.path.exists(PTBR_DST):
             shutil.copy(PTBR_SRC, PTBR_DST)
             os.chmod(PTBR_DST, 0o755)
@@ -455,13 +511,17 @@ def main():
     else:
         print("  ptbr-subs: notify nao instalado (rode com PTBR_SUBS=1 pra ativar)")
 
-    # 8b) bus de eventos (opcional: BUS=1): notification que publica `midia.importada`
-    #     no webhook-bus no import (onDownload/onUpgrade). A partir dela os consumidores
-    #     assinam o topico em vez de cada um ser chamado direto pelo hook.
+    # 8b) bus de eventos (BUS=1): UMA notification com TODOS os eventos aponta pro
+    #     sonarr-bus-notify.sh, que publica um topico por evento no hub
+    #     (midia.importada, midia.adicionada, episodio.prioridade, serie.removida,
+    #     arquivo.removido, arquivo.renomeado). Os consumidores passam a assinar o
+    #     topico em vez de cada um ser chamado direto pelo hook.
+    #     Topologia (topicos + assinantes): scripts/bus-provisionar.py.
     #
-    #     Limpa tambem a notification legada "PT-BR Subtitles": ela era o nome antigo da
-    #     de cima e, como a idempotencia e POR NOME, sobrevivia a atualizacao — ficavam
-    #     as duas ativas e a traducao rodava duas vezes.
+    #     Limpa tambem a notification legada "PT-BR Subtitles" (nome antigo do
+    #     caminho direto) e a "Bus: midia.importada" (nome antigo, so
+    #     onDownload/onUpgrade): a idempotencia e POR NOME, entao elas sobrevivem a
+    #     atualizacao e fariam o evento publicar em dobro.
     s, notifs = api("GET", "/notification")
     for n in notifs if isinstance(notifs, list) else []:
         if n.get("name") == "PT-BR Subtitles":
@@ -470,25 +530,20 @@ def main():
                   f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
 
     if BUS_ON:
+        for n in notifs if isinstance(notifs, list) else []:
+            if n.get("name") == "Bus: midia.importada":
+                s2, _ = api("DELETE", f"/notification/{n['id']}")
+                print(f"  notification legada 'Bus: midia.importada': "
+                      f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
         if not os.path.exists(BUS_DST):
             shutil.copy(BUS_SRC, BUS_DST)
             os.chmod(BUS_DST, 0o755)
             print(f"  script sonarr-bus-notify.sh copiado pra {BUS_DST}")
         else:
             print("  script sonarr-bus-notify.sh: ja instalado")
-        if "Bus: midia.importada" not in existing_n:
-            body = {"name": "Bus: midia.importada", "implementation": "CustomScript",
-                    "configContract": "CustomScriptSettings",
-                    "onGrab": False, "onDownload": True, "onImport": False,
-                    "onUpgrade": True, "onRename": False, "onSeriesAdd": False,
-                    "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path", "value": "/config/scripts/sonarr-bus-notify.sh"},
-                               {"name": "arguments", "value": ""}]}
-            s, j = post("/notification", body)
-            print(f"  notification Bus: midia.importada: "
-                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-        else:
-            print("  notification Bus: midia.importada: ja existe")
+        _ensure_custom_script("Bus: todos os eventos",
+                              "/config/scripts/sonarr-bus-notify.sh",
+                              EVENTOS_CUSTOM)
     else:
         print("  bus: notify nao instalado (rode com BUS=1 pra ativar)")
 

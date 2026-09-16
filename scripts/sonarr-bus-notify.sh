@@ -1,39 +1,103 @@
 #!/bin/sh
-# bus-notify.sh — CustomScript do Sonarr que publica o evento `midia.importada` no
-# webhook-bus NO MOMENTO DO IMPORT (mesmo gancho do ptbr-subs-notify.sh).
+# sonarr-bus-notify.sh — CustomScript do Sonarr que publica TODOS os eventos no
+# hub (webhook-bus), um topico por evento. Substitui o antigo bus-notify.sh
+# (que so publicava midia.importada) e o caminho direto ptbr-subs-notify.sh.
 #
-# Sonarr passa o contexto por variavel de ambiente:
-#   sonarr_eventtype=Download (On Import Complete) | Upgrade | Test | ...
-#   sonarr_episodefile_path=/animes/<serie>/<ep>.mkv
-#   sonarr_series_title=<serie>
+# Sonarr passa o contexto por variavel de ambiente. Este hook e fire-and-forget:
+# nao segura o evento do Sonarr e nunca derruba o hook (roda o POST num subshell
+# em background e so loga).
 #
-# O bus faz o fan-out: quem quiser saber que a midia foi importada assina o topico.
-# Variaveis: BUS_URL (default http://webhook-bus:8095), BUS_TOPICO (midia.importada).
+#   evento Sonarr      topico                campos
+#   Grab               episodio.prioridade   fonte, evento, titulo, episodios, download_id
+#   Download/Upgrade   midia.importada       fonte, evento, titulo, caminho, temporada
+#   SeriesAdd          midia.adicionada      fonte, evento, titulo, series_id, tvdb_id
+#   SeriesDelete       serie.removida        fonte, evento, titulo, series_id
+#   EpisodeFileDelete  arquivo.removido      fonte, evento, titulo, caminho, temporada
+#   Rename             arquivo.renomeado     fonte, evento, titulo, caminho, temporada
+#   Test               (nao publica)         responde "ok (bus em <url>)"
+#
+# Evento desconhecido: loga e sai 0, sem publicar.
+# Variaveis: BUS_URL (default http://bus:8095).
 set -u
 
-LOG=/config/scripts/bus-notify.log
+LOG=/config/scripts/sonarr-bus-notify.log
 BUS="${BUS_URL:-http://bus:8095}"
-TOPICO="${BUS_TOPICO:-midia.importada}"
+
+# publica <topico> <corpo-json>: POST fire-and-forget + log do resultado
+publica() {
+  (
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
+           -X POST -H 'Content-Type: application/json' \
+           -d "$2" "$BUS/eventos/$1" 2>/dev/null || echo 000)
+    echo "$(date '+%F %T') evento=${sonarr_eventtype:-} topico=$1 http=$code serie=${sonarr_series_title:-} caminho=${sonarr_episodefile_path:-}" >> "$LOG"
+  ) &
+}
 
 case "${sonarr_eventtype:-}" in
+  Grab)
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --arg episodios "${sonarr_release_episodenumbers:-}" \
+      --arg download_id "${sonarr_download_id:-}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, episodios:$episodios, download_id:$download_id}')
+    publica episodio.prioridade "$corpo"
+    ;;
   Download|Upgrade)
-    # fire-and-forget: nao segura o evento de import do Sonarr
-    (
-      corpo=$(jq -nc \
-        --arg fonte "sonarr" \
-        --arg evento "${sonarr_eventtype}" \
-        --arg serie "${sonarr_series_title:-}" \
-        --arg caminho "${sonarr_episodefile_path:-}" \
-        --argjson temporada "${sonarr_episodefile_seasonnumber:-0}" \
-        '{fonte:$fonte, evento:$evento, titulo:$serie, caminho:$caminho, temporada:$temporada}')
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 \
-             -X POST -H 'Content-Type: application/json' \
-             -d "$corpo" "$BUS/eventos/$TOPICO" 2>/dev/null || echo 000)
-      echo "$(date '+%F %T') evento=${sonarr_eventtype} http=${code} serie=${sonarr_series_title:-} caminho=${sonarr_episodefile_path:-}" >> "$LOG"
-    ) &
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --arg caminho "${sonarr_episodefile_path:-}" \
+      --argjson temporada "${sonarr_episodefile_seasonnumber:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, caminho:$caminho, temporada:$temporada}')
+    publica midia.importada "$corpo"
+    ;;
+  SeriesAdd)
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --argjson series_id "${sonarr_series_id:-0}" \
+      --argjson tvdb_id "${sonarr_series_tvdbid:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id, tvdb_id:$tvdb_id}')
+    publica midia.adicionada "$corpo"
+    ;;
+  SeriesDelete)
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --argjson series_id "${sonarr_series_id:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, series_id:$series_id}')
+    publica serie.removida "$corpo"
+    ;;
+  EpisodeFileDelete)
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --arg caminho "${sonarr_episodefile_path:-}" \
+      --argjson temporada "${sonarr_episodefile_seasonnumber:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, caminho:$caminho, temporada:$temporada}')
+    publica arquivo.removido "$corpo"
+    ;;
+  Rename)
+    corpo=$(jq -nc \
+      --arg fonte "sonarr" \
+      --arg evento "${sonarr_eventtype}" \
+      --arg titulo "${sonarr_series_title:-}" \
+      --arg caminho "${sonarr_episodefile_path:-}" \
+      --argjson temporada "${sonarr_episodefile_seasonnumber:-0}" \
+      '{fonte:$fonte, evento:$evento, titulo:$titulo, caminho:$caminho, temporada:$temporada}')
+    publica arquivo.renomeado "$corpo"
     ;;
   Test)
-    echo "bus-notify: ok (bus em $BUS, topico $TOPICO)"
+    echo "sonarr-bus-notify: ok (bus em $BUS)"
+    ;;
+  *)
+    echo "$(date '+%F %T') evento desconhecido: ${sonarr_eventtype:-vazio} (nada publicado)" >> "$LOG"
     ;;
 esac
 exit 0

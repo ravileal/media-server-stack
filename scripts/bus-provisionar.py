@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""bus-provisionar.py — a topologia do hub (webhook-bus) num lugar so.
+
+Idempotente: cria TODOS os topicos e os assinantes ATIVOS. Os assinantes que
+ainda nao estao ligados ficam documentados (comentados) na tabela abaixo, sem
+serem criados:
+
+    topico               assinante         tipo     destino
+    midia.importada      ptbr-subs         webhook  http://ptbr-subs:8080/eventos (4 tent./5s)
+    episodio.prioridade  prioriza-eps      comando  prioriza-eps (comentado — portar o script)
+    midia.adicionada     licenca-br        comando  licenca-br (comentado — portar o script)
+    serie.removida       seerr-sync        webhook  (comentado — a fazer)
+    arquivo.removido     limpar-residuo    comando  (comentado — a fazer)
+    legenda.status       jellyfin-refresh  webhook  (comentado — a fazer)
+
+Os TOPICOS existem antes de qualquer produtor publicar (topico inexistente ->
+HTTP 404 e o evento se perde, porque o produtor e fire-and-forget).
+
+Uso (repo root):  python3 scripts/bus-provisionar.py
+Env: BUS_URL (default http://bus:8095) — entre containers o nome e `bus`.
+"""
+import json
+import os
+import urllib.request
+from typing import Any
+from urllib.error import HTTPError, URLError
+
+BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
+
+# Tópicos criados agora + assinantes ATIVOS (o que o script cria de fato).
+# Cada comentário marca o assinante planejado que ainda NÃO é criado.
+TOPOLOGIA = [
+    {
+        "nome": "midia.importada",
+        "descricao": "Midia importada no Sonarr (Download/Upgrade)",
+        "assinantes": [
+            {"nome": "ptbr-subs", "tipo": "webhook",
+             "url": "http://ptbr-subs:8080/eventos",
+             "max_tentativas": 4, "backoff_ms": 5000},
+        ],
+    },
+    # episodio.prioridade -> prioriza-eps (comando): ativar quando o script
+    # estiver na allowlist do executor (executor/scripts/prioriza-eps).
+    {
+        "nome": "episodio.prioridade",
+        "descricao": "Episodio ganhou prioridade na fila (Grab)",
+        "assinantes": [],
+    },
+    # midia.adicionada -> licenca-br (comando): ativar quando portado.
+    {
+        "nome": "midia.adicionada",
+        "descricao": "Serie adicionada no Sonarr (SeriesAdd)",
+        "assinantes": [],
+    },
+    # serie.removida -> seerr-sync (webhook): a fazer.
+    {
+        "nome": "serie.removida",
+        "descricao": "Serie removida do Sonarr (SeriesDelete)",
+        "assinantes": [],
+    },
+    # arquivo.removido -> limpar-residuo (comando): a fazer.
+    {
+        "nome": "arquivo.removido",
+        "descricao": "Arquivo de episodio removido (EpisodeFileDelete)",
+        "assinantes": [],
+    },
+    # legenda.status -> jellyfin-refresh (webhook): a fazer.
+    {
+        "nome": "legenda.status",
+        "descricao": "Resultado da traducao de legenda (ptbr-subs)",
+        "assinantes": [],
+    },
+]
+
+
+def api(method: str, path: str, body: Any = None) -> tuple[int, Any]:
+    """Retorna (status, json|None). Levanta URLError se o bus nao responder."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        f"{BUS}{path}", data=data, method=method,
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+            return r.status, json.loads(raw) if raw else None
+    except HTTPError as e:
+        return e.code, e.read().decode()[:200]
+
+
+def main() -> None:
+    try:
+        s, topicos = api("GET", "/topicos")
+    except URLError as exc:
+        raise SystemExit(f"bus em {BUS} nao respondeu: {exc}")
+    if s != 200 or not isinstance(topicos, list):
+        raise SystemExit(f"GET /topicos -> HTTP {s}: {topicos}")
+
+    existentes = {t.get("nome"): t for t in topicos}
+    criados = 0
+    for topico in TOPOLOGIA:
+        nome = topico["nome"]
+        atual = existentes.get(nome)
+        if atual is None:
+            s, j = api("POST", "/topicos",
+                       {"nome": nome, "descricao": topico["descricao"]})
+            if s != 201:
+                print(f"  topico {nome}: FALHOU HTTP {s} {j}")
+                continue
+            print(f"  topico {nome}: criado "
+                  f"(id={j.get('id') if isinstance(j, dict) else '?'})")
+            criados += 1
+            atual = {"assinantes": []}
+        else:
+            print(f"  topico {nome}: ja existe")
+
+        nomes = {a.get("nome") for a in (atual.get("assinantes") or [])}
+        for assinante in topico["assinantes"]:
+            if assinante["nome"] in nomes:
+                print(f"    assinante {assinante['nome']} ({assinante['tipo']}): ja existe")
+                continue
+            s, j = api("POST", f"/topicos/{nome}/assinantes", assinante)
+            if s == 201:
+                print(f"    assinante {assinante['nome']} ({assinante['tipo']}): criado "
+                      f"(id={j.get('id') if isinstance(j, dict) else '?'})")
+                criados += 1
+            else:
+                print(f"    assinante {assinante['nome']}: FALHOU HTTP {s} {j}")
+
+    print(f"== bus-provisionar: topologia pronta em {BUS} ({criados} criado(s)) ==")
+
+
+if __name__ == "__main__":
+    main()
