@@ -478,3 +478,45 @@ instalações existentes no re-run.
   ou entrada no hosts.
 - Logs do Transmission: `docker logs transmission`; o cleanup loga em
   `/config/on-seed-done.log`.
+
+## Bus de eventos — hub de webhooks (validado no e2e)
+
+Serviço próprio (**Rust + SQLite**, sem Postgres/Redis/broker) que **recebe eventos por webhook,
+faz fan-out para N assinantes e entrega por webhook**, com **retry configurável por assinante**,
+log de tentativas e **retenção de 30 dias** com limpeza automática. O código mora em repo separado
+(`~/projects/webhook-bus`, por default) — aqui mora só a integração.
+
+| peça | o que é |
+|---|---|
+| `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (imagem `webhook-bus:local`, SQLite em `./bus-dados`) |
+| rota `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a rota devolve 502 em vez de o nginx não subir |
+| `ptbr-subs` → `POST /eventos` | torna o serviço **assinante** de um tópico (o `GET /translate` continua igual) |
+| `scripts/bus-notify.sh` | hook do Sonarr que publica `midia.importada` nos eventos Download/Upgrade |
+
+### Como ligar/desligar (opt-in idempotente)
+
+    BUS=1 ./setup.sh     # constrói a imagem do hub (de $BUS_DIR) e aplica o override
+    BUS=0 ./setup.sh     # volta ao stack sem o hub
+
+- Ajustes por env: `BUS_DIR` (default `$HOME/projects/webhook-bus`), `BUS_IMAGE`, `BUS_DADOS` (default `./bus-dados`).
+- **Nenhuma porta publicada**: o acesso é pelo nginx (`Host: bus.localhost`) e o consumo entre containers
+  é pelo nome `bus:8095`.
+- Endpoints: `POST /eventos/{topico}`, `POST /topicos`, `POST /topicos/{t}/assinantes`,
+  `GET /entregas?status=`, `POST /entregas/{id}/reenviar`, `GET /metricas`, `GET /saude`.
+
+### Resultado medido no e2e (Sonarr real → hub → 2 assinantes)
+
+| passo | medição |
+|---|---|
+| hook do Sonarr (Download, com o env que ele passa) | `http=202`; 1 evento → **2 entregas** |
+| retry por assinante | `ptbr-subs` tomou **HTTP 404** (endpoint ainda não existia) e foi retentado → **entregue na 4ª tentativa** |
+| falha permanente | o outro assinante morreu em 3 tentativas → `falha_permanente` |
+| reenvio manual | `POST /entregas/{id}/reenviar` nas duas mortas → **4/4 entregue** |
+| sobrevive a restart | `/metricas` manteve 2 eventos / 4 entregas / 16 tentativas após recriar o container |
+| entrega em voo + `kill -9` | boot loga `1 entregas presas em 'em_entrega' devolvidas para 'pendente'` → a entrega é **refeita e concluída** |
+| RAM do serviço | **~2,2 MB** (1 container, SQLite + cache em memória) |
+
+**Pegadinhas (reproduzidas):** a entrega é **at-least-once** — o consumidor deve deduplicar por
+`X-Webhook-Bus-Evento`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
+ptbr-subs); **não manter o caminho direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
+e `docker compose up` no e2e exige **`-p e2e`**.

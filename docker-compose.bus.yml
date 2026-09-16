@@ -1,0 +1,27 @@
+# Override OPCIONAL: webhook-bus (hub de eventos por webhook).
+#
+# Aplicado pelo setup.sh somente com BUS=1 — o $COMPOSE_F passa a incluir este arquivo,
+# entao todo uso do compose abaixo herda o servico.
+#
+# A imagem e construida a partir do projeto do hub (default $HOME/projects/webhook-bus,
+# trocavel com BUS_DIR no .env) porque o codigo do hub nao mora neste repo.
+#
+# Sem portas publicadas: o acesso na LAN e pelo nginx (Host: bus.localhost, rota no
+# nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo nome `bus`.
+
+services:
+  bus:
+    image: ${BUS_IMAGE:-webhook-bus:local}
+    container_name: ${BUS_CONTAINER:-bus}
+    restart: unless-stopped
+    command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30"]
+    volumes:
+      - ${BUS_DADOS:-./bus-dados}:/dados
+    networks:
+      - media_net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8095/saude"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

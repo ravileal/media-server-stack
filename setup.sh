@@ -95,10 +95,21 @@ SABLIER_GRUPO="${SABLIER_GRUPO:-jellyseerr}"
 SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
+# BUS=1 aplica o override docker-compose.bus.yml (hub de eventos por webhook) e constroi a
+# imagem do hub a partir do projeto dele (BUS_DIR). Preserva a flag do .env anterior.
+if [ -z "${BUS:-}" ] && [ -f .env ]; then
+  BUS="$(sed -n 's/^BUS=//p' .env | head -1)"
+fi
+BUS="${BUS:-0}"
+BUS_DIR="${BUS_DIR:-$HOME/projects/webhook-bus}"
+BUS_DADOS="${BUS_DADOS:-./bus-dados}"
+export BUS BUS_DIR BUS_DADOS
+
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
+[ "$BUS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.bus.yml"
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe vazio. Se for novo, gere um codigo em"
@@ -139,6 +150,7 @@ JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
 SABLIER=$SABLIER
+BUS=$BUS
 EOF
 echo ""
 echo ".env gerado:"
@@ -166,7 +178,7 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode jellyfin/config sonarr/config jellyseerr/config "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+for d in config transcode jellyfin/config sonarr/config jellyseerr/config bus-dados "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
@@ -195,10 +207,15 @@ echo ""
 echo "== Subindo o stack (STACK=$STACK) =="
 # com Sablier o nginx e a imagem com Proxy-WASM (nginx-wasm/Dockerfile)
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
+# com BUS=1 a imagem do hub vem do projeto dele (o codigo do hub nao mora neste repo)
+[ "$BUS" = "1" ] && docker build -q -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
 docker compose $COMPOSE_F up -d
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (sessao $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
+fi
+if [ "$BUS" = "1" ]; then
+  echo "   Bus: hub de eventos em http://bus.localhost (retry por assinante, retencao de 30 dias)."
 fi
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)

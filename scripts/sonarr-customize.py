@@ -7,6 +7,8 @@ os scores da matriz em sonarr/profiles.json, remove perfis padrão não usados,
 cria a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
 Com PTBR_SUBS=1 instala também o notify do ptbr-subs (onDownload/onUpgrade), que
 pede a tradução EN->PT-BR da legenda embutida no evento de import.
+Com BUS=1 instala o notify do webhook-bus (onDownload/onUpgrade), que publica o
+evento `midia.importada` no hub — os consumidores passam a assinar o tópico.
 Instala também o sonarr-prioriza-eps.sh (onGrab), que reordena a fila do
 Transmission por episódio — os primeiros eps de uma série nova baixam primeiro
 (PRIORIZA_EPS=0 desliga).
@@ -45,6 +47,9 @@ PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
 IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-import-progressivo.sh")
 IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-import-progressivo.sh")
 IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
+BUS_SRC = os.path.join(ROOT, "scripts", "bus-notify.sh")
+BUS_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "bus-notify.sh")
+BUS_ON = os.environ.get("BUS", "0") == "1"
 _key: str = ""
 
 
@@ -449,6 +454,43 @@ def main():
             print("  notification PT-BR Subs → Tradução: ja existe")
     else:
         print("  ptbr-subs: notify nao instalado (rode com PTBR_SUBS=1 pra ativar)")
+
+    # 8b) bus de eventos (opcional: BUS=1): notification que publica `midia.importada`
+    #     no webhook-bus no import (onDownload/onUpgrade). A partir dela os consumidores
+    #     assinam o topico em vez de cada um ser chamado direto pelo hook.
+    #
+    #     Limpa tambem a notification legada "PT-BR Subtitles": ela era o nome antigo da
+    #     de cima e, como a idempotencia e POR NOME, sobrevivia a atualizacao — ficavam
+    #     as duas ativas e a traducao rodava duas vezes.
+    s, notifs = api("GET", "/notification")
+    for n in notifs if isinstance(notifs, list) else []:
+        if n.get("name") == "PT-BR Subtitles":
+            s2, _ = api("DELETE", f"/notification/{n['id']}")
+            print(f"  notification legada 'PT-BR Subtitles': "
+                  f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
+
+    if BUS_ON:
+        if not os.path.exists(BUS_DST):
+            shutil.copy(BUS_SRC, BUS_DST)
+            os.chmod(BUS_DST, 0o755)
+            print(f"  script bus-notify.sh copiado pra {BUS_DST}")
+        else:
+            print("  script bus-notify.sh: ja instalado")
+        if "Bus: midia.importada" not in existing_n:
+            body = {"name": "Bus: midia.importada", "implementation": "CustomScript",
+                    "configContract": "CustomScriptSettings",
+                    "onGrab": False, "onDownload": True, "onImport": False,
+                    "onUpgrade": True, "onRename": False, "onSeriesAdd": False,
+                    "onEpisodeFileDelete": False,
+                    "fields": [{"name": "path", "value": "/config/scripts/bus-notify.sh"},
+                               {"name": "arguments", "value": ""}]}
+            s, j = post("/notification", body)
+            print(f"  notification Bus: midia.importada: "
+                  f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
+        else:
+            print("  notification Bus: midia.importada: ja existe")
+    else:
+        print("  bus: notify nao instalado (rode com BUS=1 pra ativar)")
 
     # 9) prioriza os primeiros episodios na fila do download client (default ON):
     #    no Grab, o script reordena a fila do Transmission por SxxExx e da

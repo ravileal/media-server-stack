@@ -3,6 +3,7 @@
 
 Uso (o script do Sonarr chama isso no evento de import):
     POST /translate?path=/animes/<serie>/<episodio>.mkv   -> 202 imediato, processa em background
+    POST /eventos                                        -> 202 imediato, evento JSON do webhook-bus
     GET  /health                                          -> 200 {"status":"ok","fila":N}
 
 O caminho é o do ARQUIVO DENTRO DO CONTAINER (o Sonarr manda sonarr_episodefile_path,
@@ -20,8 +21,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlencode, urlparse, parse_qs
 
 SCRIPT = os.environ.get("TRADUZ_EP", "/app/traduz-ep.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
@@ -30,7 +32,23 @@ LOG = os.environ.get("TRADUZ_LOG", "/var/log/ptbr-subs.log")
 
 fila: "queue.Queue[str]" = queue.Queue()
 _lock = threading.Lock()
+_pendentes: set[str] = set()   # caminhos ainda na fila (protecao contra duplicado)
 stats = {"recebidos": 0, "ok": 0, "pulados": 0, "falhas": 0}
+
+
+def enfileira(arq: str, dedup: bool = False) -> bool:
+    """Enfileira para traducao. Com dedup=True ignora caminho que ja esta na fila.
+
+    Unica rotina de enfileiramento: usada pelo GET/POST /translate e pelo POST /eventos.
+    """
+    with _lock:
+        if dedup and arq in _pendentes:
+            return False
+        _pendentes.add(arq)
+        stats["recebidos"] += 1
+    fila.put(arq)
+    log(f"RECEBIDO  {arq}  (fila={fila.qsize()})")
+    return True
 
 
 def log(msg: str) -> None:
@@ -72,6 +90,23 @@ def traduzir(arq: str) -> str:
     return f"falha:rc={r.returncode} :: {cauda}"[:500]
 
 
+def alerta(titulo: str, corpo: str, tipo: str = "failure") -> None:
+    """Avisa o hub de notificação (Apprise) quando uma tradução falha.
+
+    Opt-in: sem APPRISE_NOTIFY_URL (ex.: http://apprise:8000/notify/media) nada acontece
+    — o comportamento padrão do serviço fica intacto. Alerta nunca derruba a tradução.
+    """
+    url = os.environ.get("APPRISE_NOTIFY_URL", "").strip()
+    if not url:
+        return
+    try:
+        dados = urlencode({"title": titulo, "body": corpo[:1200], "type": tipo}).encode()
+        with urllib.request.urlopen(urllib.request.Request(url, data=dados), timeout=8) as r:
+            log(f"ALERTA enviado (HTTP {r.status}, type={tipo}) {titulo}")
+    except Exception as exc:  # nunca propaga
+        log(f"alerta nao enviado: {exc}")
+
+
 def processo_worker() -> None:
     while True:
         arq = fila.get()
@@ -100,11 +135,15 @@ def processo_worker() -> None:
             with _lock:
                 stats[key] += 1
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
+            if res.startswith("falha"):
+                alerta(f"PT-BR subs: falha ao traduzir {os.path.basename(arq)}", res)
         except Exception as exc:  # nunca deixa o worker morrer
             log(f"ERRO inesperado em {arq}: {exc}")
             with _lock:
                 stats["falhas"] += 1
         finally:
+            with _lock:
+                _pendentes.discard(arq)
             fila.task_done()
 
 
@@ -123,11 +162,24 @@ class Handler(BaseHTTPRequestHandler):
         """Enfileira a traducao (aceito por GET e por POST — GET permite --data-urlencode)."""
         if not arq.startswith("/"):
             return self._resp(400, {"erro": "informe ?path= com caminho absoluto dentro do container"})
-        with _lock:
-            stats["recebidos"] += 1
-        fila.put(arq)
-        log(f"RECEBIDO  {arq}  (fila={fila.qsize()})")
+        enfileira(arq)
         self._resp(202, {"aceito": arq, "fila": fila.qsize()})
+
+    def _corpo_json(self) -> dict:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            dados = json.loads(self.rfile.read(n) or b"{}")
+        except (ValueError, TypeError, OSError):
+            return {}
+        return dados if isinstance(dados, dict) else {}
+
+    def _evento(self) -> None:
+        """POST /eventos — recebe o evento do webhook-bus e enfileira o campo `caminho`."""
+        caminho = self._corpo_json().get("caminho")
+        if not isinstance(caminho, str) or not caminho.strip():
+            return self._resp(400, {"erro": "caminho obrigatorio"})
+        enfileira(caminho, dedup=True)
+        self._resp(202, {"enfileirado": True, "caminho": caminho})
 
     def do_GET(self) -> None:
         rota = urlparse(self.path)
@@ -142,6 +194,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         rota = urlparse(self.path)
+        if rota.path == "/eventos":        # assinante de topico do webhook-bus (corpo JSON)
+            return self._evento()
         if rota.path != "/translate":
             return self._resp(404, {"erro": "rota desconhecida"})
         self._aceita((parse_qs(rota.query).get("path") or [""])[0])
