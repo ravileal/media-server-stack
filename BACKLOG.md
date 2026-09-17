@@ -163,6 +163,12 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · healthcheck do `docker-compose.bus.yml` batia em `/saude` — rota que **nao
+  existe** (a real e `/health`). O container passava horas como `unhealthy` mesmo respondendo 200.
+  Sem impacto no boot hoje (nada usa `depends_on: bus: service_healthy`), mas e armadilha latente
+  e sinal falso. Corrigido; agora fica `healthy` em ~10s.
+  **Licao pra auditoria**: o scanner nao pega PT sem acento fora do vocabulario (`saude`), e
+  rota em healthcheck de YAML nao parece `.route()` — vale conferir a rota real, nao so o nome.
 - **17/09/2026** · **P1 #4 e #4b fechados.**
   **#4 (upgrade descarta traducao)** — veredito: o *custom format* que prefere MultiSub **ja
   existia** (`MultiSub` +25 e `Erai-raws` +200 nas 4 profiles, conferido na API do Sonarr), entao

@@ -59,7 +59,7 @@ services:
     networks:
       - media_net
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8095/saude"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8095/health"]
       interval: 30s
       timeout: 5s
       retries: 3
