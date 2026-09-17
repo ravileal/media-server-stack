@@ -13,7 +13,10 @@
 # tiraria o file do torrent em andamento.
 #
 # Input: WEBHOOK_BUS_EVENT (JSON) com titulo, series_id e, se houver,
-#          download_id (o pack target do event).
+#        download_id/tvdb_id.
+# Output: importa os eps que ja terminaram e PUBLICA um Download por ep no hub
+#         (media.imported), porque o ManualImport do Sonarr nao emite webhook —
+#         sem isso o ep entra na biblioteca e nunca e traduzido.
 # APIs por env (nunca fixas no codigo):
 #   SONARR_URL, SONARR_API_KEY, TRANSMISSION_URL,
 #   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth).
@@ -48,6 +51,9 @@ fi
 SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
 TITULO=$(printf '%s' "$EVENT_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
 DOWNLOAD_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.download_id // empty' 2>/dev/null)
+TVDB_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
+# hub de events — para onde publicamos o Download dos eps importados daqui (ver publica_importados)
+BUS_URL="${BUS_URL:-http://bus:8095}"
 
 [ -n "$SID" ] || { log "sem series_id no event — nada a fazer"; exit 0; }
 
@@ -74,6 +80,50 @@ tr_call() {
                -H 'Content-Type: application/json' -d "$body" "$TRANSMISSION_URL" 2>/dev/null)
   fi
   printf '%s' "$out" | sed '$d'
+}
+
+# ---------- publica o Download dos eps importados ----------
+# O ManualImport do Sonarr NAO emite o webhook de Download. Sem isto, todo ep que entra por
+# aqui fica na biblioteca so com a legenda original e nunca e traduzido (o evento simplesmente
+# nao nasce). Publicamos no topico media.imported — o mesmo caminho dos eventos nativos, entao
+# quem ja reage a ele (translator, jellyfin-refresh) reage sem saber de onde veio. Um event por
+# file, esperando o file aparecer na biblioteca (o import e async do lado do Sonarr).
+publica_evento() {  # publica_evento <path> <season> <episode>
+  local path="$1" season="${2:-0}" episode="${3:-0}" corpo s
+  corpo=$(jq -nc --arg p "$path" --arg t "$TITULO" --argjson sid "${SID:-0}" \
+                 --argjson tvdb "${TVDB_ID:-0}" --argjson se "$season" --argjson ep "$episode" \
+                 --arg h "${DOWNLOAD_ID:-}" \
+    '{fonte:"progressive-import", event:"Download", titulo:$t, series_id:$sid, tvdb_id:$tvdb,
+      path:$p, season:$se, episodes:$ep, download_id:$h}')
+  s=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+        -d "$corpo" "$BUS_URL/events/media.imported")
+  log "series=$TITULO | Download publicado: $(basename "$path") (hub HTTP $s)"
+}
+
+publica_importados() {  # publica_importados <payload do ManualImport>
+  local ids id ep fid path season epnum tent
+  ids=$(printf '%s' "$1" | jq -r '.files[].episodeIds[]' 2>/dev/null)
+  for id in $ids; do
+    [ -n "$id" ] || continue
+    # o hardlink do import e rapido, mas e async: espera curta (ate ~30s) pelo episodeFileId
+    ep=""; fid=""
+    for tent in $(seq 1 10); do
+      ep=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
+             "$SONARR_URL/api/v3/episode/$id" 2>/dev/null)
+      fid=$(printf '%s' "$ep" | jq -r '.episodeFileId // 0' 2>/dev/null)
+      [ -n "$fid" ] && [ "$fid" != "0" ] && break
+      sleep 3
+    done
+    if [ -z "$fid" ] || [ "$fid" = "0" ]; then
+      log "series=$TITULO | ep $id ainda sem file apos a espera — Download nao publicado"
+      continue
+    fi
+    season=$(printf '%s' "$ep" | jq -r '.seasonNumber // 0' 2>/dev/null)
+    epnum=$(printf '%s' "$ep" | jq -r '.episodeNumber // 0' 2>/dev/null)
+    path=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
+             "$SONARR_URL/api/v3/episodefile/$fid" 2>/dev/null | jq -r '.path // empty' 2>/dev/null)
+    [ -n "$path" ] && publica_evento "$path" "$season" "$epnum"
+  done
 }
 
 # ---------- importa o que ja baixou de um pack ----------
@@ -126,6 +176,8 @@ importa_pack() {  # importa_pack <hash>
     eps=$(printf '%s' "$payload" | jq -r '[.files[].episodeIds[]] | length' 2>/dev/null)
     names=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
     log "series=$TITULO pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${names}"
+    # o Sonarr nao emite webhook para ManualImport: publicamos o Download dos eps importados
+    publica_importados "$payload"
   else
     log "series=$TITULO pack=${hash:0:8} | ManualImport HTTP $s"
   fi

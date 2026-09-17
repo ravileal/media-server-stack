@@ -23,15 +23,6 @@ entrou em P1/P2 abaixo.
 
 ## P1 — funciona, mas com furo conhecido
 
-### 3. `ManualImport` não emite o evento de Download
-- **Onde**: comportamento do Sonarr + quem importa por essa via
-- **Sintoma**: import feito por `ManualImport` (API, ou arquivo largado na biblioteca) **nunca**
-  dispara o webhook. O episódio entra só com `eng` e o tradutor não fica sabendo.
-- **Impacto**: todo import manual (e todo import progressivo, ver item 2) fica sem tradução.
-  Caso real: Kijin E24 — na biblioteca só em inglês.
-- **Fix proposto**: o importador publica o evento ele mesmo no hub (mesmo mecanismo dos outros,
-  nada paralelo). Fecha o furo e torna o item 2 realmente útil.
-
 ### 4. Upgrade de release descarta tradução pronta
 - **Onde**: quality profile do Sonarr (preferência por MultiSub)
 - **Sintoma**: EP EN-only chega → tradutor traduz (~30s) → minutos depois o RSS pega o MultiSub
@@ -42,6 +33,17 @@ entrou em P1/P2 abaixo.
   como está e registrar que o tradutor é o **fallback**.
 - **Já mitigado em parte**: o race do `mv` foi corrigido (`1e5a5af`) — não ressuscita mais arquivo
   fantasma nem deixa tmp órfão.
+
+### 3b. Descoberto: pasta de serie sumiu do host durante o E2E
+- **Sintoma**: `/animes/Sword of the Demon Hunter - Kijin Gentosho` (9,7 GB, E24 importado)
+  desapareceu entre 18:14 e 18:18 (mtime do dir raiz), durante as rodadas do E2E de hoje.
+  O Sonarr ficou com o registro apontando para o caminho que nao existe mais (`/api/v3/episodefile/152`)
+  e o translator passou a responder `PULADO (file nao existe)`.
+- **O que ja foi descartado**: `e2e-events.sh` nao apaga nada (grep vazio); o Sonarr nao recebeu
+  `SeriesDelete` com `deleteFiles` (o harness manda event sintetico do "Test Hub"); os `rm -rf`
+  que rodei eram de `.race-test` e do `bus-data`.
+- **Suspeitas**: remocao de torrent + hardlink/copia do import manual (o E24 veio por ManualImport)
+  ou limpeza do proprio Sonarr. Vale reproduzir antes de dar como caso isolado do e2e.
 
 ### 4b. `jellyfin-refresh` queima 5 tentativas quando a serie nao existe no Jellyfin
 - **Onde**: `executor/scripts/jellyfin-refresh.sh`
