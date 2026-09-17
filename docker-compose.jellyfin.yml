@@ -128,7 +128,6 @@ services:
     restart: unless-stopped
 
   # translator: translate a subtitle embutida (EN -> PT-BR) dos episodes importados.
-  # O Sonarr avisa no import (notification CustomScript, scripts/translator-notify.sh)
   # e o service injeta a faixa PT-BR NO PROPRIO file — so quando NAO existe
   # trilha em portugues e existe ao menos uma em ingles (senao pula).
   # Opt-in: `PTBR_SUBS=1 ./setup.sh` (ou `docker compose --profile ptbr up -d --build`).

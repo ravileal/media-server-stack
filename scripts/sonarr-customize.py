@@ -628,18 +628,19 @@ def main():
     #     onDownload/onUpgrade): a idempotencia e POR NOME, entao elas sobrevivem a
     #     atualizacao e fariam o event publicar em dobro.
     s, notifs = api("GET", "/notification")
+    legadas = {"PT-BR Subtitles", "Bus: media.importada"}
     for n in notifs if isinstance(notifs, list) else []:
-        if n.get("name") == "PT-BR Subtitles":
+        urls = " ".join(str(f.get("value")) for f in (n.get("fields") or [])
+                        if f.get("name") == "url")
+        # Idempotencia por URL, nao por nome: qualquer notification apontando pro
+        # /ingest e nossa. Casar so por nome deixou uma duplicata pra tras quando o
+        # name mudou — e notification duplicada publica o evento em dobro.
+        if "/ingest" in urls or n.get("name") in legadas:
             s2, _ = api("DELETE", f"/notification/{n['id']}")
-            print(f"  notification legada 'PT-BR Subtitles': "
+            print(f"  notification legada {n.get('name')!r}: "
                   f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
 
     if BUS_ON:
-        for n in notifs if isinstance(notifs, list) else []:
-            if n.get("name") == "Bus: media.importada":
-                s2, _ = api("DELETE", f"/notification/{n['id']}")
-                print(f"  notification legada 'Bus: media.importada': "
-                      f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
         _ensure_webhook("Bus: all events", "http://bus:8095/ingest",
                         EVENTS_CUSTOM)
         _remove_file("sonarr-bus-notify.sh",
