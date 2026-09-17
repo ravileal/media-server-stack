@@ -210,7 +210,7 @@ else:
 if BUS_ON:
     # 3c) BUS=1: o refresh/delete do Jellyfin vira comando do hub (o mesmo
     #     comando jellyfin-refresh assina midia.importada, serie.removida e
-    #     arquivo.removido — topologia em scripts/bus-provisionar.py). Nao
+    #     arquivo.removido — topologia em scripts/rotas.json, aplicada pelo hub). Nao
     #     instala o script no container do Sonarr nem cria a notification: a
     #     acao nao pode rodar duas vezes. A API key 'sonarr-refresh' (acima)
     #     segue sendo criada — e ela que o operador usa como JELLYFIN_API_KEY

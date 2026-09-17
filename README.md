@@ -551,15 +551,17 @@ assinante (mesmo backoff, mesmo `/entregas`).
   `episodio.prioridade` (Grab), `midia.adicionada` (SeriesAdd), `serie.removida` (SeriesDelete),
   `arquivo.removido` (EpisodeFileDelete), `arquivo.renomeado` (Rename) e `legenda.status`
   (publicado pelo próprio `ptbr-subs` depois de traduzir, ok ou falha).
-- **A topologia mora em `scripts/rotas.json`** (seção `topicos`); quem **aplica** é o
-  `scripts/bus-provisionar.py` (idempotente): cria os tópicos e os assinantes que faltam. O tópico
+- **A topologia mora em `scripts/rotas.json`** (seção `topicos`) e o **hub aplica no boot**
+  (reconcile **aditivo**: cria o que falta, atualiza o que divergiu, **nunca remove** — um typo no
+  arquivo não pode apagar assinante). Se o arquivo citar tópico que não existe na seção `topicos`,
+  o hub **recusa subir**: melhor não subir do que subir cego. O tópico
   precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
   evento se perde (o produtor é fire-and-forget).
 - **O caminho direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
   os scripts não são mais instalados no container do Sonarr — quem entrega é o hub, com um assinante
   por ação (`ptbr-subs` e `import-progressivo` em `midia.importada`; `licenca-br` em
-  `midia.adicionada`; `prioriza-eps` em `episodio.prioridade`; topologia em
-  `scripts/bus-provisionar.py`). Com `BUS=0` o direto continua, senão o serviço ficaria sem entrega.
+  `midia.adicionada`; `prioriza-eps` em `episodio.prioridade`). Com `BUS=0` o direto continua,
+  senão o serviço ficaria sem entrega.
 - **E2E:** `scripts/e2e-eventos.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de evento, e confere o tópico
   de cada um, a entrega pelo hub e a ausência do caminho direto.
 

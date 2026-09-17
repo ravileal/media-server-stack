@@ -9,7 +9,7 @@ Com BUS=1 instala a notification `Bus: todos os eventos` (CustomScript, todos os
 eventos) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por evento
 no hub — e DESLIGA o caminho direto: remove a notification `PT-BR Subs → Tradução`
 (quem entrega a tradução passa a ser o hub, com o ptbr-subs assinante de
-`midia.importada`; a topologia mora em scripts/bus-provisionar.py), as três
+`midia.importada`; a topologia mora em scripts/rotas.json e o hub aplica no boot), as três
 notifications diretas que viram comando do hub (`Licença BR → Perfil`,
 `Prioriza Episodios (fila)`, `Import Progressivo (pack)`) e a `Jellyfin Refresh`
 (que vira o comando jellyfin-refresh), sem instalar os scripts correspondentes no
@@ -542,7 +542,7 @@ def main():
 
     # 6) as TRES acoes que o hub passa a entregar por comando (licenca-br em
     #    midia.adicionada, prioriza-eps em episodio.prioridade, import-progressivo
-    #    em midia.importada — topologia em scripts/bus-provisionar.py) tem caminho
+    #    em midia.importada — topologia em scripts/rotas.json, aplicada pelo hub) tem caminho
     #    direto no Sonarr. Com BUS=1 as notifications diretas saem e os scripts
     #    nao sao instalados no container (senao a acao roda duas vezes). Com BUS=0
     #    o comportamento de hoje e mantido.
