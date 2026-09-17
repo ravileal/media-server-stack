@@ -401,7 +401,7 @@ E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
   (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no path normal)
   e roda `docker compose build nginx`.
 - Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
-  `SABLIER_CONTAINER` (name do container do sablier, default `sablier`).
+  `NAME_PREFIX` (prefixo dos nomes de container; vazio no prod, `e2e-` no e2e).
 - Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/warp/jellyfin/plex: eles
   transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
   tráfego BitTorrent nem passa pelo nginx — pararia download no meio).

@@ -44,6 +44,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Isolamento do e2e: nomes e portas vem do repo (antes o compose era reescrito a mao
+# aqui, e qualquer sincronizacao do repo apagava a isolação).
+export NAME_PREFIX="${NAME_PREFIX:-e2e-}"
+export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-8080}"
+export NGINX_ALT_PORT="${NGINX_ALT_PORT:-32561}"
+export PLEX_PORT="${PLEX_PORT:-32401}"
+
 echo "== E2E re-run (warp incluso) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
@@ -60,13 +67,6 @@ def rep(old, new, label):
     global src
     assert old in src, f"anchor: {label}"
     src = src.replace(old, new, 1)
-rep("    container_name: plex\n", "    container_name: e2e-plex\n", "plex")
-rep('      - "32400:32400"\n', '      - "32401:32400"\n', "plex port")
-rep("    container_name: transmission\n", "    container_name: e2e-transmission\n", "transmission")
-rep("    container_name: nginx\n", "    container_name: e2e-nginx\n", "nginx")
-rep('      - "80:80"          # se a port 80 estiver ocupada, troque para 8080:80\n', '', "port 80")
-rep('      - "32560:80"\n', '      - "32561:80"\n', "nginx port")
-rep("    container_name: sonarr\n", "    container_name: e2e-sonarr\n", "sonarr")
 if os.environ.get("E2E_NO_WARP") == "1":
     lines = src.splitlines(keepends=True)
     start = next(i for i, l in enumerate(lines) if l.startswith("  # Proxy SOCKS5 interno"))
@@ -79,7 +79,6 @@ if os.environ.get("E2E_NO_WARP") == "1":
     rep("      - ./transmission/config/custom-cont-init.d:/custom-cont-init.d:ro\n", "", "cont-init warp")
     print("E2E_NO_WARP=1: warp removido do compose")
 else:
-    rep("    container_name: warp\n", "    container_name: e2e-warp\n", "warp")
 open(p, "w").write(src)
 PY
 if [ "$E2E_NO_WARP" = "1" ]; then

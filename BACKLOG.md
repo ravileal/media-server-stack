@@ -67,30 +67,6 @@ hoje o root btrfs tem 6,1 GB livres, entao trocar corrupcao por ENOSPC nao compe
 
 ---
 
-### 9. Isolamento `e2e-*` vive so no arquivo local — risco de colidir com o PROD
-
-- **Sintoma**: `e2e-jellyfin`, `e2e-sonarr` etc. **nao existem no repo**. Os composes do repo
-  tem `container_name: jellyfin`, `container_name: sonarr`. A isolacao era aplicada **a mao**
-  no diretorio do e2e e nunca foi commitada (era o "Commit do isolamento `e2e-*`" da fila).
-- **Como apareceu**: ao sincronizar composes do repo para o e2e (healthcheck, rename), a
-  isolacao local foi **sobrescrita**. Um `up -d jellyfin` recriou o container com o nome do
-  arquivo (`jellyfin`) e removeu o `e2e-jellyfin` antigo. Os 7 `container_name` do compose do
-  e2e foram restaurados com prefixo.
-- **Risco em aberto — e e grave**: com os nomes sem prefixo no arquivo, um `up -d sonarr`
-  rodado no e2e cria/recria um container chamado **`sonarr`** — que e o nome do **Sonarr de
-  PRODUCAO**. Isso e incidente, nao teste.
-- **Fix proposto**: parametrizar no repo — `container_name: ${NAME_PREFIX:-}sonarr` — com
-  `NAME_PREFIX=` vazio no padrao (**o prod nao muda**) e `NAME_PREFIX=e2e-` no `.env` do e2e;
-  o `e2e-rerun.sh` passa a escrever so essa variavel, em vez de reescrever nomes a mao.
-  Generico, idempotente e imune a sincronizacao.
-- **Nao toca o prod**: `/opt/stacks/plex/docker-compose.yml` e uma **copia** feita no deploy
-  (05/09, arquivo normal, nao symlink nem apontando pro repo), e o prod esta intocado desde
-  entao. Mudar o repo nao mexe em producao ate um redeploy — e como `NAME_PREFIX` fica vazio
-  por padrao, os nomes do prod seriam identicos mesmo depois. Validar com `docker compose
-  config` em todos os flavors antes de commitar.
-
----
-
 ### 10. Configs do e2e fora do NTFS — travado por espaco no root btrfs
 
 Decisao **suspensa a pedido**: mover os configs para volume nomeado troca corrupcao por
@@ -224,6 +200,17 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · **item 9 fechado**: o isolamento `e2e-*` agora vem do repo, nao de
+  edicao manual no clone. `container_name: ${NAME_PREFIX:-}nome` em todos os servicos,
+  `BUS_CONTAINER`/`SABLIER_CONTAINER` unificados, portas que colidem viraram env
+  (`NGINX_HTTP_PORT`/`NGINX_ALT_PORT`/`PLEX_PORT`/`JELLYFIN_PORT`), `setup.sh` escreve as
+  5 no `.env` e o `e2e-rerun.sh` so exporta os valores do e2e. Sem env a config e
+  **identica ao prod** (nomes plain, 80/32560/32400); no e2e os 9 containers ficaram
+  `e2e-*` e o E2E passou.
+  **Pegadinha registrada**: `container_name: ${VAR:-nome}` nao funciona — o compose
+  descarta o default e todos resolvem para o prefixo ("container name X is already in
+  use"). A forma certa e `${NAME_PREFIX:-}nome`. Pegou-se isso com `docker compose config`
+  antes de qualquer up — vale como passo obrigatorio em mudanca de compose.
 - **17/09/2026 — `f02dca7`** · **item 5 fechado**: os 4 scripts legados em PT
   (`sonarr-import-progressivo.sh`, `sonarr-prioriza-eps.sh`, `sonarr-licenca-br.sh`,
   `ptbr-subs-notify.sh`) sairam do repo — zero referencias vivas, e as versoes em ingles vivem em

@@ -12,7 +12,7 @@
 services:
   bus:
     image: ${BUS_IMAGE:-webhook-bus:local}
-    container_name: ${BUS_CONTAINER:-bus}
+    container_name: ${NAME_PREFIX:-}bus
     restart: unless-stopped
     command: ["--db", "/data/bus.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",

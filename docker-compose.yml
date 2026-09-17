@@ -5,7 +5,7 @@
 services:
   plex:
     image: lscr.io/linuxserver/plex:latest
-    container_name: plex
+    container_name: ${NAME_PREFIX:-}plex
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
@@ -13,7 +13,7 @@ services:
       - VERSION=docker
       - PLEX_CLAIM=${PLEX_CLAIM:-}
     ports:
-      - "32400:32400"
+      - "${PLEX_PORT:-32400}:32400"
     volumes:
       - ./config:/config
       - ${MEDIA_DIR}:/animes
@@ -27,7 +27,7 @@ services:
   # do transmission (settings.template.json -> proxy_url null).
   warp:
     image: caomingjun/warp:latest
-    container_name: warp
+    container_name: ${NAME_PREFIX:-}warp
     restart: unless-stopped
     environment:
       - WARP_SLEEP=2
@@ -47,7 +47,7 @@ services:
 
   transmission:
     image: lscr.io/linuxserver/transmission:latest
-    container_name: transmission
+    container_name: ${NAME_PREFIX:-}transmission
     depends_on:
       warp:
         condition: service_healthy
@@ -67,10 +67,10 @@ services:
 
   nginx:
     image: nginx:latest
-    container_name: nginx
+    container_name: ${NAME_PREFIX:-}nginx
     ports:
-      - "80:80"          # se a port 80 estiver ocupada, troque para 8080:80
-      - "32560:80"
+      - "${NGINX_HTTP_PORT:-80}:80"     # host: NGINX_HTTP_PORT (e2e usa 8080)
+      - "${NGINX_ALT_PORT:-32560}:80"     # host: NGINX_ALT_PORT (e2e usa 32561)
     volumes:
       - ./nginx:/etc/nginx:ro
     networks:
@@ -79,7 +79,7 @@ services:
 
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest
-    container_name: sonarr
+    container_name: ${NAME_PREFIX:-}sonarr
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
@@ -98,7 +98,7 @@ services:
   # scripts/jellyseerr-setup.py (server type Plex) roda no pos-up do setup.sh.
   jellyseerr:
     image: fallenbagel/jellyseerr:latest
-    container_name: jellyseerr
+    container_name: ${NAME_PREFIX:-}jellyseerr
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}

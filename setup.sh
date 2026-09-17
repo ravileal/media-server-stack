@@ -140,6 +140,16 @@ fi
 PTBR_SUBS="${PTBR_SUBS:-0}"
 export PTBR_SUBS
 
+# Isolamento opcional de nomes e portas. Vazio = comportamento do prod (default
+# vem do proprio compose). O e2e usa NAME_PREFIX=e2e- e as portas alternativas
+# pra nao colidir com os containers/portas de producao na mesma maquina.
+for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
+  if [ -z "${!v:-}" ] && [ -f .env ]; then
+    printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
+  fi
+  export "${v?}"
+done
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -153,6 +163,11 @@ PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
+NAME_PREFIX=$NAME_PREFIX
+NGINX_HTTP_PORT=$NGINX_HTTP_PORT
+NGINX_ALT_PORT=$NGINX_ALT_PORT
+PLEX_PORT=$PLEX_PORT
+JELLYFIN_PORT=$JELLYFIN_PORT
 SABLIER=$SABLIER
 BUS=$BUS
 BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE

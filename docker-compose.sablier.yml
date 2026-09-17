@@ -25,7 +25,7 @@ services:
   sablier:
     image: sablierapp/sablier:1.18.0
     # name configuravel so para quem roda um stack forkado (ex.: e2e com prefixo e2e-)
-    container_name: ${SABLIER_CONTAINER:-sablier}
+    container_name: ${NAME_PREFIX:-}sablier
     environment:
       - TZ=${TZ:-America/Fortaleza}
     volumes:
