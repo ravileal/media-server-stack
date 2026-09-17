@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# prioritize-episodes.sh — command do bus-executor (topic episode.prioridade)
+# prioritize-episodes.sh — command do bus-executor (topic episode.priority)
 #
 # Faz os PRIMEIROS episodes de um anime baixarem primeiro, EM ORDEM:
 # reordena a queue do Transmission DAQUELA series por season/episode

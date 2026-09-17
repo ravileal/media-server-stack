@@ -13,13 +13,13 @@ Keep o formato atual (fire-and-forget com subshell, log, `Test` responde ok), ma
 
 | event Sonarr      | tópico                | fields do payload                             |
 |--------------------|-----------------------|-----------------------------------------------|
-| Grab               | episode.prioridade   | fonte, event, titulo, episodes, download_id |
-| Download           | media.importada       | fonte, event, titulo, path, season     |
-| Upgrade            | media.importada       | idem                                          |
-| SeriesAdd          | media.adicionada      | fonte, event, titulo, series_id, tvdb_id     |
-| SeriesDelete       | series.removida        | fonte, event, titulo, series_id              |
-| EpisodeFileDelete  | file.removido      | fonte, event, titulo, path, season     |
-| Rename             | file.renomeado     | fonte, event, titulo, path, season     |
+| Grab               | episode.priority   | fonte, event, titulo, episodes, download_id |
+| Download           | media.imported       | fonte, event, titulo, path, season     |
+| Upgrade            | media.imported       | idem                                          |
+| SeriesAdd          | media.added      | fonte, event, titulo, series_id, tvdb_id     |
+| SeriesDelete       | series.removed        | fonte, event, titulo, series_id              |
+| EpisodeFileDelete  | file.removed      | fonte, event, titulo, path, season     |
+| Rename             | file.renamed     | fonte, event, titulo, path, season     |
 | Test               | (não publica)         | responde `ok (bus em <url>)`                  |
 
 - Variáveis do Sonarr sempre com fallback empty (`${sonarr_x:-}`).
@@ -34,7 +34,7 @@ Keep o formato atual (fire-and-forget com subshell, log, `Test` responde ok), ma
   apontando para `/config/scripts/sonarr-bus-notify.sh`.
 - **Desligar o path direto**: remover a notification `PT-BR Subs → Tradução`
   (`translator-notify.sh`) — quem delivery isso agora é o hub (o `translator` é subscriber de
-  `media.importada`). Idempotente: se existir, deleta e avisa no log.
+  `media.imported`). Idempotente: se existir, deleta e avisa no log.
 - Keep `license-br`, `prioritize-episodes` e `progressive-import` por enquanto (viram command depois).
 
 ## 3. `scripts/bus-provisionar.py` (NOVO) — a topologia do hub num lugar só
@@ -44,11 +44,11 @@ table (documentados, não criados):
 
 | tópico               | subscriber         | tipo    | destino                                         |
 |----------------------|-------------------|---------|-------------------------------------------------|
-| media.importada      | translator         | webhook | `http://translator:8080/events` (4 tent./5s)    |
-| episode.prioridade  | prioritize-episodes      | command | `prioritize-episodes` (comentado até portar o script)  |
-| media.adicionada     | license-br        | command | `license-br` (comentado)                        |
-| series.removida       | seerr-sync        | webhook | (comentado — a fazer)                           |
-| file.removido     | limpar-residuo    | command | (comentado — a fazer)                           |
+| media.imported      | translator         | webhook | `http://translator:8080/events` (4 tent./5s)    |
+| episode.priority  | prioritize-episodes      | command | `prioritize-episodes` (comentado até portar o script)  |
+| media.added     | license-br        | command | `license-br` (comentado)                        |
+| series.removed       | seerr-sync        | webhook | (comentado — a fazer)                           |
+| file.removed     | limpar-residuo    | command | (comentado — a fazer)                           |
 | subtitle.status       | jellyfin-refresh  | webhook | (comentado — a fazer)                           |
 
 - `BUS_URL` por env (default `http://bus:8095`), como nos outros scripts.

@@ -547,9 +547,9 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
 ### Arquitetura de events (quem publica / quem consome)
 
 - **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Bus: all events`): mapeia
-  `sonarr_eventtype` → tópico e publica. Tópicos: `media.importada` (Download/Upgrade),
-  `episode.prioridade` (Grab), `media.adicionada` (SeriesAdd), `series.removida` (SeriesDelete),
-  `file.removido` (EpisodeFileDelete), `file.renomeado` (Rename) e `subtitle.status`
+  `sonarr_eventtype` → tópico e publica. Tópicos: `media.imported` (Download/Upgrade),
+  `episode.priority` (Grab), `media.added` (SeriesAdd), `series.removed` (SeriesDelete),
+  `file.removed` (EpisodeFileDelete), `file.renamed` (Rename) e `subtitle.status`
   (publicado pelo próprio `translator` depois de traduzir, ok ou failure).
 - **A topologia mora em `scripts/routes.json`** (seção `topics`) e o **hub applies no boot**
   (reconcile **aditivo**: creates o que falta, updates o que divergiu, **nunca remove** — um typo no
@@ -559,8 +559,8 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
   event se perde (o producer é fire-and-forget).
 - **O path direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
   os scripts não são mais instalados no container do Sonarr — quem delivery é o hub, com um subscriber
-  por ação (`translator` e `progressive-import` em `media.importada`; `license-br` em
-  `media.adicionada`; `prioritize-episodes` em `episode.prioridade`). Com `BUS=0` o direto continua,
+  por ação (`translator` e `progressive-import` em `media.imported`; `license-br` em
+  `media.added`; `prioritize-episodes` em `episode.priority`). Com `BUS=0` o direto continua,
   senão o serviço ficaria sem delivery.
 - **E2E:** `scripts/e2e-events.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de event, e confere o tópico
   de cada um, a delivery pelo hub e a ausência do path direto.

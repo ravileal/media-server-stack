@@ -2,14 +2,14 @@
 """sonarr-customize.py — configura o Sonarr inteiro (idempotente).
 
 Garante o download client Transmission + indexer Nyaa (creates se faltar, testa
-na createsção), custom formats, os 4 profiles (CR padrão/DSNP/AMZ/Genérico) com
+na createsção), custom formats, os 4 profiles (CR default/DSNP/AMZ/Generic) com
 os scores da matriz em sonarr/profiles.json, remove profiles padrão não usados,
 creates a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
 Com BUS=1 instala a notification `Bus: all events` (CustomScript, todos os
 events) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por event
 no hub — e DESLIGA o path direto: remove a notification `PT-BR Subs → Tradução`
 (quem delivery a tradução passa a ser o hub, com o translator subscriber de
-`media.importada`; a topologia mora em scripts/routes.json e o hub applies no boot), as três
+`media.imported`; a topologia mora em scripts/routes.json e o hub applies no boot), as três
 notifications diretas que viram command do hub (`Licença BR → Profile`,
 `Prioritize Episodes (queue)`, `Import Progressive (pack)`) e a `Jellyfin Refresh`
 (que vira o command jellyfin-refresh), sem install os scripts correspondentes no
@@ -46,7 +46,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
 API = BASE + "/api/v3"
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
-TARGETS = {"CR padrão", "DSNP", "AMZ", "Genérico"}
+TARGETS = {"CR default", "DSNP", "AMZ", "Generic"}
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "sonarr-license-br.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-license-br.sh")
 PTBR_SRC = os.path.join(ROOT, "scripts", "translator-notify.sh")
@@ -541,19 +541,19 @@ def main():
         print(f"  profiles target incompletos ({len(have & TARGETS)}/4) — nada removido")
 
     # 6) as TRES acoes que o hub passa a entregar por command (license-br em
-    #    media.adicionada, prioritize-episodes em episode.prioridade, progressive-import
-    #    em media.importada — topologia em scripts/routes.json, aplicada pelo hub) tem path
+    #    media.added, prioritize-episodes em episode.priority, progressive-import
+    #    em media.imported — topologia em scripts/routes.json, aplicada pelo hub) tem path
     #    direto no Sonarr. Com BUS=1 as notifications diretas saem e os scripts
     #    nao sao instalados no container (senao a acao roda duas vezes). Com BUS=0
     #    o comportamento de hoje e mantido.
     existing_n = {n["name"] for n in get("/notification")}
     if BUS_ON:
         _remove_notification("Licença BR → Profile",
-                             "quem delivery e o hub via media.adicionada (command license-br)")
+                             "quem delivery e o hub via media.added (command license-br)")
         _remove_notification("Prioritize Episodes (queue)",
-                             "quem delivery e o hub via episode.prioridade (command prioritize-episodes)")
+                             "quem delivery e o hub via episode.priority (command prioritize-episodes)")
         _remove_notification("Import Progressive (pack)",
-                             "quem delivery e o hub via media.importada (command progressive-import)")
+                             "quem delivery e o hub via media.imported (command progressive-import)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
               "(BUS=1 — viram commands do hub)")
     else:
@@ -580,7 +580,7 @@ def main():
             print("  notification Licença BR → Profile: ja existe")
 
     # 8) translator: com o hub enabled (BUS=1) a delivery passa a ser por
-    #    assinatura do topic media.importada (scripts/bus-provisionar.py) e o
+    #    assinatura do topic media.imported (scripts/bus-provisionar.py) e o
     #    path DIRETO e disabled — a notification 'PT-BR Subs → Tradução'
     #    (translator-notify.sh) e removida (idempotente). Sem o hub (BUS=0) ele e
     #    o unico path, entao continua sendo criado quando PTBR_SUBS=1.
@@ -589,7 +589,7 @@ def main():
             if n.get("name") == "PT-BR Subs → Tradução":
                 s2, _ = api("DELETE", f"/notification/{n['id']}")
                 print("  notification direta 'PT-BR Subs → Tradução': "
-                      + ("removida (agora quem delivery e o hub via media.importada)"
+                      + ("removida (agora quem delivery e o hub via media.imported)"
                          if s2 == 200 else f"HTTP {s2}"))
                 break
         else:
@@ -618,17 +618,17 @@ def main():
 
     # 8b) bus de events (BUS=1): UMA notification com TODOS os events aponta pro
     #     sonarr-bus-notify.sh, que publica um topic por event no hub
-    #     (media.importada, media.adicionada, episode.prioridade, series.removida,
-    #     file.removido, file.renomeado). Os consumidores passam a assinar o
+    #     (media.imported, media.added, episode.priority, series.removed,
+    #     file.removed, file.renamed). Os consumidores passam a assinar o
     #     topic em vez de cada um ser chamado direto pelo hook.
     #     Topologia (topics + subscribers): scripts/bus-provisionar.py.
     #
     #     Limpa tambem a notification legada "PT-BR Subtitles" (name antigo do
-    #     path direto) e a "Bus: media.importada" (name antigo, so
+    #     path direto) e a "Bus: media.imported" (name antigo, so
     #     onDownload/onUpgrade): a idempotencia e POR NOME, entao elas sobrevivem a
     #     atualizacao e fariam o event publicar em dobro.
     s, notifs = api("GET", "/notification")
-    legadas = {"PT-BR Subtitles", "Bus: media.importada"}
+    legadas = {"PT-BR Subtitles", "Bus: media.imported"}
     for n in notifs if isinstance(notifs, list) else []:
         urls = " ".join(str(f.get("value")) for f in (n.get("fields") or [])
                         if f.get("name") == "url")
@@ -648,8 +648,8 @@ def main():
     else:
         print("  bus: notify nao installed (rode com BUS=1 pra ativar)")
 
-    # 8c) BUS=1: o jellyfin-refresh vira command do hub (media.importada,
-    #     series.removida e file.removido). A notification direta
+    # 8c) BUS=1: o jellyfin-refresh vira command do hub (media.imported,
+    #     series.removed e file.removed). A notification direta
     #     'Jellyfin Refresh' sai e os scripts/logs que so existiam no path
     #     direto sao removidos do container — senao um hook antigo os chama de
     #     new e a acao roda duas vezes. Com BUS=0 nada e tocado.
@@ -665,7 +665,7 @@ def main():
     if PRIORIZA_ON:
         if BUS_ON:
             print("  prioritize-episodes: path direto disabled (BUS=1 — vira command "
-                  "prioritize-episodes em episode.prioridade); script nao installed")
+                  "prioritize-episodes em episode.priority); script nao installed")
         else:
             if not os.path.exists(PRIORIZA_DST):
                 shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
@@ -695,7 +695,7 @@ def main():
     if IMP_ON:
         if BUS_ON:
             print("  progressive-import: path direto disabled (BUS=1 — vira command "
-                  "progressive-import em media.importada); script nao installed")
+                  "progressive-import em media.imported); script nao installed")
         else:
             if not os.path.exists(IMP_DST):
                 shutil.copy(IMP_SRC, IMP_DST)

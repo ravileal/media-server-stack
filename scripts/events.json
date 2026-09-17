@@ -1,6 +1,6 @@
 {
   "topics": {
-    "media.importada": {
+    "media.imported": {
       "description": "Media importada no Sonarr (Download/Upgrade)",
       "subscribers": [
         {
@@ -24,7 +24,7 @@
         }
       ]
     },
-    "episode.prioridade": {
+    "episode.priority": {
       "description": "Episode ganhou prioridade na queue (Grab)",
       "subscribers": [
         {
@@ -35,7 +35,7 @@
         }
       ]
     },
-    "media.adicionada": {
+    "media.added": {
       "description": "Series adicionada no Sonarr (SeriesAdd)",
       "subscribers": [
         {
@@ -46,7 +46,7 @@
         }
       ]
     },
-    "series.removida": {
+    "series.removed": {
       "description": "Series removida do Sonarr (SeriesDelete)",
       "subscribers": [
         {
@@ -57,7 +57,7 @@
         }
       ]
     },
-    "file.removido": {
+    "file.removed": {
       "description": "File de episode removido (EpisodeFileDelete)",
       "subscribers": [
         {
@@ -68,7 +68,7 @@
         }
       ]
     },
-    "file.renomeado": {
+    "file.renamed": {
       "description": "File renomeado pelo Sonarr (Rename)",
       "subscribers": []
     },
@@ -76,7 +76,7 @@
       "description": "Resultado da translation de subtitle (translator)",
       "subscribers": []
     },
-    "nao.classificado": {
+    "unclassified": {
       "description": "Event received no /ingest sem route na table",
       "subscribers": []
     }
@@ -86,22 +86,22 @@
       "selector": "/eventType",
       "routes": {
         "Download": [
-          "media.importada"
+          "media.imported"
         ],
         "Grab": [
-          "episode.prioridade"
+          "episode.priority"
         ],
         "SeriesAdd": [
-          "media.adicionada"
+          "media.added"
         ],
         "SeriesDelete": [
-          "series.removida"
+          "series.removed"
         ],
         "EpisodeFileDelete": [
-          "file.removido"
+          "file.removed"
         ],
         "Rename": [
-          "file.renomeado"
+          "file.renamed"
         ]
       },
       "fields": {
@@ -116,5 +116,5 @@
       }
     }
   },
-  "default_topic": "nao.classificado"
+  "default_topic": "unclassified"
 }

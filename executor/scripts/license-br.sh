@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# license-br.sh — command do bus-executor (topic media.adicionada)
+# license-br.sh — command do bus-executor (topic media.added)
 #
 # Detecta a license BR do anime recem-adicionado no Sonarr (via JustWatch —
 # ofertas de streaming por pais) e applies o Quality Profile de fonte correto.

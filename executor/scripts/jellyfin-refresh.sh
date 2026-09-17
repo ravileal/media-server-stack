@@ -12,7 +12,7 @@
 #
 # Antes era CustomScript direto no Sonarr; agora o hub delivery o event e este
 # command decide pelo campo `event`. O MESMO command assina os tres topics
-# (media.importada, series.removida e file.removido) — o fan-out que era do
+# (media.imported, series.removed e file.removed) — o fan-out que era do
 # script virou fan-out do hub.
 #
 # Input: WEBHOOK_BUS_EVENT (JSON) com event, titulo, tvdb_id e path.

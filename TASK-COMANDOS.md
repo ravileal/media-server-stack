@@ -48,10 +48,10 @@ Em `/home/ravi/projects/media-stack`:
 
 - `scripts/bus-provisionar.py`: ativar (**descomentar**) os subscribers de command, com os names dos
   scripts e `timeout_ms` adequado:
-  - `episode.prioridade` → `prioritize-episodes` (command, 120000 ms)
-  - `media.adicionada` → `license-br` (command, 120000 ms)
-  - `file.removido` → `limpar-residuo` (keep comentado — script não existe ainda)
-  - `media.importada` → **adicionar** `progressive-import` (command, **300000 ms**) — ele divide o
+  - `episode.priority` → `prioritize-episodes` (command, 120000 ms)
+  - `media.added` → `license-br` (command, 120000 ms)
+  - `file.removed` → `limpar-residuo` (keep comentado — script não existe ainda)
+  - `media.imported` → **adicionar** `progressive-import` (command, **300000 ms**) — ele divide o
     tópico com os outros
 - `scripts/sonarr-customize.py`: com `BUS=1`, **remover** as três notifications diretas
   (`Licença BR → Profile`, `Prioritize Episodes (queue)`, `Import Progressive (pack)`) e **não**

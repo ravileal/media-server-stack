@@ -39,22 +39,22 @@ echo "== E2E de events (Sonarr -> POST /ingest -> hub -> consumidores)"
 echo
 echo "  postando um payload nativo por tipo de event:"
 
-dispara Download media.importada \
+dispara Download media.imported \
   '{"eventType":"Download","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"episodeFile":{"path":"/animes/Test Hub/S01E01.mkv"},"downloadId":"ABC123"}'
-dispara Grab episode.prioridade \
+dispara Grab episode.priority \
   '{"eventType":"Grab","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"downloadId":"ABC123"}'
-dispara SeriesAdd media.adicionada \
+dispara SeriesAdd media.added \
   '{"eventType":"SeriesAdd","series":{"id":42,"title":"Test Hub","tvdbId":12345}}'
-dispara EpisodeFileDelete file.removido \
+dispara EpisodeFileDelete file.removed \
   '{"eventType":"EpisodeFileDelete","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"episodeFile":{"path":"/animes/Test Hub/S01E01.mkv"}}'
-dispara Rename file.renomeado \
+dispara Rename file.renamed \
   '{"eventType":"Rename","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"episodeFile":{"path":"/animes/Test Hub/S01E01.mkv"}}'
-# event sem route na table: tem que cair em nao.classificado (nao se perde)
-dispara Test nao.classificado \
+# event sem route na table: tem que cair em unclassified (nao se perde)
+dispara Test unclassified \
   '{"eventType":"Test","instanceName":"Sonarr"}'
 # SeriesDelete por ultimo: o jellyfin-refresh (command) restarts o Sonarr neste event
 # (bug #8770 do cache de tracked downloads), entao ele fecha a rodada
-dispara SeriesDelete series.removida \
+dispara SeriesDelete series.removed \
   '{"eventType":"SeriesDelete","series":{"id":42,"title":"Test Hub","tvdbId":12345}}'
 sleep 12
 

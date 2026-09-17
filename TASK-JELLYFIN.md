@@ -27,7 +27,7 @@ Em `/home/ravi/projects/media-stack/executor/scripts/jellyfin-refresh.sh` (ler a
 - `scripts/sonarr-bus-notify.sh`: o payload de **SeriesDelete** precisa incluir `tvdb_id`
   (`sonarr_series_tvdbid`) — é o que o jellyfin-refresh usa pra achar o item. SeriesAdd já manda.
 - `scripts/bus-provisionar.py`: ativar `jellyfin-refresh` (tipo `command`, 120000 ms) nos **três**
-  tópicos: `media.importada`, `series.removida` e `file.removido` (o mesmo command assina os três;
+  tópicos: `media.imported`, `series.removed` e `file.removed` (o mesmo command assina os três;
   ele decide pelo campo `event` — é o fan-out do hub fazendo o trabalho que era do script).
 - `scripts/sonarr-customize.py`: com `BUS=1`, remover a notification `Jellyfin Refresh` **e limpar os
   scripts mortos** que não são mais usados dentro do container: `sonarr-license-br.sh`,
