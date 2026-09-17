@@ -71,6 +71,14 @@ jf_call() {
   [ -n "$code" ] || code=000
   JF_CODE="$code"
   JF_BODY=$(printf '%s' "$out" | sed '$d')
+  # Resposta fora do 2xx some sem explicacao no log (so o codigo aparecia). O corpo do
+  # Jellyfin costuma dizer o motivo — em 17/09 um 500 so foi entendido porque o log do
+  # container dizia "SQLite Error 11: database disk image is malformed". Uma linha aqui
+  # poupa arqueologia depois.
+  case "$code" in
+    2*) ;;
+    *) log "  jf_call $method $path -> HTTP $code: $(printf '%s' "$JF_BODY" | tr '\n' ' ' | cut -c1-200)" ;;
+  esac
 }
 
 # ---------- restart do Sonarr (bug #8770) ----------

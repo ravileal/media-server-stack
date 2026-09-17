@@ -42,26 +42,35 @@ entrou em P1/P2 abaixo.
   e a pasta mesmo assim sumiu do host.
 
 
-### 4c. `jellyfin-refresh` (caminho Download) devolve 500 em serie ausente
-- **Onde**: `executor/scripts/jellyfin-refresh.sh`, ramo `Download`/`Upgrade`/`Rename`
-- **Sintoma**: no e2e aparece em toda rodada — `event=Download series=Test Hub refresh_http=500
-  (error)`, queima as 5 tentativas e vira `permanent_failure`. A serie do evento sintetico nao
-  existe no Jellyfin, e o refresh responde 500 em vez de 404/no-op.
-- **Impacto**: retry inutil e ruido no `/deliveries`; em prod acontece se a serie for removida do
-  Jellyfin entre o grab e o refresh.
-- **Fix proposto**: mesmo padrao do 4b — tratar 404/500 de "serie ausente" como no-op com log
-  claro, em vez de erro.
+### 4c. `jellyfin-refresh` (Download) devolve 500 — causa: banco do Jellyfin corrompido
+
+**Nao era "serie ausente"** (a hipotese inicial deste item estava errada). Investigado em 17/09:
+
+- O 500 **nao reproduz** sempre: rodando 3x seguidas o refresh devolveu **204** nas tres.
+- A causa esta no **log do container do Jellyfin**:
+  `Microsoft.Data.Sqlite.SqliteException (0x80004005): SQLite Error 11: 'database disk image
+  is malformed'` + `StudiosValidator: Error refreshing MBS`.
+  Ou seja: o **banco do Jellyfin esta corrompido**, e o refresh falha quando encosta nele.
+- **Por que corrompeu**: o e2e vive em **NTFS** (`ntfs3` em `/dev/sda1`) e o banco fica em
+  `stack/jellyfin/config` — SQLite em NTFS e notoriamente inseguro (locking/semantica de
+  escrita). O prod **nao** corre esse risco: `/opt/stacks/plex` esta em **btrfs**.
+
+**Fix proposto (no setup, nao no script):** os diretorios de *config* dos servicos do e2e
+(Jellyfin, Sonarr, e o que mais guarde estado) deveriam ser **volumes nomeados do Docker**
+(que ficam no root do docker = btrfs), deixando no NTFS so a midia — que e o que realmente
+precisa morar no HD grande.
+
+**Feito no script, de bonus:** o `jf_call` agora loga o **corpo** da resposta quando o codigo
+sai do 2xx. Foi exatamente esse corpo no log do container que permitiu achar o SQLite malformed
+— antes o log do hub mostrava so `refresh_http=500 (error)` e a causa ficava invisivel.
+
+**Ligacao com o 3b**: a pasta que sumiu (9,7 GB) esta no **mesmo NTFS**. O banco corrompido
+prova que essa camada de armazenamento esta falhando — o item 3b deve ser investigado por ai,
+nao no Sonarr.
 
 ---
 
 ## P2 — higiene e alcance
-
-### 5. Quatro scripts legados com nome em PT, sem uso
-- **Onde**: `media-stack/scripts/` — `sonarr-import-progressivo.sh`, `sonarr-prioriza-eps.sh`,
-  `sonarr-licenca-br.sh`, `ptbr-subs-notify.sh`
-- **Sintoma**: referências = **nenhuma** (verificado). As versões em inglês já vivem em
-  `executor/scripts/`.
-- **Fix**: deletar (ou mover para `docs/legacy/` se quiser histórico).
 
 ### 6. Match de título falha em catálogo antigo
 - **Onde**: indexer Nyaa no Sonarr
