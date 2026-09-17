@@ -79,9 +79,38 @@ entrou em P1/P2 abaixo.
 - **Sintoma**: o contrato do payload usa `titulo` (enquanto `series_id` e `download_id` ficaram EN).
 - **Fix**: renomear para `title` no `fields` e nos scripts — 6 arquivos, tudo de uma vez.
 
-### 8. Literalismo residual em comentários e docs
-- Frases que passaram pelo mapa palavra-a-palavra (`table carregada of /data/events.json`).
-- Não afeta execução. Passada de polimento quando sobrar tempo.
+### 8. Prosa em PT no codigo (nomes ja estao em ingles)
+
+Auditoria de 17/09/2026 feita nos dois repos, com scanner proprio (acento + sufixos PT +
+vocabulario, ignorando comentario quando o alvo sao nomes).
+
+**Nomes: fechado.** Contrato, identificadores, chaves, envs, flags, rotas, headers, tabelas,
+colunas e nomes de arquivo estao em ingles e alinhados hub <-> consumidores <-> publicadores
+(commits `de1220e` no hub e `84a34c9` na stack). O checker de alinhamento confere:
+contrato (`producers.sonarr.fields` = event, title, series_id, tvdb_id, path, season,
+episodes, download_id) x quem le (`jellyfin-refresh`, `license-br`, `prioritize-episodes`,
+`progressive-import`, `translator`) x quem publica (`progressive-import` e o translator) —
+nada fora do contrato.
+
+**Falta a prosa**, que e traducao e nao rename:
+
+| onde | linhas de codigo com PT | com comentarios/docs |
+|---|---|---|
+| hub | 40 (de 95 antes do rename) | 321 |
+| stack | 532 (de 578) | 1510 |
+
+- **hub (40)**: mensagens de erro/contexto em pidgin, heranca da conversao por glue —
+  `"criando diretorio of backup"`, `"lendo diretorio of backup"`, `"name obrigatorio"`,
+  `"command obrigatorio para kind=command"`, `"nada casou and default_topic empty in config"`,
+  `"HMAC aceita any tamanho of key"`. Sao 40 strings curtas, da pra fazer num passe so.
+- **stack (532)**: quase tudo mensagem de log dos scripts de setup/`e2e` e dos commands do
+  executor. Maiores: `sonarr-customize.py` (160), `jellyseerr-setup.py` (91),
+  `translate-episode.sh` (81), `progressive-import.sh` (54), `jellyfin-refresh.sh` (53),
+  `translator/app.py` (52).
+- **legados de fora**: os 4 scripts do item 5 seguem em PT de proposito (vão ser deletados).
+- **Cuidado**: nao usar replace cego (foi o glue que corrompeu `EVENTO` -> `AndVENTO`).
+  O que funcionou: mapa explicito por arquivo, token-exato e case-sensitive, com build/testes
+  depois de cada area.
 
 ---
 
