@@ -26,7 +26,7 @@ JUSTWATCH_URL="${JUSTWATCH_URL:-https://apis.justwatch.com/graphql}"
 ESPERA="${LICENCA_BR_ESPERA:-90}"
 
 # Profiles: name → id (consultados dinamicamente)
-# Regra de prioridade: Star+/Disney > Crunchyroll > Amazon > Netflix > Generico
+# Regra de prioridade: Star+/Disney > Crunchyroll > Amazon > Netflix > Generic
 declare -A PROFILE_IDS
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
@@ -51,11 +51,11 @@ log "=== Series adicionada: $SERIES_TITLE (id=$SERIES_ID) ==="
 
 # Carrega os Quality Profiles
 PROFILES=$(sonarr_api "/api/v3/qualityprofile")
-for name in "CR padrão" "DSNP" "AMZ" "Genérico"; do
+for name in "CR default" "DSNP" "AMZ" "Generic"; do
     id=$(echo "$PROFILES" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id')
     [ -n "$id" ] && PROFILE_IDS["$name"]="$id"
 done
-log "Profiles: CR=${PROFILE_IDS[CR padrão]:-} DSNP=${PROFILE_IDS[DSNP]:-} AMZ=${PROFILE_IDS[AMZ]:-} Genérico=${PROFILE_IDS[Genérico]:-}"
+log "Profiles: CR=${PROFILE_IDS[CR default]:-} DSNP=${PROFILE_IDS[DSNP]:-} AMZ=${PROFILE_IDS[AMZ]:-} Generic=${PROFILE_IDS[Generic]:-}"
 
 # Consulta o JustWatch (GraphQL) pelas ofertas de streaming NO BRASIL —
 # license real por pais, muito mais precisa que o heuristico antigo do
@@ -94,13 +94,13 @@ PROFILE=""
 if echo "$OFFERS" | grep -qi "disney"; then
     PROFILE="DSNP"
 elif echo "$OFFERS" | grep -qi "crunchyroll"; then
-    PROFILE="CR padrão"
+    PROFILE="CR default"
 elif echo "$OFFERS" | grep -qiE "prime video|amazon"; then
     PROFILE="AMZ"
 elif echo "$OFFERS" | grep -qi "netflix"; then
-    PROFILE="Genérico"  # Netflix: sem profile dedicado, cai no generico
+    PROFILE="Generic"  # Netflix: sem profile dedicado, cai no generico
 else
-    PROFILE="Genérico"  # sem oferta BR de streaming WEB
+    PROFILE="Generic"  # sem oferta BR de streaming WEB
 fi
 
 PROFILE_ID="${PROFILE_IDS[$PROFILE]:-}"
@@ -113,6 +113,13 @@ fi
 
 # ---------- idempotencia ----------
 SERIES_JSON=$(sonarr_api "/api/v3/series/$SERIES_ID")
+# 404 = a series nao existe no Sonarr (event sintetico, ou apagada entre o event e a
+# entrega). Sem essa checagem o PUT devolve 404 e o jq do RESULT cospe "Cannot index
+# array with string qualityProfileId", que nao diz nada a quem le o log.
+if ! printf '%s' "$SERIES_JSON" | jq -e '.id' >/dev/null 2>&1; then
+    log "series $SERIES_ID nao existe no Sonarr (404) — nada a fazer"
+    exit 0
+fi
 ATUAL=$(echo "$SERIES_JSON" | jq -r '.qualityProfileId // empty' 2>/dev/null)
 SEASON_ATUAL=$(echo "$SERIES_JSON" | jq -r '.seasonFolder' 2>/dev/null)
 if [ "$ATUAL" = "$PROFILE_ID" ] && [ "$SEASON_ATUAL" = "false" ]; then

@@ -48,7 +48,7 @@ Em `/home/ravi/projects/media-stack`:
 
 - `scripts/bus-provisionar.py`: ativar (**descomentar**) os subscribers de command, com os names dos
   scripts e `timeout_ms` adequado:
-  - `episode.priority` → `prioritize-episodes` (command, 120000 ms)
+  - `episode.grabbed` → `prioritize-episodes` (command, 120000 ms)
   - `media.added` → `license-br` (command, 120000 ms)
   - `file.removed` → `limpar-residuo` (keep comentado — script não existe ainda)
   - `media.imported` → **adicionar** `progressive-import` (command, **300000 ms**) — ele divide o

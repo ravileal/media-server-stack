@@ -152,7 +152,7 @@ rev = {v: k for k, v in profiles.items()}
 _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
 cand = next(x for x in lookup if x["title"].lower() == "bleach")
 body = {k: v for k, v in cand.items() if k not in ("id", "images", "seasons")}
-body.update({"qualityProfileId": profiles["CR padrão"], "rootFolderPath": "/animes",
+body.update({"qualityProfileId": profiles["CR default"], "rootFolderPath": "/animes",
              "seasonFolder": False, "monitored": True, "seriesType": "anime",
              "addOptions": {"monitor": "future", "searchForMissingEpisodes": True}})
 s, created = api("POST", "/series", body)

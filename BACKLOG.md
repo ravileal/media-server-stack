@@ -34,12 +34,12 @@ Fila única de trabalho aberto do sistema: stack (`~/projects/media-stack`), hub
 - **Sintoma**: o script assina `media.imported`, mas foi escrito para o **evento On Grab** do Sonarr
   (o cabeçalho dele diz isso). `media.imported` só dispara **depois** de um import acontecer →
   o watcher nasce tarde e encontra a fila vazia.
-- **Rotas hoje**: `Grab -> ['episode.priority']` (só `prioritize-episodes`);
+- **Rotas hoje**: `Grab -> ['episode.grabbed']` (só `prioritize-episodes`);
   `media.imported -> ['translator', 'progressive-import', 'jellyfin-refresh']`.
 - **Impacto**: é exatamente o caso "quero o EP 1 sem esperar o pack inteiro" — o mecanismo existe
   mas nunca roda no momento certo.
 - **Fix proposto**: rotear `Grab` também para o `progressive-import` (seja no tópico
-  `episode.priority`, seja num tópico próprio tipo `episode.grabbed`). Decide nome depois.
+  `episode.grabbed`, seja num tópico próprio tipo `episode.grabbed`). Decide nome depois.
 
 ---
 
@@ -150,7 +150,7 @@ imagem versionada.
 - **17/09/2026 — `157b48b`** · chaves do assinante no `events.json` em inglês (`kind`/`max_attempts`):
   o hub ignorava `tipo` e, na reconciliação, gravava a **url como nula** → entregas em falha
   permanente e o tradutor nunca chamado.
-- **17/09/2026 — `05104b3`** · tópicos em inglês (`media.imported`, `episode.priority`,
+- **17/09/2026 — `05104b3`** · tópicos em inglês (`media.imported`, `episode.grabbed`,
   `series.removed`, `file.removed`, `file.renamed`, `subtitle.status`, `unclassified`), banco do hub
   recriado pela reconciliação, quality profiles renomeados (`CR default`, `Generic`).
 - **17/09/2026** · fluxo ponta a ponta validado **automático**: Sonarr pega o release → importa →

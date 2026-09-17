@@ -34,7 +34,7 @@ Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      Jellyseerr fala com o Jellyfin dentro da network do compose),
      SONARR_BASE (default http://127.0.0.1:32560 — API do Sonarr),
      SONARR_HOSTNAME / SONARR_PORT (default sonarr / 8989),
-     SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o profile),
+     SONARR_PROFILE (default 'CR default' se existir, senao o 1o profile),
      JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
      JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP),
      JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe),
@@ -66,7 +66,7 @@ JELLYFIN_PORT = int(os.environ.get("JELLYFIN_PORT", "8096"))
 SONARR_BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
 SONARR_HOSTNAME = os.environ.get("SONARR_HOSTNAME", "sonarr")
 SONARR_PORT = int(os.environ.get("SONARR_PORT", "8989"))
-SONARR_PROFILE = os.environ.get("SONARR_PROFILE", "CR padrão")
+SONARR_PROFILE = os.environ.get("SONARR_PROFILE", "CR default")
 # foco em anime: filtro global do Discover + sliders (ver step 5)
 ANIME_FOCUS = os.environ.get("JELLYSEERR_ANIME_FOCUS", "1").lower() not in ("0", "false", "no")
 ORIG_LANG = os.environ.get("JELLYSEERR_ORIGINAL_LANG", "ja" if ANIME_FOCUS else "")

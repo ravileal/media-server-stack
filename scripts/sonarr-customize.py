@@ -541,7 +541,7 @@ def main():
         print(f"  profiles target incompletos ({len(have & TARGETS)}/4) — nada removido")
 
     # 6) as TRES acoes que o hub passa a entregar por command (license-br em
-    #    media.added, prioritize-episodes em episode.priority, progressive-import
+    #    media.added, prioritize-episodes em episode.grabbed, progressive-import
     #    em media.imported — topologia em scripts/routes.json, aplicada pelo hub) tem path
     #    direto no Sonarr. Com BUS=1 as notifications diretas saem e os scripts
     #    nao sao instalados no container (senao a acao roda duas vezes). Com BUS=0
@@ -551,7 +551,7 @@ def main():
         _remove_notification("Licença BR → Profile",
                              "quem delivery e o hub via media.added (command license-br)")
         _remove_notification("Prioritize Episodes (queue)",
-                             "quem delivery e o hub via episode.priority (command prioritize-episodes)")
+                             "quem delivery e o hub via episode.grabbed (command prioritize-episodes)")
         _remove_notification("Import Progressive (pack)",
                              "quem delivery e o hub via media.imported (command progressive-import)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
@@ -618,7 +618,7 @@ def main():
 
     # 8b) bus de events (BUS=1): UMA notification com TODOS os events aponta pro
     #     sonarr-bus-notify.sh, que publica um topic por event no hub
-    #     (media.imported, media.added, episode.priority, series.removed,
+    #     (media.imported, media.added, episode.grabbed, series.removed,
     #     file.removed, file.renamed). Os consumidores passam a assinar o
     #     topic em vez de cada um ser chamado direto pelo hook.
     #     Topologia (topics + subscribers): scripts/bus-provisionar.py.
@@ -665,7 +665,7 @@ def main():
     if PRIORIZA_ON:
         if BUS_ON:
             print("  prioritize-episodes: path direto disabled (BUS=1 — vira command "
-                  "prioritize-episodes em episode.priority); script nao installed")
+                  "prioritize-episodes em episode.grabbed); script nao installed")
         else:
             if not os.path.exists(PRIORIZA_DST):
                 shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)

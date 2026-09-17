@@ -96,14 +96,18 @@ SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
 # BUS=1 applies o override docker-compose.bus.yml (hub de events por webhook) e constroi a
-# image do hub a partir do projeto dele (BUS_DIR). Preserva a flag do .env anterior.
-if [ -z "${BUS:-}" ] && [ -f .env ]; then
-  BUS="$(sed -n 's/^BUS=//p' .env | head -1)"
+# image do hub a partir do projeto dele (BUS_DIR) e a do executor a partir de ./executor.
+# Preserva as flags do .env anterior.
+if [ -f .env ]; then
+  [ -z "${BUS:-}" ] && BUS="$(sed -n 's/^BUS=//p' .env | head -1)"
+  [ -z "${BUS_EXECUTOR_IMAGE:-}" ] && BUS_EXECUTOR_IMAGE="$(sed -n 's/^BUS_EXECUTOR_IMAGE=//p' .env | head -1)"
 fi
 BUS="${BUS:-0}"
 BUS_DIR="${BUS_DIR:-$HOME/projects/webhook-bus}"
 BUS_DATA="${BUS_DATA:-./bus-data}"
-export BUS BUS_DIR BUS_DATA
+# image dos subscribers de `command`: mesmo default do --executor-image do hub
+BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
+export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
 
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
@@ -151,6 +155,7 @@ LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
 SABLIER=$SABLIER
 BUS=$BUS
+BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
 EOF
 echo ""
 echo ".env gerado:"
@@ -209,6 +214,16 @@ echo "== Subindo o stack (STACK=$STACK) =="
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com BUS=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 [ "$BUS" = "1" ] && docker build -q -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
+# A image do executor (subscribers de `command`) mora NESTE repo, em executor/, e NAO e um
+# service do compose: se faltar, o hub sobe normal e so descobre na hora da entrega — o
+# container nao pode ser criado (404 no pull), o comando vira falha permanente e o evento ja
+# foi consumido. Builda e confere aqui, antes de subir o stack, pra falhar cedo e alto.
+if [ "$BUS" = "1" ]; then
+  docker build -q -t "$BUS_EXECUTOR_IMAGE" ./executor >/dev/null \
+    || { echo "ERRO: build da image do executor falhou — os comandos do hub nao vao rodar." >&2; exit 1; }
+  docker image inspect "$BUS_EXECUTOR_IMAGE" >/dev/null 2>&1 \
+    || { echo "ERRO: image '$BUS_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
+fi
 docker compose $COMPOSE_F up -d
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."

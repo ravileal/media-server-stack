@@ -41,7 +41,7 @@ echo "  postando um payload nativo por tipo de event:"
 
 dispara Download media.imported \
   '{"eventType":"Download","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"episodeFile":{"path":"/animes/Test Hub/S01E01.mkv"},"downloadId":"ABC123"}'
-dispara Grab episode.priority \
+dispara Grab episode.grabbed \
   '{"eventType":"Grab","series":{"id":42,"title":"Test Hub","tvdbId":12345},"episodes":[{"seasonNumber":1,"episodeNumber":1}],"downloadId":"ABC123"}'
 dispara SeriesAdd media.added \
   '{"eventType":"SeriesAdd","series":{"id":42,"title":"Test Hub","tvdbId":12345}}'

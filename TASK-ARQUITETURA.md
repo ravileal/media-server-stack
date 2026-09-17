@@ -13,7 +13,7 @@ Keep o formato atual (fire-and-forget com subshell, log, `Test` responde ok), ma
 
 | event Sonarr      | tópico                | fields do payload                             |
 |--------------------|-----------------------|-----------------------------------------------|
-| Grab               | episode.priority   | fonte, event, titulo, episodes, download_id |
+| Grab               | episode.grabbed   | fonte, event, titulo, episodes, download_id |
 | Download           | media.imported       | fonte, event, titulo, path, season     |
 | Upgrade            | media.imported       | idem                                          |
 | SeriesAdd          | media.added      | fonte, event, titulo, series_id, tvdb_id     |
@@ -45,7 +45,7 @@ table (documentados, não criados):
 | tópico               | subscriber         | tipo    | destino                                         |
 |----------------------|-------------------|---------|-------------------------------------------------|
 | media.imported      | translator         | webhook | `http://translator:8080/events` (4 tent./5s)    |
-| episode.priority  | prioritize-episodes      | command | `prioritize-episodes` (comentado até portar o script)  |
+| episode.grabbed  | prioritize-episodes      | command | `prioritize-episodes` (comentado até portar o script)  |
 | media.added     | license-br        | command | `license-br` (comentado)                        |
 | series.removed       | seerr-sync        | webhook | (comentado — a fazer)                           |
 | file.removed     | limpar-residuo    | command | (comentado — a fazer)                           |

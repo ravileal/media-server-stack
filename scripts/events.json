@@ -11,26 +11,9 @@
           "backoff_ms": 5000
         },
         {
-          "name": "progressive-import",
-          "kind": "command",
-          "command": "progressive-import",
-          "timeout_ms": 300000
-        },
-        {
           "name": "jellyfin-refresh",
           "kind": "command",
           "command": "jellyfin-refresh",
-          "timeout_ms": 120000
-        }
-      ]
-    },
-    "episode.priority": {
-      "description": "Episode ganhou prioridade na queue (Grab)",
-      "subscribers": [
-        {
-          "name": "prioritize-episodes",
-          "kind": "command",
-          "command": "prioritize-episodes",
           "timeout_ms": 120000
         }
       ]
@@ -79,6 +62,23 @@
     "unclassified": {
       "description": "Event received no /ingest sem route na table",
       "subscribers": []
+    },
+    "episode.grabbed": {
+      "description": "Episodio pego pelo Sonarr (Grab) — coisas que rodam com o download comecando",
+      "subscribers": [
+        {
+          "name": "prioritize-episodes",
+          "kind": "command",
+          "command": "prioritize-episodes",
+          "timeout_ms": 120000
+        },
+        {
+          "name": "progressive-import",
+          "kind": "command",
+          "command": "progressive-import",
+          "timeout_ms": 300000
+        }
+      ]
     }
   },
   "producers": {
@@ -89,7 +89,7 @@
           "media.imported"
         ],
         "Grab": [
-          "episode.priority"
+          "episode.grabbed"
         ],
         "SeriesAdd": [
           "media.added"

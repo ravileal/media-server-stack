@@ -62,7 +62,7 @@ foi feita, sai 0 com uma line explicando.
 
 | command | topic | o que faz |
 |---------|--------|-----------|
-| `prioritize-episodes` | `episode.priority` | reordena a queue do Transmission da series por season/episode |
+| `prioritize-episodes` | `episode.grabbed` | reordena a queue do Transmission da series por season/episode |
 | `license-br` | `media.added` | detecta a license BR no JustWatch e applies o Quality Profile |
 | `progressive-import` | `media.imported` | importa os files de um pack conforme terminam de baixar |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
