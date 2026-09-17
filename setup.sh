@@ -213,7 +213,10 @@ echo "== Subindo o stack (STACK=$STACK) =="
 # com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com BUS=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
-[ "$BUS" = "1" ] && docker build -q -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
+# CARGO_BUILD_JOBS limita os jobs paralelos do cargo: sem isso o build do hub
+# dentro do Docker pega todos os nucleos e trava o uso interativo da maquina.
+[ "$BUS" = "1" ] && docker build -q --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
+  -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
 # A image do executor (subscribers de `command`) mora NESTE repo, em executor/, e NAO e um
 # service do compose: se faltar, o hub sobe normal e so descobre na hora da entrega — o
 # container nao pode ser criado (404 no pull), o comando vira falha permanente e o evento ja

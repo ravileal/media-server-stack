@@ -129,7 +129,7 @@ if s == 200:
 else:
     print("  wizard ja completado (admin existe)")
 
-# 2) login (com retry — o user pode levar segundos pra ficar disponivel)
+# 2) login (com retry — o user pode levar seconds pra ficar disponivel)
 tok = ""
 for _ in range(10):
     s, j = api("POST", "/Users/AuthenticateByName",

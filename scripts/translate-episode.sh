@@ -11,14 +11,14 @@
 set -euo pipefail
 
 VENV="${TRADUZ_VENV:-/mnt/hdd_storage/e2e-subtest/.argos-venv}"
-ARQ=""; NOME="PT-BR"; TRACK=""; BACKUP=0; VERIFICAR=0
+ARQ=""; NAME="PT-BR"; TRACK=""; BACKUP=0; VERIFY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --name) NOME="$2"; shift 2;;
+    --name) NAME="$2"; shift 2;;
     --track) TRACK="$2"; shift 2;;
     --backup) BACKUP=1; shift;;
-    --verify) VERIFICAR=1; shift;;
+    --verify) VERIFY=1; shift;;
     -h|--help) sed -n '2,10p' "$0"; exit 0;;
     *) ARQ="$1"; shift;;
   esac
@@ -50,7 +50,7 @@ LANG_SRC="$(ffprobe -v error -select_streams s:$REL -show_entries stream_tags=la
 ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ" > "$TMP/antes.txt"
 N_SUBS_ANTES=$(wc -l < "$TMP/antes.txt")
 echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
-echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NOME'"
+echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NAME'"
 
 T=$(date +%s)
 ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
@@ -223,8 +223,8 @@ echo "== [3/4] checagem (porteiro)           : $(($(date +%s)-T))s"
 
 # ---------- 4. mux: writes temp, VERIFICA, e so entao substitui ----------
 T=$(date +%s)
-if ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 "$ARQ" | grep -qix "$NOME"; then
-  echo "error: ja existe faixa chamada '$NOME' neste file (use --name para outra)" >&2; exit 2
+if ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 "$ARQ" | grep -qix "$NAME"; then
+  echo "error: ja existe faixa chamada '$NAME' neste file (use --name para outra)" >&2; exit 2
 fi
 [ "$BACKUP" = "1" ] && cp -n "$ARQ" "$DIR/.${BASE}.bak-$(date +%Y%m%d%H%M%S)" && echo "   backup criado"
 # injecao da trilha new.
@@ -234,11 +234,11 @@ fi
 # mkvtoolnix) — nesse caso a trilha pode nao renderizar em MKV complexo.
 NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
 if command -v mkvmerge >/dev/null 2>&1; then
-  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NOME" --default-track 0:no "$TMP/ptbr.srt" >/dev/null
+  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NAME" --default-track 0:no "$TMP/ptbr.srt" >/dev/null
 else
   echo "   warning: mkvmerge missing — muxando com ffmpeg (pode nao renderizar em MKV com ASS/PGS)" >&2
   ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
-    -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NOME" -disposition:s:$NSUB 0 \
+    -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NAME" -disposition:s:$NSUB 0 \
     "$DIR/.translate.tmp.mkv"
 fi
 
@@ -280,7 +280,7 @@ else
   echo "error: verificacao falhou; o file original NAO foi alterado" >&2; exit 4
 fi
 
-if [ "$VERIFICAR" = "1" ]; then
+if [ "$VERIFY" = "1" ]; then
   DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ARQ")
   for TS in $(awk -v d="$DUR" 'BEGIN{printf "%.0f %.0f", d*0.3, d*0.9}'); do
     rm -rf "$TMP/r" "$TMP/n"; mkdir -p "$TMP/r" "$TMP/n"
@@ -298,4 +298,4 @@ fi
 
 echo
 echo "== subtitles agora:"; sed 's/^/     /' "$TMP/depois.txt"
-echo "== CONCLUIDO em $(($(date +%s)-T0))s -> faixa '$NOME' injetada em: $ARQ"
+echo "== CONCLUIDO em $(($(date +%s)-T0))s -> faixa '$NAME' injetada em: $ARQ"

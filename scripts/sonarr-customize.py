@@ -246,7 +246,7 @@ def _ensure_webhook(name: str, url: str, events: tuple[str, ...]) -> None:
 
     Substitui o CustomScript do hub: o Sonarr passa a mandar o payload dele direto pro
     `POST /ingest`, que roteia por `eventType`. Se existir uma notification com o mesmo
-    name mas de outro tipo (CustomScript, do modelo antigo), ela sai antes: o PUT nao
+    name mas de outro kind (CustomScript, do modelo antigo), ela sai antes: o PUT nao
     troca a `implementation`.
     """
     item = next((n for n in get("/notification") if n.get("name") == name), None)
@@ -281,7 +281,7 @@ def _ensure_webhook(name: str, url: str, events: tuple[str, ...]) -> None:
         print(f"  notification {name} (Webhook): ja existe")
 
 
-def _remove_notification(name: str, motivo: str = "") -> None:
+def _remove_notification(name: str, reason: str = "") -> None:
     """Remove uma notification direta pelo name (idempotente).
 
     Usada quando o hub assume a delivery (BUS=1): o path direto precisa sair
@@ -290,14 +290,14 @@ def _remove_notification(name: str, motivo: str = "") -> None:
     for n in get("/notification"):
         if n.get("name") == name:
             s, _ = api("DELETE", f"/notification/{n['id']}")
-            extra = f" — {motivo}" if motivo else ""
+            extra = f" — {reason}" if reason else ""
             print(f"  notification direta '{name}': "
                   + (f"removida{extra}" if s == 200 else f"HTTP {s}"))
             return
     print(f"  notification direta '{name}': ja missing")
 
 
-def _remove_file(name: str, motivo: str = "") -> None:
+def _remove_file(name: str, reason: str = "") -> None:
     """Remove um script/log do container do Sonarr (idempotente).
 
     Usada quando o hub assume a delivery (BUS=1): o script do path direto
@@ -308,7 +308,7 @@ def _remove_file(name: str, motivo: str = "") -> None:
     if os.path.exists(path):
         try:
             os.remove(path)
-            extra = f" — {motivo}" if motivo else ""
+            extra = f" — {reason}" if reason else ""
             print(f"  script morto '{name}': removido{extra}")
         except OSError as exc:
             print(f"  script morto '{name}': FALHOU ({exc})")

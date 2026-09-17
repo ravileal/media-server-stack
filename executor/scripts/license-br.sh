@@ -15,7 +15,7 @@
 # Exit 0 em success/no-op; != 0 em failure (o hub retenta).
 #
 # Env opcional:
-#   LICENCA_BR_ESPERA=90  segundos de espera antes do MissingEpisodeSearch
+#   LICENSE_BR_WAIT=90  segundos de espera antes do MissingEpisodeSearch
 #                         (a politica de monitor all/future/none so assenta
 #                         ~60-80s pos-add). 0 pula a espera (usado no test).
 # ============================================================
@@ -23,7 +23,7 @@
 SONARR_URL="${SONARR_URL:?SONARR_URL nao definido}"
 API_KEY="${SONARR_API_KEY:?SONARR_API_KEY nao definido}"
 JUSTWATCH_URL="${JUSTWATCH_URL:-https://apis.justwatch.com/graphql}"
-ESPERA="${LICENCA_BR_ESPERA:-90}"
+WAIT="${LICENSE_BR_WAIT:-90}"
 
 # Profiles: name → id (consultados dinamicamente)
 # Regra de prioridade: Star+/Disney > Crunchyroll > Amazon > Netflix > Generic
@@ -44,7 +44,7 @@ if [ -z "$EVENT_JSON" ]; then
     exit 2
 fi
 SERIES_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
-SERIES_TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
+SERIES_TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 
 [ -n "$SERIES_ID" ] || { log "sem series_id no event — nada a fazer"; exit 0; }
 log "=== Series adicionada: $SERIES_TITLE (id=$SERIES_ID) ==="
@@ -143,9 +143,9 @@ log "Profile aplicado: $SERIES_TITLE → $PROFILE (id=$PROFILE_ID)"
 # monitor all/future/none so assenta ~60-80s pos-add — find antes corria na
 # frente e cacava a series INTEIRA, packs antigos inclusos. MissingEpisodeSearch
 # procura SO os episodes MONITORADOS sem file no momento em que roda.
-if [ "${ESPERA:-0}" -gt 0 ]; then
-    log "aguardando ${ESPERA}s pra politica de monitoramento assentar..."
-    sleep "$ESPERA"
+if [ "${WAIT:-0}" -gt 0 ]; then
+    log "aguardando ${WAIT}s pra politica de monitoramento assentar..."
+    sleep "$WAIT"
 fi
 curl -s -X POST "$SONARR_URL/api/v3/command" \
     -H "X-Api-Key: $API_KEY" -H "Content-Type: application/json" \

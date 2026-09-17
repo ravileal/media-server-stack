@@ -27,7 +27,7 @@ Contexto do hub (sempre):
 | `WEBHOOK_BUS_EVENT_ID` | id do event |
 | `WEBHOOK_BUS_ATTEMPT` | numero da tentativa |
 
-Fields do event (JSON) que os commands usam: `event`, `titulo`, `series_id`,
+Fields do event (JSON) que os commands usam: `event`, `title`, `series_id`,
 `episodes`, `download_id`, `path`, `season`, `tvdb_id` (depende do topic).
 
 APIs do stack (por env, **nunca fixas no codigo**; vem do hub/`.env`):
@@ -50,7 +50,7 @@ Variaveis opcionais de cada command:
 | command | variaveis (default) |
 |---------|---------------------|
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
-| `license-br` | `LICENCA_BR_ESPERA` (90) — segundos antes do `MissingEpisodeSearch`; `0` pula a espera |
+| `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
 
 Os commands sao **sincronos** (sem background): quem espera e o `timeout_ms` do
@@ -90,7 +90,7 @@ Sem Docker, simulando as variaveis e passando o name do command:
 
 ```sh
 WEBHOOK_BUS_SCRIPTS_DIR=executor/scripts \
-WEBHOOK_BUS_EVENT='{"fonte":"test"}' WEBHOOK_BUS_EVENT_ID=42 WEBHOOK_BUS_ATTEMPT=1 \
+WEBHOOK_BUS_EVENT='{"source":"test"}' WEBHOOK_BUS_EVENT_ID=42 WEBHOOK_BUS_ATTEMPT=1 \
   python3 executor/runner.py echo
 ```
 
@@ -104,7 +104,7 @@ SONARR_URL=http://127.0.0.1:8899 SONARR_API_KEY=test \
 TRANSMISSION_URL=http://127.0.0.1:8899/transmission/rpc \
 JUSTWATCH_URL=http://127.0.0.1:8899/graphql \
 LICENCA_BR_ESPERA=0 \
-WEBHOOK_BUS_EVENT='{"titulo":"Anime X","series_id":1}' \
+WEBHOOK_BUS_EVENT='{"title":"Anime X","series_id":1}' \
   python3 executor/runner.py license-br
 ```
 

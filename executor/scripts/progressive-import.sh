@@ -49,7 +49,7 @@ if [ -z "$EVENT_JSON" ]; then
   exit 2
 fi
 SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
-TITULO=$(printf '%s' "$EVENT_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
+TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 DOWNLOAD_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.download_id // empty' 2>/dev/null)
 TVDB_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
 # hub de events — para onde publicamos o Download dos eps importados daqui (ver publica_importados)
@@ -90,14 +90,14 @@ tr_call() {
 # file, esperando o file aparecer na biblioteca (o import e async do lado do Sonarr).
 publica_evento() {  # publica_evento <path> <season> <episode>
   local path="$1" season="${2:-0}" episode="${3:-0}" corpo s
-  corpo=$(jq -nc --arg p "$path" --arg t "$TITULO" --argjson sid "${SID:-0}" \
+  corpo=$(jq -nc --arg p "$path" --arg t "$TITLE" --argjson sid "${SID:-0}" \
                  --argjson tvdb "${TVDB_ID:-0}" --argjson se "$season" --argjson ep "$episode" \
                  --arg h "${DOWNLOAD_ID:-}" \
-    '{fonte:"progressive-import", event:"Download", titulo:$t, series_id:$sid, tvdb_id:$tvdb,
+    '{source:"progressive-import", event:"Download", title:$t, series_id:$sid, tvdb_id:$tvdb,
       path:$p, season:$se, episodes:$ep, download_id:$h}')
   s=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
         -d "$corpo" "$BUS_URL/events/media.imported")
-  log "series=$TITULO | Download publicado: $(basename "$path") (hub HTTP $s)"
+  log "series=$TITLE | Download publicado: $(basename "$path") (hub HTTP $s)"
 }
 
 publica_importados() {  # publica_importados <payload do ManualImport>
@@ -115,7 +115,7 @@ publica_importados() {  # publica_importados <payload do ManualImport>
       sleep 3
     done
     if [ -z "$fid" ] || [ "$fid" = "0" ]; then
-      log "series=$TITULO | ep $id ainda sem file apos a espera — Download nao publicado"
+      log "series=$TITLE | ep $id ainda sem file apos a espera — Download nao publicado"
       continue
     fi
     season=$(printf '%s' "$ep" | jq -r '.seasonNumber // 0' 2>/dev/null)
@@ -175,17 +175,17 @@ importa_pack() {  # importa_pack <hash>
   if [ "$s" = "201" ] || [ "$s" = "200" ]; then
     eps=$(printf '%s' "$payload" | jq -r '[.files[].episodeIds[]] | length' 2>/dev/null)
     names=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
-    log "series=$TITULO pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${names}"
+    log "series=$TITLE pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${names}"
     # o Sonarr nao emite webhook para ManualImport: publicamos o Download dos eps importados
     publica_importados "$payload"
   else
-    log "series=$TITULO pack=${hash:0:8} | ManualImport HTTP $s"
+    log "series=$TITLE pack=${hash:0:8} | ManualImport HTTP $s"
   fi
 }
 
 # ---------- ciclo (sincrono, sem background) ----------
 inicio=$(date +%s)
-log "series=$TITULO | import progressive iniciado (a cada ${INTERVALO}s, teto ${DEADLINE}s)"
+log "series=$TITLE | import progressive iniciado (a cada ${INTERVALO}s, teto ${DEADLINE}s)"
 
 # o pack do proprio event (se vier) entra primeiro — idempotente
 [ -n "$DOWNLOAD_ID" ] && importa_pack "$DOWNLOAD_ID"
@@ -200,7 +200,7 @@ while [ "$i" -lt "$MAX_CICLOS" ]; do
     [ .records[]? | select(.downloadId != null and (.downloadId | test("^[0-9a-fA-F]{40}$")))
       | {h: .downloadId} ] | group_by(.h) | map(select(length > 1) | .[0].h) | .[]' 2>/dev/null)
   if [ -z "$packs" ]; then
-    log "series=$TITULO | nada mais na queue — encerrando o import progressive"
+    log "series=$TITLE | nada mais na queue — encerrando o import progressive"
     exit 0
   fi
   for h in $packs; do
@@ -208,10 +208,10 @@ while [ "$i" -lt "$MAX_CICLOS" ]; do
   done
   agora=$(date +%s)
   if [ $((agora - inicio)) -ge "$DEADLINE" ]; then
-    log "series=$TITULO | teto de ${DEADLINE}s atingido — encerrando (queue ainda tem pack; idempotente)"
+    log "series=$TITLE | teto de ${DEADLINE}s atingido — encerrando (queue ainda tem pack; idempotente)"
     exit 0
   fi
   sleep "$INTERVALO"
 done
-log "series=$TITULO | atingiu o maximo de ${MAX_CICLOS} ciclos — encerrando"
+log "series=$TITLE | atingiu o maximo de ${MAX_CICLOS} ciclos — encerrando"
 exit 0

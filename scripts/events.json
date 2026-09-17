@@ -1,7 +1,7 @@
 {
   "topics": {
     "media.imported": {
-      "description": "Media importada no Sonarr (Download/Upgrade)",
+      "description": "Media imported in Sonarr (Download/Upgrade)",
       "subscribers": [
         {
           "name": "translator",
@@ -19,7 +19,7 @@
       ]
     },
     "media.added": {
-      "description": "Series adicionada no Sonarr (SeriesAdd)",
+      "description": "Series added in Sonarr (SeriesAdd)",
       "subscribers": [
         {
           "name": "license-br",
@@ -30,7 +30,7 @@
       ]
     },
     "series.removed": {
-      "description": "Series removida do Sonarr (SeriesDelete)",
+      "description": "Series removed from Sonarr (SeriesDelete)",
       "subscribers": [
         {
           "name": "jellyfin-refresh",
@@ -41,7 +41,7 @@
       ]
     },
     "file.removed": {
-      "description": "File de episode removido (EpisodeFileDelete)",
+      "description": "Episode file removed (EpisodeFileDelete)",
       "subscribers": [
         {
           "name": "jellyfin-refresh",
@@ -52,19 +52,19 @@
       ]
     },
     "file.renamed": {
-      "description": "File renomeado pelo Sonarr (Rename)",
+      "description": "File renamed by Sonarr (Rename)",
       "subscribers": []
     },
     "subtitle.status": {
-      "description": "Resultado da translation de subtitle (translator)",
+      "description": "Subtitle translation result (translator)",
       "subscribers": []
     },
     "unclassified": {
-      "description": "Event received no /ingest sem route na table",
+      "description": "Event received on /ingest with no route in the table",
       "subscribers": []
     },
     "episode.grabbed": {
-      "description": "Episodio pego pelo Sonarr (Grab) — coisas que rodam com o download comecando",
+      "description": "Episode grabbed by Sonarr (Grab) — things that run on grab, with the download starting",
       "subscribers": [
         {
           "name": "prioritize-episodes",
@@ -106,7 +106,7 @@
       },
       "fields": {
         "event": "/eventType",
-        "titulo": "/series/title",
+        "title": "/series/title",
         "series_id": "/series/id",
         "tvdb_id": "/series/tvdbId",
         "path": "/episodeFile/path",

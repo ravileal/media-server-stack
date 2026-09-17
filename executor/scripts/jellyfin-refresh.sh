@@ -46,9 +46,9 @@ if [ -z "$EVENT_JSON" ]; then
   exit 2
 fi
 EVENT=$(printf '%s' "$EVENT_JSON" | jq -r '.event // empty' 2>/dev/null)
-TITULO=$(printf '%s' "$EVENT_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
+TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 TVDB=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
-CAMINHO=$(printf '%s' "$EVENT_JSON" | jq -r '.path // empty' 2>/dev/null)
+PATH=$(printf '%s' "$EVENT_JSON" | jq -r '.path // empty' 2>/dev/null)
 
 # ---------- HTTP do Jellyfin ----------
 # jf_call <method> <path> [data]: corpo em JF_BODY, codigo HTTP em JF_CODE.
@@ -101,10 +101,10 @@ case "$EVENT" in
     sleep 2
     jf_call POST "/Library/Refresh"
     if ok_code "$JF_CODE"; then
-      log "event=$EVENT series=$TITULO refresh_http=$JF_CODE"
+      log "event=$EVENT series=$TITLE refresh_http=$JF_CODE"
       exit 0
     fi
-    log "event=$EVENT series=$TITULO refresh_http=$JF_CODE (error)"
+    log "event=$EVENT series=$TITLE refresh_http=$JF_CODE (error)"
     exit 1
     ;;
   SeriesDelete)
@@ -115,7 +115,7 @@ case "$EVENT" in
       # primeira serie da biblioteca). Sem match real = nada a fazer.
       jf_call GET "/Items?Recursive=true&IncludeItemTypes=Series&Fields=ProviderIds&AnyProviderIdEquals=tvdb%3A${TVDB}"
       if ! ok_code "$JF_CODE"; then
-        log "event=SeriesDelete series=$TITULO tvdb=$TVDB busca_http=$JF_CODE (error)"
+        log "event=SeriesDelete series=$TITLE tvdb=$TVDB busca_http=$JF_CODE (error)"
         exit 1
       fi
       id=$(printf '%s' "$JF_BODY" | jq -r --arg t "$TVDB" \
@@ -123,44 +123,44 @@ case "$EVENT" in
       if [ -n "$id" ]; then
         jf_call DELETE "/Items/$id?deleteFromFileSystem=false"
         if ok_code "$JF_CODE"; then
-          log "event=SeriesDelete series=$TITULO tvdb=$TVDB deleted=$id http=$JF_CODE"
+          log "event=SeriesDelete series=$TITLE tvdb=$TVDB deleted=$id http=$JF_CODE"
         else
-          log "event=SeriesDelete series=$TITULO tvdb=$TVDB deleted=$id http=$JF_CODE (error)"
+          log "event=SeriesDelete series=$TITLE tvdb=$TVDB deleted=$id http=$JF_CODE (error)"
           exit 1
         fi
       else
-        log "event=SeriesDelete series=$TITULO tvdb=$TVDB nao_found_no_jellyfin"
+        log "event=SeriesDelete series=$TITLE tvdb=$TVDB nao_found_no_jellyfin"
       fi
     else
-      log "event=SeriesDelete series=$TITULO sem_tvdbid"
+      log "event=SeriesDelete series=$TITLE sem_tvdbid"
     fi
     # limpa o cache de tracked downloads (bug #8770): o proximo re-add/busca
     # do mesmo release re-importa em vez de nascer morto na queue
-    sonarr_restart "$TITULO" || exit 1
+    sonarr_restart "$TITLE" || exit 1
     exit 0
     ;;
   EpisodeFileDelete)
-    if [ -z "$CAMINHO" ]; then
-      log "event=EpisodeFileDelete series=$TITULO sem_path"
+    if [ -z "$PATH" ]; then
+      log "event=EpisodeFileDelete series=$TITLE sem_path"
       exit 0
     fi
     jf_call GET "/Items?Recursive=true&IncludeItemTypes=Episode&Fields=Path&Limit=1000"
     if ! ok_code "$JF_CODE"; then
-      log "event=EpisodeFileDelete series=$TITULO busca_http=$JF_CODE (error)"
+      log "event=EpisodeFileDelete series=$TITLE busca_http=$JF_CODE (error)"
       exit 1
     fi
     ids=$(printf '%s' "$JF_BODY" \
-      | jq -r --arg p "$CAMINHO" '.Items[] | select(.Path == $p) | .Id' 2>/dev/null)
+      | jq -r --arg p "$PATH" '.Items[] | select(.Path == $p) | .Id' 2>/dev/null)
     if [ -z "$ids" ]; then
-      log "event=EpisodeFileDelete series=$TITULO nao_found: $CAMINHO"
+      log "event=EpisodeFileDelete series=$TITLE nao_found: $PATH"
       exit 0
     fi
     for id in $ids; do
       jf_call DELETE "/Items/$id?deleteFromFileSystem=false"
       if ok_code "$JF_CODE"; then
-        log "event=EpisodeFileDelete series=$TITULO deleted=$id http=$JF_CODE"
+        log "event=EpisodeFileDelete series=$TITLE deleted=$id http=$JF_CODE"
       else
-        log "event=EpisodeFileDelete series=$TITULO deleted=$id http=$JF_CODE (error)"
+        log "event=EpisodeFileDelete series=$TITLE deleted=$id http=$JF_CODE (error)"
         exit 1
       fi
     done

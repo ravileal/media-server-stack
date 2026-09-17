@@ -10,10 +10,10 @@ do bug #8770, cache de tracked downloads); em EpisodeFileDelete busca por **Path
 
 ## A) Executor: portar o script
 
-Em `/home/ravi/projects/media-stack/executor/scripts/jellyfin-refresh.sh` (ler a fonte em
+Em `/home/ravi/projects/media-stack/executor/scripts/jellyfin-refresh.sh` (ler a source em
 `scripts/jellyfin-refresh.sh` e **preservar a lógica**):
 
-- Event em `WEBHOOK_BUS_EVENT`; fields usados: `event`, `titulo`, `tvdb_id`, `path`.
+- Event em `WEBHOOK_BUS_EVENT`; fields usados: `event`, `title`, `tvdb_id`, `path`.
 - Tudo por env, **nunca hardcode**: `JELLYFIN_URL` (default `http://jellyfin:8096`),
   `JELLYFIN_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`. A API key do Jellyfin **não pode ficar no
   script** (hoje ela está fixa no file — o setup substitui; no command ela vem do ambiente).

@@ -36,7 +36,7 @@ PRIMEIROS="${PRIORIZA_EPS_PRIMEIROS:-3}"
 SEQUENCIAL="${PRIORIZA_EPS_SEQUENCIAL:-1}"
 POR_ARQUIVO="${PRIORIZA_EPS_POR_ARQUIVO:-1}"
 PRIMEIROS_PACK="${PRIORIZA_EPS_PRIMEIROS_PACK:-2}"
-TENTATIVAS="${PRIORIZA_EPS_TENTATIVAS:-20}"
+ATTEMPTS="${PRIORIZA_EPS_TENTATIVAS:-20}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
 
@@ -47,7 +47,7 @@ if [ -z "$EVENT_JSON" ]; then
   exit 2
 fi
 SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
-TITULO=$(printf '%s' "$EVENT_JSON" | jq -r '.titulo // "?"' 2>/dev/null)
+TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 EP_EPS=$(printf '%s' "$EVENT_JSON" | jq -r '.episodes // "?"' 2>/dev/null)
 TMP_EPS=$(printf '%s' "$EVENT_JSON" | jq -r '.season // 0' 2>/dev/null)
 DOWNLOAD_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.download_id // empty' 2>/dev/null)
@@ -81,7 +81,7 @@ tr_call() {  # tr_call '<json com method+arguments>' -> corpo da resposta
 
 # ---------- trabalho (sincrono) ----------
 tent=0
-while [ "$tent" -lt "$TENTATIVAS" ]; do
+while [ "$tent" -lt "$ATTEMPTS" ]; do
   queue=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
           "$SONARR_URL/api/v3/queue?seriesId=$SID&includeEpisode=true&pageSize=250")
   itens=()
@@ -141,11 +141,11 @@ while [ "$tent" -lt "$TENTATIVAS" ]; do
       fi
       i=$((i + 1))
     done
-    log "series=$TITULO grab=S${TMP_EPS}E${EP_EPS} download=${DOWNLOAD_ID:-?} | queue ordenada: ${#itens[@]} torrent(s), ${PRIMEIROS} com prioridade alta, ${packs} pack(s) sequencial (primeiro = S${s0}E${e0})"
+    log "series=$TITLE grab=S${TMP_EPS}E${EP_EPS} download=${DOWNLOAD_ID:-?} | queue ordenada: ${#itens[@]} torrent(s), ${PRIMEIROS} com prioridade alta, ${packs} pack(s) sequencial (primeiro = S${s0}E${e0})"
     exit 0
   fi
   tent=$((tent + 1))
   sleep 5
 done
-log "series=$TITULO grab=S${TMP_EPS}E${EP_EPS} | queue do Sonarr vazia apos ${TENTATIVAS} tentativas — nada feito"
+log "series=$TITLE grab=S${TMP_EPS}E${EP_EPS} | queue do Sonarr vazia apos ${ATTEMPTS} tentativas — nada feito"
 exit 0

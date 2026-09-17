@@ -54,12 +54,12 @@ O script:
 - sobe o stack (`docker compose up -d`) e configura o Sonarr via API:
   download client Transmission (host `transmission`, categoria `tv-sonarr`),
   indexer Nyaa (categoria anime) — e applies a **arquitetura de profiles por
-  fonte** (scripts/sonarr-customize.py): 9 custom formats, 4 profiles
+  source** (scripts/sonarr-customize.py): 9 custom formats, 4 profiles
   (CR padrão / DSNP / AMZ / Genérico), remoção dos profiles padrão não usados,
   e a notification `Licença BR → Profile` (onSeriesAdd) que roda o script
   `sonarr-license-br.sh` — ao adicionar uma série, o script consulta o AniList,
   descobre quem licencia o anime no Brasil (Star+/Disney > Crunchyroll >
-  Amazon > Netflix) e troca a série pro profile da fonte certa automaticamente.
+  Amazon > Netflix) e troca a série pro profile da source certa automaticamente.
   Requer python3 no host.
 - creates a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
   (scripts/plex-library.py): a API HTTP do Plex recusa create seção (400), então
@@ -126,7 +126,7 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
    'Animes' (TV Shows → /animes) apareceu e escaneou. Se não (plex ainda
    subindo durante o setup), rode `python3 scripts/plex-library.py`.
 2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
-   4 profiles por fonte configurados. Basta adicionar as séries — o profile certo
+   4 profiles por source configurados. Basta adicionar as séries — o profile certo
    é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).
 3. **Transmission**: já vem com proxy dos trackers via WARP (`socks5h://warp:1080`),
    DHT enabled e cleanup automático (torrent para de semear após 60min ocioso e
@@ -224,7 +224,7 @@ assistir desde o ep 1 acaba esperando a queue inteira.
 
 O `scripts/sonarr-prioritize-episodes.sh` (Custom Script, event **On Grab**, installed pelo
 `sonarr-customize.py`) resolve: a cada grab, um worker em **background com retry** (no instante do
-grab a queue do Sonarr ainda não tem o item — leva alguns segundos) lê a queue *daquela série*,
+grab a queue do Sonarr ainda não tem o item — leva alguns seconds) lê a queue *daquela série*,
 ordena por season/episódio e reescreve as posições na queue do Transmission (`queuePosition`),
 dando **prioridade alta de banda** aos primeiros N. Com a queue de downloads do Transmission ligada
 (`download-queue-size`), são justamente os primeiros a rodar — e em ordem.
@@ -344,7 +344,7 @@ portão com o diálogo traduzido corretamente (caso real: 796 "defeitos" que era
 do ajuste; as falas seguem verificadas). Escapes: `QA_LIMITE_PCT=<n>` e `QA_FORCE=1` (segue mesmo com
 defeito — nada fica 100% bloqueado).
 
-O motor também limpa **tags HTML/fonte** (`<font ...>`, `<b>`, `<br/>`) e entidades (`&nbsp;`) antes de
+O motor também limpa **tags HTML/source** (`<font ...>`, `<b>`, `<br/>`) e entidades (`&nbsp;`) antes de
 traduzir — era o que vazava como `Rudeus Greyrat` / `D i a ry` na saída — e translate **por frase**
 (o modelo en→pb engolia o fim de blocos com várias frases: `"Don't fight him? But he's tricking me."`
 saía como só `"Mas ele está me enganando."`).
@@ -408,7 +408,7 @@ E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
 - Para outro target: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
   labels + healthcheck no `docker-compose.sablier.yml`.
 
-## Profiles por fonte (por que existe)
+## Profiles por source (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve fetch release da CR, e
 vice-versa. Cada profile bane as fontes erradas com score −10000:
@@ -423,7 +423,7 @@ vice-versa. Cada profile bane as fontes erradas com score −10000:
 Scores comuns (todas): Erai-raws +200, ToonsHub +100, WEB-DL +100, 1080p +50,
 MultiSub +25; grupos multi-idioma levam bônus (DKB/VARYG/NanDesuKa +100;
 Judas +100 só no DSNP). O −10000 do profile **rejeita** de verdade (total fica
-negativo, abaixo do minFormatScore 0) — release da fonte errada nunca entra,
+negativo, abaixo do minFormatScore 0) — release da source errada nunca entra,
 mesmo sem alternativa.
 
 Grupos sem pt-br (Yameii, Tsundere-Raws, BILI/B-Global, English-Sub/Dub) NÃO

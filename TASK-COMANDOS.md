@@ -25,11 +25,11 @@ Em `/home/ravi/projects/media-stack/executor/`:
 
 - `Dockerfile`: garantir `bash`, `curl` e `jq` na image (o runtime é `python:3.12-slim`).
 - Portar os três scripts do Sonarr para `executor/scripts/` (names **sem extensão** ou com `.sh` —
-  o runner já resolve `.py`/`.sh` pelo name). Ler a fonte em `scripts/` deste repo e **preservar a
+  o runner já resolve `.py`/`.sh` pelo name). Ler a source em `scripts/` deste repo e **preservar a
   lógica**; mudar só o que for necessário para rodar como command:
 
   1. **Input**: o event chega em `WEBHOOK_BUS_EVENT` (JSON). Use os fields dele
-     (`titulo`, `series_id`, `episodes`, `download_id`, `path`, `season`) em vez das
+     (`title`, `series_id`, `episodes`, `download_id`, `path`, `season`) em vez das
      variáveis `sonarr_*`.
   2. **APIs por env** (nunca fixas no código): `SONARR_URL` (ex.: `http://sonarr:8989`),
      `SONARR_API_KEY`, `TRANSMISSION_URL` (ex.: `http://transmission:9091/transmission/rpc`) e,

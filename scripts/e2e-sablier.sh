@@ -22,8 +22,8 @@ trap 'rm -rf "$RESP"' EXIT
 estado() { docker inspect "$ALVO" --format '{{.State.Status}}' 2>/dev/null || echo missing; }
 saude()  { docker inspect "$ALVO" --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}sem-healthcheck{{end}}' 2>/dev/null || echo '-'; }
 line()  { printf '  %-42s %s\n' "$1" "$2"; }
-failure()  { echo "  !! FALHOU: $1"; FALHAS=$((FALHAS+1)); }
-FALHAS=0
+failure()  { echo "  !! FALHOU: $1"; FAILURES=$((FAILURES+1)); }
+FAILURES=0
 
 echo "== E2E Sablier — target=$ALVO via http://127.0.0.1:$PORT (Host: $HOST_HDR)"
 echo
@@ -52,14 +52,14 @@ line "   container apos o request" "$EST / saude=$SAU [esperado running]"
 [ "$EST" = "running" ] || failure "o Sablier nao subiu o container"
 
 # ---------- 3. cold start -> aplicacao servida ----------
-INICIO=$(date +%s%N)
+START=$(date +%s%N)
 OK=0
 for _ in $(seq 1 90); do
   COD=$(curl -s -o "$RESP/app.txt" -w '%{http_code}' -H "Host: $HOST_HDR" --max-time 20 "${API}api/v1/status")
   if [ "$COD" = "200" ] && grep -q '"version"' "$RESP/app.txt"; then OK=1; break; fi
   sleep 2
 done
-COLD=$(( ($(date +%s%N)-INICIO)/1000000 ))
+COLD=$(( ($(date +%s%N)-START)/1000000 ))
 line "3) cold start ate servir o app" "HTTP $COD em $((COLD/1000))s [esperado 200]"
 if [ "$OK" = "1" ]; then
   line "   identidade (api/v1/status)" "$(head -c 88 "$RESP/app.txt")"
@@ -86,5 +86,5 @@ line "   voltou a dormir sozinho" "$(estado) apos ${DEITOU}s [esperado exited]"
 [ "$(estado)" = "exited" ] || failure "nao voltou a dormir (session nao expirou?)"
 
 echo
-if [ "$FALHAS" = "0" ]; then echo "== E2E SABLIER: PASSOU"; else echo "== E2E SABLIER: $FALHAS FALHA(S)"; fi
-exit "$FALHAS"
+if [ "$FAILURES" = "0" ]; then echo "== E2E SABLIER: PASSOU"; else echo "== E2E SABLIER: $FAILURES FALHA(S)"; fi
+exit "$FAILURES"

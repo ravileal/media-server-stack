@@ -14,9 +14,9 @@
 set -uo pipefail
 
 BASE=http://127.0.0.1:32561
-FALHAS=0
+FAILURES=0
 line(){ printf '  %-46s %s\n' "$1" "$2"; }
-failure(){ echo "  !! FALHOU: $1"; FALHAS=$((FALHAS+1)); }
+failure(){ echo "  !! FALHOU: $1"; FAILURES=$((FAILURES+1)); }
 
 # dispara <event do Sonarr> <topic esperado> <json>
 # O payload vai por stdin pro curl dentro do container: a port do hub não é publicada no
@@ -81,8 +81,8 @@ SOBROU=$(docker exec e2e-sonarr sh -c 'ls /config/scripts/*.sh 2>/dev/null | wc 
 line "scripts no container do Sonarr" "$SOBROU [esperado 0]"
 [ "$SOBROU" = "0" ] || failure "ainda ha script no container do Sonarr"
 
-CHAVE=$(python3 -c 'import re,pathlib; print(re.search(r"<ApiKey>([^<]+)</ApiKey>", pathlib.Path("/mnt/hdd_storage/e2e-jellyfin/stack/sonarr/config/config.xml").read_text()).group(1))')
-NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $CHAVE" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
+KEY=$(python3 -c 'import re,pathlib; print(re.search(r"<ApiKey>([^<]+)</ApiKey>", pathlib.Path("/mnt/hdd_storage/e2e-jellyfin/stack/sonarr/config/config.xml").read_text()).group(1))')
+NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
 n=[x for x in json.load(sys.stdin) if "Bus" in x["name"] or "/ingest" in str(x.get("fields"))]
 if not n: print("missing")
 else:
@@ -92,10 +92,10 @@ else:
 line "notification do bus" "$NOTIF"
 case "$NOTIF" in Webhook*ingest*) ;; *) failure "a notification do bus nao e Webhook nativa -> /ingest" ;; esac
 
-DIRETA=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $CHAVE" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?")
+DIRETA=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?")
 line "notification direta do translator" "$DIRETA [esperado 0]"
 [ "$DIRETA" = "0" ] || failure "o path direto do translator ainda existe no Sonarr"
 
 echo
-if [ "$FALHAS" = "0" ]; then echo "== E2E EVENTS: PASSOU"; else echo "== E2E EVENTS: $FALHAS FALHA(S)"; fi
+if [ "$FAILURES" = "0" ]; then echo "== E2E EVENTS: PASSOU"; else echo "== E2E EVENTS: $FAILURES FALHA(S)"; fi
 exit 0

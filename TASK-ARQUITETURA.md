@@ -13,13 +13,13 @@ Keep o formato atual (fire-and-forget com subshell, log, `Test` responde ok), ma
 
 | event Sonarr      | tópico                | fields do payload                             |
 |--------------------|-----------------------|-----------------------------------------------|
-| Grab               | episode.grabbed   | fonte, event, titulo, episodes, download_id |
-| Download           | media.imported       | fonte, event, titulo, path, season     |
+| Grab               | episode.grabbed   | source, event, title, episodes, download_id |
+| Download           | media.imported       | source, event, title, path, season     |
 | Upgrade            | media.imported       | idem                                          |
-| SeriesAdd          | media.added      | fonte, event, titulo, series_id, tvdb_id     |
-| SeriesDelete       | series.removed        | fonte, event, titulo, series_id              |
-| EpisodeFileDelete  | file.removed      | fonte, event, titulo, path, season     |
-| Rename             | file.renamed     | fonte, event, titulo, path, season     |
+| SeriesAdd          | media.added      | source, event, title, series_id, tvdb_id     |
+| SeriesDelete       | series.removed        | source, event, title, series_id              |
+| EpisodeFileDelete  | file.removed      | source, event, title, path, season     |
+| Rename             | file.renamed     | source, event, title, path, season     |
 | Test               | (não publica)         | responde `ok (bus em <url>)`                  |
 
 - Variáveis do Sonarr sempre com fallback empty (`${sonarr_x:-}`).
@@ -57,7 +57,7 @@ table (documentados, não criados):
 ## 4. `translator/app.py` — publicar `subtitle.status`
 
 - Depois de cada tradução (success **ou** failure), publicar em `subtitle.status`:
-  `{fonte:"translator", event:"translation", status:"ok"|"failure", file, motivo, segundos}`.
+  `{source:"translator", event:"translation", status:"ok"|"failure", file, reason, seconds}`.
 - Fire-and-forget: nunca pode fazer a tradução falhar por causa disso (try/except + log).
 - `BUS_URL` por env (default `http://bus:8095`).
 - **Sem servidor new** — é um POST de saída, nada de listener.

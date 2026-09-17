@@ -34,7 +34,7 @@ BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
 queue: "queue.Queue[str]" = queue.Queue()
 _lock = threading.Lock()
 _pendentes: set[str] = set()   # caminhos ainda na queue (protecao contra duplicado)
-stats = {"recebidos": 0, "ok": 0, "pulados": 0, "falhas": 0}
+stats = {"received": 0, "ok": 0, "skipped": 0, "failures": 0}
 
 
 def enfileira(arq: str, dedup: bool = False) -> bool:
@@ -46,7 +46,7 @@ def enfileira(arq: str, dedup: bool = False) -> bool:
         if dedup and arq in _pendentes:
             return False
         _pendentes.add(arq)
-        stats["recebidos"] += 1
+        stats["received"] += 1
     queue.put(arq)
     log(f"RECEBIDO  {arq}  (queue={queue.qsize()})")
     return True
@@ -91,7 +91,7 @@ def traduzir(arq: str) -> str:
     return f"failure:rc={r.returncode} :: {cauda}"[:500]
 
 
-def alerta(titulo: str, corpo: str, tipo: str = "failure") -> None:
+def alert(title: str, body: str, kind: str = "failure") -> None:
     """Avisa o hub de notificação (Apprise) quando uma tradução failure.
 
     Opt-in: sem APPRISE_NOTIFY_URL (ex.: http://apprise:8000/notify/media) nada acontece
@@ -101,27 +101,27 @@ def alerta(titulo: str, corpo: str, tipo: str = "failure") -> None:
     if not url:
         return
     try:
-        data = urlencode({"title": titulo, "body": corpo[:1200], "type": tipo}).encode()
+        data = urlencode({"title": title, "body": body[:1200], "type": kind}).encode()
         with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=8) as r:
-            log(f"ALERTA enviado (HTTP {r.status}, type={tipo}) {titulo}")
+            log(f"ALERTA enviado (HTTP {r.status}, type={kind}) {title}")
     except Exception as exc:  # nunca propaga
-        log(f"alerta nao enviado: {exc}")
+        log(f"alert nao enviado: {exc}")
 
 
-def publica_status(file: str, status: str, motivo: str, segundos: float) -> None:
+def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
     """Publica o resultado da translation em `subtitle.status` (fire-and-forget).
 
     Nunca pode derrubar a translation: qualquer error (bus fora do ar, topic
     missing) vira so uma line no log. Sem listener/servidor new — e um
     POST de output no hub.
     """
-    corpo = json.dumps({
-        "fonte": "translator", "event": "translation", "status": status,
-        "file": file, "motivo": motivo, "segundos": round(segundos, 1),
+    body = json.dumps({
+        "source": "translator", "event": "translation", "status": status,
+        "file": file, "reason": reason, "seconds": round(seconds, 1),
     }).encode()
     try:
         with urllib.request.urlopen(urllib.request.Request(
-                f"{BUS}/events/subtitle.status", data=corpo, method="POST",
+                f"{BUS}/events/subtitle.status", data=body, method="POST",
                 headers={"Content-Type": "application/json"}), timeout=8) as r:
             log(f"STATUS publicado (HTTP {r.status}) {status} {file}")
     except Exception as exc:  # nunca propaga
@@ -135,24 +135,24 @@ def processo_worker() -> None:
             if not os.path.isfile(arq):
                 log(f"PULADO  (file nao existe)  {arq}")
                 with _lock:
-                    stats["pulados"] += 1
+                    stats["skipped"] += 1
                 continue
             langs = langs_subtitle(arq)
             if any(re.fullmatch(r"(por|pt|pt-br|pt_br|pob|pb)", l) for l in langs):
                 log(f"PULADO  (ja tem PT: {','.join(langs)})  {arq}")
                 with _lock:
-                    stats["pulados"] += 1
+                    stats["skipped"] += 1
                 continue
             if not any(l == "eng" for l in langs):
                 log(f"PULADO  (sem subtitle EN: {','.join(langs) or 'nenhuma'})  {arq}")
                 with _lock:
-                    stats["pulados"] += 1
+                    stats["skipped"] += 1
                 continue
             t0 = time.time()
             log(f"TRADUZINDO  {arq}")
             res = traduzir(arq)
             dt = time.time() - t0
-            key = "ok" if res == "ok" else ("pulados" if res.startswith("pulado") else "falhas")
+            key = "ok" if res == "ok" else ("skipped" if res.startswith("pulado") else "failures")
             with _lock:
                 stats[key] += 1
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
@@ -161,11 +161,11 @@ def processo_worker() -> None:
             elif res.startswith("failure"):
                 publica_status(arq, "failure", res, dt)
             if res.startswith("failure"):
-                alerta(f"PT-BR subs: failure ao traduzir {os.path.basename(arq)}", res)
+                alert(f"PT-BR subs: failure ao traduzir {os.path.basename(arq)}", res)
         except Exception as exc:  # nunca deixa o worker morrer
             log(f"ERRO inesperado em {arq}: {exc}")
             with _lock:
-                stats["falhas"] += 1
+                stats["failures"] += 1
         finally:
             with _lock:
                 _pendentes.discard(arq)
@@ -176,12 +176,12 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "translator"
 
     def _resp(self, code: int, payload: dict) -> None:
-        corpo = json.dumps(payload, ensure_ascii=False).encode()
+        body = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(corpo)))
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(corpo)
+        self.wfile.write(body)
 
     def _aceita(self, arq: str) -> None:
         """Enfileira a translation (aceito por GET e por POST — GET permite --data-urlencode)."""
@@ -219,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urlparse(self.path)
-        if route.path == "/events":        # subscriber de topic do webhook-bus (corpo JSON)
+        if route.path == "/events":        # subscriber de topic do webhook-bus (body JSON)
             return self._event()
         if route.path != "/translate":
             return self._resp(404, {"error": "route desconhecida"})
