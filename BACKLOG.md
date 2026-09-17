@@ -178,6 +178,18 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026 — `f02dca7`** · **item 5 fechado**: os 4 scripts legados em PT
+  (`sonarr-import-progressivo.sh`, `sonarr-prioriza-eps.sh`, `sonarr-licenca-br.sh`,
+  `ptbr-subs-notify.sh`) sairam do repo — zero referencias vivas, e as versoes em ingles vivem em
+  `executor/scripts/`. `scripts/` foi de 9 para 5 arquivos; nao sobrou codigo em PT no repo.
+- **17/09/2026 — `f02dca7`** · **item 4c investigado**: causa encontrada e **nao** era a hipotese do
+  item ("serie ausente"). O 500 nao reproduz (3 tentativas seguidas deram 204); o log do Jellyfin
+  mostra `SQLite Error 11: 'database disk image is malformed'` + `StudiosValidator: Error refreshing`.
+  O **banco do Jellyfin esta corrompido** porque o e2e vive em **NTFS** (`ntfs3`) — SQLite em NTFS e
+  inseguro. O prod esta em **btrfs**, sem esse risco. Fix proposto: diretorios de *config* dos servicos
+  em **volume nomeado** do Docker (root do docker = btrfs), deixando so a midia no NTFS.
+  No script: o `jf_call` agora loga o **corpo** da resposta fora do 2xx (foi esse corpo no log do
+  container que revelou a causa; antes so aparecia `refresh_http=500 (error)`).
 - **17/09/2026** · healthcheck do `docker-compose.bus.yml` batia em `/saude` — rota que **nao
   existe** (a real e `/health`). O container passava horas como `unhealthy` mesmo respondendo 200.
   Sem impacto no boot hoje (nada usa `depends_on: bus: service_healthy`), mas e armadilha latente
