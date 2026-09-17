@@ -1,83 +1,83 @@
 {
   "topics": {
     "media.importada": {
-      "descricao": "Media importada no Sonarr (Download/Upgrade)",
+      "description": "Media importada no Sonarr (Download/Upgrade)",
       "subscribers": [
         {
           "name": "translator",
-          "tipo": "webhook",
+          "kind": "webhook",
           "url": "http://translator:8080/events",
-          "max_tentativas": 4,
+          "max_attempts": 4,
           "backoff_ms": 5000
         },
         {
           "name": "progressive-import",
-          "tipo": "command",
+          "kind": "command",
           "command": "progressive-import",
           "timeout_ms": 300000
         },
         {
           "name": "jellyfin-refresh",
-          "tipo": "command",
+          "kind": "command",
           "command": "jellyfin-refresh",
           "timeout_ms": 120000
         }
       ]
     },
     "episode.prioridade": {
-      "descricao": "Episode ganhou prioridade na queue (Grab)",
+      "description": "Episode ganhou prioridade na queue (Grab)",
       "subscribers": [
         {
           "name": "prioritize-episodes",
-          "tipo": "command",
+          "kind": "command",
           "command": "prioritize-episodes",
           "timeout_ms": 120000
         }
       ]
     },
     "media.adicionada": {
-      "descricao": "Series adicionada no Sonarr (SeriesAdd)",
+      "description": "Series adicionada no Sonarr (SeriesAdd)",
       "subscribers": [
         {
           "name": "license-br",
-          "tipo": "command",
+          "kind": "command",
           "command": "license-br",
           "timeout_ms": 120000
         }
       ]
     },
     "series.removida": {
-      "descricao": "Series removida do Sonarr (SeriesDelete)",
+      "description": "Series removida do Sonarr (SeriesDelete)",
       "subscribers": [
         {
           "name": "jellyfin-refresh",
-          "tipo": "command",
+          "kind": "command",
           "command": "jellyfin-refresh",
           "timeout_ms": 120000
         }
       ]
     },
     "file.removido": {
-      "descricao": "File de episode removido (EpisodeFileDelete)",
+      "description": "File de episode removido (EpisodeFileDelete)",
       "subscribers": [
         {
           "name": "jellyfin-refresh",
-          "tipo": "command",
+          "kind": "command",
           "command": "jellyfin-refresh",
           "timeout_ms": 120000
         }
       ]
     },
     "file.renomeado": {
-      "descricao": "File renomeado pelo Sonarr (Rename)",
+      "description": "File renomeado pelo Sonarr (Rename)",
       "subscribers": []
     },
     "subtitle.status": {
-      "descricao": "Resultado da translation de subtitle (translator)",
+      "description": "Resultado da translation de subtitle (translator)",
       "subscribers": []
     },
     "nao.classificado": {
-      "descricao": "Event received no /ingest sem route na table",
+      "description": "Event received no /ingest sem route na table",
       "subscribers": []
     }
   },
