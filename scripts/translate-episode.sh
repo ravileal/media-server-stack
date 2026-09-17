@@ -26,7 +26,11 @@ done
 [ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--backup] [--verify]" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "$ARQ")" && pwd)"; BASE="$(basename "$ARQ")"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d)"
+# MV_DONE=1 so depois de o tmp do mux virar o file final: garante que uma saida no meio
+# (ex.: o Sonarr substituiu o file e o ffprobe do DUR_A falhou) nao deixe .translate.tmp.mkv orfao.
+MV_DONE=0
+trap 'rm -rf "$TMP"; [ "$MV_DONE" = "1" ] || rm -f "$DIR/.translate.tmp.mkv"' EXIT
 T0=$(date +%s)
 
 # ---------- 1. escolher/extrair a trilha de subtitle (inglesa de preferencia) ----------
@@ -237,6 +241,15 @@ else
     -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NOME" -disposition:s:$NSUB 0 \
     "$DIR/.translate.tmp.mkv"
 fi
+
+# O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
+# melhor): se o original sumiu, o ffprobe do DUR_A abaixo falharia e o script sairia com
+# erro generico. Checando aqui, o desfecho e "pulado" (rc=2), e o trap limpa o tmp do mux.
+if [ ! -f "$ARQ" ]; then
+  echo "pulado: original sumiu durante a translation (upgrade no Sonarr); resultado descartado" >&2
+  exit 2
+fi
+
 DUR_A=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ARQ")
 DUR_B=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DIR/.translate.tmp.mkv")
 ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$DIR/.translate.tmp.mkv" > "$TMP/depois.txt"
@@ -247,8 +260,20 @@ OK=1
 awk -v a="$DUR_A" -v b="$DUR_B" 'BEGIN{d=a-b; if (d<0) d=-d; exit (d>0.5)}' && : || { echo "   FALHA: duracao divergente ($DUR_A -> $DUR_B)"; OK=0; }
 [ "$N_SUBS_DEP" -eq "$((N_SUBS_ANTES+1))" ] || { echo "   FALHA: subtitles $N_SUBS_ANTES -> $N_SUBS_DEP (esperado $((N_SUBS_ANTES+1)))"; OK=0; }
 [ "$FALTANDO" -eq 0 ] || { echo "   FALHA: $FALTANDO subtitles originais desapareceram"; OK=0; }
+
+# O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
+# melhor): nesse caso o mv ressuscitaria a versao velha como file fantasma, fora do
+# controle do Sonarr. Se o original sumiu, descarta o resultado e marca como pulado.
+# rc=2 = "pulado" no app.py: registra no log como skip, sem alerta e sem status de falha.
+if [ ! -f "$ARQ" ]; then
+  rm -f "$DIR/.translate.tmp.mkv"
+  echo "pulado: original sumiu durante a translation (upgrade no Sonarr); resultado descartado" >&2
+  exit 2
+fi
+
 if [ "$OK" = "1" ]; then
   mv -f "$DIR/.translate.tmp.mkv" "$ARQ"
+  MV_DONE=1
   echo "== [4/4] mux (verificado antes)        : $(($(date +%s)-T))s"
 else
   rm -f "$DIR/.translate.tmp.mkv"
