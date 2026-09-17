@@ -83,7 +83,11 @@ hoje o root btrfs tem 6,1 GB livres, entao trocar corrupcao por ENOSPC nao compe
   `NAME_PREFIX=` vazio no padrao (**o prod nao muda**) e `NAME_PREFIX=e2e-` no `.env` do e2e;
   o `e2e-rerun.sh` passa a escrever so essa variavel, em vez de reescrever nomes a mao.
   Generico, idempotente e imune a sincronizacao.
-- **Toca o compose que o prod usa** -> so com OK explicito do user.
+- **Nao toca o prod**: `/opt/stacks/plex/docker-compose.yml` e uma **copia** feita no deploy
+  (05/09, arquivo normal, nao symlink nem apontando pro repo), e o prod esta intocado desde
+  entao. Mudar o repo nao mexe em producao ate um redeploy — e como `NAME_PREFIX` fica vazio
+  por padrao, os nomes do prod seriam identicos mesmo depois. Validar com `docker compose
+  config` em todos os flavors antes de commitar.
 
 ---
 
