@@ -1,12 +1,12 @@
 # nginx COM suporte a Proxy-WASM — exigido pelo plugin do Sablier.
 #
 # O plugin oficial do Sablier para nginx e um modulo Proxy-WASM (WASM), e o nginx
-# oficial NAO carrega WASM. Base = exemplo oficial do projeto (Kong ngx_wasm_module,
+# oficial NAO carrega WASM. Base = example oficial do projeto (Kong ngx_wasm_module,
 # prerelease 0.6.0, build v8 x86_64): o tarball ja traz o binario nginx compilado com
 # o modulo. Mantemos em /opt/nginx-wasm (e nao em /etc/nginx) porque o compose monta
-# ./nginx:/etc/nginx:ro — assim os MESMOS arquivos de config continuam valendo.
+# ./nginx:/etc/nginx:ro — assim os MESMOS files de config continuam valendo.
 #
-# Uso: so no e2e (docker-compose.jellyfin.yml, servico nginx).
+# Uso: so no e2e (docker-compose.jellyfin.yml, service nginx).
 FROM ubuntu:25.10
 
 RUN apt-get update \
@@ -22,7 +22,7 @@ RUN mkdir -p /opt/nginx-wasm \
  && rm -rf /tmp/wasmx.tar.gz /tmp/wasmx-prerelease-0.6.0-v8-x86_64-ubuntu22.04 \
  && /opt/nginx-wasm/nginx -V 2>&1 | head -2
 
-# plugin Proxy-WASM do Sablier — caminho referenciado no bloco `wasm` do nginx.conf
+# plugin Proxy-WASM do Sablier — path referenciado no bloco `wasm` do nginx.conf
 ARG SABLIER_PLUGIN_VERSION=v1.1.0
 RUN mkdir -p /wasm \
  && wget -qO /wasm/sablierproxywasm.wasm \

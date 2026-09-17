@@ -19,7 +19,7 @@ jobs:
 
       - name: E2E (RUN 1 + RUN 2 + RUN 3)
         run: scripts/e2e-rerun.sh
-        # O teste roda COM warp por padrao (topologia real: transmission espera o
+        # O test roda COM warp por default (topologia real: transmission espera o
         # warp registrar na Cloudflare). Se o registro falhar no runner (IP de
         # datacenter), descomente para rodar sem warp:
         # env:

@@ -23,7 +23,7 @@ services:
     restart: unless-stopped
 
   # Proxy SOCKS5 interno (warp:1080) — so trackers do transmission passam por ele.
-  # Se nao quiser trackers via Cloudflare WARP, remova este servico e o proxy_url
+  # Se nao quiser trackers via Cloudflare WARP, remova este service e o proxy_url
   # do transmission (settings.template.json -> proxy_url null).
   warp:
     image: caomingjun/warp:latest
@@ -31,7 +31,7 @@ services:
     restart: unless-stopped
     environment:
       - WARP_SLEEP=2
-      # - WARP_LICENSE_KEY=<chave WARP+ se tiver>
+      # - WARP_LICENSE_KEY=<key WARP+ se tiver>
     cap_add:
       - NET_ADMIN
     sysctls:
@@ -69,7 +69,7 @@ services:
     image: nginx:latest
     container_name: nginx
     ports:
-      - "80:80"          # se a porta 80 estiver ocupada, troque para 8080:80
+      - "80:80"          # se a port 80 estiver ocupada, troque para 8080:80
       - "32560:80"
     volumes:
       - ./nginx:/etc/nginx:ro
@@ -92,9 +92,9 @@ services:
       - media_net
     restart: unless-stopped
 
-  # jellyseerr (Seerr): pedidos de midia — Discover proprio + busca + requests,
+  # jellyseerr (Seerr): pedidos de media — Discover proprio + busca + requests,
   # integrado ao Plex (biblioteca/usuarios) e ao Sonarr (downloads).
-  # Rota: Host: jellyseerr.localhost (nginx/nginx.conf). Setup automatico por API:
+  # Route: Host: jellyseerr.localhost (nginx/nginx.conf). Setup automatico por API:
   # scripts/jellyseerr-setup.py (server type Plex) roda no pos-up do setup.sh.
   jellyseerr:
     image: fallenbagel/jellyseerr:latest
@@ -106,13 +106,13 @@ services:
     volumes:
       - ./jellyseerr/config:/app/config
     # ports:
-    #   - "5055:5055"   # clientes de TV que esperam a porta padrao (ver README)
+    #   - "5055:5055"   # clientes de TV que esperam a port default (ver README)
     networks:
       - media_net
     restart: unless-stopped
 
-  # qbittorrent: desativado por padrao (Transmission e o cliente ativo).
-  # Reativar: descomentar + conferir proxy do qBittorrent.conf (Proxy\IP=warp,
+  # qbittorrent: desativado por default (Transmission e o cliente active).
+  # Reativar: descomentar + dry-run proxy do qBittorrent.conf (Proxy\IP=warp,
   # Proxy\Port=1080) e adicionar ./qbittorrent/config:/config.
   # qbittorrent:
   #   image: lscr.io/linuxserver/qbittorrent:latest
@@ -132,7 +132,7 @@ services:
   #     - media_net
   #   restart: unless-stopped
 
-  # bazarr: desativado por padrao. Reativar: descomentar e docker compose up -d bazarr
+  # bazarr: desativado por default. Reativar: descomentar e docker compose up -d bazarr
   # bazarr:
   #   image: lscr.io/linuxserver/bazarr:latest
   #   container_name: bazarr

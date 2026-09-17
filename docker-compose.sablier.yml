@@ -3,14 +3,14 @@
 #   docker compose -f docker-compose.yml -f docker-compose.sablier.yml up -d
 #   (no flavor jellyfin: -f docker-compose.jellyfin.yml -f docker-compose.sablier.yml)
 #
-# O que faz: troca o nginx pela imagem com Proxy-WASM (nginx-wasm/Dockerfile), monta o conf
-# GERADO por scripts/sablier-render-conf.py, sobe o servico `sablier` e marca o jellyseerr
+# O que faz: troca o nginx pela image com Proxy-WASM (nginx-wasm/Dockerfile), monta o conf
+# GERADO por scripts/sablier-render-conf.py, sobe o service `sablier` e marca o jellyseerr
 # com os labels + o healthcheck que ele exige.
 #
-# Alvo de hoje: jellyseerr (UI ociosa). NAO usar em transmission/warp/jellyfin/plex: eles
-# transferem, semeam ou servem midia continua (o Sablier dorme por ausencia de request e o
+# Target de hoje: jellyseerr (UI ociosa). NAO usar em transmission/warp/jellyfin/plex: eles
+# transferem, semeam ou servem media continua (o Sablier dorme por ausencia de request e o
 # trafego BitTorrent nem passa pelo nginx — pararia download no meio).
-# Para adicionar outro alvo: (1) mais um bloco `server_name` no render (setup.sh), (2) os
+# Para adicionar outro target: (1) mais um bloco `server_name` no render (setup.sh), (2) os
 # labels/healthcheck aqui.
 
 services:
@@ -19,12 +19,12 @@ services:
       context: ./nginx-wasm
     image: media-stack-nginx-wasm:latest
     volumes:
-      # mesmo target do compose base = este conf prevalece (o arquivo e gerado pelo setup)
+      # mesmo target do compose base = este conf prevalece (o file e gerado pelo setup)
       - ./nginx/nginx.sablier.conf:/etc/nginx/nginx.conf:ro
 
   sablier:
     image: sablierapp/sablier:1.18.0
-    # nome configuravel so para quem roda um stack forkado (ex.: e2e com prefixo e2e-)
+    # name configuravel so para quem roda um stack forkado (ex.: e2e com prefixo e2e-)
     container_name: ${SABLIER_CONTAINER:-sablier}
     environment:
       - TZ=${TZ:-America/Fortaleza}

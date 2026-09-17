@@ -3,9 +3,9 @@
 
 Faz o que o wizard faria, via API, sem tela:
   1. espera a API subir
-  2. se o wizard esta pendente: configura locale, cria o admin, completa
+  2. se o wizard esta pendente: configura locale, creates o admin, completa
   3. garante a biblioteca 'Animes' (TV Shows) apontando pra /animes
-  4. imprime o acesso (login admin / senha — marque "Remember me" no 1o acesso
+  4. imprime o acesso (login admin / password — marque "Remember me" no 1o acesso
      pra abrir direto nas proximas visitas)
 
 Idempotente: tudo ja feito -> nada a fazer.
@@ -13,11 +13,11 @@ Idempotente: tudo ja feito -> nada a fazer.
 Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
      JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
      SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
-     do refresh do Jellyfin; aponte pra outra porta em testes, ex: 32561),
-     BUS=1 (o refresh/delete vira comando do hub: nao instala o script no
-     container do Sonarr nem cria a notification direta),
+     do refresh do Jellyfin; aponte pra outra port em tests, ex: 32561),
+     BUS=1 (o refresh/delete vira command do hub: nao instala o script no
+     container do Sonarr nem creates a notification direta),
      JELLYFIN_AUDIO_LANG (default jpn), JELLYFIN_SUBTITLE_LANG (default por),
-     JELLYFIN_SUBTITLE_MODE (default Always — legenda sempre visivel).
+     JELLYFIN_SUBTITLE_MODE (default Always — subtitle sempre visivel).
 """
 import json
 import os
@@ -122,7 +122,7 @@ if s == 200:
                 "PreferredMetadataLanguage": "pt"})
     s2, j2 = api("POST", "/Startup/User", {"Name": "admin", "Password": PASSWORD})
     if s2 not in (200, 204):
-        bad(f"criar admin: HTTP {s2} {j2}")
+        bad(f"create admin: HTTP {s2} {j2}")
         sys.exit(1)
     s3, _ = api("POST", "/Startup/Complete")
     print(f"  wizard completado (locale pt-BR, admin criado)")
@@ -139,7 +139,7 @@ for _ in range(10):
         break
     time.sleep(3)
 if not tok:
-    bad("login admin falhou — senha diferente da configurada? "
+    bad("login admin falhou — password diferente da configurada? "
         f"(JELLYFIN_PASSWORD={PASSWORD})")
     sys.exit(1)
 ok("admin autenticado")
@@ -156,10 +156,10 @@ else:
     if s in (200, 204):
         ok(f"biblioteca 'Animes' criada (TV Shows, /animes)")
     else:
-        bad(f"criar biblioteca: HTTP {s} {j}")
+        bad(f"create biblioteca: HTTP {s} {j}")
 
 # 3b) scan da biblioteca a cada SCAN_MIN (Jellyfin nao watcheia o filesystem;
-#     o default de 12h demora demais p/ episodio novo do Sonarr)
+#     o default de 12h demora demais p/ episode new do Sonarr)
 s, tasks = api("GET", "/ScheduledTasks", token=tok)
 scan_id = ""
 if isinstance(tasks, list):
@@ -180,9 +180,9 @@ else:
 
 # 3c) refresh na hora: notification CustomScript onDownload/Upgrade no Sonarr
 #     -> scripts/jellyfin-refresh.sh -> POST /Library/Refresh no Jellyfin.
-#     O scan de SCAN_MIN (3b) vira so rede de seguranca.
+#     O scan de SCAN_MIN (3b) vira so network de seguranca.
 
-# API key (idempotente: procura por AppName antes de criar; o POST nao
+# API key (idempotente: procura por AppName antes de create; o POST nao
 # devolve a key no body — 204 — entao lista depois)
 def _jellyfin_key(token: str) -> str:
     s, keys = api("GET", "/Auth/Keys", token=token)
@@ -208,14 +208,14 @@ else:
     bad(f"API key do Jellyfin nao criada (GET /Auth/Keys -> HTTP {s})")
 
 if BUS_ON:
-    # 3c) BUS=1: o refresh/delete do Jellyfin vira comando do hub (o mesmo
-    #     comando jellyfin-refresh assina midia.importada, serie.removida e
-    #     arquivo.removido — topologia em scripts/rotas.json, aplicada pelo hub). Nao
-    #     instala o script no container do Sonarr nem cria a notification: a
+    # 3c) BUS=1: o refresh/delete do Jellyfin vira command do hub (o mesmo
+    #     command jellyfin-refresh assina media.importada, series.removida e
+    #     file.removido — topologia em scripts/routes.json, aplicada pelo hub). Nao
+    #     instala o script no container do Sonarr nem creates a notification: a
     #     acao nao pode rodar duas vezes. A API key 'sonarr-refresh' (acima)
     #     segue sendo criada — e ela que o operador usa como JELLYFIN_API_KEY
     #     no ambiente do hub/executor.
-    ok("jellyfin-refresh: caminho direto desligado (BUS=1 — vira comando do hub)")
+    ok("jellyfin-refresh: path direto disabled (BUS=1 — vira command do hub)")
 else:
     if os.path.exists(SCRIPT_SRC):
         content = open(SCRIPT_SRC, encoding="utf-8").read() \
@@ -228,17 +228,17 @@ else:
                 f.write(content)
             os.chmod(tmp, 0o755)
             os.replace(tmp, SCRIPT_DST)
-            ok(f"script instalado em {SCRIPT_DST}")
+            ok(f"script installed em {SCRIPT_DST}")
         else:
-            ok("script jellyfin-refresh.sh ja instalado")
+            ok("script jellyfin-refresh.sh ja installed")
     else:
-        bad(f"template ausente: {SCRIPT_SRC}")
+        bad(f"template missing: {SCRIPT_SRC}")
 
-    # notification CustomScript (cria se faltar; REPARA se existir sem algum
-    # evento — instalacoes feitas antes da sincronizacao de remocao precisam
+    # notification CustomScript (creates se faltar; REPARA se existir sem algum
+    # event — instalacoes feitas antes da sincronizacao de remocao precisam
     # de PUT pra ligar onSeriesDelete/onEpisodeFileDelete)
     EVENTS = ("onDownload", "onUpgrade", "onSeriesDelete", "onEpisodeFileDelete")
-    EVT_LABEL = "refresh no import; delete sincronizado (serie/ep)"
+    EVT_LABEL = "refresh no import; delete sincronizado (series/ep)"
     s, notifs = sonarr_api("GET", "/notification")
     notif = None
     if isinstance(notifs, list):
@@ -255,7 +255,7 @@ else:
             else:
                 bad(f"reparar notification: HTTP {s} {j}")
         else:
-            ok(f"notification '{SONARR_NAME}' ja existe com todos os eventos")
+            ok(f"notification '{SONARR_NAME}' ja existe com todos os events")
     else:
         body = {"name": SONARR_NAME, "implementation": "CustomScript",
                 "configContract": "CustomScriptSettings",
@@ -268,9 +268,9 @@ else:
         if s == 201:
             ok(f"notification '{SONARR_NAME}' criada ({EVT_LABEL})")
         else:
-            bad(f"criar notification: HTTP {s} {j}")
+            bad(f"create notification: HTTP {s} {j}")
 
-# 4) usuario SEM senha (o admin tem senha obrigatoria; este entra com 1 clique
+# 4) user SEM password (o admin tem password obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin
 #    deixa o login do user sem atrito)
 s, users = api("GET", "/Users", token=tok)
@@ -283,12 +283,12 @@ if isinstance(users, list):
 if not suid:
     s, j = api("POST", "/Users/New", {"Name": PASSWORDLESS}, token=tok)
     if s in (200, 201) and isinstance(j, dict) and j.get("HasPassword") is False:
-        ok(f"usuario sem senha '{PASSWORDLESS}' criado")
+        ok(f"user sem password '{PASSWORDLESS}' criado")
         suid = j.get("Id")
     else:
-        bad(f"criar usuario sem senha: HTTP {s} {j}")
+        bad(f"create user sem password: HTTP {s} {j}")
 else:
-    ok(f"usuario sem senha '{PASSWORDLESS}' ja existe")
+    ok(f"user sem password '{PASSWORDLESS}' ja existe")
 if suid:
     s, u = api("GET", f"/Users/{suid}", token=tok)
     pol = dict(cast(dict, (u or {})).get("Policy") or {})
@@ -301,9 +301,9 @@ if suid:
         bad(f"policy do '{PASSWORDLESS}': HTTP {s} {j}")
 
 
-# 4b) playback padrao (anime): audio em japones + legenda pt-BR sempre visivel.
+# 4b) playback default (anime): audio em japones + subtitle pt-BR sempre visivel.
 #     PlayDefaultAudioTrack=False e obrigatorio — com True o Jellyfin toca o
-#     track default do arquivo e IGNORA a preferencia de audio (release dual
+#     track default do file e IGNORA a preferencia de audio (release dual
 #     audio costuma ter default em ingles).
 def _set_playback(uid: str, label: str) -> None:
     s, u = api("GET", f"/Users/{uid}", token=tok)
@@ -313,13 +313,13 @@ def _set_playback(uid: str, label: str) -> None:
             "SubtitleLanguagePreference": SUBTITLE_LANG,
             "SubtitleMode": SUBTITLE_MODE}
     if all(cfg.get(k) == v for k, v in want.items()):
-        ok(f"playback {label}: audio {AUDIO_LANG} + legenda {SUBTITLE_LANG} "
+        ok(f"playback {label}: audio {AUDIO_LANG} + subtitle {SUBTITLE_LANG} "
            f"({SUBTITLE_MODE}) ja ok")
         return
     cfg.update(want)
     s, j = api("POST", f"/Users/{uid}/Configuration", cfg, token=tok)
     if s == 204:
-        ok(f"playback {label}: audio {AUDIO_LANG}, legenda {SUBTITLE_LANG} "
+        ok(f"playback {label}: audio {AUDIO_LANG}, subtitle {SUBTITLE_LANG} "
            f"({SUBTITLE_MODE})")
     else:
         bad(f"playback {label}: HTTP {s} {j}")
@@ -334,6 +334,6 @@ print("")
 print(f"== Jellyfin: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
     print(f"Acesso: http://localhost:32560 — 1 clique no tile '{PASSWORDLESS}'")
-    print(f"  (SEM senha; se nao aparecer, o browser pode estar com cache — hard refresh)")
+    print(f"  (SEM password; se nao aparecer, o browser pode estar com cache — hard refresh)")
     print(f"  admin p/ configurar: admin / {PASSWORD}")
 sys.exit(0 if FAIL == 0 else 1)

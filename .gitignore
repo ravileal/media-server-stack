@@ -1,7 +1,7 @@
 # gerado pelo setup.sh — nunca commitar
 .env
 
-# dados de runtime dos containers
+# data de runtime dos containers
 /config/
 /transcode/
 /jellyfin/
@@ -16,7 +16,7 @@
 /transmission/config/resume/
 /transmission/config/blocklists/
 
-# biblioteca de midia default (./animes) e downloads se ficarem no stack
+# biblioteca de media default (./animes) e downloads se ficarem no stack
 /animes/
 /downloads/
 __pycache__/

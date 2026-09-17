@@ -2,19 +2,19 @@
 # jellyfin-refresh.sh — mantém o Jellyfin sincronizado com o Sonarr (flavor
 # STACK=jellyfin, notification CustomScript 'Jellyfin Refresh').
 #
-# O Jellyfin NAO watcheia o filesystem e NAO remove item cujo arquivo sumiu
-# (scan so adiciona/atualiza — item orfao vira fantasma). Este script cobre
+# O Jellyfin NAO watcheia o filesystem e NAO remove item cujo file sumiu
+# (scan so adiciona/updates — item orfao vira fantasma). Este script cobre
 # os dois sentidos da sincronizacao:
-#   Download/Upgrade   -> arquivo importado/movido p/ /animes: refresh da lib
-#   SeriesDelete       -> serie removida do Sonarr (com arquivos): apaga o
+#   Download/Upgrade   -> file importado/movido p/ /animes: refresh da lib
+#   SeriesDelete       -> series removida do Sonarr (com files): apaga o
 #                         item no Jellyfin (match por TVDB id, sem depender
-#                         de nome)
-#   EpisodeFileDelete  -> episodio removido: apaga o item (match por Path)
+#                         de name)
+#   EpisodeFileDelete  -> episode removido: apaga o item (match por Path)
 #
-# Instalado por scripts/jellyfin-setup.py, que substitui __JELLYFIN_API_KEY__
+# Installed por scripts/jellyfin-setup.py, que substitui __JELLYFIN_API_KEY__
 # pela API key real. Roda DENTRO do container do Sonarr (user abc = PUID);
-# por isso o log vive em /config/scripts e o Jellyfin e resolvido pelo nome
-# do servico na media_net.
+# por isso o log vive em /config/scripts e o Jellyfin e resolvido pelo name
+# do service na media_net.
 set -u
 
 API_KEY="__JELLYFIN_API_KEY__"
@@ -37,13 +37,13 @@ log() {
   echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null || true
 }
 
-# sonarr_restart — reinicia o app do Sonarr por dentro (POST /system/shutdown;
-# o s6 do container sobe de novo em ~5s). Limpa o CACHE EM MEMORIA de tracked
+# sonarr_restart — restarts o app do Sonarr por dentro (POST /system/shutdown;
+# o s6 do container sobe de new em ~5s). Limpa o CACHE EM MEMORIA de tracked
 # downloads: sem isso, re-grab de um release cujo hash JA foi importado nasce
 # com stage=Imported e nunca importa (bug Sonarr v4 #8770, fix so no v5).
-# So faz sentido no SeriesDelete: o ciclo deletar->re-adicionar->buscar e o
-# gatilho exato do bug. (EpisodeFileDelete NAO reinicia: upgrades disparam o
-# evento e reiniciar a cada upgrade seria pior que o bug.)
+# So faz sentido no SeriesDelete: o ciclo delete->re-adicionar->find e o
+# gatilho exato do bug. (EpisodeFileDelete NAO restarts: upgrades disparam o
+# event e restart a cada upgrade seria pior que o bug.)
 sonarr_restart() {
   local key
   key="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' /config/config.xml 2>/dev/null | head -1)"
@@ -58,7 +58,7 @@ sonarr_restart() {
 
 case "${sonarr_eventtype:-}" in
   Download|Upgrade)
-    # import concluido (arquivo ja movido pra /animes) -> refresh na hora;
+    # import concluido (file ja movido pra /animes) -> refresh na hora;
     # atraso curto garante que o rename/move terminou no disco
     sleep 2
     code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
@@ -74,13 +74,13 @@ case "${sonarr_eventtype:-}" in
         code="$(jf_delete "$id")"
         log "event=SeriesDelete series=${sonarr_series_title:-?} tvdb=${tvdb} deleted=${id} http=${code}"
       else
-        log "event=SeriesDelete series=${sonarr_series_title:-?} tvdb=${tvdb} nao_encontrado_no_jellyfin"
+        log "event=SeriesDelete series=${sonarr_series_title:-?} tvdb=${tvdb} nao_found_no_jellyfin"
       fi
     else
       log "event=SeriesDelete series=${sonarr_series_title:-?} sem_tvdbid"
     fi
     # limpa o cache de tracked downloads (bug #8770): o proximo re-add/busca
-    # do mesmo release re-importa em vez de nascer morto na fila
+    # do mesmo release re-importa em vez de nascer morto na queue
     sonarr_restart
     ;;
   EpisodeFileDelete)
@@ -94,7 +94,7 @@ case "${sonarr_eventtype:-}" in
           log "event=EpisodeFileDelete series=${sonarr_series_title:-?} deleted=${id} http=${code}"
         done
       else
-        log "event=EpisodeFileDelete series=${sonarr_series_title:-?} nao_encontrado: ${path}"
+        log "event=EpisodeFileDelete series=${sonarr_series_title:-?} nao_found: ${path}"
       fi
     else
       log "event=EpisodeFileDelete sem_path"

@@ -1,37 +1,37 @@
 #!/bin/bash
 # ============================================================
-# sonarr-import-progressivo.sh
-# Importa os episodios de um SEASON PACK conforme cada arquivo termina de
+# sonarr-progressive-import.sh
+# Importa os episodes de um SEASON PACK conforme cada file termina de
 # baixar — pra assistir o ep 1 sem esperar o pack inteiro.
 #
 # Por que existe: o Sonarr so importa um torrent quando ele COMPLETA. Num pack
 # de 12 eps, o ep 1 termina de baixar em minutos, mas nao aparece na biblioteca
-# (Jellyfin/Plex) ate o pack todo terminar. Aqui, quando o arquivo de um ep fica
-# 100% baixado, o episodio e importado na hora.
+# (Jellyfin/Plex) ate o pack todo terminar. Aqui, quando o file de um ep fica
+# 100% baixado, o episode e importado na hora.
 #
-# Como funciona: a cada INTERVALO olha a fila do Sonarr DAQUELA serie; para cada
-# pack (torrent com varios eps), pega os arquivos 100% baixados
+# Como funciona: a cada INTERVALO olha a queue do Sonarr DAQUELA series; para cada
+# pack (torrent com varios eps), pega os files 100% baixados
 # (bytesCompleted == length) e manda um ManualImport (API v3) so dos que ainda
 # nao estao na biblioteca (filterExistingFiles=true). O downloadId vai junto,
 # entao quando o pack completar o Sonarr entende que aqueles eps ja foram
 # importados — nao vira "import falhou" nem re-importa.
 #
-# O import pede importMode=hardlink: mover (padrao do Sonarr quando
-# copyUsingHardlinks=false) tiraria o arquivo do torrent em andamento.
+# O import pede importMode=hardlink: mover (default do Sonarr quando
+# copyUsingHardlinks=false) tiraria o file do torrent em andamento.
 #
-# Custom Script do Sonarr (evento On Grab). Roda em background, com lock por
-# serie (1 watcher por serie) e sai sozinho quando a serie sai da fila.
+# Custom Script do Sonarr (event On Grab). Roda em background, com lock por
+# series (1 watcher por series) e sai sozinho quando a series sai da queue.
 # Env: IMPORT_PROGRESSIVO_INTERVALO=60   segundos entre checagens
 #      IMPORT_PROGRESSIVO_MAX_CICLOS=720 (12h a 60s)
 # ============================================================
 
-LOG="/config/import-progressivo.log"
+LOG="/config/progressive-import.log"
 SONARR_URL="http://localhost:8989"
 TRPC="http://transmission:9091/transmission/rpc"
 INTERVALO="${IMPORT_PROGRESSIVO_INTERVALO:-60}"
 MAX_CICLOS="${IMPORT_PROGRESSIVO_MAX_CICLOS:-720}"
 
-EVENTO="${sonarr_eventtype:-${Sonarr_EventType:-}}"
+EVENT="${sonarr_eventtype:-${Sonarr_EventType:-}}"
 SID="${sonarr_series_id:-${Sonarr_Series_Id:-}}"
 TITULO="${sonarr_series_title:-${Sonarr_Series_Title:-?}}"
 TMP_EPS="${sonarr_release_seasonnumber:-${Sonarr_Release_SeasonNumber:-0}}"
@@ -39,9 +39,9 @@ EP_EPS="${sonarr_release_episodenumbers:-${Sonarr_Release_EpisodeNumbers:-?}}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*" >> "$LOG"; }
 
-case "$EVENTO" in
+case "$EVENT" in
   Test)
-    echo "sonarr-import-progressivo: ok (importa eps de pack conforme terminam)"
+    echo "sonarr-progressive-import: ok (importa eps de pack conforme terminam)"
     exit 0
     ;;
   Grab) ;;
@@ -72,7 +72,7 @@ tr_call() {
 # ---------- importa o que ja baixou de um pack ----------
 importa_pack() {  # importa_pack <hash>
   local hash="$1" cand completos comarquivo payload n s
-  # 1. arquivos 100% baixados do torrent (basename)
+  # 1. files 100% baixados do torrent (basename)
   completos=$(tr_call "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$hash\"],\"fields\":[\"files\",\"fileStats\"]}}" \
     | jq -c '[ .arguments.torrents[0] as $t
                | range(0; ($t.files | length)) as $i
@@ -81,20 +81,20 @@ importa_pack() {  # importa_pack <hash>
   [ -n "$completos" ] || return 0
   [ "$completos" = "[]" ] && return 0
 
-  # 2. episodios que JA tem arquivo na biblioteca -> nao re-importar
+  # 2. episodes que JA tem file na biblioteca -> nao re-importar
   #    (o filterExistingFiles do Sonarr nao deu conta: re-submetia o mesmo ep)
   comarquivo=$(curl -s -m 60 -H "X-Api-Key: $API_KEY" \
                "$SONARR_URL/api/v3/episode?seriesId=$SID" \
                | jq -c '[ .[] | select((.episodeFileId // 0) > 0) | .id ]' 2>/dev/null)
   [ -n "$comarquivo" ] || comarquivo='[]'
 
-  # 3. candidatos do Sonarr (ele parseia nome/qualidade/episodio);
+  # 3. candidatos do Sonarr (ele parseia name/qualidade/episode);
   #    filterExistingFiles=true pula o que ja esta na biblioteca (idempotente)
   cand=$(curl -s -m 60 -H "X-Api-Key: $API_KEY" \
          "$SONARR_URL/api/v3/manualimport?downloadId=$hash&filterExistingFiles=true")
   [ -n "$cand" ] || return 0
 
-  # 4. monta o comando so com os arquivos completos, elegiveis e sem arquivo
+  # 4. monta o command so com os files completos, elegiveis e sem file
   payload=$(jq -n --argjson sid "$SID" --arg hash "$hash" --argjson comp "$completos" \
              --argjson com "$comarquivo" --argjson cand "$cand" '
     { name: "ManualImport",
@@ -117,30 +117,30 @@ importa_pack() {  # importa_pack <hash>
         -d "$payload" "$SONARR_URL/api/v3/command")
   if [ "$s" = "201" ] || [ "$s" = "200" ]; then
     eps=$(printf '%s' "$payload" | jq -r '[.files[].episodeIds[]] | length' 2>/dev/null)
-    nomes=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
-    log "serie=$TITULO pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${nomes}"
+    names=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
+    log "series=$TITULO pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${names}"
   else
-    log "serie=$TITULO pack=${hash:0:8} | ManualImport HTTP $s"
+    log "series=$TITULO pack=${hash:0:8} | ManualImport HTTP $s"
   fi
 }
 
 # ---------- ciclo (roda no background) ----------
 ciclo() {
-  local lock="/config/.import-progressivo-$SID.lock" i=0 fila packs h
-  mkdir "$lock" 2>/dev/null || { log "serie=$TITULO | ja tem watcher rodando — saindo"; return 0; }
+  local lock="/config/.progressive-import-$SID.lock" i=0 queue packs h
+  mkdir "$lock" 2>/dev/null || { log "series=$TITULO | ja tem watcher rodando — saindo"; return 0; }
   trap 'rmdir "$lock" 2>/dev/null' EXIT
-  log "serie=$TITULO | watcher de import progressivo iniciado (a cada ${INTERVALO}s)"
+  log "series=$TITULO | watcher de import progressive iniciado (a cada ${INTERVALO}s)"
 
   while [ "$i" -lt "$MAX_CICLOS" ]; do
     i=$((i + 1))
-    fila=$(curl -s -m 20 -H "X-Api-Key: $API_KEY" \
+    queue=$(curl -s -m 20 -H "X-Api-Key: $API_KEY" \
             "$SONARR_URL/api/v3/queue?seriesId=$SID&includeEpisode=true&pageSize=250")
-    # hashes de packs (mesmo downloadId com mais de 1 episodio)
-    packs=$(printf '%s' "$fila" | jq -r '
+    # hashes de packs (mesmo downloadId com mais de 1 episode)
+    packs=$(printf '%s' "$queue" | jq -r '
       [ .records[]? | select(.downloadId != null and (.downloadId | test("^[0-9a-fA-F]{40}$")))
         | {h: .downloadId} ] | group_by(.h) | map(select(length > 1) | .[0].h) | .[]' 2>/dev/null)
     if [ -z "$packs" ]; then
-      log "serie=$TITULO | nada mais na fila — encerrando o import progressivo"
+      log "series=$TITULO | nada mais na queue — encerrando o import progressive"
       return 0
     fi
     for h in $packs; do
@@ -148,10 +148,10 @@ ciclo() {
     done
     sleep "$INTERVALO"
   done
-  log "serie=$TITULO | atingiu o maximo de ${MAX_CICLOS} ciclos — encerrando"
+  log "series=$TITULO | atingiu o maximo de ${MAX_CICLOS} ciclos — encerrando"
 }
 
-# no Grab: devolve o evento pro Sonarr na hora e trabalha em background
+# no Grab: devolve o event pro Sonarr na hora e trabalha em background
 ( ciclo ) >/dev/null 2>&1 &
 disown 2>/dev/null || true
 exit 0

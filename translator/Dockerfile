@@ -1,17 +1,17 @@
-# ptbr-subs — servico de traducao de legenda embutida EN->PT-BR (Argos pb)
+# translator — service de translation de subtitle embutida EN->PT-BR (Argos pb)
 #
-# Opcao A: MANTEM o ffmpeg (generalidade total — MKV, MP4, AVI, TS) e aplica so a
+# Option A: MANTEM o ffmpeg (generalidade total — MKV, MP4, AVI, TS) e applies so a
 # limpeza de baixo risco no pip (fruto baixo):
-#   - remove numpy (~69 MB): medido — o ctranslate2 infere sem ele (o servico so usa
-#     translate_batch com lista de tokens, caminho que nao toca numpy)
+#   - remove numpy (~69 MB): medido — o ctranslate2 infere sem ele (o service so usa
+#     translate_batch com lista de tokens, path que nao toca numpy)
 #   - remove pip (~11 MB): nao e usado em runtime
 #   - strip nos .so (~10 MB): binutils entra so para isso e sai na MESMA camada
-#   - smoke test de traducao no build: se a limpeza/strip quebrar o motor, o build FALHA
+#   - smoke test de translation no build: se a limpeza/strip quebrar o motor, o build FALHA
 #
-# O estagio "fetch" baixa ffmpeg/ffprobe ESTATICOS (~80 MB) em vez de instalar o pacote
+# O estagio "fetch" baixa ffmpeg/ffprobe ESTATICOS (~80 MB) em vez de install o pacote
 # do Debian (~470 MB com as libs) e tambem baixa o modelo Argos.
 
-# ---------- estagio 1: binarios estaticos + modelo (descartavel) ----------
+# ---------- estagio 1: binarios estaticos + modelo (disposable) ----------
 FROM debian:bookworm-slim AS fetch
 RUN apt-get update && apt-get install -y --no-install-recommends \
       curl xz-utils unzip ca-certificates \
@@ -31,13 +31,13 @@ RUN mkdir -p /tmp/am && curl -sSL --retry 3 -o /tmp/am/p.argosmodel "$ARGOS_URL"
  && mkdir -p /out/model && cp -a "$SRC"/. /out/model/ && rm -rf /tmp/am \
  && ls /out/model
 
-# ---------- estagio 2: imagem final ----------
+# ---------- estagio 2: image final ----------
 FROM python:3.12-slim
 
 # mkvtoolnix: NECESSARIO para injetar (re-testado 13/09/2026 em release real com trilhas ASS+PGS:
-# o ffmpeg 7.0.2 E o 9.0 muxam a legenda com pacotes corretos, mas o mpv/Haruna desenha apenas a
-# PRIMEIRA trilha e ignora a adicionada -> legenda invisivel no player. Reproduzido tambem em
-# arquivo com ASS: e a familia de arquivo, nao a versao do ffmpeg). O ffmpeg fica para extrair/ler
+# o ffmpeg 7.0.2 E o 9.0 muxam a subtitle com pacotes corretos, mas o mpv/Haruna desenha apenas a
+# PRIMEIRA trilha e ignora a adicionada -> subtitle invisivel no player. Reproduzido tambem em
+# file com ASS: e a familia de file, nao a version do ffmpeg). O ffmpeg fica para extrair/ler
 # e como fallback de mux (MP4/AVI). binutils entra so para o strip.
 RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binutils \
  && pip install --no-cache-dir ctranslate2 sentencepiece pysubs2 \
@@ -50,12 +50,12 @@ COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
 COPY --from=fetch /out/model/ /root/.local/share/argos-translate/packages/translate-en_pb-1_9/
 
 WORKDIR /app
-COPY scripts/traduz-ep.sh /app/traduz-ep.sh
-COPY ptbr-subs/app.py /app/app.py
-RUN chmod +x /app/traduz-ep.sh
+COPY scripts/translate-episode.sh /app/translate-episode.sh
+COPY translator/app.py /app/app.py
+RUN chmod +x /app/translate-episode.sh
 
-# SMOKE TEST do build: prova que o motor traduz de verdade depois da limpeza e do strip.
-# (se falhar, o build aborta — nao existe imagem quebrada chegando em producao)
+# SMOKE TEST do build: prova que o motor translate de verdade depois da limpeza e do strip.
+# (se falhar, o build aborta — nao existe image quebrada chegando em producao)
 RUN python3 -c "\
 import glob, pathlib, ctranslate2, sentencepiece as spm; \
 p = glob.glob(str(pathlib.Path.home()) + '/.local/share/argos-translate/packages/translate-en_pb-*')[0]; \
@@ -64,11 +64,11 @@ tr = ctranslate2.Translator(p + '/model', device='cpu', inter_threads=1, intra_t
 h = tr.translate_batch([sp.encode('Where is the Soul Reaper?', out_type=str)], beam_size=4)[0].hypotheses[0]; \
 out = sp.decode(h).replace(chr(0x2581), ' ').strip(); \
 print('SMOKE OK:', out); \
-assert out and 'Ceifador' in out, 'traducao inesperada: ' + repr(out)"
+assert out and 'Ceifador' in out, 'translation inesperada: ' + repr(out)"
 
 # no container: python do sistema e mkvmerge local (sem docker-in-docker)
 ENV TRADUZ_PY=/usr/local/bin/python3 \
-    TRADUZ_EP=/app/traduz-ep.sh \
+    TRADUZ_EP=/app/translate-episode.sh \
     TRADUZ_NOME=PT-BR \
     PYTHONUNBUFFERED=1
 

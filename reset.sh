@@ -2,7 +2,7 @@
 # reset.sh — volta o ambiente a ficar DE PE, limpo e provisionado: derruba os
 # containers, apaga TUDO que o setup.sh/stack gerou (configs dos apps, .env,
 # biblioteca e torrents) e REINSTALA na sequencia com as MESMAS configs do
-# .env anterior (setup.sh --yes). Os arquivos do repo (compose, templates
+# .env anterior (setup.sh --yes). Os files do repo (compose, templates
 # nginx/transmission, sonarr/*.json, scripts, setup.sh) ficam INTACTOS.
 #
 # Uso:
@@ -14,7 +14,7 @@
 set -uo pipefail
 
 cd "$(dirname "$0")"
-[ -f setup.sh ] || { echo "ERRO: rode de dentro do diretorio do stack (o mesmo do ./setup.sh)"; exit 1; }
+[ -f setup.sh ] || { echo "ERRO: rode de dentro do directory do stack (o mesmo do ./setup.sh)"; exit 1; }
 YES=0
 # reset POR PADRAO reinstala (limpa + setup do zero com as configs do .env);
 # --clean-only so limpa (uninstall) e para
@@ -36,9 +36,9 @@ if [ -f .env ]; then
   . ./.env 2>/dev/null || true
 fi
 
-echo "== Reset do media-stack (STACK=${STACK:-desconhecido}) =="
+echo "== Reset do media-stack (STACK=${STACK:-unknown}) =="
 
-# --- 1. derruba containers/volumes/rede — os DOIS flavors: o STACK pode ter
+# --- 1. derruba containers/volumes/network — os DOIS flavors: o STACK pode ter
 #        mudado entre provisionamentos e sobra container do flavor anterior
 for f in docker-compose.yml docker-compose.jellyfin.yml; do
   if [ -f "$f" ]; then
@@ -97,9 +97,9 @@ cd /
 rm -rf "${RM_DIRS[@]}" 2>/dev/null || true
 rm -f "${RM_FILES[@]}" "${RM_GLOBS[@]}" 2>/dev/null || true
 
-# --- 5. reinstala? (reset de verdade = limpar + voltar a ficar de pe; padrao) ---
+# --- 5. reinstala? (reset de verdade = limpar + voltar a ficar de pe; default) ---
 #    Repassa pro setup.sh as MESMAS configs do .env apagado (variaveis nao
-#    vazias; PLEX_CLAIM vazio nao e exportado — claim expira e o setup pede)
+#    vazias; PLEX_CLAIM empty nao e exportado — claim expira e o setup pede)
 if [ "$REINSTALL" = "1" ]; then
   echo ""
   echo "== Reinstalando (setup.sh --yes, configs do .env anterior) =="

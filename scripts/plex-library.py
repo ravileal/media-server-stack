@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""plex-library.py — cria a biblioteca 'Animes' (TV Shows) apontando /animes.
+"""plex-library.py — creates a biblioteca 'Animes' (TV Shows) apontando /animes.
 
-A API HTTP do Plex 1.43 recusa criar secao (HTTP 400), entao a secao e
+A API HTTP do Plex 1.43 recusa create secao (HTTP 400), entao a secao e
 inserida direto no SQLite do Plex com o container PARADO (receita validada em
 producao), o container volta e um scan e disparado.
 
 Idempotente: se a secao 'Animes' (section_type=2) ja existir, nao faz nada.
-Seguro: qualquer erro -> container volta a subir + mensagem de fallback.
+Seguro: qualquer error -> container volta a subir + message de fallback.
 
 Env: PLEX_CONTAINER (default 'plex'), PLEX_PORT (default 32400).
 Uso: python3 scripts/plex-library.py
@@ -44,12 +44,12 @@ def http_get(url: str, timeout: int = 10) -> tuple[int | None, bytes]:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, b""
-    except Exception:  # noqa: BLE001 — rede caiu etc: status None
+    except Exception:  # noqa: BLE001 — network caiu etc: status None
         return None, b""
 
 
 def read_token() -> str | None:
-    """PlexOnlineToken atual do Preferences.xml (None se ausente/vazio)."""
+    """PlexOnlineToken atual do Preferences.xml (None se missing/empty)."""
     if not os.path.exists(PREFS):
         return None
     m = re.search(r'PlexOnlineToken="([^"]+)"', open(PREFS).read())
@@ -72,7 +72,7 @@ def refresh_section(sid: int, tok: str) -> None:
 
 
 def colmap(ts: int) -> dict:
-    """Valores por coluna da library_sections (filtrar pelo schema real)."""
+    """Valores por column da library_sections (filtrar pelo schema real)."""
     return {
         "library_id": None, "name": SECTION, "name_sort": SECTION,
         "section_type": 2, "language": "pt-BR",
@@ -90,7 +90,7 @@ def colmap(ts: int) -> dict:
 def main() -> int:
     if not os.path.exists(PLEX_DB):
         print(f"Plex ainda nao subiu (sem {PLEX_DB}).")
-        print("Rode de novo quando o plex estiver no ar: python3 scripts/plex-library.py")
+        print("Rode de new quando o plex estiver no ar: python3 scripts/plex-library.py")
         return 1
 
     # 0) idempotente: secao ja existe? (ainda assim tenta o scan, se houver token)
@@ -101,7 +101,7 @@ def main() -> int:
     con.close()
     if row:
         sid = row[0]
-        print(f"Biblioteca '{SECTION}' ja existe (id={sid}) — nada a criar.")
+        print(f"Biblioteca '{SECTION}' ja existe (id={sid}) — nada a create.")
         tok = read_token()
         if tok:
             refresh_section(sid, tok)
@@ -197,7 +197,7 @@ def main() -> int:
     # 5) scan (best-effort — a secao ja existe; scan so preenche metadata)
     refresh_section(sid, tok)
 
-    # 6) customConnections: app mobile conecta via https://IP_LAN:PORTA (TLS nativo do plex)
+    # 6) customConnections: app mobile conecta via https://IP_LAN:PORT (TLS nativo do plex)
     lan = os.environ.get("PLEX_LAN_IP", "")
     if tok and lan:
         cc = f"https://{lan}:{PORT}"
@@ -209,7 +209,7 @@ def main() -> int:
             with urllib.request.urlopen(req, timeout=15) as r:
                 print(f"customConnections={cc} (HTTP {r.status})")
         except Exception as e:  # noqa: BLE001
-            print(f"AVISO: falha ao setar customConnections: {e}")
+            print(f"AVISO: failure ao setar customConnections: {e}")
     elif lan:
         print("customConnections: sem token ainda — setar depois do claim "
               "(ou manual em Settings > Network)")

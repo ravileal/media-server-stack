@@ -2,38 +2,38 @@
 
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
 (proxy p/ trackers) — e, no flavor jellyfin, **Jellyseerr** (pedidos de mídia)
-— numa rede docker `media_net`.
+— numa network docker `media_net`.
 
 ## Flavors
 
-- `plex` (default): `./setup.sh` — Plex com claim opcional (conta plex.tv).
+- `plex` (default): `./setup.sh` — Plex com claim optional (conta plex.tv).
 - `jellyfin`: `STACK=jellyfin ./setup.sh` — Jellyfin no lugar do Plex: sem claim,
   sem conta, sem Plex Pass. O compose troca o serviço (docker-compose.jellyfin.yml
   + nginx/nginx.conf.jellyfin, default server → jellyfin:8096). 1º acesso em
   http://localhost:32560 (ou :8096 direto) → define o admin e adiciona a
   biblioteca apontando pra `/animes` (path DENTRO do container).
   Inclui o **Jellyseerr** (pedidos de mídia, fork do Overseerr p/ Jellyfin) —
-  rota `jellyseerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
+  route `jellyseerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
 
 ## Bugs conhecidos
 
 - **Sonarr v4 — re-grab não re-importa (issue #8770):** se um release (mesmo
-  info-hash) já foi importado uma vez e for gravado de novo depois (ex: apagou o
-  arquivo do ep e re-baixou, ou deletou/re-adicionou a série), o item some da
-  fila, nunca importa e nada notifica o Jellyfin. O download até completa no
-  Transmission, mas o arquivo não vai pra biblioteca. Fix só no **Sonarr v5**
+  info-hash) já foi importado uma vez e for gravado de new depois (ex: apagou o
+  file do ep e re-baixou, ou deletou/re-adicionou a série), o item some da
+  queue, nunca importa e nada notifica o Jellyfin. O download até completa no
+  Transmission, mas o file não vai pra biblioteca. Fix só no **Sonarr v5**
   (PR #8781). Workaround no v4: `docker restart sonarr` — o torrent completo é
   re-rastreado e importa. O customize avisa a versão em cada execução.
 
 - **Sonarr v4 — DownloadedEpisodesScan sem path lança exceção:** o scan manual
   "all" quebra com "A path must be provided" (regressão do 4.0.16). Item preso
-  na fila nessa versão = restart resolve.
+  na queue nessa versão = restart resolve.
 
 ## Requisitos
 
 - Linux com Docker Engine + plugin compose (`docker compose version`) + curl
 - Disco com espaço pra mídia (recomendado ext4 — NTFS não suporta hardlink e
-  o Sonarr duplica arquivo em vez de linkar; se for NTFS, veja nota no fim)
+  o Sonarr duplica file em vez de linkar; se for NTFS, veja nota no fim)
 - Portas livres: 80, 32400, 32560 (80 dá pra trocar no compose)
 
 ## Setup
@@ -46,36 +46,36 @@ O script:
 - detecta PUID/PGID do seu usuário (id -u / id -g) e a subnet da sua LAN
   (whitelist RPC do Transmission)
 - pergunta onde ficam a **biblioteca de mídia** (vira `/animes` no Plex/Sonarr;
-  default: `./animes`, uma pasta dentro do stack — pode apontar pra outro
+  default: `./animes`, uma folder dentro do stack — pode apontar pra outro
   disco), os **downloads de torrent** (viram `/downloads`) e o **PLEX_CLAIM**
-  (opcional — só pra servidor novo; código em https://plex.tv/claim, expira
+  (optional — só pra servidor new; código em https://plex.tv/claim, expira
   em ~4 min)
 - gera `.env` e `transmission/config/settings.json`
 - sobe o stack (`docker compose up -d`) e configura o Sonarr via API:
   download client Transmission (host `transmission`, categoria `tv-sonarr`),
-  indexer Nyaa (categoria anime) — e aplica a **arquitetura de perfis por
-  fonte** (scripts/sonarr-customize.py): 9 custom formats, 4 perfis
-  (CR padrão / DSNP / AMZ / Genérico), remoção dos perfis padrão não usados,
-  e a notification `Licença BR → Perfil` (onSeriesAdd) que roda o script
-  `sonarr-licenca-br.sh` — ao adicionar uma série, o script consulta o AniList,
+  indexer Nyaa (categoria anime) — e applies a **arquitetura de profiles por
+  fonte** (scripts/sonarr-customize.py): 9 custom formats, 4 profiles
+  (CR padrão / DSNP / AMZ / Genérico), remoção dos profiles padrão não usados,
+  e a notification `Licença BR → Profile` (onSeriesAdd) que roda o script
+  `sonarr-license-br.sh` — ao adicionar uma série, o script consulta o AniList,
   descobre quem licencia o anime no Brasil (Star+/Disney > Crunchyroll >
-  Amazon > Netflix) e troca a série pro perfil da fonte certa automaticamente.
+  Amazon > Netflix) e troca a série pro profile da fonte certa automaticamente.
   Requer python3 no host.
-- cria a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
-  (scripts/plex-library.py): a API HTTP do Plex recusa criar seção (400), então
+- creates a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
+  (scripts/plex-library.py): a API HTTP do Plex recusa create seção (400), então
   a inserção é feita no SQLite do Plex com o container parado e um scan é
   disparado. Também seta `customConnections=https://<IP da LAN>:32400` (o app
   mobile conecta pelo TLS nativo do Plex). Se o Plex ainda estiver subindo no
   momento, rode o script depois.
 
-Variações: `./setup.sh --yes` (aceita tudo, 1 comando não-interativo),
+Variações: `./setup.sh --yes` (aceita tudo, 1 command não-interativo),
 `./setup.sh --no-up` (só gera as configs; suba depois com
 `docker compose up -d` e configure o Sonarr pela UI).
 
 **Reset do ambiente:** volta a ficar de pé, limpo e provisionado — derruba os
-containers/volumes/rede, apaga tudo que foi gerado (`.env`, configs dos apps,
+containers/volumes/network, apaga tudo que foi gerado (`.env`, configs dos apps,
 `animes/` e `downloads/` inclusive os que ficam fora do stack) e REINSTALA com
-as mesmas configs do `.env` anterior. Os arquivos do repo ficam intactos:
+as mesmas configs do `.env` anterior. Os files do repo ficam intactos:
 
 ```bash
 ./reset.sh                # limpa + reinstala (pede confirmação da limpeza)
@@ -88,7 +88,7 @@ MEDIA_DIR=/x DOWNLOAD_DIR=/y ./reset.sh --yes`.
 
 Primeiro boot: Plex com claim demora alguns minutos. O setup.sh verifica o
 claim ao final e avisa se falhou (código expira em ~4 min e o boot precisa
-alcançar plex.tv). Se o Plex não claimou, gere um código novo em
+alcançar plex.tv). Se o Plex não claimou, gere um código new em
 https://plex.tv/claim e aplique (validade ~4 min):
 
 ```bash
@@ -105,7 +105,7 @@ sed -i '/^PLEX_CLAIM=/d' .env
 
 | Serviço | URL | Observação |
 |---|---|---|
-| Plex | `http://localhost:32400/web` | direto (porta publicada) |
+| Plex | `http://localhost:32400/web` | direto (port publicada) |
 | Plex (via nginx) | `http://SEU_IP:32560` | default server — qualquer device da LAN |
 | Sonarr | `http://localhost:32560` com `Host: sonarr.localhost` | ou hosts entry abaixo |
 | Transmission | `http://localhost:32560` com `Host: transmission.localhost` | RPC em `/transmission/rpc` |
@@ -126,42 +126,42 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
    'Animes' (TV Shows → /animes) apareceu e escaneou. Se não (plex ainda
    subindo durante o setup), rode `python3 scripts/plex-library.py`.
 2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
-   4 perfis por fonte configurados. Basta adicionar as séries — o perfil certo
+   4 profiles por fonte configurados. Basta adicionar as séries — o profile certo
    é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).
 3. **Transmission**: já vem com proxy dos trackers via WARP (`socks5h://warp:1080`),
-   DHT ligado e cleanup automático (torrent para de semear após 60min ocioso e
-   é removido com os dados — o Sonarr move a cópia pra biblioteca antes).
+   DHT enabled e cleanup automático (torrent para de semear após 60min ocioso e
+   é removido com os data — o Sonarr move a cópia pra biblioteca antes).
 4. **Jellyseerr** (jellyfin): já vem linkado com o Jellyfin e o Sonarr
    (`scripts/jellyseerr-setup.py` roda no pós-up). Login = admin do Jellyfin.
-   Quem pede série, o Jellyseerr adiciona no Sonarr com o perfil default
-   ('CR padrão') — o script de licença BR corrige o perfil por série no
+   Quem pede série, o Jellyseerr adiciona no Sonarr com o profile default
+   ('CR padrão') — o script de licença BR corrige o profile por série no
    onSeriesAdd. A API key (integrações/automações) sai no fim do setup.
    O Discover já vem em **modo anime** (filtro JP + slider 'Anime').
 
 ## Jellyseerr (pedidos de mídia — flavor jellyfin)
 
-Serviço `jellyseerr` (`fallenbagel/jellyseerr`), rota
+Serviço `jellyseerr` (`fallenbagel/jellyseerr`), route
 `http://localhost:32560` com `Host: jellyseerr.localhost`. O wizard de 1º
 acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
 
 1. aponta o Jellyfin interno (`jellyfin:8096`) e autentica com o admin —
-   o 1º login vira o dono/admin do Jellyseerr e o Jellyseerr cria a própria
+   o 1º login vira o dono/admin do Jellyseerr e o Jellyseerr creates a própria
    API key no Jellyfin;
 2. valida a conexão com o Sonarr (`sonarr:8989` + ApiKey do
    `sonarr/config/config.xml`) e adiciona como servidor de séries usando os
-   perfis/root folder reais (default: perfil `CR padrão`, pasta `/animes`;
-   séries/anime em modo `standard`, pastas flat — igual ao Sonarr do stack);
+   profiles/root folder reais (default: profile `CR padrão`, folder `/animes`;
+   séries/anime em modo `standard`, folders flat — igual ao Sonarr do stack);
 3. imprime a API key do Jellyseerr pro uso em integrações;
 4. **foco em anime** (default on): filtra o Discover por idioma original
    japonês + região JP (`originalLanguage=ja` + `discoverRegion=JP` no
-   `/settings/main` — é filtro global do TMDB em todas as rotas do Discover),
+   `/settings/main` — é filtro global do TMDB em todas as routes do Discover),
    desliga as sliders de filme (Popular Movies / Movie Genres / Upcoming
    Movies / Studios — sem Radarr no stack não teria como atender) e o
-   Trending (única rota do TMDB que NÃO aceita `with_original_language`) e
-   cria um slider **"Anime"** (gênero Animation) no topo do Discover;
+   Trending (única route do TMDB que NÃO aceita `with_original_language`) e
+   creates um slider **"Anime"** (gênero Animation) no topo do Discover;
 5. **auto-approve dos pedidos** (default on): `defaultPermissions = 160`
    (`REQUEST|AUTO_APPROVE`) — quem logar já pede e o pedido entra **aprovado
-   direto no Sonarr**, sem fila de aprovação no Jellyseerr (usuários comuns
+   direto no Sonarr**, sem queue de aprovação no Jellyseerr (usuários comuns
    que já existem também recebem `AUTO_APPROVE`, idempotente).
 
 Busca em **romaji funciona nativamente** (verificado): o TMDB casa títulos
@@ -176,7 +176,7 @@ Idempotente (re-rodar não duplica nada). Overrides por env:
 `JELLYSEERR_ANIME_FOCUS` (`0` desliga o foco em anime),
 `JELLYSEERR_ORIGINAL_LANG` / `JELLYSEERR_DISCOVER_REGION` (default `ja`/`JP`),
 `JELLYSEERR_DEFAULT_PERMISSIONS` (default `160`; `0` não mexe em permissões).
-Rota alternativa sem nginx: publique a porta no compose
+Route alternativa sem nginx: publique a port no compose
 (`5055:5055`) e acesse `http://host:5055`.
 
 ### Cliente de TV: Litefin (Tizen/webOS) — plugin companion + Discover só de anime
@@ -187,54 +187,54 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
 
 1. **Plugin**: `LITEFIN_PLUGIN=1 ./setup.sh` já faz tudo com
    `scripts/litefin-plugin-setup.py` (idempotente): lê o manifesto, escolhe a
-   versão compatível com o Jellyfin instalado, baixa o zip, **confere o md5**,
-   extrai em **`<data-dir>/plugins/Litefin/`** — na imagem linuxserver o data dir
+   versão compatível com o Jellyfin installed, baixa o zip, **confere o md5**,
+   extrai em **`<data-dir>/plugins/Litefin/`** — na image linuxserver o data dir
    é `/config/data`, ou seja **`/config/data/plugins/Litefin/`** (em
-   `/config/plugins` o Jellyfin ignora, sem log de erro) — reinicia o Jellyfin
+   `/config/plugins` o Jellyfin ignora, sem log de error) — restarts o Jellyfin
    pela API e grava a config do Seerr. É opt-in porque instala código de
    terceiro. Pra fazer na mão: baixe `Litefin.Plugin_<versão>.zip` do release,
    confira o md5 contra `.../litefin-plugin/release/manifest.json` e extraia no
-   caminho acima, depois reinicie o Jellyfin.
-2. **`SeerrUrl` = `http://litefin-seerr`** (alias de rede do nginx no compose).
-   Esse bloco `server_name litefin-seerr` do `nginx/nginx.conf.jellyfin` entrega
-   um **Discover só de anime**: linhas de filme/trending/studios/networks vêm
-   vazias (o app não renderiza linha com 0 itens), séries vêm com `genre=16`
+   path acima, depois reinicie o Jellyfin.
+2. **`SeerrUrl` = `http://litefin-seerr`** (alias de network do nginx no compose).
+   Esse bloco `server_name litefin-seerr` do `nginx/nginx.conf.jellyfin` delivery
+   um **Discover só de anime**: lines de filme/trending/studios/networks vêm
+   vazias (o app não renderiza line com 0 itens), séries vêm com `genre=16`
    (Animation) — que junto com `originalLanguage=ja` do Jellyseerr dá anime —,
    "Upcoming Series" vira Animation ordenado por estreia e "Series Genres"
    mostra só Animation.
-   O app monta as linhas numa ordem **fixa** (recentlyAdded, requests, watchlist,
+   O app monta as lines numa ordem **fixa** (recentlyAdded, requests, watchlist,
    trending, movies, genreMovies, upcomingMovies, studios, **series**,
-   genreSeries, upcomingSeries, networks) e pula as vazias — então a 1ª linha de
+   genreSeries, upcomingSeries, networks) e pula as vazias — então a 1ª line de
    conteúdo anime é a `series` ("Popular Series"): o shim a ordena por **data de
    estreia (animes mais recentes)** pra liderar o Discover, e a `upcomingSeries`
    ("Upcoming Series") fica com os **animes populares** pra não repetir. Os
-   títulos das linhas são do app (i18n) — o conteúdo é que foi escolhido aqui.
+   títulos das lines são do app (i18n) — o conteúdo é que foi escolhido aqui.
    ⚠️ Precisa ser `http://litefin-seerr`: *"o servidor não encontra o seerr"* é
-   o erro do app quando a URL do plugin não é alcançável **de dentro do
-   container do Jellyfin** (use o nome/alias do serviço, não o IP:porta do host
-   nem a rota por Host do nginx).
-3. **Conferir**: `GET /Litefin/Seerr/Status` com token de admin →
+   o error do app quando a URL do plugin não é alcançável **de dentro do
+   container do Jellyfin** (use o name/alias do serviço, não o IP:port do host
+   nem a route por Host do nginx).
+3. **Dry-run**: `GET /Litefin/Seerr/Status` com token de admin →
    `{"configured":true,"available":true}` (config: `GET/POST /Plugins/{guid}/Configuration`).
 
-## Primeiros episódios primeiro (fila do download)
+## Primeiros episódios primeiro (queue do download)
 
 Quando uma série com vários episódios já lançados é adicionada, o Sonarr dispara os grabs quase
 juntos e o cliente de download escolhe a ordem — às vezes o último ep vem primeiro, e quem quer
-assistir desde o ep 1 acaba esperando a fila inteira.
+assistir desde o ep 1 acaba esperando a queue inteira.
 
-O `scripts/sonarr-prioriza-eps.sh` (Custom Script, evento **On Grab**, instalado pelo
+O `scripts/sonarr-prioritize-episodes.sh` (Custom Script, event **On Grab**, installed pelo
 `sonarr-customize.py`) resolve: a cada grab, um worker em **background com retry** (no instante do
-grab a fila do Sonarr ainda não tem o item — leva alguns segundos) lê a fila *daquela série*,
-ordena por temporada/episódio e reescreve as posições na fila do Transmission (`queuePosition`),
-dando **prioridade alta de banda** aos primeiros N. Com a fila de downloads do Transmission ligada
+grab a queue do Sonarr ainda não tem o item — leva alguns segundos) lê a queue *daquela série*,
+ordena por season/episódio e reescreve as posições na queue do Transmission (`queuePosition`),
+dando **prioridade alta de banda** aos primeiros N. Com a queue de downloads do Transmission ligada
 (`download-queue-size`), são justamente os primeiros a rodar — e em ordem.
 
 Bônus: torrents que cobrem **vários episódios** (season pack) recebem `sequential_download` — os
 pedaços vêm em ordem e o ep 1 fica pronto antes do resto.
 
-**Anime antigo que só existe em pack da temporada**: o Sonarr não tem download por ep, então o
-script marca **arquivo por arquivo dentro do pack** — os primeiros eps ficam com prioridade alta e
-o resto vai pra prioridade baixa (baixa depois, em ordem). Todos os arquivos seguem marcados como
+**Anime antigo que só existe em pack da season**: o Sonarr não tem download por ep, então o
+script marca **file por file dentro do pack** — os primeiros eps ficam com prioridade alta e
+o resto vai pra prioridade baixa (baixa depois, em ordem). Todos os files seguem marcados como
 *wanted*, então o pack completa normalmente e o Sonarr importa no fim — sem armadilha de download
 parcial.
 
@@ -243,18 +243,18 @@ Verificado no e2e com grabs reais:
 - episódios soltos: `pos=0 prio=1 E01 | pos=1 prio=1 E02 | pos=2 prio=1 E03 | pos=3 prio=0 E04`
 - season pack (12 eps num torrent): `[0] prio=1 E01 | [1] prio=1 E02 | [2..11] prio=-1 E03..E12` + `seq=true`
 
-### Import progressivo (assistir o E01 sem esperar o pack)
+### Import progressive (assistir o E01 sem esperar o pack)
 
 O Sonarr só importa um torrent quando ele **completa**. Num pack de 12 eps o ep 1 termina de baixar
-em minutos, mas só apareceria na biblioteca no fim. O `scripts/sonarr-import-progressivo.sh` (Custom
-Script, **On Grab**, instalado pelo `sonarr-customize.py`) resolve: a cada
-`IMPORT_PROGRESSIVO_INTERVALO=60`s ele olha a fila da série, pega os arquivos do pack **100%
+em minutos, mas só apareceria na biblioteca no fim. O `scripts/sonarr-progressive-import.sh` (Custom
+Script, **On Grab**, installed pelo `sonarr-customize.py`) resolve: a cada
+`IMPORT_PROGRESSIVO_INTERVALO=60`s ele olha a queue da série, pega os files do pack **100%
 baixados** (`bytesCompleted == length`) e manda um `ManualImport` (API v3) só dos que ainda não estão
 na biblioteca — com o `downloadId` junto, então quando o pack completar o Sonarr entende que aqueles
 eps já foram importados (não vira "import falhou" nem re-importa).
 
 Roda em background, com **lock por série** (um watcher por série) e sai sozinho quando a série sai da
-fila. Idempotente: pula episódios que já têm arquivo (`episodeFileId > 0`) — o `filterExistingFiles`
+queue. Idempotente: pula episódios que já têm file (`episodeFileId > 0`) — o `filterExistingFiles`
 do Sonarr **não** bastou (re-submetia o mesmo ep a cada ciclo).
 
 Verificado no e2e com o pack real (12 eps, ~1,4 GB por ep): com o pack em ~7% e só o E01 completo,
@@ -268,25 +268,25 @@ o E01 foi importado e apareceu na biblioteca, com o pack seguindo normalmente.
   ligar `copyUsingHardlinks` pra importar por hardlink: sem espaço extra e sem quebrar o seed.
 
 Envs: `IMPORT_PROGRESSIVO=0` (no `sonarr-customize.py`) desliga; `IMPORT_PROGRESSIVO_INTERVALO`,
-`IMPORT_PROGRESSIVO_MAX_CICLOS`. Log: `sonarr/config/import-progressivo.log`.
+`IMPORT_PROGRESSIVO_MAX_CICLOS`. Log: `sonarr/config/progressive-import.log`.
 
 Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
-alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a fila do Transmission estiver
+alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a queue do Transmission estiver
 desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
-`PRIORIZA_EPS_POR_ARQUIVO=0` (não selecionar arquivo por arquivo no pack),
-`PRIORIZA_EPS_PRIMEIROS_PACK=2` (quantos arquivos do pack entram na frente),
-`PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a fila). Desligar a feature:
-`PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioriza-eps.log`.
+`PRIORIZA_EPS_POR_ARQUIVO=0` (não selecionar file por file no pack),
+`PRIORIZA_EPS_PRIMEIROS_PACK=2` (quantos files do pack entram na frente),
+`PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a queue). Desligar a feature:
+`PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioritize-episodes.log`.
 
 ## Jellyseerr/Seerr no flavor Plex (pedidos de mídia com o Plex)
 
 O mesmo serviço do flavor jellyfin, agora apontado pro **Plex**:
 
-- `docker-compose.yml`: serviço `jellyseerr` (imagem `fallenbagel/jellyseerr`, config em `./jellyseerr/config`)
-- `nginx/nginx.conf`: rota `Host: jellyseerr.localhost` → `jellyseerr:5055`
+- `docker-compose.yml`: serviço `jellyseerr` (image `fallenbagel/jellyseerr`, config em `./jellyseerr/config`)
+- `nginx/nginx.conf`: route `Host: jellyseerr.localhost` → `jellyseerr:5055`
 - no pós-up, o `setup.sh` chama o script com `JELLYSEERR_SERVER=plex`
 
-É o **mesmo** `scripts/jellyseerr-setup.py`, só muda o caminho do media server:
+É o **mesmo** `scripts/jellyseerr-setup.py`, só muda o path do media server:
 
     JELLYSEERR_SERVER=plex python3 scripts/jellyseerr-setup.py
 
@@ -294,73 +294,73 @@ O mesmo serviço do flavor jellyfin, agora apontado pro **Plex**:
    claimado) e chama `POST /auth/plex` — o admin do Seerr fica vinculado à conta do plex.tv.
    `PLEX_TOKEN=...` força outro token; `PLEX_CONFIG=...` aponta outro `Preferences.xml`.
 2. **Servidor**: `POST /settings/plex {ip, port}` (default `plex:32400`; `PLEX_HOSTNAME`/`PLEX_PORT`) — o Seerr
-   testa a conexão e grava `machineId`/nome sozinho.
-3. **Bibliotecas**: `GET /settings/plex/library` → sincroniza todas (ou só `PLEX_LIBRARIES=Nome1,Nome2`).
+   testa a conexão e grava `machineId`/name sozinho.
+3. **Bibliotecas**: `GET /settings/plex/library` → sincroniza todas (ou só `PLEX_LIBRARIES=Name1,Name2`).
 4. Igual ao fluxo jellyfin: Sonarr (test + add), foco em anime (`originalLanguage=ja`, slider "Anime"),
    auto-approve (`defaultPermissions` 160) e `POST /settings/initialize`.
-5. **Plex Watchlist Sync**: liga `watchlistSyncMovies/Tv` nos usuários com conta Plex vinculada — item novo no
+5. **Plex Watchlist Sync**: liga `watchlistSyncMovies/Tv` nos usuários com conta Plex vinculada — item new no
    **Watchlist do Plex** vira pedido automático (job `plex-watchlist-sync`). `JELLYSEERR_WATCHLIST_SYNC=0` desliga.
 
 ⚠️ O passo 2 exige que o Plex **responda requisições autenticadas** (o Seerr chama `GET /` com o token). Se o
 request handler do Plex estiver travado (o log do Plex mostra `GET /` com token sem `Completed`, e o contador
-`(N live)` crescendo), reinicie o container do Plex e rode o setup de novo.
+`(N live)` crescendo), reinicie o container do Plex e rode o setup de new.
 
-## ptbr-subs — tradução automática da legenda (EN→PT-BR)
+## translator — tradução automática da subtitle (EN→PT-BR)
 
 Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
 Fluxo: notification CustomScript do Sonarr no import (`onDownload`/`onUpgrade`) →
-`scripts/ptbr-subs-notify.sh` avisa o serviço (`http://ptbr-subs:8080/translate`, fire-and-forget)
-→ o serviço roda `scripts/traduz-ep.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
+`scripts/translator-notify.sh` avisa o serviço (`http://translator:8080/translate`, fire-and-forget)
+→ o serviço roda `scripts/translate-episode.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
 porteiro de QA) → mux com **mkvmerge** e **verificação antes de substituir** (duração,
-nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o arquivo fica intacto.
+nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o file fica intacto.
 
-**Só traduz quando falta português E existe inglês:**
+**Só translate quando falta português E existe inglês:**
 
-| Situação do arquivo | Ação |
+| Situação do file | Ação |
 |---|---|
 | já tem trilha `por`/`pt`/`pt-BR`/`pob`/`pb` | **pula** (idempotente — re-import não duplica) |
-| não tem nenhuma trilha `eng` | **pula** (release sem legenda inglesa, ex.: só imagem) |
-| tem inglês e não tem português | **traduz** e injeta a faixa chamada `PT-BR` |
+| não tem nenhuma trilha `eng` | **pula** (release sem subtitle inglesa, ex.: só image) |
+| tem inglês e não tem português | **translate** e injeta a faixa chamada `PT-BR` |
 
 Opt-in, porque o build baixa ~100 MB (ffmpeg estático + modelo Argos) e roda um
 smoke test de tradução no próprio build:
 
-    PTBR_SUBS=1 ./setup.sh     # ou: docker compose --profile ptbr up -d --build ptbr-subs
+    SUBS_TRANSLATOR=1 ./setup.sh     # ou: docker compose --profile ptbr up -d --build translator
 
 - O serviço mora no profile `ptbr` do compose — um `docker compose up -d` normal não o sobe.
-- Estado/log: `docker logs ptbr-subs` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
+- Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
 - Testar o hook sem importar nada:
-  `docker exec -e sonarr_eventtype=Test sonarr /config/scripts/ptbr-subs-notify.sh`.
+  `docker exec -e sonarr_eventtype=Test sonarr /config/scripts/translator-notify.sh`.
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
-  e o arquivo é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
+  e o file é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
 
-### Porteiro de QA (o que decide se a tradução vai pro arquivo)
+### Porteiro de QA (o que decide se a tradução vai pro file)
 
-Conta defeitos **no diálogo** — inglês cru, negação perdida, linha encolhida, marca de PT-PT e linha
-não traduzida — e aborta **sem tocar no arquivo** se passar de `QA_LIMITE_PCT`% (default **15%**) das
-**falas de diálogo**. Letreiro/typeset (placa, cartela, maiúscula espaçada, linha de música) é contado
+Conta defeitos **no diálogo** — inglês cru, negação perdida, line encolhida, marca de PT-PT e line
+não traduzida — e aborta **sem tocar no file** se passar de `QA_LIMITE_PCT`% (default **15%**) das
+**falas de diálogo**. Letreiro/typeset (placa, cartela, maiúscula espaçada, line de música) é contado
 à parte e **não** entra no QA: release typeset-pesado (`[MTBB]` e vários grupos de anime) derrubava o
 portão com o diálogo traduzido corretamente (caso real: 796 "defeitos" que eram letreiro → **0** depois
 do ajuste; as falas seguem verificadas). Escapes: `QA_LIMITE_PCT=<n>` e `QA_FORCE=1` (segue mesmo com
 defeito — nada fica 100% bloqueado).
 
 O motor também limpa **tags HTML/fonte** (`<font ...>`, `<b>`, `<br/>`) e entidades (`&nbsp;`) antes de
-traduzir — era o que vazava como `Rudeus Greyrat` / `D i a ry` na saída — e traduz **por frase**
+traduzir — era o que vazava como `Rudeus Greyrat` / `D i a ry` na saída — e translate **por frase**
 (o modelo en→pb engolia o fim de blocos com várias frases: `"Don't fight him? But he's tricking me."`
 saía como só `"Mas ele está me enganando."`).
 
-⚠️ O motor é copiado pra imagem **no build**: depois de editar `scripts/traduz-ep.sh`,
+⚠️ O motor é copiado pra image **no build**: depois de editar `scripts/translate-episode.sh`,
 
-    docker compose --profile ptbr build ptbr-subs
-    docker compose -p <projeto> --profile ptbr up -d --force-recreate --no-deps ptbr-subs
+    docker compose --profile ptbr build translator
+    docker compose -p <projeto> --profile ptbr up -d --force-recreate --no-deps translator
 
-(no e2e o projeto é `e2e` — sem `-p e2e` o `up` tenta criar container duplicado e falha).
+(no e2e o projeto é `e2e` — sem `-p e2e` o `up` tenta create container duplicado e failure).
 
 ## Sablier — escala para zero (experimento validado no e2e)
 
 Serviço que **acorda containers sob demanda** e os **para depois de um tempo sem uso**.
 Só vale para o que **não tem trabalho agendado próprio** (container dormindo não roda job nenhum):
-Sonarr/Transmission/Plex/Jellyfin ficam de fora; Jellyseerr, Filebrowser e o **ambiente de teste
+Sonarr/Transmission/Plex/Jellyfin ficam de fora; Jellyseerr, Filebrowser e o **ambiente de test
 inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usado 1x/semana" do projeto.
 
 | peça | o que é |
@@ -369,51 +369,51 @@ inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usad
 | bloco `wasm { module proxywasm_sablier_plugin /wasm/sablierproxywasm.wasm; }` | VM principal do nginx, no topo do conf |
 | `proxy_wasm proxywasm_sablier_plugin '{...}'` | por **bloco `server`** (contexto aceito: http/server/location) — não precisa repetir em cada location |
 | serviço `sablier` | `sablierapp/sablier:1.18.0` + `/var/run/docker.sock`; acha os alvos pelos labels |
-| labels no alvo | `sablier.enable=true` + `sablier.group=<grupo>` |
-| healthcheck no alvo | **obrigatório**: sem ele o Sablier não distingue "iniciou" de "pronto" |
+| labels no target | `sablier.enable=true` + `sablier.group=<grupo>` |
+| healthcheck no target | **obrigatório**: sem ele o Sablier não distingue "iniciou" de "pronto" |
 
-⚠️ O bloco `wasm {}` **quebra o nginx padrão** (imagem oficial) — por isso isto é **opt-in**: o conf com
-Sablier é uma variante e o `nginx:latest` continua valendo no caminho padrão. Estratégia: `dynamic` =
+⚠️ O bloco `wasm {}` **quebra o nginx padrão** (image oficial) — por isso isto é **opt-in**: o conf com
+Sablier é uma variante e o `nginx:latest` continua valendo no path padrão. Estratégia: `dynamic` =
 página de espera com auto-refresh (navegador); `blocking` = segura a conexão (consumidor de API).
 
-### Resultado medido no e2e (`scripts/e2e-sablier.sh`, alvo Jellyseerr, sessão 1m)
+### Resultado medido no e2e (`scripts/e2e-sablier.sh`, target Jellyseerr, sessão 1m)
 
 | passo | medição |
 |---|---|
 | 1º request com o container parado | HTTP **200 em 7ms** (página de espera) + container subindo |
 | cold start até servir o app | **4s** → `{"version":"2.7.3",...}` pelo proxy, healthcheck `healthy` |
-| rota do shim Litefin (`litefin-seerr`) | responde junto (HTTP 401 = app no ar, API pede chave) |
+| route do shim Litefin (`litefin-seerr`) | responde junto (HTTP 401 = app no ar, API pede key) |
 | volta a dormir sozinho | **65s** (sessão de 1m) |
 
-**Pegadinhas (reproduzidas):** o Sablier **adota** o alvo no start e já o **para** (`autostop.go:
-"instance is enabled but not started by Sablier"` — estado inicial dormindo, é esperado); **toda rota**
+**Pegadinhas (reproduzidas):** o Sablier **adota** o target no start e já o **para** (`autostop.go:
+"instance is enabled but not started by Sablier"` — estado inicial dormindo, é esperado); **toda route**
 que consome o serviço dormindo precisa da diretiva (o shim do Litefin devolvia **502** sem ela — foi o
 E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
 `nginx -t` **antes** de trocar o container (`docker run --rm -v "$PWD/nginx":/etc/nginx:ro -v "$PWD/nginx/nginx.conf.jellyfin":/etc/nginx/nginx.conf:ro e2e-nginx-wasm:latest /opt/nginx-wasm/nginx -t -c /etc/nginx/nginx.conf`).
 
 ### Como ligar/desligar (opt-in idempotente)
 
-    SABLIER=1 ./setup.sh     # liga: gera o conf + aplica o override + constrói o nginx com WASM
+    SABLIER=1 ./setup.sh     # liga: gera o conf + applies o override + constrói o nginx com WASM
     SABLIER=0 ./setup.sh     # desliga: remove o conf gerado e o nginx volta ao padrão
 
 - `SABLIER=1` acrescenta `-f docker-compose.sablier.yml` ao `COMPOSE_F` (todos os usos herdam),
   gera `nginx/nginx.sablier.conf` a partir do conf do flavor via `scripts/sablier-render-conf.py`
-  (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no caminho normal)
+  (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no path normal)
   e roda `docker compose build nginx`.
 - Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
-  `SABLIER_CONTAINER` (nome do container do sablier, default `sablier`).
+  `SABLIER_CONTAINER` (name do container do sablier, default `sablier`).
 - Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/warp/jellyfin/plex: eles
   transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
   tráfego BitTorrent nem passa pelo nginx — pararia download no meio).
-- Para outro alvo: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
+- Para outro target: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
   labels + healthcheck no `docker-compose.sablier.yml`.
 
-## Perfis por fonte (por que existe)
+## Profiles por fonte (por que existe)
 
-Um anime licenciado pela Disney+ no BR nunca deve pegar release da CR, e
-vice-versa. Cada perfil bane as fontes erradas com score −10000:
+Um anime licenciado pela Disney+ no BR nunca deve fetch release da CR, e
+vice-versa. Cada profile bane as fontes erradas com score −10000:
 
-| Perfil | Ganha | Perde |
+| Profile | Ganha | Perde |
 |---|---|---|
 | CR padrão (default) | CR +100 | DSNP/AMZ/NF −10000 |
 | DSNP | DSNP +100 | CR/AMZ/NF −10000 |
@@ -422,44 +422,44 @@ vice-versa. Cada perfil bane as fontes erradas com score −10000:
 
 Scores comuns (todas): Erai-raws +200, ToonsHub +100, WEB-DL +100, 1080p +50,
 MultiSub +25; grupos multi-idioma levam bônus (DKB/VARYG/NanDesuKa +100;
-Judas +100 só no DSNP). O −10000 do perfil **rejeita** de verdade (total fica
+Judas +100 só no DSNP). O −10000 do profile **rejeita** de verdade (total fica
 negativo, abaixo do minFormatScore 0) — release da fonte errada nunca entra,
 mesmo sem alternativa.
 
 Grupos sem pt-br (Yameii, Tsundere-Raws, BILI/B-Global, English-Sub/Dub) NÃO
-pontuam nos perfis — são banidos globalmente pelo Release Profile (abaixo).
+pontuam nos profiles — são banidos globalmente pelo Release Profile (abaixo).
 
-A escolha do perfil na adição da série é automática (`sonarr-licenca-br.sh`):
+A escolha do profile na adição da série é automática (`sonarr-license-br.sh`):
 consulta o JustWatch (ofertas de streaming no BR — licença real por país, mais
-precisa que o antigo heurístico do AniList) e prioriza Disney+ → Crunchyroll →
-Amazon → Netflix (Netflix cai no genérico). Sem match/oferta = perfil mantido.
-O script também seta `seasonFolder: false` na série (pastas flat, sem subpasta
+precisa que o antigo heurístico do AniList) e prioritize Disney+ → Crunchyroll →
+Amazon → Netflix (Netflix cai no genérico). Sem match/oferta = profile mantido.
+O script também seta `seasonFolder: false` na série (folders flat, sem subpasta
 Season) e dispara a busca dos episódios faltantes ~2min depois do add (depois
 da política de monitor assentar — só o que ficou monitorado). Requer network
 pro apis.justwatch.com de dentro do container (ok por padrão).
 
-O customize também replica o Release Profile **'Legenda múltipla (MultiSub)
-preferida'** — **ativo como blacklist global** (`enabled: true`, `required:
+O customize também replica o Release Profile **'Subtitle múltipla (MultiSub)
+preferida'** — **active como blacklist global** (`enabled: true`, `required:
 []` no sonarr/releaseprofile.json): sem Must Contain (não bloqueia release sem
-tag de legenda), só Must Not Contain: `720p, 480p, Tsundere-Raws, BILI,
+tag de subtitle), só Must Not Contain: `720p, 480p, Tsundere-Raws, BILI,
 Yameii, English Dub, English-Sub, B-Global`. HEVC/x265 ficam de fora de
 propósito (DKB/Judas usam). O customize sincroniza enabled/required/ignored em
 instalações existentes no re-run.
 
 ## Arquitetura / decisões
 
-- **nginx**: porta única `32560` (e `80`), upstreams por Host header com
-  `resolver 127.0.0.11` (DNS do docker, resolução em runtime — serviço
+- **nginx**: port única `32560` (e `80`), upstreams por Host header com
+  `resolve 127.0.0.11` (DNS do docker, resolução em runtime — serviço
   desativado = 502, não derruba o nginx). Plex é o `default_server`.
 - **WARP**: container `caomingjun/warp` em modo proxy SOCKS5 interno
-  (`warp:1080`), sem porta publicada. SÓ o Transmission usa (trackers via WARP,
+  (`warp:1080`), sem port publicada. SÓ o Transmission usa (trackers via WARP,
   peers diretos). Remover = tirar o serviço do compose e setar
   `proxy_url: null` no settings.json do Transmission.
-- **Transmission 4.1.x**: `proxy_url` é a chave real (não existe mais
+- **Transmission 4.1.x**: `proxy_url` é a key real (não existe mais
   `proxy`/`proxy-type`). RPC `session-get` não expõe proxy — ler settings.json.
 - **Cleanup de seed**: `on-seed-done.sh` roda via
   `script-torrent-done-seeding` (idle 60min) → `--remove-and-delete`. O import
-  do Sonarr copia pro `/animes` antes; o arquivo de `/downloads` sai junto com
+  do Sonarr copia pro `/animes` antes; o file de `/downloads` sai junto com
   o torrent. `10-wait-warp.sh` (custom-cont-init.d) espera o WARP subir antes
   do daemon pra não envenenar o cache de peers.
 - **Seed vs espaço**: se o disco for NTFS, hardlink é impossível e o Sonarr
@@ -474,98 +474,98 @@ instalações existentes no re-run.
   subdomínios (`<serviço>.<hostname>.local` → IP do host) — fora do escopo do
   compose; pra funcionar, adicione `<serviço>.<seu-hostname>.local` aos
   server_names do nginx (nginx/nginx.conf).
-- Windows não resolve `.local` nativamente (sem Bonjour): usar o IP/nome curto
-  ou entrada no hosts.
+- Windows não resolve `.local` nativamente (sem Bonjour): usar o IP/name curto
+  ou input no hosts.
 - Logs do Transmission: `docker logs transmission`; o cleanup loga em
   `/config/on-seed-done.log`.
 
-## Bus de eventos — hub de webhooks (validado no e2e)
+## Bus de events — hub de webhooks (validado no e2e)
 
-Serviço próprio (**Rust + SQLite**, sem Postgres/Redis/broker) que **recebe eventos por webhook,
-faz fan-out para N assinantes e entrega por webhook**, com **retry configurável por assinante**,
-log de tentativas e **retenção de 30 dias** com limpeza automática. O código mora em repo separado
+Serviço próprio (**Rust + SQLite**, sem Postgres/Redis/broker) que **receives events por webhook,
+faz fan-out para N subscribers e delivery por webhook**, com **retry configurável por subscriber**,
+log de tentativas e **retenção de 30 days** com limpeza automática. O código mora em repo separado
 (`~/projects/webhook-bus`, por default) — aqui mora só a integração.
 
 | peça | o que é |
 |---|---|
-| `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (imagem `webhook-bus:local`, SQLite em `./bus-dados`) |
-| rota `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a rota devolve 502 em vez de o nginx não subir |
-| `ptbr-subs` → `POST /eventos` | torna o serviço **assinante** de um tópico (o `GET /translate` continua igual) |
-| `scripts/rotas.json` | **a config do fluxo de eventos num arquivo só**: seção `topicos` (tópicos + assinantes) e `produtores` (rotas de entrada + mapa de campos do `POST /ingest`) — o provisioner aplica essa tabela |
+| `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (image `webhook-bus:local`, SQLite em `./bus-data`) |
+| route `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a route devolve 502 em vez de o nginx não subir |
+| `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
+| `scripts/routes.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
 
 ### Como ligar/desligar (opt-in idempotente)
 
-    BUS=1 ./setup.sh     # constrói a imagem do hub (de $BUS_DIR) e aplica o override
+    BUS=1 ./setup.sh     # constrói a image do hub (de $BUS_DIR) e applies o override
     BUS=0 ./setup.sh     # volta ao stack sem o hub
 
-- Ajustes por env: `BUS_DIR` (default `$HOME/projects/webhook-bus`), `BUS_IMAGE`, `BUS_DADOS` (default `./bus-dados`).
-- **Nenhuma porta publicada**: o acesso é pelo nginx (`Host: bus.localhost`) e o consumo entre containers
-  é pelo nome `bus:8095`.
-- Endpoints: `POST /eventos/{topico}`, `POST /topicos`, `POST /topicos/{t}/assinantes`,
-  `GET /entregas?status=`, `POST /entregas/{id}/reenviar`, `GET /metricas`, `GET /saude`.
+- Ajustes por env: `BUS_DIR` (default `$HOME/projects/webhook-bus`), `BUS_IMAGE`, `BUS_DATA` (default `./bus-data`).
+- **Nenhuma port publicada**: o acesso é pelo nginx (`Host: bus.localhost`) e o consumo entre containers
+  é pelo name `bus:8095`.
+- Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
+  `GET /deliveries?status=`, `POST /deliveries/{id}/reenviar`, `GET /metricas`, `GET /saude`.
 
-### Resultado medido no e2e (Sonarr real → hub → 2 assinantes)
+### Resultado medido no e2e (Sonarr real → hub → 2 subscribers)
 
 | passo | medição |
 |---|---|
-| hook do Sonarr (Download, com o env que ele passa) | `http=202`; 1 evento → **2 entregas** |
-| retry por assinante | `ptbr-subs` tomou **HTTP 404** (endpoint ainda não existia) e foi retentado → **entregue na 4ª tentativa** |
-| falha permanente | o outro assinante (consumidor de teste) morreu em 3 tentativas → `falha_permanente` |
-| reenvio manual | `POST /entregas/{id}/reenviar` nas duas mortas → **4/4 entregue** |
-| sobrevive a restart | `/metricas` manteve 2 eventos / 4 entregas / 16 tentativas após recriar o container |
-| entrega em voo + `kill -9` | boot loga `1 entregas presas em 'em_entrega' devolvidas para 'pendente'` → a entrega é **refeita e concluída** |
+| hook do Sonarr (Download, com o env que ele passa) | `http=202`; 1 event → **2 deliveries** |
+| retry por subscriber | `translator` tomou **HTTP 404** (endpoint ainda não existia) e foi retentado → **entregue na 4ª tentativa** |
+| failure permanente | o outro subscriber (consumidor de test) morreu em 3 tentativas → `failure_permanente` |
+| reenvio manual | `POST /deliveries/{id}/reenviar` nas duas mortas → **4/4 entregue** |
+| sobrevive a restart | `/metricas` manteve 2 events / 4 deliveries / 16 tentativas após recriar o container |
+| delivery em voo + `kill -9` | boot loga `1 deliveries presas em 'em_delivery' devolvidas para 'pendente'` → a delivery é **refeita e concluída** |
 | RAM do serviço | **~2,2 MB** (1 container, SQLite + cache em memória) |
 
-### Entrega por comando (container descartável)
+### Delivery por command (container descartável)
 
-Um assinante pode ser `tipo=comando` em vez de webhook: em vez de POSTar num URL, o hub **cria um
-container descartável** da imagem do executor, roda o comando com o evento no ambiente, espera com
+Um subscriber pode ser `tipo=command` em vez de webhook: em vez de POSTar num URL, o hub **creates um
+container descartável** da image do executor, roda o command com o event no ambiente, espera com
 timeout, **lê stdout+stderr** e **remove o container**. `exit 0` = entregue; senão entra no retry do
-assinante (mesmo backoff, mesmo `/entregas`).
+subscriber (mesmo backoff, mesmo `/deliveries`).
 
     docker build -t bus-executor:local executor/    # python + os teus scripts
-    # assinante: {"tipo":"comando","comando":"<nome-do-script>","timeout_ms":60000}
+    # subscriber: {"tipo":"command","command":"<name-do-script>","timeout_ms":60000}
 
-- O comando recebe `WEBHOOK_BUS_EVENTO` (JSON), `WEBHOOK_BUS_EVENTO_ID` e `WEBHOOK_BUS_TENTATIVA`;
-  o stdout/stderr vira `tentativas.saida` (truncado) e o exit code vira `codigo_saida` — os dois no
-  `GET /entregas`.
-- **A allowlist é o diretório** `executor/scripts/`: só roda o que existe ali (nome do arquivo, sem
-  extensão). Comando desconhecido sai com 64.
+- O command receives `WEBHOOK_BUS_EVENT` (JSON), `WEBHOOK_BUS_EVENT_ID` e `WEBHOOK_BUS_ATTEMPT`;
+  o stdout/stderr vira `tentativas.output` (truncado) e o exit code vira `codigo_output` — os dois no
+  `GET /deliveries`.
+- **A allowlist é o diretório** `executor/scripts/`: só roda o que existe ali (name do file, sem
+  extensão). Command unknown sai com 64.
 - Medido: **0 MB parado**, **0,42s** de startup e ~16 MB durante a execução (o container morre depois).
-- O hub precisa do `docker.sock` (já no `docker-compose.bus.yml`). Para o comando alcançar os
-  serviços do stack, defina `BUS_EXECUTOR_REDE` com o nome **real** da rede (ex.: `e2e_media_net`) —
-  o nome curto do compose não vale na API do Docker (default `media_net`).
-- O comando recebe o que estiver no **ambiente do hub** (`--executor-env`): `SONARR_URL` e
+- O hub precisa do `docker.sock` (já no `docker-compose.bus.yml`). Para o command alcançar os
+  serviços do stack, defina `BUS_EXECUTOR_NETWORK` com o name **real** da network (ex.: `e2e_media_net`) —
+  o name curto do compose não vale na API do Docker (default `media_net`).
+- O command receives o que estiver no **ambiente do hub** (`--executor-env`): `SONARR_URL` e
   `TRANSMISSION_URL` (default `http://sonarr:8989` e `http://transmission:9091/transmission/rpc` no
   `docker-compose.bus.yml`) e os segredos `SONARR_API_KEY`, `TRANSMISSION_USER`,
-  `TRANSMISSION_PASS`. **A chave do Sonarr não entra no repo**: exporte `SONARR_API_KEY=...` no host
+  `TRANSMISSION_PASS`. **A key do Sonarr não entra no repo**: exporte `SONARR_API_KEY=...` no host
   antes de subir (ou ponha no `.env`) — `TRANSMISSION_USER`/`TRANSMISSION_PASS` são opcionais
-  (vazios = sem auth). Variável ausente no hub vira só um aviso no log, sem derrubar a entrega.
-- No e2e: `evento_id=2` → **3 consumidores de 2 tipos** (`executor-eco` entregue, `codigo=0`, saída
-  capturada; `ptbr-subs` e `consumidor-de-teste` por webhook).
+  (vazios = sem auth). Variável missing no hub vira só um warning no log, sem derrubar a delivery.
+- No e2e: `event_id=2` → **3 consumidores de 2 tipos** (`executor-echo` entregue, `codigo=0`, saída
+  capturada; `translator` e `consumidor-de-test` por webhook).
 
-### Arquitetura de eventos (quem publica / quem consome)
+### Arquitetura de events (quem publica / quem consome)
 
-- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Bus: todos os eventos`): mapeia
-  `sonarr_eventtype` → tópico e publica. Tópicos: `midia.importada` (Download/Upgrade),
-  `episodio.prioridade` (Grab), `midia.adicionada` (SeriesAdd), `serie.removida` (SeriesDelete),
-  `arquivo.removido` (EpisodeFileDelete), `arquivo.renomeado` (Rename) e `legenda.status`
-  (publicado pelo próprio `ptbr-subs` depois de traduzir, ok ou falha).
-- **A topologia mora em `scripts/rotas.json`** (seção `topicos`) e o **hub aplica no boot**
-  (reconcile **aditivo**: cria o que falta, atualiza o que divergiu, **nunca remove** — um typo no
-  arquivo não pode apagar assinante). Se o arquivo citar tópico que não existe na seção `topicos`,
+- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Bus: all events`): mapeia
+  `sonarr_eventtype` → tópico e publica. Tópicos: `media.importada` (Download/Upgrade),
+  `episode.prioridade` (Grab), `media.adicionada` (SeriesAdd), `series.removida` (SeriesDelete),
+  `file.removido` (EpisodeFileDelete), `file.renomeado` (Rename) e `subtitle.status`
+  (publicado pelo próprio `translator` depois de traduzir, ok ou failure).
+- **A topologia mora em `scripts/routes.json`** (seção `topics`) e o **hub applies no boot**
+  (reconcile **aditivo**: creates o que falta, updates o que divergiu, **nunca remove** — um typo no
+  file não pode apagar subscriber). Se o file citar tópico que não existe na seção `topics`,
   o hub **recusa subir**: melhor não subir do que subir cego. O tópico
-  precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
-  evento se perde (o produtor é fire-and-forget).
-- **O caminho direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
-  os scripts não são mais instalados no container do Sonarr — quem entrega é o hub, com um assinante
-  por ação (`ptbr-subs` e `import-progressivo` em `midia.importada`; `licenca-br` em
-  `midia.adicionada`; `prioriza-eps` em `episodio.prioridade`). Com `BUS=0` o direto continua,
-  senão o serviço ficaria sem entrega.
-- **E2E:** `scripts/e2e-eventos.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de evento, e confere o tópico
-  de cada um, a entrega pelo hub e a ausência do caminho direto.
+  precisa existir **antes** — ingest de tópico missing devolve **404** e o
+  event se perde (o producer é fire-and-forget).
+- **O path direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
+  os scripts não são mais instalados no container do Sonarr — quem delivery é o hub, com um subscriber
+  por ação (`translator` e `progressive-import` em `media.importada`; `license-br` em
+  `media.adicionada`; `prioritize-episodes` em `episode.prioridade`). Com `BUS=0` o direto continua,
+  senão o serviço ficaria sem delivery.
+- **E2E:** `scripts/e2e-events.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de event, e confere o tópico
+  de cada um, a delivery pelo hub e a ausência do path direto.
 
-**Pegadinhas (reproduzidas):** a entrega é **at-least-once** — o consumidor deve deduplicar por
-`X-Webhook-Bus-Evento`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
-ptbr-subs); **não manter o caminho direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
+**Pegadinhas (reproduzidas):** a delivery é **at-least-once** — o consumidor deve deduplicar por
+`X-Webhook-Bus-Event`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
+translator); **não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
 e `docker compose up` no e2e exige **`-p e2e`**.

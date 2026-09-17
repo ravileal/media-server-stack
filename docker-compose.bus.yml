@@ -1,33 +1,33 @@
-# Override OPCIONAL: webhook-bus (hub de eventos por webhook).
+# Override OPCIONAL: webhook-bus (hub de events por webhook).
 #
-# Aplicado pelo setup.sh somente com BUS=1 — o $COMPOSE_F passa a incluir este arquivo,
-# entao todo uso do compose abaixo herda o servico.
+# Aplicado pelo setup.sh somente com BUS=1 — o $COMPOSE_F passa a incluir este file,
+# entao todo uso do compose abaixo herda o service.
 #
-# A imagem e construida a partir do projeto do hub (default $HOME/projects/webhook-bus,
+# A image e construida a partir do projeto do hub (default $HOME/projects/webhook-bus,
 # trocavel com BUS_DIR no .env) porque o codigo do hub nao mora neste repo.
 #
-# Sem portas publicadas: o acesso na LAN e pelo nginx (Host: bus.localhost, rota no
-# nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo nome `bus`.
+# Sem portas publicadas: o acesso na LAN e pelo nginx (Host: bus.localhost, route no
+# nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo name `bus`.
 
 services:
   bus:
     image: ${BUS_IMAGE:-webhook-bus:local}
     container_name: ${BUS_CONTAINER:-bus}
     restart: unless-stopped
-    command: ["--db", "/dados/bus.db", "--porta", "8095", "--retencao-dias", "30",
-              "--backup-dir", "/dados/backups", "--backup-manter", "7",
+    command: ["--db", "/data/bus.db", "--port", "8095", "--retention-days", "30",
+              "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
-              "--executor-imagem", "${BUS_EXECUTOR_IMAGEM:-bus-executor:local}",
-              # config do fluxo de eventos: rotas do `POST /ingest` (o Sonarr manda o payload
-              # dele e o hub decide o topico por `eventType`) + a secao `topicos`, que o hub
-              # reconcilia no boot. Copiada pro diretorio do stack no deploy.
-              "--config", "/dados/eventos.json",
-              # rede REAL do Docker onde o container descartavel do executor nasce: o nome
+              "--executor-image", "${BUS_EXECUTOR_IMAGE:-bus-executor:local}",
+              # config do fluxo de events: routes do `POST /ingest` (o Sonarr manda o payload
+              # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
+              # reconcilia no boot. Copiada pro directory do stack no deploy.
+              "--config", "/data/events.json",
+              # network REAL do Docker onde o container disposable do executor nasce: o name
               # curto do compose nao vale na API do Docker (no e2e e e2e_media_net)
-              "--executor-rede", "${BUS_EXECUTOR_REDE:-media_net}",
+              "--executor-network", "${BUS_EXECUTOR_NETWORK:-media_net}",
               # repassa do ambiente do hub para o executor as variaveis que falam com as
-              # APIs do stack (mesmo contrato de `docker run -e NOME`); ausente no hub =
-              # o hub loga o aviso e nao repassa
+              # APIs do stack (mesmo contrato de `docker run -e NOME`); missing no hub =
+              # o hub loga o warning e nao repassa
               "--executor-env", "SONARR_URL",
               "--executor-env", "SONARR_API_KEY",
               "--executor-env", "JELLYFIN_URL",
@@ -36,25 +36,25 @@ services:
               "--executor-env", "TRANSMISSION_USER",
               "--executor-env", "TRANSMISSION_PASS"]
     environment:
-      # URL do stack (na mesma rede do hub); a chave do Sonarr, a do Jellyfin
-      # (usada pelo comando jellyfin-refresh) e os usuarios do Transmission sao
-      # SEGREDO e nao tem valor no repo: preencha no .env do host
+      # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
+      # (usada pelo command jellyfin-refresh) e os usuarios do Transmission sao
+      # SEGREDO e nao tem value no repo: preencha no .env do host
       # (SONARR_API_KEY=..., JELLYFIN_API_KEY=..., TRANSMISSION_USER=...,
       # TRANSMISSION_PASS=...) ou exporte antes de subir
       - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
       - JELLYFIN_URL=${JELLYFIN_URL:-http://jellyfin:8096}
       - TRANSMISSION_URL=${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
       # interpolacao EXPLICITA: item "seco" (`- VAR`) o Compose resolve do shell do host,
-      # nao do .env — e ai a variavel chega vazia no hub (e o guard `:?` do comando dispara)
+      # nao do .env — e ai a variavel chega vazia no hub (e o guard `:?` do command dispara)
       - SONARR_API_KEY=${SONARR_API_KEY:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - TRANSMISSION_USER=${TRANSMISSION_USER:-}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
     volumes:
-      - ${BUS_DADOS:-./bus-dados}:/dados
-      # a config de eventos (versionada no repo, copiada pro diretorio do stack)
-      - ${BUS_EVENTOS:-./eventos.json}:/dados/eventos.json:ro
-      # para a entrega por comando: o hub cria um container descartavel do executor por execucao
+      - ${BUS_DATA:-./bus-data}:/data
+      # a config de events (versionada no repo, copiada pro directory do stack)
+      - ${BUS_EVENTS:-./events.json}:/data/events.json:ro
+      # para a delivery por command: o hub creates um container disposable do executor por run
       - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - media_net

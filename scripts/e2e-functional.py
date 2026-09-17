@@ -3,17 +3,17 @@
 
 Rodar de dentro do stack e2e (cd <stack> && python3 scripts/e2e-functional.py)
 com o compose no ar (RUN 1/2 ja feitos). Nada aqui toca stack vivo: tudo via
-nomes/portas e2e-*.
+names/portas e2e-*.
 
 Valida:
   1. health do Sonarr limpo (RSS/auto-search/tv-sonarr resolvidos)
   2. auth da UI: forms + SPA abre sem login
-  3. script de licenca (mock do AniList no proprio nginx e2e -> flip DSNP
+  3. script de license (mock do AniList no proprio nginx e2e -> flip DSNP
      deterministico, sem depender da API real)
-  4. regression da corrida do monitor: add monitor=future -> politica aplica
-     (~90s), SO eps futuros monitorados, fila 0 (nenhum pack antigo)
+  4. regression da corrida do monitor: add monitor=future -> politica applies
+     (~90s), SO eps futuros monitorados, queue 0 (nenhum pack antigo)
   5. Plex: com E2E_PLEX_CLAIM setado, claima e valida scan HTTP 200 via
-     plex-library.py (o caminho claimado completo)
+     plex-library.py (o path claimado completo)
 
 Env: SONARR_BASE, PLEX_PORT, PLEX_CONTAINER, E2E_PLEX_CLAIM (opcional).
 Exit != 0 se qualquer check falhar.
@@ -116,8 +116,8 @@ try:
 except Exception as e:  # noqa: BLE001
     bad(f"UI do Sonarr: {e}")
 
-# ---------------------------------------------------------------- 3+4. mock + licenca + corrida
-# 3a. mock do AniList no proprio nginx do teste (location fixa -> Disney+/Star+)
+# ---------------------------------------------------------------- 3+4. mock + license + corrida
+# 3a. mock do AniList no proprio nginx do test (location fixa -> Disney+/Star+)
 conf = "nginx/nginx.conf"
 src = open(conf).read()
 if "/anilist-mock" not in src:
@@ -136,9 +136,9 @@ if "/anilist-mock" not in src:
 # o script dentro do sonarr aponta pro mock
 dkr("exec", "e2e-sonarr", "sh", "-c",
     "sed -i 's|https://graphql.anilist.co/|http://e2e-nginx/anilist-mock|' "
-    "/config/scripts/sonarr-licenca-br.sh")
+    "/config/scripts/sonarr-license-br.sh")
 
-# limpa series/fila existentes
+# limpa series/queue existentes
 for ser in (api("GET", "/series")[1] or []):
     api("DELETE", f"/series/{ser['id']}?deleteFiles=false")
 q = (api("GET", "/queue?pageSize=50")[1] or {})
@@ -146,7 +146,7 @@ for item in q.get("records", []):
     api("DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true")
 time.sleep(2)
 
-# add Bleach: monitor=future + search nativo (perfil inicial CR padrao; script -> DSNP)
+# add Bleach: monitor=future + search nativo (profile inicial CR default; script -> DSNP)
 profiles = {p["name"]: p["id"] for p in api("GET", "/qualityprofile")[1]}
 rev = {v: k for k, v in profiles.items()}
 _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
@@ -160,22 +160,22 @@ if s != 201:
     bad(f"add Bleach: HTTP {s}")
     sys.exit(1)
 SID = created["id"]
-print("  (serie Bleach id=%s adicionada com monitor=future)" % SID)
+print("  (series Bleach id=%s adicionada com monitor=future)" % SID)
 
-# aguarda o onSeriesAdd (perfil via mock ~40s) + politica de monitor (~90s)
+# aguarda o onSeriesAdd (profile via mock ~40s) + politica de monitor (~90s)
 time.sleep(50)
 s, ser = api("GET", f"/series/{SID}")
 if isinstance(ser, dict):
     got = rev.get(ser.get("qualityProfileId"))
     if got == "DSNP":
-        ok("script de licenca aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
+        ok("script de license aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
     else:
-        bad(f"perfil apos onSeriesAdd: {got} (esperado DSNP)")
+        bad(f"profile apos onSeriesAdd: {got} (esperado DSNP)")
 else:
     bad(f"GET series: {s}")
 
-# regression da corrida: politica future precisa desmonitorar o passado e a fila ficar 0
-time.sleep(40)  # politica normalmente aplica ~60-90s
+# regression da corrida: politica future precisa desmonitorar o passado e a queue ficar 0
+time.sleep(40)  # politica normalmente applies ~60-90s
 mon = []
 for _ in range(8):
     eps = api("GET", f"/episode?seriesId={SID}", timeout=120)[1]
@@ -194,9 +194,9 @@ else:
 s, q = api("GET", "/queue?pageSize=20")
 nq = q.get("totalRecords") if isinstance(q, dict) else -1
 if nq == 0:
-    ok("fila 0 — nenhum pack antigo gravado (regression da corrida)")
+    ok("queue 0 — nenhum pack antigo gravado (regression da corrida)")
 else:
-    bad(f"fila com {nq} itens (pack antigo foi gravado!)")
+    bad(f"queue com {nq} itens (pack antigo foi gravado!)")
 
 # ---------------------------------------------------------------- 5. plex
 if CLAIM:
@@ -232,7 +232,7 @@ if CLAIM:
     else:
         bad("Plex nao claimou (codigo expirado? gere E2E_PLEX_CLAIM perto do run)")
 else:
-    print("  (Plex claimado: skip — passe E2E_PLEX_CLAIM p/ cobrir o caminho claimado)")
+    print("  (Plex claimado: skip — passe E2E_PLEX_CLAIM p/ cobrir o path claimado)")
 
 # ---------------------------------------------------------------- cleanup
 for ser in (api("GET", "/series")[1] or []):

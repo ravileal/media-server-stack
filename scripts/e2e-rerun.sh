@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # e2e-rerun.sh — E2E seguro do fluxo completo (com WARP) em ambiente isolado.
 #
-# Sobe o stack NUM CLONE TEMPORARIO com nomes/portas/rede renomeados
+# Sobe o stack NUM CLONE TEMPORARIO com names/portas/network renomeados
 # (e2e-*, 32401/32561) — NADA toca um stack vivo na mesma maquina — e roda o
 # setup.sh DUAS vezes (RUN 1 do zero + RUN 2 re-run, o cenario de quem ja
 # provisionou) + RUN 3 funcional (scripts/e2e-functional.py: health, auth da
-# UI, script de licenca com mock do AniList, regression da corrida do
-# monitor=future e plex claimado se E2E_PLEX_CLAIM). Falha se algo falhar.
+# UI, script de license com mock do AniList, regression da corrida do
+# monitor=future e plex claimado se E2E_PLEX_CLAIM). Failure se algo falhar.
 #
 # Inclui o warp de verdade (transmission espera warp healthy + wait-warp) —
 # cobre o atraso real de startup que o customize resolve com retry.
@@ -48,7 +48,7 @@ echo "== E2E re-run (warp incluso) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
-# isola o compose: so nomes de container + portas do host mudam (warp FICA);
+# isola o compose: so names de container + portas do host mudam (warp FICA);
 # E2E_NO_WARP=1 remove o warp (registro na Cloudflare pode falhar em CI/IP de
 # datacenter) + depends_on + wait-warp + proxy_url do transmission
 python3 - "$WORK/stack/docker-compose.yml" <<'PY'
@@ -64,7 +64,7 @@ rep("    container_name: plex\n", "    container_name: e2e-plex\n", "plex")
 rep('      - "32400:32400"\n', '      - "32401:32400"\n', "plex port")
 rep("    container_name: transmission\n", "    container_name: e2e-transmission\n", "transmission")
 rep("    container_name: nginx\n", "    container_name: e2e-nginx\n", "nginx")
-rep('      - "80:80"          # se a porta 80 estiver ocupada, troque para 8080:80\n', '', "porta 80")
+rep('      - "80:80"          # se a port 80 estiver ocupada, troque para 8080:80\n', '', "port 80")
 rep('      - "32560:80"\n', '      - "32561:80"\n', "nginx port")
 rep("    container_name: sonarr\n", "    container_name: e2e-sonarr\n", "sonarr")
 if os.environ.get("E2E_NO_WARP") == "1":
@@ -95,7 +95,7 @@ run_setup() { # run_setup <label>
   local code=$?
   echo "RUN${label}_EXIT=$code"
   if [ "$code" -ne 0 ]; then
-    echo "  RUN $label falhou (exit $code) — ultimas linhas:"
+    echo "  RUN $label falhou (exit $code) — ultimas lines:"
     tail -15 "$log"
     return 1
   fi
@@ -109,13 +109,13 @@ run_setup() { # run_setup <label>
   echo "  RUN $label: sem FALHOU/ERRO/Traceback ✓"
 }
 
-# RUN 1: setup do zero — espera-se "criado" + "teste de conexao OK"
+# RUN 1: setup do zero — espera-se "criado" + "test de conexao OK"
 echo ""
 echo "== verificando warp (registro na Cloudflare pode demorar) =="
 if run_setup 1; then
   grep -q "Download client Transmission: criado" "$WORK/run1.log" \
-    && grep -q "teste de conexao OK" "$WORK/run1.log" \
-    && PASS=$((PASS+1)) || { echo "  RUN 1 sem criacao/teste OK esperados"; FAIL=$((FAIL+1)); }
+    && grep -q "test de conexao OK" "$WORK/run1.log" \
+    && PASS=$((PASS+1)) || { echo "  RUN 1 sem criacao/test OK esperados"; FAIL=$((FAIL+1)); }
 else
   FAIL=$((FAIL+1))
 fi
@@ -130,7 +130,7 @@ else
   FAIL=$((FAIL+1))
 fi
 
-# RUN 3: validacoes funcionais (health, auth UI, script de licenca com mock,
+# RUN 3: validacoes funcionais (health, auth UI, script de license com mock,
 # regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
 echo ""
 echo "########## RUN 3 (funcional) ##########"

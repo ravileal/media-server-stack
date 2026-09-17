@@ -1,0 +1,120 @@
+{
+  "topics": {
+    "media.importada": {
+      "descricao": "Media importada no Sonarr (Download/Upgrade)",
+      "subscribers": [
+        {
+          "name": "translator",
+          "tipo": "webhook",
+          "url": "http://translator:8080/events",
+          "max_tentativas": 4,
+          "backoff_ms": 5000
+        },
+        {
+          "name": "progressive-import",
+          "tipo": "command",
+          "command": "progressive-import",
+          "timeout_ms": 300000
+        },
+        {
+          "name": "jellyfin-refresh",
+          "tipo": "command",
+          "command": "jellyfin-refresh",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "episode.prioridade": {
+      "descricao": "Episode ganhou prioridade na queue (Grab)",
+      "subscribers": [
+        {
+          "name": "prioritize-episodes",
+          "tipo": "command",
+          "command": "prioritize-episodes",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "media.adicionada": {
+      "descricao": "Series adicionada no Sonarr (SeriesAdd)",
+      "subscribers": [
+        {
+          "name": "license-br",
+          "tipo": "command",
+          "command": "license-br",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "series.removida": {
+      "descricao": "Series removida do Sonarr (SeriesDelete)",
+      "subscribers": [
+        {
+          "name": "jellyfin-refresh",
+          "tipo": "command",
+          "command": "jellyfin-refresh",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "file.removido": {
+      "descricao": "File de episode removido (EpisodeFileDelete)",
+      "subscribers": [
+        {
+          "name": "jellyfin-refresh",
+          "tipo": "command",
+          "command": "jellyfin-refresh",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "file.renomeado": {
+      "descricao": "File renomeado pelo Sonarr (Rename)",
+      "subscribers": []
+    },
+    "subtitle.status": {
+      "descricao": "Resultado da translation de subtitle (translator)",
+      "subscribers": []
+    },
+    "nao.classificado": {
+      "descricao": "Event received no /ingest sem route na table",
+      "subscribers": []
+    }
+  },
+  "producers": {
+    "sonarr": {
+      "selector": "/eventType",
+      "routes": {
+        "Download": [
+          "media.importada"
+        ],
+        "Grab": [
+          "episode.prioridade"
+        ],
+        "SeriesAdd": [
+          "media.adicionada"
+        ],
+        "SeriesDelete": [
+          "series.removida"
+        ],
+        "EpisodeFileDelete": [
+          "file.removido"
+        ],
+        "Rename": [
+          "file.renomeado"
+        ]
+      },
+      "fields": {
+        "event": "/eventType",
+        "titulo": "/series/title",
+        "series_id": "/series/id",
+        "tvdb_id": "/series/tvdbId",
+        "path": "/episodeFile/path",
+        "season": "/episodes/0/seasonNumber",
+        "episodes": "/episodes/0/episodeNumber",
+        "download_id": "/downloadId"
+      }
+    }
+  },
+  "default_topic": "nao.classificado"
+}

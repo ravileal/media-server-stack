@@ -1,9 +1,9 @@
 #!/bin/bash
-# Wait for WARP SOCKS5 proxy (container warp, porta interna 1080) before starting transmission.
+# Wait for WARP SOCKS5 proxy (container warp, port interna 1080) before starting transmission.
 # Prevents the boot-window stall: transmission starting before the proxy is ready
 # poisons the peer cache with failed connections (peers flagged P, 0% forever).
 # 30/ago/2026: aponta pra warp:1080 (media_net) — o antigo 127.0.0.1:40001
-# (porta publicada do warp) não existe mais dentro do container.
+# (port publicada do warp) não existe mais dentro do container.
 
 echo "[custom-init] Waiting for WARP SOCKS5 proxy on warp:1080..."
 for i in $(seq 1 120); do

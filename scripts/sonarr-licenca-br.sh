@@ -1,20 +1,20 @@
 #!/bin/bash
 # ============================================================
-# sonarr-licenca-br.sh
+# sonarr-license-br.sh
 # Detecta a licença BR do anime recém-adicionado no Sonarr (via JustWatch —
-# ofertas de streaming por país) e aplica o Quality Profile de fonte correto.
+# ofertas de streaming por país) e applies o Quality Profile de fonte correto.
 #
-# Acionado pelo Sonarr via Custom Script (evento: On Series Add)
+# Acionado pelo Sonarr via Custom Script (event: On Series Add)
 # Variáveis fornecidas pelo Sonarr:
 #   sonarr_series_id, sonarr_series_title, sonarr_series_path,
 #   sonarr_series_tvdbid, sonarr_eventtype
 # ============================================================
 
-LOG="/config/licenca-br.log"
+LOG="/config/license-br.log"
 SONARR_URL="http://localhost:8989"
 API_KEY=$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' /config/config.xml)
 
-# Perfis: nome → id (consultados dinamicamente)
+# Profiles: name → id (consultados dinamicamente)
 # Regra de prioridade: Star+/Disney > Crunchyroll > Amazon > Netflix > Genérico
 declare -A PROFILE_IDS
 
@@ -27,9 +27,9 @@ sonarr_api() {
     curl -s -H "X-Api-Key: $API_KEY" "$SONARR_URL$1"
 }
 
-# Só age no evento de adição de série
+# Só age no event de adição de série
 if [ "$sonarr_eventtype" != "SeriesAdd" ]; then
-    log "Ignorado (evento=$sonarr_eventtype)"
+    log "Ignorado (event=$sonarr_eventtype)"
     exit 0
 fi
 
@@ -43,12 +43,12 @@ for name in "CR padrão" "DSNP" "AMZ" "Genérico"; do
     id=$(echo "$PROFILES" | jq -r --arg n "$name" '.[] | select(.name==$n) | .id')
     [ -n "$id" ] && PROFILE_IDS["$name"]="$id"
 done
-log "Perfis: CR=${PROFILE_IDS[CR padrão]} DSNP=${PROFILE_IDS[DSNP]} AMZ=${PROFILE_IDS[AMZ]} Genérico=${PROFILE_IDS[Genérico]}"
+log "Profiles: CR=${PROFILE_IDS[CR padrão]} DSNP=${PROFILE_IDS[DSNP]} AMZ=${PROFILE_IDS[AMZ]} Genérico=${PROFILE_IDS[Genérico]}"
 
 # Consulta o JustWatch (GraphQL) pelas ofertas de streaming NO BRASIL —
-# licenca real por pais, muito mais precisa que o heurístico antigo do
+# license real por pais, muito mais precisa que o heurístico antigo do
 # AniList (que via so os sites dos eps e errava fonte). Com retry 3x:
-# cair na rede acontece; erro da API NAO pode virar troca de perfil
+# cair na network acontece; error da API NAO pode virar troca de profile
 # (mantem o escolhido + avisa).
 JW_PAYLOAD=$(jq -nc --arg t "$SERIES_TITLE" '{
   "operationName": "GetSuggestedTitles",
@@ -64,12 +64,12 @@ for attempt in 1 2 3; do
         -d "$JW_PAYLOAD")
     JW_ERR=$(echo "$JW_RESP" | jq -r '.errors[0].message // empty' 2>/dev/null)
     [ -z "$JW_ERR" ] && [ -n "$(echo "$JW_RESP" | jq -r '.data.popularTitles // empty' 2>/dev/null)" ] && break
-    log "JustWatch tentativa $attempt/3: ${JW_ERR:-resposta invalida}"
+    log "JustWatch tentativa $attempt/3: ${JW_ERR:-resposta invalid}"
     sleep 5
 done
 JW_EDGES=$(echo "$JW_RESP" | jq -r '.data.popularTitles.edges | length' 2>/dev/null)
 if [ -n "$JW_ERR" ] || [ "$JW_EDGES" = "0" ] || [ -z "$JW_EDGES" ]; then
-    log "AVISO: JustWatch sem resposta/match — perfil MANTIDO (sem alteracao). Ajuste manual se precisar."
+    log "AVISO: JustWatch sem resposta/match — profile MANTIDO (sem alteracao). Ajuste manual se precisar."
     exit 0
 fi
 
@@ -78,7 +78,7 @@ OFFERS=$(echo "$JW_RESP" | jq -r '[.data.popularTitles.edges[0].node.offers[].pa
 log "JustWatch BR: $OFFERS"
 
 # Regra de prioridade (a ordem importa: "Crunchyroll Amazon Channel" contem
-# "Amazon" — CR tem que vir antes do AMZ; Netflix nao tem perfil dedicado)
+# "Amazon" — CR tem que vir antes do AMZ; Netflix nao tem profile dedicado)
 PROFILE=""
 if echo "$OFFERS" | grep -qi "disney"; then
     PROFILE="DSNP"
@@ -87,20 +87,20 @@ elif echo "$OFFERS" | grep -qi "crunchyroll"; then
 elif echo "$OFFERS" | grep -qiE "prime video|amazon"; then
     PROFILE="AMZ"
 elif echo "$OFFERS" | grep -qi "netflix"; then
-    PROFILE="Genérico"  # Netflix: sem perfil dedicado, cai no genérico
+    PROFILE="Genérico"  # Netflix: sem profile dedicado, cai no genérico
 else
     PROFILE="Genérico"  # sem oferta BR de streaming WEB
 fi
 
 PROFILE_ID="${PROFILE_IDS[$PROFILE]}"
-log "Perfil detectado: $PROFILE (id=$PROFILE_ID)"
+log "Profile detectado: $PROFILE (id=$PROFILE_ID)"
 
 if [ -z "$PROFILE_ID" ]; then
-    log "ERRO: perfil '$PROFILE' não encontrado no Sonarr"
+    log "ERRO: profile '$PROFILE' não found no Sonarr"
     exit 1
 fi
 
-# Aplica o perfil na série (+ pastas flat: sem subpasta Season, padrao do stack)
+# Applies o profile na série (+ folders flat: sem subpasta Season, default do stack)
 SERIES_JSON=$(sonarr_api "/api/v3/series/$SERIES_ID")
 UPDATED=$(echo "$SERIES_JSON" | jq --argjson pid "$PROFILE_ID" '.qualityProfileId = $pid | .seasonFolder = false')
 RESULT=$(curl -s -X PUT "$SONARR_URL/api/v3/series/$SERIES_ID" \
@@ -108,15 +108,15 @@ RESULT=$(curl -s -X PUT "$SONARR_URL/api/v3/series/$SERIES_ID" \
     -d "$UPDATED" | jq -r '.qualityProfileId // "ERRO"')
 
 if [ "$RESULT" = "$PROFILE_ID" ]; then
-    log "✅ Perfil aplicado: $SERIES_TITLE → $PROFILE (id=$PROFILE_ID)"
+    log "✅ Profile aplicado: $SERIES_TITLE → $PROFILE (id=$PROFILE_ID)"
 else
-    log "❌ Falha ao aplicar perfil: resposta=$RESULT"
+    log "❌ Failure ao apply profile: resposta=$RESULT"
 fi
 
-# Busca automatica dos episodios faltantes DEPOIS do perfil (a politica de
-# monitor all/future/none so assenta ~60-80s pos-add — buscar antes corria na
-# frente e caçava a serie INTEIRA, packs antigos inclusos; ver d68e6f2).
-# MissingEpisodeSearch procura SO os episodios MONITORADOS sem arquivo no
+# Busca automatica dos episodes faltantes DEPOIS do profile (a politica de
+# monitor all/future/none so assenta ~60-80s pos-add — find antes corria na
+# frente e caçava a series INTEIRA, packs antigos inclusos; ver d68e6f2).
+# MissingEpisodeSearch procura SO os episodes MONITORADOS sem file no
 # momento em que roda (~2min): add com future busca so o que sobrou
 # monitorado (futuro), add com all busca o backlog inteiro — sem corrida.
 (

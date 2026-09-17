@@ -3,16 +3,16 @@
 
 O Litefin NAO fala com o Jellyseerr direto: ele usa o plugin companion
 `MoazSalem/litefin-plugin` rodando NO SERVIDOR Jellyfin, que guarda
-`SeerrUrl`+`SeerrApiKey` e expoe as rotas `Litefin/Seerr/*` pro app.
+`SeerrUrl`+`SeerrApiKey` e expoe as routes `Litefin/Seerr/*` pro app.
 Sem o plugin o app mostra "o servidor nao encontra o seerr".
 
 O que faz (idempotente, sem sudo/docker):
-  1. Le o manifesto (branch `release`) e escolhe a versao mais nova compativel
-     com a versao do Jellyfin instalado (targetAbi);
-  2. Se o plugin nao estiver instalado (ou estiver em versao antiga), baixa o
+  1. Le o manifesto (branch `release`) e escolhe a version mais new compativel
+     com a version do Jellyfin installed (targetAbi);
+  2. Se o plugin nao estiver installed (ou estiver em version antiga), baixa o
      zip, CONFERE O MD5 contra o manifesto e extrai em
-     <jellyfin-data>/plugins/Litefin/ (na imagem linuxserver = config/data/plugins,
-     que e onde o Jellyfin realmente le); depois reinicia o Jellyfin pela API;
+     <jellyfin-data>/plugins/Litefin/ (na image linuxserver = config/data/plugins,
+     que e onde o Jellyfin realmente le); depois restarts o Jellyfin pela API;
   3. Grava `SeerrUrl` (default http://litefin-seerr — o bloco do nginx que forca
      Discover so de anime) e `SeerrApiKey` (lida de jellyseerr/config/settings.json)
      na configuracao do plugin;
@@ -22,11 +22,11 @@ Envs:
   JELLYFIN_PASSWORD      (obrigatorio; default admin123, igual ao setup.sh)
   JELLYFIN_ADMIN_USER    (default admin)
   JELLYFIN_URL           (default http://127.0.0.1:8096)
-  LITEFIN_SEERR_URL      (default http://litefin-seerr — alias de rede do nginx)
-  LITEFIN_PLUGIN_VERSION (default: a mais nova compativel do manifesto)
+  LITEFIN_SEERR_URL      (default http://litefin-seerr — alias de network do nginx)
+  LITEFIN_PLUGIN_VERSION (default: a mais new compativel do manifesto)
   LITEFIN_PLUGIN_MANIFEST (default: manifesto do repo do plugin)
 
-Idempotente: re-rodar com tudo no lugar nao baixa nada, nao reinicia nada.
+Idempotente: re-rodar com tudo no lugar nao baixa nada, nao restarts nada.
 """
 
 import json
@@ -82,7 +82,7 @@ def jf(method, path, body=None, token=None, timeout=60):
             return resp.status, (json.loads(raw) if raw.strip().startswith(("{", "[")) else raw)
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()[:200]
-    except Exception as e:  # noqa: BLE001 — rede: reporta e segue
+    except Exception as e:  # noqa: BLE001 — network: reporta e segue
         return 0, str(e)[:200]
 
 
@@ -91,7 +91,7 @@ def vtuple(v):
 
 
 def main():
-    # 1) Jellyfin de pe + versao
+    # 1) Jellyfin de pe + version
     server = None
     for _ in range(40):
         status, info = jf("GET", "/System/Info/Public", timeout=15)
@@ -105,7 +105,7 @@ def main():
     major_minor = ".".join(server.split(".")[:2])
     ok(f"Jellyfin {server} em {JELLYFIN_URL}")
 
-    # 2) manifesto -> versao + url + md5
+    # 2) manifesto -> version + url + md5
     try:
         with urllib.request.urlopen(MANIFEST, timeout=40) as resp:
             manifest = json.loads(resp.read().decode())
@@ -128,7 +128,7 @@ def main():
         else max(candidatos, key=lambda v: vtuple(v["version"]))
     )
     if not entry:
-        bad(f"versao {querida} nao encontrada (ou incompativel com Jellyfin {major_minor})")
+        bad(f"version {querida} nao encontrada (ou incompativel com Jellyfin {major_minor})")
         return 1
     escolhida = entry["version"]
     ok(f"plugin {PLUGIN_NAME} {escolhida} (targetAbi {entry.get('targetAbi')}, compat Jellyfin {major_minor})")
@@ -140,8 +140,8 @@ def main():
         return 1
     token = auth["AccessToken"]
 
-    # 4) ja instalado? ATENCAO: /Plugins lista o que esta carregado NA MEMORIA —
-    #    se os arquivos sumiram do disco o plugin continua aparecendo ali ate o
+    # 4) ja installed? ATENCAO: /Plugins lista o que esta carregado NA MEMORIA —
+    #    se os files sumiram do disco o plugin continua aparecendo ali ate o
     #    proximo boot, entao a checagem TEM de olhar tambem o disco.
     base = os.path.join(ROOT, "jellyfin", "config")
     data_dir = os.path.join(base, "data") if os.path.isdir(os.path.join(base, "data")) else base
@@ -152,10 +152,10 @@ def main():
     atual = next((p for p in installed if p.get("Id") == PLUGIN_GUID or p.get("Name") == PLUGIN_NAME), None) if isinstance(installed, list) else None
     no_disco = os.path.isfile(dll)
     if atual and no_disco and vtuple(atual.get("Version", "")) >= vtuple(escolhida):
-        ok(f"plugin ja instalado (v{atual.get('Version')}, status {atual.get('Status')})")
+        ok(f"plugin ja installed (v{atual.get('Version')}, status {atual.get('Status')})")
     else:
         if atual and not no_disco:
-            print("  -> /Plugins diz instalado mas os arquivos nao estao em disco: reinstalando")
+            print("  -> /Plugins diz installed mas os files nao estao em disco: reinstalando")
         elif atual:
             print(f"  -> atualizando v{atual.get('Version')} -> v{escolhida}")
         atual = None
@@ -179,7 +179,7 @@ def main():
         with zipfile.ZipFile(io.BytesIO(blob)) as z:
             membros = [n for n in z.namelist() if n.lower().endswith((".dll", ".json", ".pdb", ".xml"))]
             z.extractall(dest, members=membros)
-        ok(f"extraido em {os.path.relpath(dest, ROOT)} ({len(membros)} arquivos)")
+        ok(f"extraido em {os.path.relpath(dest, ROOT)} ({len(membros)} files)")
 
         # 4c) restart pela API (o plugin e carregado no boot)
         jf("POST", "/System/Restart", token=token)
@@ -199,7 +199,7 @@ def main():
         if carregado:
             ok("plugin carregado pelo Jellyfin apos o restart")
         else:
-            bad("plugin nao apareceu em /Plugins depois do restart (caminho de plugins errado?)")
+            bad("plugin nao apareceu em /Plugins depois do restart (path de plugins errado?)")
             return 1
 
     # 5) configura o Seerr (URL interna + api key do Jellyseerr)
@@ -236,7 +236,7 @@ def main():
     if status == 200 and isinstance(st, dict) and st.get("available"):
         ok("plugin alcanca o Seerr (available: true)")
     else:
-        bad(f"plugin configurado mas nao alcancou o Seerr ({st}) — URL {SEERR_URL} precisa resolver de DENTRO do container do Jellyfin")
+        bad(f"plugin configurado mas nao alcancou o Seerr ({st}) — URL {SEERR_URL} precisa resolve de DENTRO do container do Jellyfin")
     return 0
 
 
@@ -247,5 +247,5 @@ if __name__ == "__main__":
         rc = 1
     print(f"== Litefin plugin: {_ok} passaram, {_bad} falharam")
     if _bad:
-        print("Obs: o app mostra 'o servidor nao encontra o seerr' enquanto o plugin nao estiver instalado+configurado.")
+        print("Obs: o app mostra 'o servidor nao encontra o seerr' enquanto o plugin nao estiver installed+configurado.")
     sys.exit(1 if _bad else rc)

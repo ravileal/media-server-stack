@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# traduz-ep.sh - traduz a legenda embutida de um video e injeta a faixa traduzida NO PROPRIO ARQUIVO.
+# translate-episode.sh - translate a subtitle embutida de um video e injeta a faixa traduzida NO PROPRIO ARQUIVO.
 #
-#   uso:  traduz-ep.sh <arquivo.mkv> [--nome "PT-BR"] [--track N] [--backup] [--verificar]
+#   uso:  translate-episode.sh <file.mkv> [--name "PT-BR"] [--track N] [--backup] [--verify]
 #
 # Estrategia: Argos Translate (pacote en->pb = portugues do BRASIL) + normalizador de regras PT-PT->PT-BR.
-# Sem LLM, sem GPU, sem dicionario de obra -> generaliza para qualquer episodio.
+# Sem LLM, sem GPU, sem dicionario de obra -> generaliza para qualquer episode.
 #
 # Requisitos: ffmpeg/ffprobe + python com ctranslate2/sentencepiece/pysubs2 + pacote Argos en->pb.
 # Sem docker, sem mkvmerge (aposentado 13/09/2026).
@@ -15,38 +15,38 @@ ARQ=""; NOME="PT-BR"; TRACK=""; BACKUP=0; VERIFICAR=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --nome) NOME="$2"; shift 2;;
+    --name) NOME="$2"; shift 2;;
     --track) TRACK="$2"; shift 2;;
     --backup) BACKUP=1; shift;;
-    --verificar) VERIFICAR=1; shift;;
+    --verify) VERIFICAR=1; shift;;
     -h|--help) sed -n '2,10p' "$0"; exit 0;;
     *) ARQ="$1"; shift;;
   esac
 done
-[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <arquivo.mkv> [--nome \"PT-BR\"] [--track N] [--backup] [--verificar]" >&2; exit 1; }
+[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--backup] [--verify]" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "$ARQ")" && pwd)"; BASE="$(basename "$ARQ")"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 T0=$(date +%s)
 
-# ---------- 1. escolher/extrair a trilha de legenda (inglesa de preferencia) ----------
+# ---------- 1. escolher/extrair a trilha de subtitle (inglesa de preferencia) ----------
 if [ -n "$TRACK" ]; then REL="$TRACK"; else
-  # candidatos: "index,idioma,titulo" de cada trilha de legenda
+  # candidatos: "index,idioma,titulo" de cada trilha de subtitle
   CAND="$(ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ")"
   # regra geral p/ releases com varias trilhas: preferir a de DIALOGO COMPLETO
-  # (titulo com Full/Caption/Complete/Dialogue); senao a 1a inglesa; senao a 1a legenda
+  # (titulo com Full/Caption/Complete/Dialogue); senao a 1a inglesa; senao a 1a subtitle
   ALVO="$(printf '%s\n' "$CAND" | awk -F, '$2=="eng" && tolower($3) ~ /full|caption|complete|dialogue/ {print $1; exit}')"
   [ -n "$ALVO" ] || ALVO="$(printf '%s\n' "$CAND" | awk -F, '$2=="eng"{print $1; exit}')"
   [ -n "$ALVO" ] || ALVO="$(printf '%s\n' "$CAND" | head -1 | cut -d, -f1)"
-  [ -n "$ALVO" ] || { echo "erro: nao ha trilha de legenda em $BASE" >&2; exit 1; }
+  [ -n "$ALVO" ] || { echo "error: nao ha trilha de subtitle em $BASE" >&2; exit 1; }
   REL="$(printf '%s\n' "$CAND" | awk -F, -v a="$ALVO" '{n++; if ($1==a) print n-1}')"
 fi
 TITULO_SRC="$(printf '%s\n' "${CAND:-$(ffprobe -v error -select_streams s:$REL -show_entries stream_tags=title -of csv=p=0 "$ARQ")}" | awk -F, -v a="${ALVO:-}" '$1==a{print $3}')"
 LANG_SRC="$(ffprobe -v error -select_streams s:$REL -show_entries stream_tags=language -of csv=p=0 "$ARQ" | head -1)"
 ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ" > "$TMP/antes.txt"
 N_SUBS_ANTES=$(wc -l < "$TMP/antes.txt")
-echo "== entrada : $BASE (legendas antes: $N_SUBS_ANTES)"
-echo "== fonte   : legenda s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  nova faixa: '$NOME'"
+echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
+echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NOME'"
 
 T=$(date +%s)
 ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
@@ -62,20 +62,20 @@ D = os.environ["TRADUZ_TMP"]; t0 = time.time()
 # --- motor Argos sem stanza/torch: ctranslate2 + sentencepiece direto (mesmos parametros do Argos) ---
 _pkgs = glob.glob(str(pathlib.Path.home() / ".local/share/argos-translate/packages/translate-en_pb-*"))
 if not _pkgs:
-    raise SystemExit("erro: pacote Argos en->pb nao encontrado (instale com argospm/argostranslate)")
+    raise SystemExit("error: pacote Argos en->pb nao found (instale com argospm/argostranslate)")
 PKG = pathlib.Path(sorted(_pkgs)[-1])
 _sp = spm.SentencePieceProcessor(model_file=str(PKG / "sentencepiece.model"))
 _tr = ctranslate2.Translator(str(PKG / "model"), device="cpu", inter_threads=1, intra_threads=0,
                              compute_type="auto")
 
-def traduz_linha(t):
+def translate_line(t):
     """Equivale a argostranslate.translate.translate(t, 'en', 'pb'): beam 4, ct2 cpu/int8, sem split de frases."""
     h = _tr.translate_batch([_sp.encode(t, out_type=str)], beam_size=4)[0].hypotheses[0]
     return re.sub(r"\s+", " ", _sp.decode(h).replace("\u2581", " ")).strip()
 
 ABREV = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|vs|etc|Jr|Sr|no|No|Inc|Ltd)\.$")
-def traduz_trecho(t):
-    """Traduz por FRASE e remonta o bloco. O modelo en->pb as vezes engole o fim de
+def translate_trecho(t):
+    """Translate por FRASE e remonta o bloco. O modelo en->pb as vezes engole o fim de
     um bloco com varias frases ("Don't fight him? But he's tricking me." -> so
     "Mas ele esta me enganando."); fatiar por frase devolve o bloco inteiro.
     Abreviacoes (Mr. Smith) nao quebram."""
@@ -87,8 +87,8 @@ def traduz_trecho(t):
         else:
             juntas.append(p)
     if len(juntas) <= 1:
-        return traduz_linha(t)
-    return " ".join(traduz_linha(p).strip() for p in juntas).strip()
+        return translate_line(t)
+    return " ".join(translate_line(p).strip() for p in juntas).strip()
 
 LEX = {"telemóvel":"celular","casa de banho":"banheiro","autocarro":"ônibus","pequeno-almoço":"café da manhã",
        "ecrã":"tela","utilizador":"usuário","rapariga":"garota","frigorífico":"geladeira","autoclismo":"descarga",
@@ -124,12 +124,12 @@ def caixa_alta(t):
 def limpa_texto(t):
     """Tira estilo antes de traduzir: override de ASS ({\\i1}, {\\pos(...)}), tags
     HTML/fonte (<font ...>, <b>, <br>) e entidades (&nbsp;). Nao e cosmetico:
-    release com typeset traz <font ...> NO TEXTO e a tag vaza pra traducao
+    release com typeset traz <font ...> NO TEXTO e a tag vaza pra translation
     (a fala vira 'Rudeus Greyrat' / 'D i a ry' - visto no [MTBB] em 14/09/2026)."""
     t = re.sub(r"\{[^}]*\}", " ", t)                                        # override de ASS
     t = re.sub(r"</?[A-Za-z][A-Za-z0-9]*(?:\s[^<>]{0,120})?/?>", " ", t)    # <font ...>, <b>, <br/>
     t = re.sub(r"&[A-Za-z]{2,8};|&#\d{2,5};", " ", t)                       # &nbsp; &amp; &#160;
-    t = t.replace(chr(92) + "N", " ").replace(chr(92) + "n", " ")            # quebra de linha
+    t = t.replace(chr(92) + "N", " ").replace(chr(92) + "n", " ")            # quebra de line
     t = t.replace(chr(92) + "h", " ")                                        # hard space
     return re.sub(r"\s+", " ", t.replace("\n", " ")).strip()
 
@@ -142,7 +142,7 @@ for txt in en:
         pt.append(""); continue
     caps = caixa_alta(txt)
     src = " ".join(w.capitalize() if (len(w) > 3 and w.isupper()) else w for w in txt.split()) if caps else txt
-    out = normaliza(traduz_trecho(src))
+    out = normaliza(translate_trecho(src))
     if caps:
         out, cards = out.upper(), cards + 1
     if not out:
@@ -158,7 +158,7 @@ PY
 read -r N_EV N_CARDS N_VAZ S_TRAD < "$TMP/resumo.txt"
 echo "== [2/4] Argos pb + normalizacao        : $(($(date +%s)-T))s ($N_EV blocos, $N_VAZ vazios, $N_CARDS cards)"
 
-# ---------- 3. checagem linha-a-linha contra o ingles (porteiro) ----------
+# ---------- 3. checagem line-a-line contra o ingles (porteiro) ----------
 T=$(date +%s)
 TRADUZ_TMP="$TMP" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
 import os, re, sys
@@ -174,7 +174,7 @@ def _limpa(t):
 
 def prosa(t):
     """So DIALOGO conta pro QA. Letreiro/typeset/placa/musica ficam fora: releases
-    como [MTBB] repetem placas de nome e cartelas que o Argos devolve iguais, e elas
+    como [MTBB] repetem placas de name e cartelas que o Argos devolve iguais, e elas
     derrubavam o portao (796 defeitos) com o dialogo traduzido corretamente."""
     if not t:
         return False
@@ -191,68 +191,68 @@ EN_SO = re.compile(r"\b(the|and|you|your|what|are|is|don't|it's|with|from|they|h
 EN_NEG = re.compile(r"\b(not|no|don't|doesn't|didn't|can't|won't|never|nothing|nobody)\b", re.I)
 PT_NEG = re.compile(r"\b(n[ãa]o|nunca|jamais|sem|nem|nada|nenhum|nenhuma|ningu[ée]m|tampouco)\b", re.I)
 PT_PT = re.compile(r"\b(queres|est[áa]s|tens|podes|vais|fazes|achas|sabes|preciso de|estou a|contigo|connosco|a minha|o meu|equipa)\b", re.I)
-# nomes proprios / cards curtos nao contam como "nao traduzida"
-def nome(t): return len(t.split()) <= 3 and all(w[:1].isupper() or w.isupper() for w in t.split() if w)
+# names proprios / cards curtos nao contam como "nao traduzida"
+def name(t): return len(t.split()) <= 3 and all(w[:1].isupper() or w.isupper() for w in t.split() if w)
 PROSA = [i for i, a in enumerate(en) if prosa(a)]
 ingles = [i for i in PROSA if i < len(pt) and EN_SO.search(pt[i])]
 negs = [i for i in PROSA if i < len(pt) and EN_NEG.search(en[i]) and pt[i] and not PT_NEG.search(pt[i])]
 enc = [i for i in PROSA if i < len(pt) and pt[i] and len(pt[i]) < 0.45 * len(en[i])]
 ptpt = [i for i in PROSA if i < len(pt) and PT_PT.search(pt[i])]
-idn = [i for i in PROSA if i < len(pt) and en[i].strip().lower() == pt[i].strip().lower() and not nome(en[i])]
+idn = [i for i in PROSA if i < len(pt) and en[i].strip().lower() == pt[i].strip().lower() and not name(en[i])]
 print(f"  blocos={len(en)} | dialogo={len(PROSA)} | letreiro/typeset (fora do QA)={len(en)-len(PROSA)}")
-print(f"  defeitos no dialogo: ingles_cru={len(ingles)} | negacao_perdida={len(negs)} | linhas_encolhidas={len(enc)} | marcadores_PT-PT={len(ptpt)} | nao_traduzidas={len(idn)}")
-for rot, lst in (("ingles_cru", ingles), ("negacao_perdida", negs), ("linhas_encolhidas", enc), ("PT-PT", ptpt), ("nao_traduzidas", idn)):
+print(f"  defeitos no dialogo: ingles_cru={len(ingles)} | negacao_perdida={len(negs)} | lines_encolhidas={len(enc)} | marcadores_PT-PT={len(ptpt)} | nao_traduzidas={len(idn)}")
+for rot, lst in (("ingles_cru", ingles), ("negacao_perdida", negs), ("lines_encolhidas", enc), ("PT-PT", ptpt), ("nao_traduzidas", idn)):
     for i in lst[:3]:
         print(f"    [{rot}] {pt[i][:60]!r}   <- EN: {en[i][:48]!r}")
 falhas = len(ingles) + len(negs) + len(enc) + len(ptpt) + len(idn)
 pct = float(os.environ.get("QA_LIMITE_PCT", "15").replace(",", "."))
 limite = max(5, int(pct / 100.0 * max(1, len(PROSA))))
 if os.environ.get("QA_FORCE", "").strip().lower() in ("1", "true", "sim", "yes"):
-    print(f"  QA_FORCE ativo: seguindo com {falhas} defeito(s) no dialogo (limite {limite})")
+    print(f"  QA_FORCE active: seguindo com {falhas} defeito(s) no dialogo (limite {limite})")
 elif falhas > limite:
-    print(f"  ERRO: {falhas} defeitos no dialogo (limite {limite} = {pct}% de {len(PROSA)} falas) - traducao suspeita, abortando sem alterar o arquivo")
+    print(f"  ERRO: {falhas} defeitos no dialogo (limite {limite} = {pct}% de {len(PROSA)} falas) - translation suspeita, abortando sem alterar o file")
     sys.exit(3)
 else:
     print(f"  ok: {falhas} defeitos <= limite {limite} ({pct}% de {len(PROSA)} falas)")
 PY
 echo "== [3/4] checagem (porteiro)           : $(($(date +%s)-T))s"
 
-# ---------- 4. mux: escreve temp, VERIFICA, e so entao substitui ----------
+# ---------- 4. mux: writes temp, VERIFICA, e so entao substitui ----------
 T=$(date +%s)
 if ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 "$ARQ" | grep -qix "$NOME"; then
-  echo "erro: ja existe faixa chamada '$NOME' neste arquivo (use --nome para outra)" >&2; exit 2
+  echo "error: ja existe faixa chamada '$NOME' neste file (use --name para outra)" >&2; exit 2
 fi
 [ "$BACKUP" = "1" ] && cp -n "$ARQ" "$DIR/.${BASE}.bak-$(date +%Y%m%d%H%M%S)" && echo "   backup criado"
-# injecao da trilha nova.
-# mkvmerge e o caminho PADRAO: em releases com trilhas ASS/PGS o muxer do ffmpeg produz um MKV em que
-# o mpv/Haruna desenha so a PRIMEIRA legenda e ignora a adicionada (reproduzido 13/09/2026 com ffmpeg
-# 7.0.2 e 9.0; nao e versao, e a familia de arquivo). ffmpeg fica como FALLBACK (ex.: MP4, ou host sem
+# injecao da trilha new.
+# mkvmerge e o path PADRAO: em releases com trilhas ASS/PGS o muxer do ffmpeg produz um MKV em que
+# o mpv/Haruna desenha so a PRIMEIRA subtitle e ignora a adicionada (reproduzido 13/09/2026 com ffmpeg
+# 7.0.2 e 9.0; nao e version, e a familia de file). ffmpeg fica como FALLBACK (ex.: MP4, ou host sem
 # mkvtoolnix) — nesse caso a trilha pode nao renderizar em MKV complexo.
 NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
 if command -v mkvmerge >/dev/null 2>&1; then
-  mkvmerge -o "$DIR/.traduz.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NOME" --default-track 0:no "$TMP/ptbr.srt" >/dev/null
+  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NOME" --default-track 0:no "$TMP/ptbr.srt" >/dev/null
 else
-  echo "   aviso: mkvmerge ausente — muxando com ffmpeg (pode nao renderizar em MKV com ASS/PGS)" >&2
+  echo "   warning: mkvmerge missing — muxando com ffmpeg (pode nao renderizar em MKV com ASS/PGS)" >&2
   ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
     -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NOME" -disposition:s:$NSUB 0 \
-    "$DIR/.traduz.tmp.mkv"
+    "$DIR/.translate.tmp.mkv"
 fi
 DUR_A=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ARQ")
-DUR_B=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DIR/.traduz.tmp.mkv")
-ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$DIR/.traduz.tmp.mkv" > "$TMP/depois.txt"
+DUR_B=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DIR/.translate.tmp.mkv")
+ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$DIR/.translate.tmp.mkv" > "$TMP/depois.txt"
 N_SUBS_DEP=$(wc -l < "$TMP/depois.txt")
-# todas as legendas originais continuam la?
+# todas as subtitles originais continuam la?
 FALTANDO=$(comm -23 <(sed 's/^[0-9]*,//' "$TMP/antes.txt" | sort) <(sed 's/^[0-9]*,//' "$TMP/depois.txt" | sort) | wc -l)
 OK=1
 awk -v a="$DUR_A" -v b="$DUR_B" 'BEGIN{d=a-b; if (d<0) d=-d; exit (d>0.5)}' && : || { echo "   FALHA: duracao divergente ($DUR_A -> $DUR_B)"; OK=0; }
-[ "$N_SUBS_DEP" -eq "$((N_SUBS_ANTES+1))" ] || { echo "   FALHA: legendas $N_SUBS_ANTES -> $N_SUBS_DEP (esperado $((N_SUBS_ANTES+1)))"; OK=0; }
-[ "$FALTANDO" -eq 0 ] || { echo "   FALHA: $FALTANDO legendas originais desapareceram"; OK=0; }
+[ "$N_SUBS_DEP" -eq "$((N_SUBS_ANTES+1))" ] || { echo "   FALHA: subtitles $N_SUBS_ANTES -> $N_SUBS_DEP (esperado $((N_SUBS_ANTES+1)))"; OK=0; }
+[ "$FALTANDO" -eq 0 ] || { echo "   FALHA: $FALTANDO subtitles originais desapareceram"; OK=0; }
 if [ "$OK" = "1" ]; then
-  mv -f "$DIR/.traduz.tmp.mkv" "$ARQ"
+  mv -f "$DIR/.translate.tmp.mkv" "$ARQ"
   echo "== [4/4] mux (verificado antes)        : $(($(date +%s)-T))s"
 else
-  rm -f "$DIR/.traduz.tmp.mkv"
-  echo "erro: verificacao falhou; o arquivo original NAO foi alterado" >&2; exit 4
+  rm -f "$DIR/.translate.tmp.mkv"
+  echo "error: verificacao falhou; o file original NAO foi alterado" >&2; exit 4
 fi
 
 if [ "$VERIFICAR" = "1" ]; then
@@ -267,10 +267,10 @@ from PIL import Image, ImageChops
 import os
 a=Image.open(os.environ['Q']).convert('L'); b=Image.open(os.environ['P']).convert('L')
 d=sum(ImageChops.difference(a,b).histogram()[16:])/(a.size[0]*a.size[1])*100
-print(f'   render ${TS}s: {d:.3f}% ' + ('OK' if d>0.05 else 'sem legenda nesse instante'))" || true
+print(f'   render ${TS}s: {d:.3f}% ' + ('OK' if d>0.05 else 'sem subtitle nesse instante'))" || true
   done
 fi
 
 echo
-echo "== legendas agora:"; sed 's/^/     /' "$TMP/depois.txt"
+echo "== subtitles agora:"; sed 's/^/     /' "$TMP/depois.txt"
 echo "== CONCLUIDO em $(($(date +%s)-T0))s -> faixa '$NOME' injetada em: $ARQ"

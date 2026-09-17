@@ -5,14 +5,14 @@ Faz o que o wizard de 1o acesso faria, via API, sem tela. O media server e o
 JELLYSEERR_SERVER (default jellyfin):
   1. espera a API subir
   2. autentica e configura o media server:
-     - jellyfin: login por usuario/senha (hostname/porta internos do compose,
-       serverType=JELLYFIN) — o Jellyseerr grava as settings do servidor, cria a
-       API key dele no Jellyfin e cria o dono/admin (1o login)
+     - jellyfin: login por user/password (hostname/port internos do compose,
+       serverType=JELLYFIN) — o Jellyseerr grava as settings do servidor, creates a
+       API key dele no Jellyfin e creates o dono/admin (1o login)
      - plex: login com o token do plex.tv do dono (PLEX_TOKEN ou lido do
        Preferences.xml do Plex do stack) — valida a conta, testa o servidor
-       (grava machineId/nome) e salva as bibliotecas sincronizadas
+       (grava machineId/name) e salva as bibliotecas sincronizadas
   3. adiciona o Sonarr como servidor de series: valida a conexao
-     (POST /settings/sonarr/test) e usa os perfis/root folders REAIS que o
+     (POST /settings/sonarr/test) e usa os profiles/root folders REAIS que o
      Jellyseerr ve na API do Sonarr
   4. foco em anime (default ON): filtro global de Discover (originalLanguage
      = ja + discoverRegion = JP), sliders de FILME/trending desligados (sem
@@ -21,20 +21,20 @@ JELLYSEERR_SERVER (default jellyfin):
   5. auto-approve dos pedidos (default ON): defaultPermissions = 160
      (REQUEST|AUTO_APPROVE) e AUTO_APPROVE nos usuarios comuns ja existentes
   6. (plex) Plex Watchlist Sync: liga watchlistSyncMovies/Tv nos usuarios com
-     conta Plex vinculada — item novo no Watchlist do Plex vira pedido sozinho
+     conta Plex vinculada — item new no Watchlist do Plex vira pedido sozinho
   7. imprime o acesso e a API key do Jellyseerr (integracao externa)
 
 Idempotente: setup completo + Sonarr configurado + foco em anime -> nada a fazer.
 
 Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
-     JELLYSEERR_HOST (default jellyseerr.localhost — Host header da rota),
-     JELLYFIN_PASSWORD (default admin123 — senha do admin do Jellyfin),
+     JELLYSEERR_HOST (default jellyseerr.localhost — Host header da route),
+     JELLYFIN_PASSWORD (default admin123 — password do admin do Jellyfin),
      JELLYFIN_ADMIN_USER (default admin),
      JELLYFIN_HOSTNAME / JELLYFIN_PORT (default jellyfin / 8096 — como o
-     Jellyseerr fala com o Jellyfin dentro da rede do compose),
+     Jellyseerr fala com o Jellyfin dentro da network do compose),
      SONARR_BASE (default http://127.0.0.1:32560 — API do Sonarr),
      SONARR_HOSTNAME / SONARR_PORT (default sonarr / 8989),
-     SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o perfil),
+     SONARR_PROFILE (default 'CR padrão' se existir, senao o 1o profile),
      JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
      JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP),
      JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe),
@@ -42,8 +42,8 @@ Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
      PLEX_TOKEN (token do plex.tv; default: le PlexOnlineToken de PLEX_CONFIG),
      PLEX_CONFIG (default <stack>/plex/config/.../Preferences.xml),
      PLEX_HOSTNAME / PLEX_PORT (default plex / 32400 — como o Jellyseerr fala
-     com o Plex dentro da rede do compose),
-     PLEX_LIBRARIES (nomes separados por virgula; default = todas),
+     com o Plex dentro da network do compose),
+     PLEX_LIBRARIES (names separados por virgula; default = todas),
      JELLYSEERR_WATCHLIST_SYNC (default 1 no plex, 0 no jellyfin).
 """
 import json
@@ -105,9 +105,9 @@ def plex_token() -> str:
     tok = os.environ.get("PLEX_TOKEN", "").strip()
     if tok:
         return tok
-    for caminho in PLEX_CONFIGS:
-        if os.path.exists(caminho):
-            txt = open(caminho, encoding="utf-8", errors="replace").read()
+    for path in PLEX_CONFIGS:
+        if os.path.exists(path):
+            txt = open(path, encoding="utf-8", errors="replace").read()
             m = re.search(r'PlexOnlineToken="([^"]+)"', txt)
             if m:
                 return m.group(1)
@@ -134,7 +134,7 @@ def bad(msg: str) -> None:
 
 def api(method: str, path: str, body: Any = None,
         timeout: int = 30) -> tuple[int, Any]:
-    """API do Jellyseerr (rota pelo nginx: Host header jellyseerr.localhost)."""
+    """API do Jellyseerr (route pelo nginx: Host header jellyseerr.localhost)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         f"{BASE}/api/v1{path}", data=data, method=method,
@@ -186,7 +186,7 @@ initialized = bool(public.get("initialized"))
 # 2) autentica e configura o media server (Plex ou Jellyfin).
 if SERVER == "plex":
     # -- Plex: o token do plex.tv do dono autentica (grava o plexToken no admin);
-    #    o POST /settings/plex testa a conexao (grava machineId + nome) e o
+    #    o POST /settings/plex testa a conexao (grava machineId + name) e o
     #    GET /settings/plex/library lista as bibliotecas do servidor.
     tok = plex_token()
     if not tok:
@@ -211,29 +211,29 @@ if SERVER == "plex":
         bad(f"conectar no servidor Plex ({PLEX_HOSTNAME}:{PLEX_PORT}): HTTP {s} {j}")
         sys.exit(1)
 
-    # bibliotecas: a rota so lista o que ja esta salvo — sincroniza com ?sync=1
+    # bibliotecas: a route so lista o que ja esta salvo — sincroniza com ?sync=1
     # e habilita com ?enable=<id>,<id> (e o que a UI do wizard faz)
     s, libs = api("GET", "/settings/plex/library?sync=1", timeout=120)
     if isinstance(libs, list) and libs:
         escolhidas = [x.get("id") for x in libs
                       if not PLEX_LIBRARIES or x.get("name") in PLEX_LIBRARIES]
-        if not escolhidas:          # nenhum nome de PLEX_LIBRARIES bateu -> todas
+        if not escolhidas:          # nenhum name de PLEX_LIBRARIES bateu -> todas
             escolhidas = [x.get("id") for x in libs]
         s, r = api("GET", "/settings/plex/library?enable=" + ",".join(escolhidas),
                    timeout=60)
-        nomes = ", ".join(str(x.get("name")) for x in libs if x.get("id") in escolhidas)
+        names = ", ".join(str(x.get("name")) for x in libs if x.get("id") in escolhidas)
         if s == 200 and isinstance(r, list):
-            ok(f"bibliotecas sincronizadas ({len(escolhidas)}): {nomes or '-'}")
+            ok(f"bibliotecas sincronizadas ({len(escolhidas)}): {names or '-'}")
         else:
             bad(f"habilitar bibliotecas do Plex: HTTP {s} {r}")
     else:
-        print(f"  (aviso) sem bibliotecas em GET /settings/plex/library?sync=1: "
+        print(f"  (warning) sem bibliotecas em GET /settings/plex/library?sync=1: "
               f"HTTP {s} {libs}")
 else:
-    # -- Jellyfin (default). Tenta primeiro SO usuario/senha (instancia ja
+    # -- Jellyfin (default). Tenta primeiro SO user/password (instancia ja
     #    configurada; mandar hostname da 500 'already configured'). Se o
     #    Jellyseerr responder que falta hostname, e setup pendente: manda
-    #    hostname/porta + serverType (grava as settings do servidor, cria a
+    #    hostname/port + serverType (grava as settings do servidor, creates a
     #    API key dele no Jellyfin e o dono/admin).
     creds: dict[str, Any] = {"username": JELLYFIN_ADMIN_USER,
                              "password": JELLYFIN_PASSWORD}
@@ -259,7 +259,7 @@ else:
     authed = isinstance(j, dict) and (j.get("id") is not None or j.get("user"))
     if s in (200, 201) and authed:
         if initialized:
-            ok("login ok (sessao de admin)")
+            ok("login ok (session de admin)")
         else:
             ok(f"Jellyseerr inicializado (Jellyfin {JELLYFIN_HOSTNAME}:{JELLYFIN_PORT}, "
                f"dono '{JELLYFIN_ADMIN_USER}')")
@@ -273,7 +273,7 @@ api_key = (main or {}).get("apiKey", "") if isinstance(main, dict) else ""
 if api_key:
     ok(f"API key do Jellyseerr: {api_key}")
 else:
-    print(f"  (aviso) sem API key em /settings/main: HTTP {s} {main}")
+    print(f"  (warning) sem API key em /settings/main: HTTP {s} {main}")
 
 # 4) Sonarr como servidor de series
 key = sonarr_key()
@@ -289,15 +289,15 @@ already = isinstance(srvs, list) and any(
 if already:
     ok(f"Sonarr ja configurado ({SONARR_HOSTNAME}:{SONARR_PORT})")
 else:
-    # 4a) valida a conexao e pega perfis/root folders REAIS (como o wizard faz)
+    # 4a) valida a conexao e pega profiles/root folders REAIS (como o wizard faz)
     base_body = {"hostname": SONARR_HOSTNAME, "port": SONARR_PORT,
                  "apiKey": key, "useSsl": False, "baseUrl": ""}
     s, t = api("POST", "/settings/sonarr/test", base_body, timeout=60)
     if s != 200 or not isinstance(t, dict):
         bad(f"testar conexao com o Sonarr: HTTP {s} {t}")
         sys.exit(1)
-    ok(f"conexao com o Sonarr ok ({len(t.get('profiles', []))} perfis, "
-       f"{len(t.get('rootFolders', []))} pastas)")
+    ok(f"conexao com o Sonarr ok ({len(t.get('profiles', []))} profiles, "
+       f"{len(t.get('rootFolders', []))} folders)")
 
     profs = t.get("profiles", [])
     roots = t.get("rootFolders", [])
@@ -305,12 +305,12 @@ else:
         (profs[0] if profs else None)
     root = roots[0] if roots else None
     if not prof or not root:
-        bad("Sonarr sem perfil/root folder — adicione pelo wizard no Jellyseerr")
+        bad("Sonarr sem profile/root folder — adicione pelo wizard no Jellyseerr")
         sys.exit(1)
 
-    # 4b) adiciona o servidor (is4k=False; series/anime 'standard' + pasta
-    #     flat — o stack usa numeracao SxxExx e o script de licenca BR troca o
-    #     perfil por serie no onSeriesAdd do Sonarr)
+    # 4b) adiciona o servidor (is4k=False; series/anime 'standard' + folder
+    #     flat — o stack usa numeracao SxxExx e o script de license BR troca o
+    #     profile por series no onSeriesAdd do Sonarr)
     sonarr_body = {
         "name": "Sonarr", "hostname": SONARR_HOSTNAME, "port": SONARR_PORT,
         "apiKey": key, "useSsl": False, "baseUrl": "",
@@ -327,12 +327,12 @@ else:
     }
     s, j = api("POST", "/settings/sonarr", sonarr_body)
     if s == 201:
-        ok(f"Sonarr adicionado (perfil '{prof['name']}', pasta {root['path']})")
+        ok(f"Sonarr adicionado (profile '{prof['name']}', folder {root['path']})")
     else:
         bad(f"adicionar Sonarr: HTTP {s} {j}")
 
 # 5) foco em anime (default ON — ver docstring). O originalLanguage e filtro
-#    GLOBAL do TMDB em todas as rotas do Discover; o Trending e a unica slider
+#    GLOBAL do TMDB em todas as routes do Discover; o Trending e a unica slider
 #    que nao aceita esse filtro (desligada). Sem Radarr, as sliders de filme
 #    nao teriam como ser atendidas.
 if ANIME_FOCUS:
@@ -351,7 +351,7 @@ if ANIME_FOCUS:
             if s in (200, 201):
                 ok(f"Discover filtrado (idioma '{ORIG_LANG or '-'}', regiao '{DISCOVER_REGION or '-'}')")
             else:
-                bad(f"aplicar filtro de Discover: HTTP {s} {r}")
+                bad(f"apply filtro de Discover: HTTP {s} {r}")
         else:
             ok(f"filtro de Discover ja aplicado ({ORIG_LANG or '-'}/{DISCOVER_REGION or '-'})")
 
@@ -379,10 +379,10 @@ if ANIME_FOCUS:
         else:
             ok("sliders do Discover ja em modo anime")
 
-# 6) auto-approve: pedido de usuario comum cai aprovado direto no Sonarr (sem
-#    fila de aprovacao no Jellyseerr). REQUEST=32, AUTO_APPROVE=128; a checagem
+# 6) auto-approve: pedido de user comum cai aprovado direto no Sonarr (sem
+#    queue de aprovacao no Jellyseerr). REQUEST=32, AUTO_APPROVE=128; a checagem
 #    do MediaRequest.ts e OR (AUTO_APPROVE || AUTO_APPROVE_TV || MANAGE_REQUESTS)
-#    — AUTO_APPROVE basta p/ serie nao-4K.
+#    — AUTO_APPROVE basta p/ series nao-4K.
 if PERMS:
     s, m = api("GET", "/settings/main")
     if isinstance(m, dict) and m.get("defaultPermissions") != PERMS:
@@ -392,7 +392,7 @@ if PERMS:
         if s in (200, 201):
             ok(f"defaultPermissions = {PERMS} (novos usuarios: REQUEST|AUTO_APPROVE)")
         else:
-            bad(f"aplicar defaultPermissions: HTTP {s} {r}")
+            bad(f"apply defaultPermissions: HTTP {s} {r}")
     elif isinstance(m, dict):
         ok(f"defaultPermissions ja = {PERMS}")
 
@@ -402,19 +402,19 @@ if PERMS:
               if not ((u.get("permissions") or 0) & 2)]        # 2 = ADMIN
     faltando = [u for u in comuns if ((u.get("permissions") or 0) & PERMS) != PERMS]
     for u in faltando:
-        novo = (u.get("permissions") or 0) | PERMS
-        s, r = api("PUT", f"/user/{u['id']}", {"permissions": novo})
+        new = (u.get("permissions") or 0) | PERMS
+        s, r = api("PUT", f"/user/{u['id']}", {"permissions": new})
         if s in (200, 204):
-            ok(f"auto-approve no usuario '{u.get('username') or u.get('jellyfinUsername')}' ({novo})")
+            ok(f"auto-approve no user '{u.get('username') or u.get('jellyfinUsername')}' ({new})")
         else:
-            bad(f"auto-approve no usuario {u['id']}: HTTP {s} {r}")
+            bad(f"auto-approve no user {u['id']}: HTTP {s} {r}")
     if not faltando:
         if comuns:
-            ok(f"auto-approve ja ativo nos {len(comuns)} usuario(s) comum(ns)")
+            ok(f"auto-approve ja active nos {len(comuns)} user(s) comum(ns)")
         else:
-            ok("sem usuario comum ainda — novos herdam defaultPermissions")
+            ok("sem user comum ainda — novos herdam defaultPermissions")
 
-# 7) (plex) Plex Watchlist Sync: item novo no Watchlist do Plex vira pedido.
+# 7) (plex) Plex Watchlist Sync: item new no Watchlist do Plex vira pedido.
 #    O job 'plex-watchlist-sync' processa os usuarios com watchlistSyncMovies/
 #    watchlistSyncTv ligados e conta Plex vinculada.
 if SERVER == "plex" and WATCHLIST_SYNC:
@@ -423,21 +423,21 @@ if SERVER == "plex" and WATCHLIST_SYNC:
                          if isinstance(usuarios, dict) else [])
              if u.get("plexId") or u.get("plexUsername")]
     if not alvos:
-        print("  (aviso) nenhum usuario com conta Plex vinculada — watchlist sync nao ligado")
+        print("  (warning) nenhum user com conta Plex vinculada — watchlist sync nao enabled")
     for u in alvos:
         s, st = api("GET", f"/user/{u['id']}/settings/main")
         quem = u.get("plexUsername") or u.get("username") or u["id"]
         if not isinstance(st, dict):
-            bad(f"ler settings do usuario {quem}: HTTP {s} {st}")
+            bad(f"ler settings do user {quem}: HTTP {s} {st}")
             continue
         if st.get("watchlistSyncMovies") and st.get("watchlistSyncTv"):
-            ok(f"watchlist sync ja ligado ('{quem}')")
+            ok(f"watchlist sync ja enabled ('{quem}')")
             continue
         st["watchlistSyncMovies"] = True
         st["watchlistSyncTv"] = True
         s, r = api("POST", f"/user/{u['id']}/settings/main", st)
         if s in (200, 201):
-            ok(f"watchlist sync ligado ('{quem}')")
+            ok(f"watchlist sync enabled ('{quem}')")
         else:
             bad(f"ligar watchlist sync em {quem}: HTTP {s} {r}")
 
@@ -461,9 +461,9 @@ if FAIL == 0:
         print(f"Foco em anime: Discover filtrado ({ORIG_LANG or '-'}/"
               f"{DISCOVER_REGION or '-'}) + slider 'Anime' no topo")
     if PERMS:
-        print(f"Pedidos: auto-approve ativo (permissions {PERMS} = REQUEST|AUTO_APPROVE)")
+        print(f"Pedidos: auto-approve active (permissions {PERMS} = REQUEST|AUTO_APPROVE)")
     if api_key:
         print(f"API key (integracao externa): {api_key}")
-    print(f"Obs: perfil default do Sonarr na requisicao = '{SONARR_PROFILE}'; o "
-          "script de licenca BR corrige por serie no add.")
+    print(f"Obs: profile default do Sonarr na requisicao = '{SONARR_PROFILE}'; o "
+          "script de license BR corrige por series no add.")
 sys.exit(0 if FAIL == 0 else 1)

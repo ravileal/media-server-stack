@@ -13,7 +13,7 @@ log() {
 log "Seed done for torrent #$TR_TORRENT_ID: $TR_TORRENT_NAME (hash=$TR_TORRENT_HASH)"
 log "Removing torrent and deleting local data from $TR_TORRENT_DIR"
 
-# Remove o torrent e deleta os dados (o Sonarr já copiou pro /animes)
+# Remove o torrent e deleta os data (o Sonarr já copiou pro /animes)
 transmission-remote -n transmission:transmission -t "$TR_TORRENT_ID" --remove-and-delete
 
 if [ $? -eq 0 ]; then

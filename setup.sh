@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Setup do media stack reproduzível.
 # Detecta o que da (PUID/PGID/whitelist da LAN), pergunta o que nao da
-# (paths de midia/downloads, claim do Plex) e sobe o stack ja configurado:
+# (paths de media/downloads, claim do Plex) e sobe o stack ja configurado:
 # .env + settings.json do transmission + compose up + Sonarr (download client
-# Transmission, indexer Nyaa, custom formats, perfis por fonte e script de
-# licenca BR via scripts/sonarr-customize.py).
+# Transmission, indexer Nyaa, custom formats, profiles por fonte e script de
+# license BR via scripts/sonarr-customize.py).
 #
 # Uso:
 #   ./setup.sh                 # interativo: pergunta e oferece subir o stack
-#   ./setup.sh --yes           # aceita defaults, sobe e configura (1 comando)
+#   ./setup.sh --yes           # aceita defaults, sobe e configura (1 command)
 #   ./setup.sh --no-up         # so gera configs, nao sobe o stack
 #   MEDIA_DIR=/x DOWNLOAD_DIR=/y ./setup.sh --yes
 set -euo pipefail
@@ -21,7 +21,7 @@ for a in "$@"; do
     --yes) AUTOYES=1 ;;
     --up)  DO_UP=yes ;;
     --no-up) DO_UP=no ;;
-    *) echo "opcao desconhecida: $a" >&2; exit 2 ;;
+    *) echo "option desconhecida: $a" >&2; exit 2 ;;
   esac
 done
 
@@ -49,7 +49,7 @@ PGID="${PGID:-$(id -g)}"
 TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
 
-# --- 2. Whitelist do Transmission: subnet da interface da rota default ---
+# --- 2. Whitelist do Transmission: subnet da interface da route default ---
 GW_IF="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1 || true)"
 LAN_IP="$(ip -o -f inet addr show "$GW_IF" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
 if [ -n "$LAN_IP" ]; then
@@ -63,11 +63,11 @@ ask WHITELIST "Whitelist RPC do Transmission" "$WHITELIST_DETECTED"
 
 # --- 3. Paths de armazenamento ---
 echo ""
-echo "Onde ficam os dados? (diretorios sao criados se nao existirem)"
-ask MEDIA_DIR   "Biblioteca de midia (vira /animes no Plex/Sonarr; default: ./animes)" "${MEDIA_DIR:-./animes}"
+echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
+ask MEDIA_DIR   "Biblioteca de media (vira /animes no Plex/Sonarr; default: ./animes)" "${MEDIA_DIR:-./animes}"
 ask DOWNLOAD_DIR "Downloads de torrent (vira /downloads no Transmission/Sonarr; default: ./downloads)" "${DOWNLOAD_DIR:-./downloads}"
 
-# absolutiza (compose e .env precisam de path absoluto; ./animes = pasta do stack)
+# absolutiza (compose e .env precisam de path absoluto; ./animes = folder do stack)
 case "$MEDIA_DIR" in
   /*) ;;
   ./*) MEDIA_DIR="$(pwd)/${MEDIA_DIR#./}" ;;
@@ -85,7 +85,7 @@ PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
 # Sablier (opt-in): escala o jellyseerr para zero — acorda no request e para por inatividade.
-# SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e aplica o
+# SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
 # override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
 if [ -z "${SABLIER:-}" ] && [ -f .env ]; then
   SABLIER="$(sed -n 's/^SABLIER=//p' .env | head -1)"
@@ -95,15 +95,15 @@ SABLIER_GRUPO="${SABLIER_GRUPO:-jellyseerr}"
 SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
-# BUS=1 aplica o override docker-compose.bus.yml (hub de eventos por webhook) e constroi a
-# imagem do hub a partir do projeto dele (BUS_DIR). Preserva a flag do .env anterior.
+# BUS=1 applies o override docker-compose.bus.yml (hub de events por webhook) e constroi a
+# image do hub a partir do projeto dele (BUS_DIR). Preserva a flag do .env anterior.
 if [ -z "${BUS:-}" ] && [ -f .env ]; then
   BUS="$(sed -n 's/^BUS=//p' .env | head -1)"
 fi
 BUS="${BUS:-0}"
 BUS_DIR="${BUS_DIR:-$HOME/projects/webhook-bus}"
-BUS_DADOS="${BUS_DADOS:-./bus-dados}"
-export BUS BUS_DIR BUS_DADOS
+BUS_DATA="${BUS_DATA:-./bus-data}"
+export BUS BUS_DIR BUS_DATA
 
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
@@ -112,13 +112,13 @@ COMPOSE_F=""
 [ "$BUS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.bus.yml"
 if [ "$STACK" = "plex" ]; then
   echo ""
-  echo "Plex: se ja tem servidor, deixe vazio. Se for novo, gere um codigo em"
+  echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
   echo "https://plex.tv/claim e cole abaixo (expira em ~4 minutos)."
   ask PLEX_CLAIM "PLEX_CLAIM" ""
 else
   echo ""
   echo "Jellyfin: sem claim — o setup configura o admin e a biblioteca via API."
-  ask JELLYFIN_PASSWORD "Senha do admin do Jellyfin (LAN; marque Remember me no 1o login)" "${JELLYFIN_PASSWORD:-admin123}"
+  ask JELLYFIN_PASSWORD "Password do admin do Jellyfin (LAN; marque Remember me no 1o login)" "${JELLYFIN_PASSWORD:-admin123}"
   PLEX_CLAIM=""
 fi
 
@@ -156,9 +156,9 @@ echo ""
 echo ".env gerado:"
 sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
 
-# --- 5b. Sablier: gera o conf do nginx a partir do conf padrao ---
-# O conf padrao nunca e editado: com SABLIER=0 nao existe wasm{} nem proxy_wasm (o nginx
-# oficial nao carrega WASM) e o arquivo gerado e removido — idempotente e reversivel.
+# --- 5b. Sablier: gera o conf do nginx a partir do conf default ---
+# O conf default nunca e editado: com SABLIER=0 nao existe wasm{} nem proxy_wasm (o nginx
+# oficial nao carrega WASM) e o file gerado e removido — idempotente e reversivel.
 if [ "$SABLIER" = "1" ]; then
   CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="jellyseerr.localhost"
   [ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="jellyseerr.localhost litefin-seerr"; }
@@ -178,7 +178,7 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode jellyfin/config sonarr/config jellyseerr/config bus-dados "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+for d in config transcode jellyfin/config sonarr/config jellyseerr/config bus-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
@@ -199,28 +199,28 @@ if [ "$DO_UP" = "no" ]; then
 fi
 
 if ! command -v docker >/dev/null 2>&1; then
-  echo "ERRO: docker nao encontrado. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
+  echo "ERRO: docker nao found. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
   exit 1
 fi
 
 echo ""
 echo "== Subindo o stack (STACK=$STACK) =="
-# com Sablier o nginx e a imagem com Proxy-WASM (nginx-wasm/Dockerfile)
+# com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
-# com BUS=1 a imagem do hub vem do projeto dele (o codigo do hub nao mora neste repo)
+# com BUS=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 [ "$BUS" = "1" ] && docker build -q -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
 docker compose $COMPOSE_F up -d
 if [ "$SABLIER" = "1" ]; then
-  echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (sessao $SABLIER_SESSAO)."
+  echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
 fi
 if [ "$BUS" = "1" ]; then
-  echo "   Bus: hub de eventos em http://bus.localhost (retry por assinante, retencao de 30 dias)."
+  echo "   Bus: hub de events em http://bus.localhost (retry por subscriber, retention de 30 days)."
 fi
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
-#        cria download client/indexer/formats/perfis de forma idempotente ---
-# SONARR_BASE: override p/ testes/portas alternativas (default: nginx do stack)
+#        creates download client/indexer/formats/profiles de forma idempotente ---
+# SONARR_BASE: override p/ tests/portas alternativas (default: nginx do stack)
 export SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
 API="$SONARR_BASE/api/v3"
 HOST_H="Host: sonarr.localhost"
@@ -243,19 +243,19 @@ if [ "$UP" != "1" ]; then
 fi
 echo "  Sonarr no ar."
 
-# --- 10. Customize: download client + indexer + perfis por fonte + licenca BR ---
+# --- 10. Customize: download client + indexer + profiles por fonte + license BR ---
 if command -v python3 >/dev/null 2>&1; then
   echo ""
-  echo "== Customizando Sonarr (formats, perfis CR/DSNP/AMZ/Genérico, licenca BR) =="
+  echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
   python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
 else
   echo ""
-  echo "AVISO: python3 nao instalado — pulei a customizacao de perfis/formats."
+  echo "AVISO: python3 nao installed — pulei a customizacao de profiles/formats."
   echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
 fi
 
 # --- 11. Media server pos-up ---
-#      plex: biblioteca 'Animes' via SQLite (a API do Plex recusa criar secao)
+#      plex: biblioteca 'Animes' via SQLite (a API do Plex recusa create secao)
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
 if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
@@ -267,7 +267,7 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
   # PLEX_TOKEN=... pra forcar outro token). Media server = plex.
   echo ""
-  echo "== Configurando Jellyseerr/Seerr (pedidos de midia: Plex + Sonarr) =="
+  echo "== Configurando Jellyseerr/Seerr (pedidos de media: Plex + Sonarr) =="
   JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
   JELLYSEERR_SERVER=plex \
     python3 scripts/jellyseerr-setup.py \
@@ -280,7 +280,7 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
     || echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
 
   echo ""
-  echo "== Configurando Jellyseerr (pedidos de midia: Jellyfin + Sonarr) =="
+  echo "== Configurando Jellyseerr (pedidos de media: Jellyfin + Sonarr) =="
   JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
   JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
     python3 scripts/jellyseerr-setup.py \
@@ -298,17 +298,17 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
       || echo "  rode depois: LITEFIN_PLUGIN=1 python3 scripts/litefin-plugin-setup.py"
   fi
 
-  # ptbr-subs (opt-in PTBR_SUBS=1): traduz a legenda embutida EN->PT-BR no import.
+  # translator (opt-in PTBR_SUBS=1): translate a subtitle embutida EN->PT-BR no import.
   # O build baixa ffmpeg estatico + modelo Argos (~100 MB) e roda um smoke test de
-  # traducao — por isso so e construido quando pedido. A notification que dispara
+  # translation — por isso so e construido quando pedido. A notification que dispara
   # isso no Sonarr e criada pelo sonarr-customize.py (mesma flag).
   if [ "${PTBR_SUBS:-0}" = "1" ]; then
     echo ""
-    echo "== ptbr-subs (traducao EN->PT-BR da legenda embutida no import) =="
-    echo "  construindo a imagem (pode levar alguns minutos na 1a vez)..."
-    docker compose $COMPOSE_F --profile ptbr up -d --build ptbr-subs \
-      || echo "  falhou — rode depois: docker compose --profile ptbr up -d --build ptbr-subs"
-    CID="$(docker compose $COMPOSE_F --profile ptbr ps -q ptbr-subs 2>/dev/null || true)"
+    echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
+    echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
+    docker compose $COMPOSE_F --profile ptbr up -d --build translator \
+      || echo "  falhou — rode depois: docker compose --profile ptbr up -d --build translator"
+    CID="$(docker compose $COMPOSE_F --profile ptbr ps -q translator 2>/dev/null || true)"
     PT_ST=""
     for i in $(seq 1 60); do  # ate ~3min
       PT_ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
@@ -316,16 +316,16 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
       sleep 3
     done
     if [ "$PT_ST" = "healthy" ]; then
-      echo "  ptbr-subs no ar (healthcheck ok) — traduz so quando falta PT e existe EN"
+      echo "  translator no ar (healthcheck ok) — translate so quando falta PT e existe EN"
     else
-      echo "  AVISO: ptbr-subs ainda sem healthcheck ok (veja: docker logs ptbr-subs)"
+      echo "  AVISO: translator ainda sem healthcheck ok (veja: docker logs translator)"
     fi
   fi
 fi
 
 echo ""
 # --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
-#      (flavor jellyfin: sem claim — nada a verificar)
+#      (flavor jellyfin: sem claim — nada a verify)
 if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="
   PLEXTOK=""
@@ -341,16 +341,16 @@ if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   else
     echo "  AVISO: Plex NAO claimado (sem PlexOnlineToken em Preferences.xml)."
     echo "  Causas comuns: codigo PLEX_CLAIM expirou (~4min de validade) antes do"
-    echo "  1o boot, ou sem acesso a plex.tv na rede. Fix: gere codigo novo em"
+    echo "  1o boot, ou sem acesso a plex.tv na network. Fix: gere codigo new em"
     echo "  https://www.plex.tv/claim/ e rode no host:"
     echo "    curl -X PUT 'http://localhost:32400/:/claim?token=CODIGO_NOVO'"
-    echo "  (validade ~4min; alternativamente recrie o plex com PLEX_CLAIM novo)"
+    echo "  (validade ~4min; alternativamente recrie o plex com PLEX_CLAIM new)"
   fi
 fi
 
 echo ""
 echo "== Pronto =="
-echo "  Midia:     $MEDIA_DIR   (pastas romaji por serie, ex: /animes/Bleach)"
+echo "  Media:     $MEDIA_DIR   (folders romaji por series, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
 if [ "$STACK" = "plex" ]; then
   if [ -n "$PLEX_CLAIM" ]; then
@@ -360,19 +360,19 @@ if [ "$STACK" = "plex" ]; then
   fi
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
-  echo "  Jellyseerr/Seerr: pedidos de midia (Discover + busca) — http://localhost:32560"
+  echo "  Jellyseerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
   echo "                    com Host: jellyseerr.localhost; ja configurado com Plex+Sonarr"
   echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
 else
-  echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM senha"
-  echo "            (so digita o nome); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
+  echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM password"
+  echo "            (so digita o name); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
   echo "  Jellyfin: refresh automatico quando o Sonarr importar (notification 'Jellyfin Refresh');"
-  echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como rede de seguranca"
-  echo "  Jellyfin: playback padrao audio japones + legenda pt-BR sempre (override:"
+  echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como network de seguranca"
+  echo "  Jellyfin: playback default audio japones + subtitle pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
-  echo "  Jellyseerr: pedidos de midia (Jellyfin atras dele) — http://localhost:32560"
+  echo "  Jellyseerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
   echo "              com Host: jellyseerr.localhost; ja configurado com Jellyfin+Sonarr"
-  [ "${PTBR_SUBS:-0}" = "1" ] && echo "  ptbr-subs: traducao EN->PT-BR automatica no import (log: docker logs ptbr-subs)"
-  [ "${LITEFIN_PLUGIN:-0}" = "1" ] && echo "  Litefin (TV): plugin companion instalado + Discover so de anime"
+  [ "${PTBR_SUBS:-0}" = "1" ] && echo "  translator: translation EN->PT-BR automatica no import (log: docker logs translator)"
+  [ "${LITEFIN_PLUGIN:-0}" = "1" ] && echo "  Litefin (TV): plugin companion installed + Discover so de anime"
 fi
 echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
