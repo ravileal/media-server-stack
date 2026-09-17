@@ -1,4 +1,58 @@
 {
+  "topicos": {
+    "midia.importada": {
+      "descricao": "Midia importada no Sonarr (Download/Upgrade)",
+      "assinantes": [
+        {"nome": "ptbr-subs", "tipo": "webhook",
+         "url": "http://ptbr-subs:8080/eventos",
+         "max_tentativas": 4, "backoff_ms": 5000},
+        {"nome": "import-progressivo", "tipo": "comando",
+         "comando": "import-progressivo", "timeout_ms": 300000},
+        {"nome": "jellyfin-refresh", "tipo": "comando",
+         "comando": "jellyfin-refresh", "timeout_ms": 120000}
+      ]
+    },
+    "episodio.prioridade": {
+      "descricao": "Episodio ganhou prioridade na fila (Grab)",
+      "assinantes": [
+        {"nome": "prioriza-eps", "tipo": "comando",
+         "comando": "prioriza-eps", "timeout_ms": 120000}
+      ]
+    },
+    "midia.adicionada": {
+      "descricao": "Serie adicionada no Sonarr (SeriesAdd)",
+      "assinantes": [
+        {"nome": "licenca-br", "tipo": "comando",
+         "comando": "licenca-br", "timeout_ms": 120000}
+      ]
+    },
+    "serie.removida": {
+      "descricao": "Serie removida do Sonarr (SeriesDelete)",
+      "assinantes": [
+        {"nome": "jellyfin-refresh", "tipo": "comando",
+         "comando": "jellyfin-refresh", "timeout_ms": 120000}
+      ]
+    },
+    "arquivo.removido": {
+      "descricao": "Arquivo de episodio removido (EpisodeFileDelete)",
+      "assinantes": [
+        {"nome": "jellyfin-refresh", "tipo": "comando",
+         "comando": "jellyfin-refresh", "timeout_ms": 120000}
+      ]
+    },
+    "arquivo.renomeado": {
+      "descricao": "Arquivo renomeado pelo Sonarr (Rename)",
+      "assinantes": []
+    },
+    "legenda.status": {
+      "descricao": "Resultado da traducao de legenda (ptbr-subs)",
+      "assinantes": []
+    },
+    "nao.classificado": {
+      "descricao": "Evento recebido no /ingest sem rota na tabela",
+      "assinantes": []
+    }
+  },
   "produtores": {
     "sonarr": {
       "seletor": "/eventType",

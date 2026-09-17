@@ -1,28 +1,26 @@
 #!/usr/bin/env python3
-"""bus-provisionar.py — a topologia do hub (webhook-bus) num lugar so.
+"""bus-provisionar.py — aplica a topologia do hub (webhook-bus) a partir do JSON.
 
-Idempotente: cria TODOS os topicos e os assinantes ATIVOS. Os assinantes que
-ainda nao estao ligados ficam documentados (comentados) na tabela abaixo, sem
-serem criados:
+A tabela NAO mora mais aqui: ela vive em `scripts/rotas.json`, o MESMO arquivo que
+o hub le como `--rotas`. Secoes:
 
-    topico               assinante           tipo     destino
-    midia.importada      ptbr-subs           webhook  http://ptbr-subs:8080/eventos (4 tent./5s)
-    midia.importada      import-progressivo  comando  import-progressivo (300000 ms)
-    midia.importada      jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
-    episodio.prioridade  prioriza-eps        comando  prioriza-eps (120000 ms)
-    midia.adicionada     licenca-br          comando  licenca-br (120000 ms)
-    serie.removida       jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
-    arquivo.removido     jellyfin-refresh    comando  jellyfin-refresh (120000 ms)
+    topicos:       topico -> { descricao, assinantes[] }   (o que este script cria)
+    produtores:    produtor -> { seletor, rotas, campos }  (o roteamento do /ingest)
+    topico_padrao: destino dos eventos sem rota
 
-    O MESMO comando jellyfin-refresh assina midia.importada, serie.removida e
-    arquivo.removido; ele decide pelo campo `evento` do JSON. Era um CustomScript
-    direto no Sonarr com 4 eventos; agora o fan-out e do hub.
+Cada assinante: { nome, tipo: webhook|comando, url | comando, timeout_ms?,
+max_tentativas?, backoff_ms? }.
 
-Os TOPICOS existem antes de qualquer produtor publicar (topico inexistente ->
-HTTP 404 e o evento se perde, porque o produtor e fire-and-forget).
+Idempotente: cria o que falta e pula o que ja existe (casando por nome DENTRO do
+topico). Os TOPICOS existem antes de qualquer produtor publicar (topico inexistente
+-> HTTP 404 e o evento se perde, porque o produtor e fire-and-forget).
+
+O mesmo comando `jellyfin-refresh` assina midia.importada, serie.removida e
+arquivo.removido; ele decide pelo campo `evento` do JSON — o fan-out e do hub.
 
 Uso (repo root):  python3 scripts/bus-provisionar.py
 Env: BUS_URL (default http://bus:8095) — entre containers o nome e `bus`.
+     ROTAS_JSON (default scripts/rotas.json).
 """
 import json
 import os
@@ -32,88 +30,25 @@ from urllib.error import HTTPError, URLError
 
 BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
 
-# Tópicos criados agora + assinantes ATIVOS (o que o script cria de fato).
-# Cada comentário marca o assinante planejado que ainda NÃO é criado.
-TOPOLOGIA = [
-    {
-        "nome": "midia.importada",
-        "descricao": "Midia importada no Sonarr (Download/Upgrade)",
-        "assinantes": [
-            {"nome": "ptbr-subs", "tipo": "webhook",
-             "url": "http://ptbr-subs:8080/eventos",
-             "max_tentativas": 4, "backoff_ms": 5000},
-            # import-progressivo espera o pack terminar de baixar (polling
-            # sincrono) — teto maior que o dos outros comandos.
-            {"nome": "import-progressivo", "tipo": "comando",
-             "comando": "import-progressivo", "timeout_ms": 300000},
-            # jellyfin-refresh: refresh da lib quando o arquivo foi importado
-            # (Download/Upgrade). Decide pelo campo `evento` do JSON.
-            {"nome": "jellyfin-refresh", "tipo": "comando",
-             "comando": "jellyfin-refresh", "timeout_ms": 120000},
-        ],
-    },
-    # episodio.prioridade -> prioriza-eps (comando): script na allowlist do
-    # executor (executor/scripts/prioriza-eps.sh).
-    {
-        "nome": "episodio.prioridade",
-        "descricao": "Episodio ganhou prioridade na fila (Grab)",
-        "assinantes": [
-            {"nome": "prioriza-eps", "tipo": "comando",
-             "comando": "prioriza-eps", "timeout_ms": 120000},
-        ],
-    },
-    # midia.adicionada -> licenca-br (comando): script na allowlist do executor
-    # (executor/scripts/licenca-br.sh).
-    {
-        "nome": "midia.adicionada",
-        "descricao": "Serie adicionada no Sonarr (SeriesAdd)",
-        "assinantes": [
-            {"nome": "licenca-br", "tipo": "comando",
-             "comando": "licenca-br", "timeout_ms": 120000},
-        ],
-    },
-    # serie.removida -> jellyfin-refresh (comando): apaga o item no Jellyfin
-    # (match por tvdb_id) e reinicia o Sonarr (bug #8770). O mesmo script
-    # (executor/scripts/jellyfin-refresh.sh) assina os tres topicos.
-    {
-        "nome": "serie.removida",
-        "descricao": "Serie removida do Sonarr (SeriesDelete)",
-        "assinantes": [
-            {"nome": "jellyfin-refresh", "tipo": "comando",
-             "comando": "jellyfin-refresh", "timeout_ms": 120000},
-        ],
-    },
-    # arquivo.removido -> jellyfin-refresh (comando): apaga o item Episode
-    # (match por caminho). Mesmo comando dos outros dois topicos.
-    {
-        "nome": "arquivo.removido",
-        "descricao": "Arquivo de episodio removido (EpisodeFileDelete)",
-        "assinantes": [
-            {"nome": "jellyfin-refresh", "tipo": "comando",
-             "comando": "jellyfin-refresh", "timeout_ms": 120000},
-        ],
-    },
-    # legenda.status: ainda sem assinante.
-    {
-        "nome": "legenda.status",
-        "descricao": "Resultado da traducao de legenda (ptbr-subs)",
-        "assinantes": [],
-    },
-    # arquivo.renomeado: o Sonarr emite Rename e o /ingest roteia pra ca. Sem assinante
-    # (o evento fica guardado) — mas o topico PRECISA existir: topico inexistente
-    # derruba o evento na publicacao.
-    {
-        "nome": "arquivo.renomeado",
-        "descricao": "Arquivo renomeado pelo Sonarr (Rename)",
-        "assinantes": [],
-    },
-    # nao.classificado: destino dos eventos que nao casam com nenhuma rota do /ingest.
-    {
-        "nome": "nao.classificado",
-        "descricao": "Evento recebido no /ingest sem rota na tabela",
-        "assinantes": [],
-    },
-]
+# A topologia mora ao lado deste script, no rotas.json — o mesmo arquivo que o hub
+# le como --rotas (secao `topicos`). O fluxo inteiro fica descrito por um arquivo
+# so, e nao por codigo.
+ROTAS_JSON = os.environ.get(
+    "ROTAS_JSON",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "rotas.json"))
+
+
+def carregar_tabela(caminho: str = ROTAS_JSON) -> list[dict]:
+    """Le a secao `topicos` do JSON, no formato que o main consome."""
+    if not os.path.exists(caminho):
+        raise SystemExit(f"tabela de rotas nao encontrada: {caminho}")
+    with open(caminho, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    topicos = cfg.get("topicos") or {}
+    if not topicos:
+        raise SystemExit(f"{caminho}: secao 'topicos' vazia ou ausente")
+    return [{"nome": nome, **corpo, "assinantes": corpo.get("assinantes") or []}
+            for nome, corpo in topicos.items()]
 
 
 def api(method: str, path: str, body: Any = None) -> tuple[int, Any]:
@@ -140,7 +75,7 @@ def main() -> None:
 
     existentes = {t.get("nome"): t for t in topicos}
     criados = 0
-    for topico in TOPOLOGIA:
+    for topico in carregar_tabela():
         nome = topico["nome"]
         atual = existentes.get(nome)
         if atual is None:

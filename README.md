@@ -491,7 +491,7 @@ log de tentativas e **retenção de 30 dias** com limpeza automática. O código
 | `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (imagem `webhook-bus:local`, SQLite em `./bus-dados`) |
 | rota `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a rota devolve 502 em vez de o nginx não subir |
 | `ptbr-subs` → `POST /eventos` | torna o serviço **assinante** de um tópico (o `GET /translate` continua igual) |
-| `scripts/rotas.json` | tabela de rotas do `POST /ingest`: o Sonarr manda o payload dele (Webhook nativa do Sonarr) e o hub decide o tópico por `eventType` — nenhum script mora no container |
+| `scripts/rotas.json` | **a config do fluxo de eventos num arquivo só**: seção `topicos` (tópicos + assinantes) e `produtores` (rotas de entrada + mapa de campos do `POST /ingest`) — o provisioner aplica essa tabela |
 
 ### Como ligar/desligar (opt-in idempotente)
 
@@ -551,15 +551,16 @@ assinante (mesmo backoff, mesmo `/entregas`).
   `episodio.prioridade` (Grab), `midia.adicionada` (SeriesAdd), `serie.removida` (SeriesDelete),
   `arquivo.removido` (EpisodeFileDelete), `arquivo.renomeado` (Rename) e `legenda.status`
   (publicado pelo próprio `ptbr-subs` depois de traduzir, ok ou falha).
-- **A topologia mora em `scripts/bus-provisionar.py`** (idempotente): cria os tópicos e os
-  assinantes. O tópico precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
+- **A topologia mora em `scripts/rotas.json`** (seção `topicos`); quem **aplica** é o
+  `scripts/bus-provisionar.py` (idempotente): cria os tópicos e os assinantes que faltam. O tópico
+  precisa existir **antes** — ingest de tópico inexistente devolve **404** e o
   evento se perde (o produtor é fire-and-forget).
 - **O caminho direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
   os scripts não são mais instalados no container do Sonarr — quem entrega é o hub, com um assinante
   por ação (`ptbr-subs` e `import-progressivo` em `midia.importada`; `licenca-br` em
   `midia.adicionada`; `prioriza-eps` em `episodio.prioridade`; topologia em
   `scripts/bus-provisionar.py`). Com `BUS=0` o direto continua, senão o serviço ficaria sem entrega.
-- **E2E:** `scripts/e2e-eventos.sh` dispara um evento de cada tipo pelo hook real e confere o tópico
+- **E2E:** `scripts/e2e-eventos.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de evento, e confere o tópico
   de cada um, a entrega pelo hub e a ausência do caminho direto.
 
 **Pegadinhas (reproduzidas):** a entrega é **at-least-once** — o consumidor deve deduplicar por
