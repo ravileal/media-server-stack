@@ -42,6 +42,16 @@ entrou em P1/P2 abaixo.
   e a pasta mesmo assim sumiu do host.
 
 
+### 4c. `jellyfin-refresh` (caminho Download) devolve 500 em serie ausente
+- **Onde**: `executor/scripts/jellyfin-refresh.sh`, ramo `Download`/`Upgrade`/`Rename`
+- **Sintoma**: no e2e aparece em toda rodada — `event=Download series=Test Hub refresh_http=500
+  (error)`, queima as 5 tentativas e vira `permanent_failure`. A serie do evento sintetico nao
+  existe no Jellyfin, e o refresh responde 500 em vez de 404/no-op.
+- **Impacto**: retry inutil e ruido no `/deliveries`; em prod acontece se a serie for removida do
+  Jellyfin entre o grab e o refresh.
+- **Fix proposto**: mesmo padrao do 4b — tratar 404/500 de "serie ausente" como no-op com log
+  claro, em vez de erro.
+
 ---
 
 ## P2 — higiene e alcance
@@ -62,7 +72,8 @@ entrou em P1/P2 abaixo.
 - **Fix proposto**: Prowlarr (entende alias) ou títulos alternativos por série.
 
 ### 7. Resíduos do teste de 17/09
-- Kijin E24 na biblioteca sem PT-BR (import manual) — decidir se traduz, remove ou deixa.
+- ~~Kijin E24 na biblioteca sem PT-BR~~ — moot: a pasta inteira sumiu do host no mesmo dia
+  (investigar pelo item 3b, que e o mesmo caso).
 - 2 arquivos órfãos em `/downloads` (o import não limpa a origem).
 - Arquivo traduzido ficou com dono `root` (uid do container do Sonarr) — **conferir se acontece no prod**.
 
@@ -73,11 +84,6 @@ entrou em P1/P2 abaixo.
   o EP1 do pack, que e o objetivo) e o resto continua entrando so no fim do pack.
 - **Nao e bug** — e o desenho atual. Para cobrir packs longos: re-arme (o comando publica um novo
   event no hub enquanto a serie estiver na queue) ou um topico de progresso.
-
-### 7c. Campos do event com nome em PT (`titulo`)
-- **Onde**: `scripts/events.json` (`fields`) + os 5 scripts do executor (`jq '.titulo'`)
-- **Sintoma**: o contrato do payload usa `titulo` (enquanto `series_id` e `download_id` ficaram EN).
-- **Fix**: renomear para `title` no `fields` e nos scripts — 6 arquivos, tudo de uma vez.
 
 ### 8. Prosa em PT no codigo (nomes ja estao em ingles)
 
