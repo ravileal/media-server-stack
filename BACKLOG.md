@@ -14,32 +14,10 @@ Fila única de trabalho aberto do sistema: stack (`~/projects/media-stack`), hub
 
 ---
 
-## P0 — quebrado agora
+## P0 — nada aberto
 
-### 1. A imagem `bus-executor:local` não é construída pelo setup
-- **Onde**: `media-stack/setup.sh` (ausente) + `media-stack/executor/` (existe) + hub `--executor-image`
-- **Sintoma**: **20 entregas em `permanent_failure`** — 7 `jellyfin-refresh`, 5 `prioritize-episodes`,
-  5 `progressive-import`, 3 `license-br`. Erro: `docker create: Docker responded with status code 404:
-  No such image: bus-executor:local`.
-- **Impacto**: **os 4 comandos do hub estão mortos** — refresh da biblioteca, licença BR, prioridade
-  de episódios e import progressivo. Não é um recurso: é toda a camada de ações.
-- **Causa**: o `executor/` tem Dockerfile, `runner.py` e os 5 scripts, mas **ninguém constrói a
-  imagem** (`grep executor setup.sh` = vazio). Foi construída à mão uma vez e saiu do host (prune).
-- **Fix proposto**: `setup.sh` constrói a imagem no mesmo padrão dos outros serviços
-  (`docker build -t bus-executor:local executor/`), e o **hub falha no boot** se a imagem não
-  existir — hoje ele sobe e só descobre no primeiro comando, quando o evento já foi perdido.
-
-### 2. `progressive-import` está no tópico errado
-- **Onde**: `media-stack/scripts/events.json` (rotas) + `executor/scripts/progressive-import.sh`
-- **Sintoma**: o script assina `media.imported`, mas foi escrito para o **evento On Grab** do Sonarr
-  (o cabeçalho dele diz isso). `media.imported` só dispara **depois** de um import acontecer →
-  o watcher nasce tarde e encontra a fila vazia.
-- **Rotas hoje**: `Grab -> ['episode.grabbed']` (só `prioritize-episodes`);
-  `media.imported -> ['translator', 'progressive-import', 'jellyfin-refresh']`.
-- **Impacto**: é exatamente o caso "quero o EP 1 sem esperar o pack inteiro" — o mecanismo existe
-  mas nunca roda no momento certo.
-- **Fix proposto**: rotear `Grab` também para o `progressive-import` (seja no tópico
-  `episode.grabbed`, seja num tópico próprio tipo `episode.grabbed`). Decide nome depois.
+Os dois P0 foram fechados em 17/09 (ver **Feito**). O que a implementacao revelou de novo
+entrou em P1/P2 abaixo.
 
 ---
 
@@ -65,6 +43,14 @@ Fila única de trabalho aberto do sistema: stack (`~/projects/media-stack`), hub
 - **Já mitigado em parte**: o race do `mv` foi corrigido (`1e5a5af`) — não ressuscita mais arquivo
   fantasma nem deixa tmp órfão.
 
+### 4b. `jellyfin-refresh` queima 5 tentativas quando a serie nao existe no Jellyfin
+- **Onde**: `executor/scripts/jellyfin-refresh.sh`
+- **Sintoma**: no `SeriesDelete`, o refresh devolve `http=500` para uma serie que nao esta
+  no Jellyfin (caso sintetico do e2e; tambem acontece se a serie foi removida de la antes).
+- **Impacto**: entregas em `temporary_failure` e retry inutil — o refresh nao vai passar.
+- **Fix proposto**: tratar o 500/404 de "serie ausente" como no-op com log claro
+  (mesmo padrao que o `license-br` ganhou para o 404 do Sonarr).
+
 ---
 
 ## P2 — higiene e alcance
@@ -88,6 +74,19 @@ Fila única de trabalho aberto do sistema: stack (`~/projects/media-stack`), hub
 - Kijin E24 na biblioteca sem PT-BR (import manual) — decidir se traduz, remove ou deixa.
 - 2 arquivos órfãos em `/downloads` (o import não limpa a origem).
 - Arquivo traduzido ficou com dono `root` (uid do container do Sonarr) — **conferir se acontece no prod**.
+
+### 7b. `progressive-import`: janela de ~280s por Grab, sem re-arme
+- **Onde**: `executor/scripts/progressive-import.sh` + timeout do assinante no `events.json`
+- **Comportamento**: o script se limita ao teto da entrega (`teto 280s` no proprio log) e nao tem
+  quem o re-dispare depois. Ou seja: importa o que ficou 100% dentro desses ~4,7 min (tipicamente
+  o EP1 do pack, que e o objetivo) e o resto continua entrando so no fim do pack.
+- **Nao e bug** — e o desenho atual. Para cobrir packs longos: re-arme (o comando publica um novo
+  event no hub enquanto a serie estiver na queue) ou um topico de progresso.
+
+### 7c. Campos do event com nome em PT (`titulo`)
+- **Onde**: `scripts/events.json` (`fields`) + os 5 scripts do executor (`jq '.titulo'`)
+- **Sintoma**: o contrato do payload usa `titulo` (enquanto `series_id` e `download_id` ficaram EN).
+- **Fix**: renomear para `title` no `fields` e nos scripts — 6 arquivos, tudo de uma vez.
 
 ### 8. Literalismo residual em comentários e docs
 - Frases que passaram pelo mapa palavra-a-palavra (`table carregada of /data/events.json`).
