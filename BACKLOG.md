@@ -145,6 +145,30 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026 — `5ce9087`** · **P1 #3 fechado**: o `progressive-import` publica um Download por ep
+  que importa (`POST /events/media.imported`), porque o `ManualImport` do Sonarr nao emite webhook —
+  antes o ep entrava na biblioteca e nunca era traduzido. Espera o file aparecer (o import e async)
+  e publica o path real lido de `/api/v3/episodefile`. Sem laco: o `progressive-import` saiu de
+  `media.imported` no P0. Provado com o codigo real extraido do script, em dois passos:
+  `publica_importados` achou o path de um ep e publicou (hub 202, entrega `delivered` no translator);
+  e o caminho completo com fixture sintetica de 2s so com `eng` — publish → hub 202 →
+  `id=55 delivered` → `TRADUZINDO` → `OK (1s)` → `STATUS publicado`, com o arquivo passando de
+  `1,eng` para `1,eng` + `2,por,PT-BR` e a legenda correta. Fixture removida depois.
+- **17/09/2026 — `05f9137` + `f169ab1`** · **P0 fechado**: o `setup.sh` constroi a imagem
+  `bus-executor:local` a partir de `executor/` e **confere** que existe antes de subir o stack
+  (rc=1 se o build falhar); o hub avisa ALTO no boot quando falta, em vez de so descobrir na
+  entrega. Os 4 comandos voltaram: `jellyfin-refresh` (8 entregas `delivered`, `refresh_http=204`),
+  `license-br`, `prioritize-episodes` e `progressive-import`. Antes: 20 entregas em
+  `permanent_failure` com `docker create: 404 No such image`.
+- **17/09/2026 — `f169ab1`** · os nomes das variaveis que o hub injeta no executor estavam
+  **corrompidos pela propria conversao PT→EN**: `WEBHOOK_BUS_AndVENTO` (o glue transformou `EVENTO`
+  em `AndVENTO`) e `WEBHOOK_BUS_TENTATIVA`. Contrato restaurado para `WEBHOOK_BUS_EVENT` /
+  `_EVENT_ID` / `_ATTEMPT`; sem isso todo comando morria com "sem WEBHOOK_BUS_EVENT — nada a fazer".
+- **17/09/2026 — `05f9137`** · `episode.priority` virou `episode.grabbed` com os dois consumidores
+  do Grab (`prioritize-episodes` + `progressive-import`) — era o que impedia o "EP por EP" de pack.
+- **17/09/2026 — `05f9137`** · regressao do rename de profiles corrigida (`license-br.sh`,
+  `e2e-functional.py`, `jellyseerr-setup.py` procuravam `CR padrão`/`Genérico`); `license-br`
+  passou a tratar serie ausente no Sonarr (404) como no-op com log claro.
 - **17/09/2026 — `1e5a5af`** · `translate-episode.sh` aborta (rc=2 "pulado") se o Sonarr substituir
   o arquivo durante a tradução; trap de EXIT limpa o `.translate.tmp.mkv` (vazamento de 965 MB que
   já existia). Verificado com regressão determinística.
