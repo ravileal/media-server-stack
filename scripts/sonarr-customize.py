@@ -695,7 +695,7 @@ def main():
     if IMP_ON:
         if BUS_ON:
             print("  progressive-import: path direto disabled (BUS=1 — vira command "
-                  "progressive-import em media.imported); script nao installed")
+                  "progressive-import em episode.grabbed); script nao installed")
         else:
             if not os.path.exists(IMP_DST):
                 shutil.copy(IMP_SRC, IMP_DST)

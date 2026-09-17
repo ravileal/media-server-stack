@@ -23,16 +23,6 @@ entrou em P1/P2 abaixo.
 
 ## P1 — funciona, mas com furo conhecido
 
-### 4. Upgrade de release descarta tradução pronta
-- **Onde**: quality profile do Sonarr (preferência por MultiSub)
-- **Sintoma**: EP EN-only chega → tradutor traduz (~30s) → minutos depois o RSS pega o MultiSub
-  "melhor" → Sonarr troca e **apaga o arquivo traduzido**.
-- **Impacto**: desperdício de CPU, não de legenda (o MultiSub já vem com `por`). O sistema acerta
-  no fim; só joga trabalho fora no meio.
-- **Fix proposto**: *custom format* preferindo MultiSub (pega direto o que já tem PT-BR), ou aceitar
-  como está e registrar que o tradutor é o **fallback**.
-- **Já mitigado em parte**: o race do `mv` foi corrigido (`1e5a5af`) — não ressuscita mais arquivo
-  fantasma nem deixa tmp órfão.
 
 ### 3b. Descoberto: pasta de serie sumiu do host durante o E2E
 - **Sintoma**: `/animes/Sword of the Demon Hunter - Kijin Gentosho` (9,7 GB, E24 importado)
@@ -44,14 +34,13 @@ entrou em P1/P2 abaixo.
   que rodei eram de `.race-test` e do `bus-data`.
 - **Suspeitas**: remocao de torrent + hardlink/copia do import manual (o E24 veio por ManualImport)
   ou limpeza do proprio Sonarr. Vale reproduzir antes de dar como caso isolado do e2e.
+- **Achado da investigacao**: o `jellyfin-refresh` no `SeriesDelete` buscava
+  `AnyProviderIdEquals=tvdb:<id>` e pegava `.Items[0]` **sem validar**. O Jellyfin, quando o
+  filtro nao casa, devolve a **biblioteca inteira** — com o tvdb sintetico 12345 do harness ele
+  apontou para a primeira serie da biblioteca (o Kijin). O caminho mirava a serie errada
+  (corrigido, ver Feito). O item segue aberto porque o `DELETE` usa `deleteFromFileSystem=false`
+  e a pasta mesmo assim sumiu do host.
 
-### 4b. `jellyfin-refresh` queima 5 tentativas quando a serie nao existe no Jellyfin
-- **Onde**: `executor/scripts/jellyfin-refresh.sh`
-- **Sintoma**: no `SeriesDelete`, o refresh devolve `http=500` para uma serie que nao esta
-  no Jellyfin (caso sintetico do e2e; tambem acontece se a serie foi removida de la antes).
-- **Impacto**: entregas em `temporary_failure` e retry inutil — o refresh nao vai passar.
-- **Fix proposto**: tratar o 500/404 de "serie ausente" como no-op com log claro
-  (mesmo padrao que o `license-br` ganhou para o 404 do Sonarr).
 
 ---
 
@@ -145,6 +134,25 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · **P1 #4 e #4b fechados.**
+  **#4 (upgrade descarta traducao)** — veredito: o *custom format* que prefere MultiSub **ja
+  existia** (`MultiSub` +25 e `Erai-raws` +200 nas 4 profiles, conferido na API do Sonarr), entao
+  o upgrade para um MultiSub que chega depois e **intencional** (o tradutor e o fallback para
+  quando nao existe release com PT-BR). O bug real era outro: o `profiles.json` ainda listava os
+  profiles pelos nomes ANTIGOS (`CR padrão`, `Genérico`) enquanto o Sonarr e o `TARGETS` usavam
+  `CR default`/`Generic` — o passe de reparo de scores pulava os dois em silencio e uma
+  instalacao nova nasceria com nomes divergentes. Nomes alinhados.
+  **#4b (`jellyfin-refresh` queimava 5 tentativas)** — a causa era grave: no `SeriesDelete` o
+  script pedia `AnyProviderIdEquals=tvdb:<id>` e usava `.Items[0]` **sem conferir**. O Jellyfin,
+  quando o filtro nao casa, devolve a **biblioteca inteira**: com o tvdb sintetico 12345 do
+  harness ele mirou a **primeira serie da biblioteca** (o Kijin) e tentou apaga-la (`http=500`,
+  5 tentativas, `permanent_failure`). Agora pede `Fields=ProviderIds` e **valida o id no
+  cliente**: sem match real = `nao_found_no_jellyfin` + exit 0. Prova com o command real da
+  imagem e o evento sintetico: `tvdb=442540 -> id do Kijin` (2o item, o caso que discrimina),
+  `tvdb=475980 -> id do Mebius`, `tvdb=12345 -> vazio -> no-op`. Fecha uma classe de risco de
+  apagar a serie errada no Jellyfin.
+- **17/09/2026** · `sonarr-customize.py`: a mensagem do `progressive-import` citava
+  `media.imported` (topico antigo) em vez de `episode.grabbed`.
 - **17/09/2026 — `5ce9087`** · **P1 #3 fechado**: o `progressive-import` publica um Download por ep
   que importa (`POST /events/media.imported`), porque o `ManualImport` do Sonarr nao emite webhook —
   antes o ep entrava na biblioteca e nunca era traduzido. Espera o file aparecer (o import e async)

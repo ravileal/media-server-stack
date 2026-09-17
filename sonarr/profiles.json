@@ -1,87 +1,87 @@
 [
- {
-  "name": "CR padrão",
-  "scores": {
-   "Erai-raws": 200,
-   "CR": 100,
-   "ToonsHub": 100,
-   "WEB-DL": 100,
-   "1080p": 50,
-   "MultiSub": 25,
-   "NF": -10000,
-   "AMZ": -10000,
-   "DSNP": -10000,
-   "Yameii": 0,
-   "English-Sub": 0,
-   "B-Global": 0,
-   "DKB": 100,
-   "VARYG": 100,
-   "NanDesuKa": 100,
-   "Tsundere-Raws": 0
+  {
+    "name": "CR default",
+    "scores": {
+      "Erai-raws": 200,
+      "CR": 100,
+      "ToonsHub": 100,
+      "WEB-DL": 100,
+      "1080p": 50,
+      "MultiSub": 25,
+      "NF": -10000,
+      "AMZ": -10000,
+      "DSNP": -10000,
+      "Yameii": 0,
+      "English-Sub": 0,
+      "B-Global": 0,
+      "DKB": 100,
+      "VARYG": 100,
+      "NanDesuKa": 100,
+      "Tsundere-Raws": 0
+    }
+  },
+  {
+    "name": "DSNP",
+    "scores": {
+      "Erai-raws": 200,
+      "DSNP": 100,
+      "ToonsHub": 100,
+      "WEB-DL": 100,
+      "1080p": 50,
+      "MultiSub": 25,
+      "NF": -10000,
+      "AMZ": -10000,
+      "CR": -10000,
+      "Judas": 100,
+      "Yameii": 0,
+      "English-Sub": 0,
+      "B-Global": 0,
+      "DKB": 100,
+      "VARYG": 100,
+      "NanDesuKa": 100,
+      "Tsundere-Raws": 0
+    }
+  },
+  {
+    "name": "AMZ",
+    "scores": {
+      "Erai-raws": 200,
+      "AMZ": 100,
+      "ToonsHub": 100,
+      "WEB-DL": 100,
+      "1080p": 50,
+      "MultiSub": 25,
+      "NF": -10000,
+      "CR": -10000,
+      "DSNP": -10000,
+      "Yameii": 0,
+      "English-Sub": 0,
+      "B-Global": 0,
+      "DKB": 100,
+      "VARYG": 100,
+      "NanDesuKa": 100,
+      "Tsundere-Raws": 0
+    }
+  },
+  {
+    "name": "Generic",
+    "scores": {
+      "Erai-raws": 200,
+      "ToonsHub": 100,
+      "WEB-DL": 100,
+      "1080p": 50,
+      "MultiSub": 25,
+      "NF": 0,
+      "AMZ": 0,
+      "CR": 0,
+      "DSNP": 0,
+      "Yameii": 0,
+      "English-Sub": 0,
+      "B-Global": 0,
+      "DKB": 100,
+      "VARYG": 100,
+      "NanDesuKa": 100,
+      "Tsundere-Raws": 0
+    }
   }
- },
- {
-  "name": "DSNP",
-  "scores": {
-   "Erai-raws": 200,
-   "DSNP": 100,
-   "ToonsHub": 100,
-   "WEB-DL": 100,
-   "1080p": 50,
-   "MultiSub": 25,
-   "NF": -10000,
-   "AMZ": -10000,
-   "CR": -10000,
-   "Judas": 100,
-   "Yameii": 0,
-   "English-Sub": 0,
-   "B-Global": 0,
-   "DKB": 100,
-   "VARYG": 100,
-   "NanDesuKa": 100,
-   "Tsundere-Raws": 0
-  }
- },
- {
-  "name": "AMZ",
-  "scores": {
-   "Erai-raws": 200,
-   "AMZ": 100,
-   "ToonsHub": 100,
-   "WEB-DL": 100,
-   "1080p": 50,
-   "MultiSub": 25,
-   "NF": -10000,
-   "CR": -10000,
-   "DSNP": -10000,
-   "Yameii": 0,
-   "English-Sub": 0,
-   "B-Global": 0,
-   "DKB": 100,
-   "VARYG": 100,
-   "NanDesuKa": 100,
-   "Tsundere-Raws": 0
-  }
- },
- {
-  "name": "Genérico",
-  "scores": {
-   "Erai-raws": 200,
-   "ToonsHub": 100,
-   "WEB-DL": 100,
-   "1080p": 50,
-   "MultiSub": 25,
-   "NF": 0,
-   "AMZ": 0,
-   "CR": 0,
-   "DSNP": 0,
-   "Yameii": 0,
-   "English-Sub": 0,
-   "B-Global": 0,
-   "DKB": 100,
-   "VARYG": 100,
-   "NanDesuKa": 100,
-   "Tsundere-Raws": 0
-  }
- }
 ]

@@ -109,12 +109,17 @@ case "$EVENT" in
     ;;
   SeriesDelete)
     if [ -n "$TVDB" ]; then
-      jf_call GET "/Items?Recursive=true&IncludeItemTypes=Series&AnyProviderIdEquals=tvdb%3A${TVDB}"
+      # Fields=ProviderIds + validacao do id no cliente: o AnyProviderIdEquals do Jellyfin
+      # ignora filtro que nao casa e devolve a biblioteca INTEIRA — pegar .Items[0] sem
+      # conferir apagava a serie errada (aconteceu no e2e: tvdb sintetico 12345 mirou a
+      # primeira serie da biblioteca). Sem match real = nada a fazer.
+      jf_call GET "/Items?Recursive=true&IncludeItemTypes=Series&Fields=ProviderIds&AnyProviderIdEquals=tvdb%3A${TVDB}"
       if ! ok_code "$JF_CODE"; then
         log "event=SeriesDelete series=$TITULO tvdb=$TVDB busca_http=$JF_CODE (error)"
         exit 1
       fi
-      id=$(printf '%s' "$JF_BODY" | jq -r '.Items[0].Id // empty' 2>/dev/null)
+      id=$(printf '%s' "$JF_BODY" | jq -r --arg t "$TVDB" \
+             '[ .Items[]? | select((.ProviderIds.Tvdb // "") == $t) | .Id ] | first // empty' 2>/dev/null)
       if [ -n "$id" ]; then
         jf_call DELETE "/Items/$id?deleteFromFileSystem=false"
         if ok_code "$JF_CODE"; then
