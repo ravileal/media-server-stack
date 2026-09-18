@@ -154,6 +154,24 @@ Vem do estudo E2. Nada aqui toca produção sem autorização explícita:
 
 ---
 
+### 14. VPN plugável: serviço pelo papel, não pelo nome
+
+Do estudo E5. O lado do consumidor já é plugável (`VPN_PROXY`); falta o serviço.
+
+- renomear `warp` → `vpn` nos dois composes, com `networks: media_net: aliases: [warp]` para não
+  quebrar quem cita `warp:1080` — inclusive o default do `VPN_PROXY`
+- `depends_on: vpn: condition: service_healthy` (o compose não parametriza nome de serviço; por isso
+  o alias importa)
+- sabor alternativo por `-f`: `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN, aceita `.conf`
+  custom). **Depende de escolher provedor** — e a escolha tem critério técnico: o WARP não faz port
+  forwarding, então sem peer entrante o ratio fica limitado ao upload ativo
+- `scripts/e2e-rerun.sh` (`E2E_NO_WARP`) e `scripts/sonarr-customize.py` acompanham o rename
+- README: a seção "WARP" vira "VPN"
+
+Sem pressa: o default continua WARP e nada muda até alguém querer trocar.
+
+---
+
 ## Estudos (pesquisa antes de decidir)
 
 ### E1. Tradutor efêmero — **estudado em 17/09/2026, decisão pendente**
@@ -225,12 +243,49 @@ Ampliar o escopo do hub para incluir um **proxy** que permita rastrear e logar a
 passam por ele. Definir escopo: só HTTP da LAN? só os serviços da stack? impacto em latência?
 Comparar com o nginx que já faz parte do caminho.
 
-### E5. VPN plugável (WARP padrão, outras opcionais)
-Suporte a config de VPN além do WARP: aceitar configs de WireGuard ou de outros provedores
-(o user citou "Blueturn"), com o setup deixando escolher entre **WARP (padrão)** e uma **customizada**.
-Encaixa no que já foi preparado: o dependente só conhece "algo que se declare saudável"
-(`depends_on: service_healthy`), então trocar o proxy = trocar 1 serviço + o mesmo healthcheck.
+### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
+**O contrato que já existe (implícito)**: um container em `media_net` que expõe **SOCKS5** e **se
+declara saudável** — o healthcheck do `warp` é um `curl --socks5-hostname 127.0.0.1:1080
+https://1.1.1.1/cdn-cgi/trace`. Consumidor é **um só**: a transmission. Não há porta publicada, e
+como o WARP **não oferece port forwarding**, não entra peer nenhum — o ratio depende só do upload
+ativo.
+
+**Feito agora (sem mudar comportamento nenhum)**: o `proxy_url` deixou de ser literal e virou
+`__VPN_PROXY__`, renderizado pelo `setup.sh` a partir de `VPN_PROXY` (default `warp:1080`). Num
+install que já tem `settings.json`, o setup ajusta **só** essa linha. Testado em três cenários:
+
+| cenário | resultado |
+|---|---|
+| install novo | sai `socks5h://warp:1080` — idêntico a hoje, JSON válido |
+| outra VPN (`VPN_PROXY=gluetun:1080`) | sai `socks5h://gluetun:1080` |
+| arquivo existente com ajuste manual do dono | só o `proxy_url` mudou (o `rpc-username` sobreviveu), JSON válido |
+
+**O que ainda está acoplado**: o **nome do serviço**, em 6 lugares — as duas definições no compose,
+os dois `depends_on: warp: service_healthy`, o `scripts/sonarr-customize.py` (espera warp e
+transmission subirem) e o `scripts/e2e-rerun.sh` (`E2E_NO_WARP`). O `depends_on` é o problema real:
+**o compose não parametriza nome de serviço**.
+
+**Desenho proposto**: serviço pelo **papel** (`vpn`) com **alias de rede `warp`** — quem cita
+`warp:1080` (inclusive o default do `VPN_PROXY`) continua funcionando, e o `depends_on` aponta para
+o papel. O sabor entra por `-f` extra, no padrão que o Sablier já usa: `docker-compose.vpn-warp.yml`
+(o de hoje) e `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN + ~30 provedores, aceitando `.conf`
+custom via `VPN_SERVICE_PROVIDER=custom`).
+
+**Alternativa registrada, não recomendada agora**: o modelo **netns**
+(`network_mode: service:vpn`) é à prova de vazamento por construção, mas exige abandonar o
+`proxy_url` e redesenhar o consumo.
+
+**Por que vale**: trocar de provedor hoje é editar 6 lugares; depois é trocar **uma variável** — e
+um provedor com port forwarding (via gluetun) destrava peer entrante e ratio.
+
+**Nota de método**: a medição do IP de saída (host vs via WARP) foi **bloqueada pelo guard** e não
+foi refeita. O egress pelo proxy está provado indiretamente: o healthcheck é exatamente esse curl
+via SOCKS5 e o container está `healthy`.
+
+**Encaminhamento**: o que sobrou virou o **item 14**.
+
+---
 ### E6. CLI melhor para o setup
 Além do `setup.sh`: uma CLI de verdade para instalar/configurar/verificar. Definir o que ganha
 (flags tipadas, validação, `--check`, dry-run) sem duplicar a lógica do shell — idealmente a CLI
