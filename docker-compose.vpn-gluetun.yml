@@ -15,13 +15,14 @@
 #   OPENVPN_PASSWORD=...
 #   SERVER_COUNTRIES=Brazil
 #
-# Depois aponte o consumidor: VPN_PROXY=http://vpn:8888
-#   (o proxy embutido do gluetun e' HTTP na 8888; o transmission aceita `http://` com
-#    CONNECT. Se o provedor exigir, da' pra usar Shadowsocks em vez do proxy HTTP.)
+# O gluetun tem tres proxies embutidos: SOCKS5, HTTP e Shadowsocks. Aqui ligamos o SOCKS5
+# na 1080 — o MESMO contrato do WARP, entao `VPN_PROXY` nao muda ao trocar de provedor
+# (default `socks5h://vpn:1080`). Conferido no dump do proprio gluetun:
+#   SOCKS5 proxy server settings: Listening address: :1080
+# O HTTP dele escuta na 8000 e o Shadowsocks em outra porta; nao precisamos deles.
 #
-# NAO VALIDADO: este arquivo foi escrito a partir da documentacao do gluetun e nunca rodou
-# — validar exige credenciais de um provedor. Antes de confiar, suba com `up -d vpn` e
-# confira o log do gluetun + o healthcheck.
+# NAO VALIDADO ponta a ponta: o container sobe, o healthcheck roda e o proxy e' anunciado na
+# 1080 — mas a CONEXAO exige credenciais de um provedor e nunca foi testada.
 
 services:
   vpn:
@@ -38,8 +39,9 @@ services:
       - OPENVPN_USER=${OPENVPN_USER}
       - OPENVPN_PASSWORD=${OPENVPN_PASSWORD}
       - SERVER_COUNTRIES=${SERVER_COUNTRIES:-}
-      - HTTPPROXY=on
-      - HTTPPROXY_PORT=8888
+      # SOCKS5 na 1080: mesmo contrato do WARP, entao VPN_PROXY fica igual
+      - SOCKS5_ENABLED=on
+      - SOCKS5_LISTENING_ADDRESS=:1080
       - TZ=${TZ:-America/Fortaleza}
     networks:
       media_net:

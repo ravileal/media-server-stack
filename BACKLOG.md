@@ -166,9 +166,11 @@ harness usa `E2E_NO_VPN`; e os dois resíduos de script versionados saíram do r
 
 **Sabor alternativo escrito** (`docker-compose.vpn-gluetun.yml`), pronto pro teste com um
 provedor de verdade — falta só a escolha do provedor. O contrato ficou mais largo: o valor do
-`VPN_PROXY` carrega **a URL inteira**, então proxy HTTP também serve (`http://vpn:8888`, que e'
-o caso do gluetun) — antes o esquema `socks5h://` estava cravado no template e só aceitava
-SOCKS5. Imagem do gluetun baixada e o comando de healthcheck validado; **o que não foi testado
+`VPN_PROXY` carrega **a URL inteira** (antes o esquema `socks5h://` estava cravado no template
+e só aceitava SOCKS5). **Correção**: eu escrevi que o gluetun só teria proxy HTTP — ele tem
+SOCKS5, HTTP e Shadowsocks, e o SOCKS5 já escuta na 1080 por padrão, que é o mesmo contrato
+do WARP. Conferido subindo o container: `SOCKS5 proxy server settings: Listening address:
+:1080`. Ou seja, trocar pro gluetun **não muda o `VPN_PROXY`**. Imagem do gluetun baixada e o comando de healthcheck validado; **o que não foi testado
 é a conexão**, que exige credenciais.
 
 **Critério de escolha** (a motivação do estudo): P2P liberado **e** port forwarding. Exemplo do
@@ -262,8 +264,9 @@ ativo.
 
 **Feito agora (sem mudar comportamento nenhum)**: o `proxy_url` deixou de ser literal e virou
 `__VPN_PROXY__`, renderizado pelo `setup.sh` a partir de `VPN_PROXY`. O valor carrega **a URL
-inteira** (default `socks5h://vpn:1080`), então proxy HTTP também encaixa — sem isso o
-esquema cravado em `socks5h://` barraria provedores que só oferecem HTTP, como o gluetun. Num
+inteira** (default `socks5h://vpn:1080`), então outro esquema também encaixa. (Eu tinha
+suposto que o gluetun era "só HTTP" — não é: ele tem SOCKS5, HTTP e Shadowsocks, e o
+SOCKS5 dele já é 1080, igual ao WARP.) Num
 install que já tem `settings.json`, o setup ajusta **só** essa linha. Testado em três cenários:
 
 | cenário | resultado |

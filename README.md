@@ -453,9 +453,11 @@ instalações existentes no re-run.
   `resolve 127.0.0.11` (DNS do docker, resolução em runtime — serviço
   desativado = 502, não derruba o nginx). Plex é o `default_server`.
 - **VPN**: container `vpn` (imagem `caomingjun/warp` por padrão) em modo proxy SOCKS5 interno
-- **Trocar de provedor**: `VPN_PROXY` aceita a URL inteira (default `socks5h://vpn:1080`),
-  então um proxy HTTP também serve (`http://vpn:8888`). Para outro provedor, usar o override
-  `docker-compose.vpn-gluetun.yml` com as credenciais num `vpn.env` fora do repo.
+- **Trocar de provedor**: o override `docker-compose.vpn-gluetun.yml` sobe o gluetun com
+  SOCKS5 na 1080 — **o mesmo contrato do WARP**, então `VPN_PROXY` não muda. As credenciais
+  ficam num `vpn.env` fora do repo, entrando por `--env-file`. `VPN_PROXY` aceita a URL
+  inteira, então outro esquema/porta também serve (`http://vpn:8000` é o proxy HTTP do
+  gluetun, se algum dia precisar).
   **Critério técnico na escolha**: o WARP não faz *port forwarding*, então sem peer entrante o
   ratio fica limitado; e alguns provedores (Proton, por exemplo) só têm P2P nos planos pagos.
   (`vpn:1080`), sem port publicada. SÓ o Transmission usa (trackers via VPN,
