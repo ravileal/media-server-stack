@@ -164,7 +164,7 @@ continua funcionando. O default do `VPN_PROXY` virou `vpn:1080`; o `up` do setup
 `--remove-orphans` (sem isso o container antigo fica vivo e dois respondem por `warp`); o
 harness usa `E2E_NO_VPN`; e os dois resíduos de script versionados saíram do repo.
 
-**Sabor alternativo escrito** (`docker-compose.vpn-gluetun.yml`), pronto pro teste com um
+**A variante do provedor esta escrita** (`docker-compose.vpn-gluetun.yml`), pronta pro teste com um
 provedor de verdade — falta só a escolha do provedor. O contrato ficou mais largo: o valor do
 `VPN_PROXY` carrega **a URL inteira** (antes o esquema `socks5h://` estava cravado no template
 e só aceitava SOCKS5). **Correção**: eu escrevi que o gluetun só teria proxy HTTP — ele tem
@@ -177,7 +177,7 @@ do WARP. Conferido subindo o container: `SOCKS5 proxy server settings: Listening
 porquê: no Proton, a própria página do plano gratuito lista "P2P Support" como **recurso
 Premium** — ou seja, free tier não serve pra torrent, e port forwarding é só nos pagos.
 
-- sabor alternativo por `-f`: `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN, aceita `.conf`
+- a variante do provedor entra por `-f`: `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN, aceita `.conf`
   custom). **Depende de escolher provedor** — e a escolha tem critério técnico: o WARP não faz port
   forwarding, então sem peer entrante o ratio fica limitado ao upload ativo
 
@@ -282,7 +282,7 @@ transmission subirem) e o `scripts/e2e-rerun.sh` (`E2E_NO_WARP`). O `depends_on`
 
 **Desenho proposto**: serviço pelo **papel** (`vpn`) com **alias de rede `warp`** — quem cita
 `warp:1080` (inclusive o default do `VPN_PROXY`) continua funcionando, e o `depends_on` aponta para
-o papel. O sabor entra por `-f` extra, no padrão que o Sablier já usa: `docker-compose.vpn-warp.yml`
+o papel. A variante entra por `-f` extra, no padrão que o Sablier já usa: `docker-compose.vpn-warp.yml`
 (o de hoje) e `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN + ~30 provedores, aceitando `.conf`
 custom via `VPN_SERVICE_PROVIDER=custom`).
 
