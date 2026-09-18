@@ -1,4 +1,9 @@
 #!/bin/bash
+
+# O hub pode entregar um ambiente com PATH reduzido (o runner herda o env do
+# container) — sem isto, date/curl/jq/awk somem e o command "passa" fazendo nada.
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
 # ============================================================
 # progressive-import.sh — command do bus-executor
 #

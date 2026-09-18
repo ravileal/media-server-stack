@@ -1,4 +1,9 @@
 #!/bin/bash
+
+# O hub pode entregar um ambiente com MEDIA_PATH reduzido (o runner herda o env do
+# container) — sem isto, date/curl/jq/awk somem e o command "passa" fazendo nada.
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
 # ============================================================
 # jellyfin-refresh.sh — command do bus-executor (flavor STACK=jellyfin)
 #
@@ -30,7 +35,8 @@ BASE="${JELLYFIN_URL%/}"
 JELLYFIN_API_KEY="${JELLYFIN_API_KEY:?JELLYFIN_API_KEY nao definido}"
 AUTH="X-Emby-Token: ${JELLYFIN_API_KEY}"
 
-log() { echo "$(date '+%F %T') $*"; }
+# builtin do bash para o timestamp: sem subprocess e sem depender de `date`.
+log() { printf '%(%F %T)T %s\n' -1 "$*"; }
 
 ok_code() {
   case "$1" in
@@ -48,7 +54,7 @@ fi
 EVENT=$(printf '%s' "$EVENT_JSON" | jq -r '.event // empty' 2>/dev/null)
 TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 TVDB=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
-PATH=$(printf '%s' "$EVENT_JSON" | jq -r '.path // empty' 2>/dev/null)
+MEDIA_PATH=$(printf '%s' "$EVENT_JSON" | jq -r '.path // empty' 2>/dev/null)
 
 # ---------- HTTP do Jellyfin ----------
 # jf_call <method> <path> [data]: corpo em JF_BODY, codigo HTTP em JF_CODE.
@@ -67,10 +73,10 @@ jf_call() {
     out=$(curl -s -w $'\n%{http_code}' --max-time 30 -X "$method" -H "$AUTH" \
           "$BASE$path" 2>/dev/null || printf '\n000')
   fi
-  code=$(printf '%s' "$out" | tail -n1)
+  code="${out##*$'\n'}"   # ultima linha, sem depender de `tail`
   [ -n "$code" ] || code=000
   JF_CODE="$code"
-  JF_BODY=$(printf '%s' "$out" | sed '$d')
+  JF_BODY="${out%$'\n'*}"   # tudo menos a ultima linha, sem depender de `sed`
   # Resposta fora do 2xx some sem explicacao no log (so o codigo aparecia). O corpo do
   # Jellyfin costuma dizer o motivo — em 17/09 um 500 so foi entendido porque o log do
   # container dizia "SQLite Error 11: database disk image is malformed". Uma linha aqui
@@ -149,7 +155,7 @@ case "$EVENT" in
     exit 0
     ;;
   EpisodeFileDelete)
-    if [ -z "$PATH" ]; then
+    if [ -z "$MEDIA_PATH" ]; then
       log "event=EpisodeFileDelete series=$TITLE sem_path"
       exit 0
     fi
@@ -159,13 +165,13 @@ case "$EVENT" in
       exit 1
     fi
     ids=$(printf '%s' "$JF_BODY" \
-      | jq -r --arg p "$PATH" '.Items[] | select(.Path == $p) | .Id' 2>/dev/null)
+      | jq -r --arg p "$MEDIA_PATH" '.Items[] | select(.Path == $p) | .Id' 2>/dev/null)
     if [ -z "$ids" ]; then
-      log "event=EpisodeFileDelete series=$TITLE nao_found: $PATH"
+      log "event=EpisodeFileDelete series=$TITLE nao_found: $MEDIA_PATH"
       exit 0
     fi
     for id in $ids; do
-      # Aqui o match e' por PATH exato, e o Sonarr ja' removeu o arquivo — entao isto e'
+      # Aqui o match e' por MEDIA_PATH exato, e o Sonarr ja' removeu o arquivo — entao isto e'
       # so limpeza do registro. Sem o `deleteFromFileSystem=false`: a API ignora esse
       # parametro (apaga o caminho do item), entao mante-lo dava falsa sensacao de seguranca.
       jf_call DELETE "/Items/$id"
