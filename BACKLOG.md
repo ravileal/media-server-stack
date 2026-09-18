@@ -24,24 +24,6 @@ entrou em P1/P2 abaixo.
 ## P1 — funciona, mas com furo conhecido
 
 
-### 3b. Descoberto: pasta de serie sumiu do host durante o E2E
-- **Sintoma**: `/animes/Sword of the Demon Hunter - Kijin Gentosho` (9,7 GB, E24 importado)
-  desapareceu entre 18:14 e 18:18 (mtime do dir raiz), durante as rodadas do E2E de hoje.
-  O Sonarr ficou com o registro apontando para o caminho que nao existe mais (`/api/v3/episodefile/152`)
-  e o translator passou a responder `PULADO (file nao existe)`.
-- **O que ja foi descartado**: `e2e-events.sh` nao apaga nada (grep vazio); o Sonarr nao recebeu
-  `SeriesDelete` com `deleteFiles` (o harness manda event sintetico do "Test Hub"); os `rm -rf`
-  que rodei eram de `.race-test` e do `bus-data`.
-- **Suspeitas**: remocao de torrent + hardlink/copia do import manual (o E24 veio por ManualImport)
-  ou limpeza do proprio Sonarr. Vale reproduzir antes de dar como caso isolado do e2e.
-- **Achado da investigacao**: o `jellyfin-refresh` no `SeriesDelete` buscava
-  `AnyProviderIdEquals=tvdb:<id>` e pegava `.Items[0]` **sem validar**. O Jellyfin, quando o
-  filtro nao casa, devolve a **biblioteca inteira** — com o tvdb sintetico 12345 do harness ele
-  apontou para a primeira serie da biblioteca (o Kijin). O caminho mirava a serie errada
-  (corrigido, ver Feito). O item segue aberto porque o `DELETE` usa `deleteFromFileSystem=false`
-  e a pasta mesmo assim sumiu do host.
-
-
 ### 4c. Jellyfin do e2e com banco corrompido (NTFS) — reparado, causa raiz aberta
 
 **Estado**: banco **reparado** em 17/09; Jellyfin funcional (refresh `204` x3, `GET /Users`
@@ -204,6 +186,38 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · **item 3b fechado — o culpado era duplo.** A pasta de 9,7 GB do Kijin
+  sumiu as 18:18 e o log do proprio Jellyfin entrega a assinatura: `Deleting item path,
+  Type: "Series", Name: "鬼人幻燈抄", Path: "/animes/Sword of the Demon Hunter..."` as
+  18:18:21, seguido as 18:28 de um `ExecuteDelete` estourando no meio — que e' o que
+  corrompeu o SQLite do item 4c.
+
+  1. **O `jellyfin-refresh` mirava a serie errada** (bug do #4b: `AnyProviderIdEquals`
+     devolve a biblioteca inteira quando o filtro nao casa, e o script pegava `.Items[0]`).
+  2. **`DELETE /Items/{id}?deleteFromFileSystem=false` apaga os ARQUIVOS** — a API do
+     Jellyfin **ignora** esse parametro. Provado com serie de teste no e2e: DELETE com o
+     flag em false, resposta 204, e o `.mkv` **e a pasta** sumiram junto.
+
+  Os dois juntos: o evento sintetico (tvdb 12345) mirou o Kijin e a chamada apagou os
+  arquivos. **Fix** (commit `6865305`): o handler de `SeriesDelete` nao chama mais a API,
+  so' registra `found=<id> acao=nenhuma` — o event do Sonarr nao carrega `deleteFiles`,
+  entao apagar dali e' aposta. Serie "missing" no Jellyfin e' reversivel; arquivo apagado
+  nao e'. `EpisodeFileDelete` mantem a limpeza (match por path exato, arquivo ja removido
+  pelo Sonarr), agora sem o parametro decorativo.
+
+- **17/09/2026** · **regressao minha, achada ao investigar o 3b.** O rename PT->EN de hoje
+  (`84a34c9`) mapeou `CAMINHO` -> `PATH`. Em bash `PATH` e' variavel especial: a linha
+  `PATH=$(... jq -r '.path')` do `jellyfin-refresh.sh` sobrescrevia o PATH do processo e
+  **todo comando externo** passava a falhar (curl, jq, tr, cut, sed, date). Sem `set -e`, o
+  script logava o erro, seguia e saia 0 — **o hub marcava `delivered` e o painel mentia**:
+  os commands do executor estavam no-op desde as 20:03.
+  **Fix** (commit `524bbc4`): a variavel virou `MEDIA_PATH`; `log()` usa builtin do bash
+  (`printf '%(%F %T)T'`) em vez de `date`; `tail`/`sed` viraram expansao de parametro; e os
+  4 scripts fixam o PATH do Debian no topo, por defesa contra um PATH reduzido do hub.
+  Varredura da mesma classe (PATH/HOME/IFS/USER/... nos dois repos): **zero**.
+  **Provado**: `SeriesDelete` sintetico loga com timestamp real, consulta o Jellyfin de
+  verdade (antes `HTTP 000`) e nao apaga nada; e uma entrega real saiu
+  `event=Download series="Test Hub" refresh_http=204 exit=0`.
 - **17/09/2026** · **item 7 fechado**: o `.mkv` traduzido nascia `root:root` porque o
   tradutor rodava como root — os servicos do *arr (uid 1000) nao conseguem substituir nem
   apagar arquivo de outro dono. Corrigido: a imagem roda como `${PUID}:${PGID}`, o modelo
