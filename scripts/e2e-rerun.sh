@@ -8,7 +8,7 @@
 # UI, script de license com mock do AniList, regression da corrida do
 # monitor=future e plex claimado se E2E_PLEX_CLAIM). Failure se algo falhar.
 #
-# Inclui o warp de verdade (transmission espera warp healthy + wait-warp) —
+# Inclui o warp de verdade (transmission espera warp healthy via depends_on) —
 # cobre o atraso real de startup que o customize resolve com retry.
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
@@ -57,7 +57,7 @@ mkdir -p "$WORK/animes" "$WORK/dl"
 
 # isola o compose: so names de container + portas do host mudam (warp FICA);
 # E2E_NO_WARP=1 remove o warp (registro na Cloudflare pode falhar em CI/IP de
-# datacenter) + depends_on + wait-warp + proxy_url do transmission
+# datacenter) + depends_on + proxy_url do transmission
 python3 - "$WORK/stack/docker-compose.yml" <<'PY'
 import os
 import sys

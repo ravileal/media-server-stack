@@ -144,6 +144,10 @@ Vem do estudo E2. Nada aqui toca produção sem autorização explícita:
   o repo já parou de montar esse diretório (E2), mas o **prod roda a cópia antiga** — o compose
   dele é a cópia de 05/09. Ou seja: a limpeza acontece sozinha no próximo deploy; para fazer agora,
   apagar os arquivos.
+- **`on-seed-done.sh`** em `/opt/stacks/plex/transmission/config/`: hook do Transmission que
+  apagava o torrent + os dados depois do seed. Está **desligado** nos dois lados
+  (`script-torrent-done-enabled: false`), e o repo não cria o arquivo — é artefato aplicado a
+  mão. A cópia do e2e saiu hoje; a do prod entra nesta limpeza.
 - **`CustomScript` do Sonarr do prod** (Id=1, "Licença BR → Perfil"): sai quando o hub for para lá —
   trocar pela notificação Webhook → `http://bus:8095/ingest` e apagar o `sonarr-licenca-br.sh`.
 - **Deploy do hub no prod** é o bloqueio comum dos três. Hoje suspenso por decisão do user.
