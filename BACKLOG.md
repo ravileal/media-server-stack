@@ -99,11 +99,38 @@ nada fora do contrato.
 
 ## Estudos (pesquisa antes de decidir)
 
-### E1. Tradutor efêmero
-Como o `translator` pode deixar de ser serviço residente: **Sablier** (escala para zero, como o
-jellyseerr) ou **execução por comando** no container efêmero, em vez de API sempre de pé.
-Medir: latência de cold start vs. os 10,4 MiB ociosos e o pico de 128 MiB durante tradução.
+### E1. Tradutor efêmero — **estudado em 17/09/2026, decisão pendente**
 
+**O achado principal**: estar de pé **não esquenta nada**. O init do modelo é **sub-segundo** e
+acontece **a cada tradução** (o `translate-episode.sh` carrega o ctranslate2 por chamada), então o
+residente guarda 15,3 MiB e mais nada — o único ganho real é evitar o cold start.
+
+| métrica | medido |
+|---|---|
+| ocioso do tradutor (24/7) | **15,3 MiB** |
+| pico durante tradução | **137 MiB** |
+| tradução realista (~2.000 blocos) | **76s** |
+| cold start (stop → start → healthy) | **6s** |
+| imagem | **787 MB** (Argos 80M + site-packages 81M + ffmpeg 153M + mkvtoolnix 7M) |
+| `bus-executor:local` (comparação) | 209 MB |
+| wake do Sablier no jellyseerr (comparação) | 4s |
+
+**Caminho (a) — Sablier**: *viável*, ao contrário do que eu supus de primeira. O que atrapalha é o
+hub entregar **direto** em `http://translator:8080/events` — o Sablier desperta por tráfego que
+passa pelo nginx. Resolve com 2 mudanças: a entrega passando pelo nginx (o WASM já vive lá, do
+jellyseerr) e a estratégia **blocking** (sem ela o hub recebe a página de espera com 200 e acha que
+entregou). **Cuidado**: a sessão tem que ser maior que a tradução mais longa — o jellyseerr usa 1m e
+76s já estoura, então 3-5m, senão o container é parado no meio do trabalho.
+
+**Caminho (b) — comando no executor**: o tradutor é o **único consumidor residente** (os outros 4 já
+são comandos). Migrar = engine dentro da imagem do executor (+~320 MB, uma vez) + wrapper que chama
+o `translate-episode.sh` e publica `subtitle.status` — padrão que já existe no `progressive-import`.
+Ganha uniformidade; perde o endpoint HTTP manual (`/translate?path=`) e a fila em memória (a
+idempotência do próprio script, "já tem PT → pula", cobre o at-least-once).
+
+**Conclusão**: por **recurso não compensa** — 15,3 MiB é nada, e o custo do caminho efêmero (+6s por
+episódio) é invisível porque a tradução é assíncrona. Por **consistência** compensa, e aí o caminho
+certo é o **(b)**: o (a) mantém o serviço residente, só dormindo. Decisão do user.
 ### E2. Scripts do Sonarr como comandos efêmeros
 Hoje ainda há scripts do lado do Sonarr. Estudar como transformá-los em **comandos** no mesmo padrão
 dos outros (executor descartável), eliminando a última superfície de script em container de serviço.
