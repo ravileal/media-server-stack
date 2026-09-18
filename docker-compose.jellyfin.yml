@@ -19,7 +19,7 @@ services:
     ports:
       - "${JELLYFIN_PORT:-8096}:8096"
     volumes:
-      - ./jellyfin/config:/config
+      - ${JELLYFIN_CONFIG:-./jellyfin/config}:/config
       - ${MEDIA_DIR}:/animes
     networks:
       - media_net
@@ -94,7 +94,7 @@ services:
       - PGID=${PGID:-1000}
       - TZ=${TZ:-America/Fortaleza}
     volumes:
-      - ./sonarr/config:/config
+      - ${SONARR_CONFIG:-./sonarr/config}:/config
       - ${MEDIA_DIR}:/animes
       - ${DOWNLOAD_DIR}:/downloads
     networks:
@@ -120,7 +120,7 @@ services:
       - PGID=${PGID:-1000}
       - TZ=${TZ:-America/Fortaleza}
     volumes:
-      - ./jellyseerr/config:/app/config
+      - ${JELLYSEERR_CONFIG:-./jellyseerr/config}:/app/config
     # ports:
     #   - "5055:5055"
     networks:
@@ -187,6 +187,15 @@ services:
   #   networks:
   #     - media_net
   #   restart: unless-stopped
+
+# Config dos servicos pode virar volume nomeado em vez de bind: o volume vive no root
+# do docker (btrfs no host), o bind fica no disco de midia (NTFS no e2e). SQLite em NTFS
+# ja corrompeu o banco do Jellyfin (item 4c) e o .mkv traduzido chega com modo torto. O
+# e2e aponta estas variaveis para os volumes; o default segue bind, entao o prod nao muda.
+volumes:
+  jellyfin_config:
+  sonarr_config:
+  jellyseerr_config:
 
 networks:
   media_net:

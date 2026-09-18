@@ -24,46 +24,6 @@ entrou em P1/P2 abaixo.
 ## P1 — funciona, mas com furo conhecido
 
 
-### 4c. Jellyfin do e2e com banco corrompido (NTFS) — reparado, causa raiz aberta
-
-**Estado**: banco **reparado** em 17/09; Jellyfin funcional (refresh `204` x3, `GET /Users`
-`200`, usuarios `admin`/`default` e as 3 series preservados). A **causa raiz segue aberta** e
-e a mesma do item 3b.
-
-- O 500 do `jellyfin-refresh` **nao** era "serie ausente": o log do container dizia
-  `SQLite Error 11: 'database disk image is malformed'` + `StudiosValidator: Error refreshing`.
-- O e2e vive em **NTFS** (`ntfs3` em `/dev/sda1`) e o banco fica em `stack/jellyfin/config` —
-  SQLite em NTFS e notoriamente inseguro. O prod esta em **btrfs** e nao corre isso.
-- **Como foi reparado** (sem recriar: usuarios e API key sobreviveram):
-  `sqlite3 jellyfin.db ".recover"` -> 36.637 INSERTs. O dump **nao terminava com `COMMIT`**
-  (o `.recover` abortou antes do fim — era isso que fazia o import sair vazio) e a 1a linha
-  era o dot-command `.dbconfig defensive off`. Tirando a linha + acrescentando `COMMIT;` +
-  importando: 1,63 MB, `integrity_check: ok`, 33 tabelas, **2 usuarios, 2 API keys**.
-- **Licao de metodo**: a primeira tentativa passou no `integrity_check` **em banco vazio** —
-  validei estrutura, nao conteudo, e troquei por um arquivo de 0 byte. Validacao agora exige
-  **tabelas + contagens**, nao so o `integrity_check`.
-- Preservados: `jellyfin.db.malformed-20260917-2035` e `config.backup-*`.
-
-**Fix de raiz**: configs dos servicos do e2e em volume nomeado (cai no btrfs) — **ver item 10**:
-hoje o root btrfs tem 6,1 GB livres, entao trocar corrupcao por ENOSPC nao compensa ainda.
-
----
-
-### 10. Configs do e2e fora do NTFS — travado por espaco no root btrfs
-
-Decisao **suspensa a pedido**: mover os configs para volume nomeado troca corrupcao por
-ENOSPC enquanto o root estiver cheio.
-
-| medida | valor |
-|---|---|
-| root btrfs (onde cai volume nomeado) | **6,1 GB livres** de 202 GB (97% cheio) |
-| configs que mudariam | Jellyfin 104M + Sonarr 74M + Jellyseerr 4,3M = **~180 MB** |
-| media (fica no NTFS, nao muda) | `animes` 6,7G + `dl` 6,0G |
-| reclamavel agora | **7,5 GB** de build cache (`docker builder prune -af`) |
-
-Caminho: liberar o cache primeiro, depois mover — e mesmo assim fica apertado se a biblioteca
-do Jellyfin crescer (o `data/` acompanha a colecao).
-
 ### 11. `/transcode` do Plex de producao divide o root com o docker
 
 `/opt/stacks/plex/transcode` esta no btrfs, o **mesmo** root com 6,1 GB livres. Um transcode
@@ -186,6 +146,30 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · **item 4c fechado — config do e2e fora do NTFS, e o item 10 junto com ele.**
+  O gatilho ja' tinha caido hoje (o `DELETE` destrutivo do `SeriesDelete`); faltava a
+  vulnerabilidade: SQLite em `ntfs3`.
+
+  O compose agora aceita origem por env (`${JELLYFIN_CONFIG:-./jellyfin/config}`), com os
+  volumes declarados no topo — **sem a env o resultado e' o bind de hoje, byte a byte**, entao o
+  prod nao muda. O e2e aponta as 3 para `jellyfin_config`/`sonarr_config`/`jellyseerr_config`, e
+  o compose resolve para `e2e_<nome>` (prefixo de projeto de graca, como no `NAME_PREFIX` do
+  item 9). Migracao por **copia** (os diretorios antigos ficam de backup) + `chown 1000:1000`.
+
+  **Provado**: `stat -f` dentro dos 3 volumes = **btrfs** (era `ntfs3`); `jellyfin.db` (1,63 MB,
+  o reparado) esta no volume; Jellyfin com os 2 usuarios, 2 series e `refresh 204`; Sonarr
+  `200`; E2E passou.
+
+  **A migracao expos a camada de novo**: o `cp` deu `Input/output error` em 2 arquivos do NTFS
+  (o backup do banco corrompido e o `sonarr.txt`) — era exatamente isso que fazia o log do
+  Sonarr parecer vazio na investigacao do 3b. Nada essencial ficou de fora.
+
+  **Item 10 corrigido e fechado junto**: a premissa era conservadora. Sao ~182 MB (Jellyfin
+  105M + Sonarr 71M + Jellyseerr 4,3M) num root com 5,7 GB livres — ~3%, cabe folgado. O
+  `docker builder prune -af` continua recomendado pelo ENOSPC (root a 98%), mas **nao** era
+  pre-requisito para mover os configs.
+  **Pendencia menor**: os diretorios antigos (`jellyfin/config`, `sonarr/config`,
+  `jellyseerr/config`) seguem no NTFS como backup — da' para apagar depois de alguns dias de uso.
 - **17/09/2026** · **item 3b fechado — o culpado era duplo.** A pasta de 9,7 GB do Kijin
   sumiu as 18:18 e o log do proprio Jellyfin entrega a assinatura: `Deleting item path,
   Type: "Series", Name: "鬼人幻燈抄", Path: "/animes/Sword of the Demon Hunter..."` as
