@@ -129,13 +129,14 @@ case "$EVENT" in
       id=$(printf '%s' "$JF_BODY" | jq -r --arg t "$TVDB" \
              '[ .Items[]? | select((.ProviderIds.Tvdb // "") == $t) | .Id ] | first // empty' 2>/dev/null)
       if [ -n "$id" ]; then
-        jf_call DELETE "/Items/$id?deleteFromFileSystem=false"
-        if ok_code "$JF_CODE"; then
-          log "event=SeriesDelete series=$TITLE tvdb=$TVDB deleted=$id http=$JF_CODE"
-        else
-          log "event=SeriesDelete series=$TITLE tvdb=$TVDB deleted=$id http=$JF_CODE (error)"
-          exit 1
-        fi
+        # NAO apagar pelo Jellyfin. `DELETE /Items/{id}` apaga os ARQUIVOS do item e
+        # IGNORA o `deleteFromFileSystem=false` (provado em 17/09: item de teste apagado
+        # com o flag em false levou o .mkv e a pasta junto — foi assim que a pasta de
+        # 9,7 GB do Kijin sumiu no e2e). O event do Sonarr nao diz se os arquivos foram
+        # apagados (`deleteFiles` nao esta no contrato), entao apagar daqui e' aposta:
+        # se o usuario removeu a serie mas ficou com os arquivos, a midia some.
+        # Serie "missing" no Jellyfin e' reversivel; arquivo apagado nao e'.
+        log "event=SeriesDelete series=$TITLE tvdb=$TVDB found=$id acao=nenhuma (a API apaga arquivos; nao removemos daqui)"
       else
         log "event=SeriesDelete series=$TITLE tvdb=$TVDB nao_found_no_jellyfin"
       fi
@@ -164,7 +165,10 @@ case "$EVENT" in
       exit 0
     fi
     for id in $ids; do
-      jf_call DELETE "/Items/$id?deleteFromFileSystem=false"
+      # Aqui o match e' por PATH exato, e o Sonarr ja' removeu o arquivo — entao isto e'
+      # so limpeza do registro. Sem o `deleteFromFileSystem=false`: a API ignora esse
+      # parametro (apaga o caminho do item), entao mante-lo dava falsa sensacao de seguranca.
+      jf_call DELETE "/Items/$id"
       if ok_code "$JF_CODE"; then
         log "event=EpisodeFileDelete series=$TITLE deleted=$id http=$JF_CODE"
       else
