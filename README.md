@@ -1,6 +1,6 @@
 # Media Stack reproduzível
 
-Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + WARP
+Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP por padrão)
 (proxy p/ trackers) — e, no flavor jellyfin, **Jellyseerr** (pedidos de mídia)
 — numa network docker `media_net`.
 
@@ -128,7 +128,8 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
    4 profiles por source configurados. Basta adicionar as séries — o profile certo
    é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).
-3. **Transmission**: já vem com proxy dos trackers via WARP (`socks5h://warp:1080`),
+3. **Transmission**: já vem com proxy dos trackers via VPN (`socks5h://vpn:1080`,
+   com alias `warp` pra compatibilidade),
    DHT enabled e cleanup automático (torrent para de semear após 60min ocioso e
    é removido com os data — o Sonarr move a cópia pra biblioteca antes).
 4. **Jellyseerr** (jellyfin): já vem linkado com o Jellyfin e o Sonarr
@@ -402,7 +403,7 @@ E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
   e roda `docker compose build nginx`.
 - Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
   `NAME_PREFIX` (prefixo dos nomes de container; vazio no prod, `e2e-` no e2e).
-- Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/warp/jellyfin/plex: eles
+- Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/vpn/jellyfin/plex: eles
   transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
   tráfego BitTorrent nem passa pelo nginx — pararia download no meio).
 - Para outro target: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
@@ -451,8 +452,8 @@ instalações existentes no re-run.
 - **nginx**: port única `32560` (e `80`), upstreams por Host header com
   `resolve 127.0.0.11` (DNS do docker, resolução em runtime — serviço
   desativado = 502, não derruba o nginx). Plex é o `default_server`.
-- **WARP**: container `caomingjun/warp` em modo proxy SOCKS5 interno
-  (`warp:1080`), sem port publicada. SÓ o Transmission usa (trackers via WARP,
+- **VPN**: container `vpn` (imagem `caomingjun/warp` por padrão) em modo proxy SOCKS5 interno
+  (`vpn:1080`), sem port publicada. SÓ o Transmission usa (trackers via VPN,
   peers diretos). Remover = tirar o serviço do compose e setar
   `proxy_url: null` no settings.json do Transmission.
 - **Transmission 4.1.x**: `proxy_url` é a key real (não existe mais
@@ -460,7 +461,7 @@ instalações existentes no re-run.
 - **Cleanup de seed**: `on-seed-done.sh` roda via
   `script-torrent-done-seeding` (idle 60min) → `--remove-and-delete`. O import
   do Sonarr copia pro `/animes` antes; o file de `/downloads` sai junto com
-  o torrent. `10-wait-warp.sh` (custom-cont-init.d) espera o WARP subir antes
+  o torrent.
   do daemon pra não envenenar o cache de peers.
 - **Seed vs espaço**: se o disco for NTFS, hardlink é impossível e o Sonarr
   com `copyUsingHardlinks=True` duplica bytes. Em NTFS: `Settings > Media

@@ -130,7 +130,7 @@ INDEXER = {"name": "Nyaa", "implementation": "Nyaa",
 
 
 def _conn_error(s: int, j: Any) -> bool:
-    """400 com excecao de conexao = service ainda subindo (ex: transmission atras do warp)."""
+    """400 com excecao de conexao = service ainda subindo (ex: transmission atras da vpn)."""
     if s != 400:
         return False
     t = str(j).lower()
@@ -153,7 +153,7 @@ def _msg(j: Any) -> str:
 
 
 def _post_retry(path: str, body: dict, label: str) -> tuple[int, Any]:
-    """POST com retry (~2min) p/ services que sobem devagar (warp/transmission)."""
+    """POST com retry (~2min) p/ services que sobem devagar (vpn/transmission)."""
     for i in range(12):
         s, j = post(path, body)
         if s in (200, 201) or not _conn_error(s, j):
@@ -198,7 +198,7 @@ def _ensure(kind: str, plural: str, name: str, payload: dict,
         print(f"  {kind} {name}: FALHOU HTTP {s} {_msg(j)}")
         if _conn_error(s, j):
             print("    o service nao respondeu em ~2min — confira 'docker compose ps'")
-            print("    (o transmission espera o warp ficar healthy; warp registra na Cloudflare)")
+            print("    (o transmission espera a vpn ficar healthy; a vpn registra na Cloudflare)")
 
 
 EVENTS_CUSTOM = ("onGrab", "onDownload", "onImport", "onUpgrade", "onRename",

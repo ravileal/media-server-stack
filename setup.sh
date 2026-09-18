@@ -45,7 +45,7 @@ echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
 PUID="${PUID:-$(id -u)}"
-VPN_PROXY="${VPN_PROXY:-warp:1080}"
+VPN_PROXY="${VPN_PROXY:-vpn:1080}"
 PGID="${PGID:-$(id -g)}"
 TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
@@ -250,7 +250,7 @@ if [ "$BUS" = "1" ]; then
   docker image inspect "$BUS_EXECUTOR_IMAGE" >/dev/null 2>&1 \
     || { echo "ERRO: image '$BUS_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
 fi
-docker compose $COMPOSE_F up -d
+docker compose $COMPOSE_F up -d --remove-orphans
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."

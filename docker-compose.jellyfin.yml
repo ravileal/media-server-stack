@@ -1,7 +1,7 @@
 # Media stack reproduzível (flavor JELLYFIN) — gera o .env com ./setup.sh.
 # Uso: STACK=jellyfin ./setup.sh --yes  (ou o setup pergunta).
 # = docker-compose.yml (default) e a version Plex; este file troca o Plex
-#   pelo Jellyfin (sem claim/conta). Mantenha warp/transmission/nginx/sonarr
+#   pelo Jellyfin (sem claim/conta). Mantenha vpn/transmission/nginx/sonarr
 #   sincronizados com o docker-compose.yml (comentarios inclusos).
 # Variaveis: PUID, PGID, TZ, WHITELIST (LAN do transmission),
 #           MEDIA_DIR (biblioteca -> /animes), DOWNLOAD_DIR (torrents -> /downloads)
@@ -25,12 +25,13 @@ services:
       - media_net
     restart: unless-stopped
 
-  # Proxy SOCKS5 interno (warp:1080) — so trackers do transmission passam por ele.
-  # Se nao quiser trackers via Cloudflare WARP, remova este service e o proxy_url
-  # do transmission (settings.template.json -> proxy_url null).
-  warp:
+  # VPN do stack. O contrato e' um proxy SOCKS5 que se declara saudavel (o healthcheck
+  # testa o proxy de verdade, nao so' o processo). O consumidor aponta em VPN_PROXY.
+  # O alias `warp` existe pra nao quebrar quem tem socks5h://warp:1080 cravado. Para
+  # trocar de provedor, ver docker-compose.vpn-*.yml — o WARP nao faz port forwarding.
+  vpn:
     image: caomingjun/warp:latest
-    container_name: ${NAME_PREFIX:-}warp
+    container_name: ${NAME_PREFIX:-}vpn
     restart: unless-stopped
     environment:
       - WARP_SLEEP=2
@@ -40,7 +41,9 @@ services:
     sysctls:
       - net.ipv6.conf.all.disable_ipv6=0
     networks:
-      - media_net
+      media_net:
+        aliases:
+          - warp
     healthcheck:
       test: ["CMD", "curl", "-sf", "--socks5-hostname", "127.0.0.1:1080", "--max-time", "10", "https://1.1.1.1/cdn-cgi/trace"]
       interval: 15s
@@ -52,7 +55,7 @@ services:
     image: lscr.io/linuxserver/transmission:latest
     container_name: ${NAME_PREFIX:-}transmission
     depends_on:
-      warp:
+      vpn:
         condition: service_healthy
     environment:
       - PUID=${PUID:-1000}
@@ -63,7 +66,7 @@ services:
     volumes:
       - ./transmission/config:/config
       # custom-cont-init.d ficou de fora de proposito: o hook 10-wait-warp.sh esperava o
-      # proxy do warp, e o healthcheck do proprio warp ja' faz esse teste (mesmo curl
+      # proxy da vpn, e o healthcheck da propria vpn ja' faz esse teste (mesmo curl
       # --socks5-hostname no 1.1.1.1) com depends_on: service_healthy no transmission.
       - ${DOWNLOAD_DIR}:/downloads
     networks:
@@ -155,13 +158,13 @@ services:
     restart: unless-stopped
 
   # qbittorrent: desativado por default (Transmission e o cliente active).
-  # Reativar: descomentar + dry-run proxy do qBittorrent.conf (Proxy\IP=warp,
+  # Reativar: descomentar + dry-run proxy do qBittorrent.conf (Proxy\IP=vpn,
   # Proxy\Port=1080) e adicionar ./qbittorrent/config:/config.
   # qbittorrent:
   #   image: lscr.io/linuxserver/qbittorrent:latest
   #   container_name: qbittorrent
   #   depends_on:
-  #     warp:
+  #     vpn:
   #       condition: service_healthy
   #   environment:
   #     - PUID=${PUID:-1000}

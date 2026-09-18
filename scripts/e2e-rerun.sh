@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# e2e-rerun.sh — E2E seguro do fluxo completo (com WARP) em ambiente isolado.
+# e2e-rerun.sh — E2E seguro do fluxo completo (com VPN) em ambiente isolado.
 #
 # Sobe o stack NUM CLONE TEMPORARIO com names/portas/network renomeados
 # (e2e-*, 32401/32561) — NADA toca um stack vivo na mesma maquina — e roda o
@@ -8,7 +8,7 @@
 # UI, script de license com mock do AniList, regression da corrida do
 # monitor=future e plex claimado se E2E_PLEX_CLAIM). Failure se algo falhar.
 #
-# Inclui o warp de verdade (transmission espera warp healthy via depends_on) —
+# Inclui a vpn de verdade (transmission espera vpn healthy via depends_on) —
 # cobre o atraso real de startup que o customize resolve com retry.
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
@@ -24,7 +24,7 @@ export COMPOSE_PROJECT_NAME SONARR_BASE=http://127.0.0.1:32561 \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
 KEEP="${E2E_KEEP:-0}"
-export E2E_NO_WARP="${E2E_NO_WARP:-0}"
+export E2E_NO_VPN="${E2E_NO_VPN:-0}"
 PASS=0
 FAIL=0
 
@@ -51,12 +51,12 @@ export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-8080}"
 export NGINX_ALT_PORT="${NGINX_ALT_PORT:-32561}"
 export PLEX_PORT="${PLEX_PORT:-32401}"
 
-echo "== E2E re-run (warp incluso) em $WORK =="
+echo "== E2E re-run (vpn inclusa) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
-# isola o compose: so names de container + portas do host mudam (warp FICA);
-# E2E_NO_WARP=1 remove o warp (registro na Cloudflare pode falhar em CI/IP de
+# isola o compose: so names de container + portas do host mudam (vpn FICA);
+# E2E_NO_VPN=1 remove a vpn (registro na Cloudflare pode falhar em CI/IP de
 # datacenter) + depends_on + proxy_url do transmission
 python3 - "$WORK/stack/docker-compose.yml" <<'PY'
 import os
@@ -67,7 +67,7 @@ def rep(old, new, label):
     global src
     assert old in src, f"anchor: {label}"
     src = src.replace(old, new, 1)
-if os.environ.get("E2E_NO_WARP") == "1":
+if os.environ.get("E2E_NO_VPN") == "1":
     lines = src.splitlines(keepends=True)
     start = next(i for i, l in enumerate(lines) if l.startswith("  # Proxy SOCKS5 interno"))
     end = next(i for i, l in enumerate(lines) if "start_period: 30s" in l)
@@ -75,12 +75,12 @@ if os.environ.get("E2E_NO_WARP") == "1":
     if lines[start].strip() == "":
         del lines[start]
     src = "".join(lines)
-    rep("    depends_on:\n      warp:\n        condition: service_healthy\n", "", "depends_on warp")
-    print("E2E_NO_WARP=1: warp removido do compose")
+    rep("    depends_on:\n      vpn:\n        condition: service_healthy\n", "", "depends_on vpn")
+    print("E2E_NO_VPN=1: vpn removido do compose")
 else:
 open(p, "w").write(src)
 PY
-if [ "$E2E_NO_WARP" = "1" ]; then
+if [ "$E2E_NO_VPN" = "1" ]; then
   sed -i '/proxy_url/d' "$WORK/stack/transmission/settings.template.json"
 fi
 
@@ -109,7 +109,7 @@ run_setup() { # run_setup <label>
 
 # RUN 1: setup do zero — espera-se "criado" + "test de conexao OK"
 echo ""
-echo "== verificando warp (registro na Cloudflare pode demorar) =="
+echo "== verificando vpn (registro na Cloudflare pode demorar) =="
 if run_setup 1; then
   grep -q "Download client Transmission: criado" "$WORK/run1.log" \
     && grep -q "test de conexao OK" "$WORK/run1.log" \
