@@ -97,6 +97,42 @@ nada fora do contrato.
 
 ---
 
+### 12. Tradutor como comando no executor (o "caminho B" do estudo E1)
+
+Hoje o tradutor e' o **unico consumidor residente** do hub — os outros quatro
+(`jellyfin-refresh`, `license-br`, `prioritize-episodes`, `progressive-import`) entregam por
+**comando** no `bus-executor` descartavel. Migrar deixa um mecanismo so'.
+
+**Escopo**
+
+- a engine entra na imagem do executor (Argos 80M + site-packages 81M + ffmpeg 153M +
+  mkvtoolnix 7M): a imagem vai de **209 MB para ~530 MB**, uma vez, e fica em cache
+- `events.json`: o assinante do `media.imported` muda de `kind: http` para `kind: command`, com o
+  nome do comando novo (ex.: `translate-episode`)
+- wrapper no executor no padrao do `progressive-import`: roda o `translate-episode.sh` e publica
+  `subtitle.status` no hub pela `BUS_URL`
+- o `translator/app.py` (fila + endpoints `/events`, `/translate`, `/health`) sai de cena
+
+**O que se ganha**: um mecanismo so' (todos os consumidores por comando), zero servico residente
+ocioso (15,3 MiB), e o uso manual continua possivel rodando o executor a mao:
+`docker run --rm bus-executor:local translate-episode <path>`.
+
+**O que se perde / o que conferir**
+
+- o endpoint HTTP manual (`/translate?path=`) — coberto pelo comando manual acima
+- a fila e o dedup em memoria: a idempotencia do proprio script ("ja' tem PT -> pula") cobre o
+  at-least-once, mas **concorrencia** merece conferencia — se o hub entregar dois eventos do mesmo
+  path em paralelo, os dois muxam o mesmo arquivo
+- o teto do assinante (`~280s`) tem que comportar a traducao: medido 76s para ~2000 blocos, mas
+  legenda muito grande passaria do teto — decidir entre aumentar so' para este assinante ou
+  quebrar em lotes
+- a engine na imagem do executor vale para *todos* os comandos (a imagem e' uma so' hoje): ou
+  aceita o peso, ou o hub passa a permitir imagem por assinante
+
+**Referencia**: numeros medidos e os dois caminhos comparados estao no estudo E1.
+
+---
+
 ## Estudos (pesquisa antes de decidir)
 
 ### E1. Tradutor efêmero — **estudado em 17/09/2026, decisão pendente**
@@ -131,6 +167,9 @@ idempotência do próprio script, "já tem PT → pula", cobre o at-least-once).
 **Conclusão**: por **recurso não compensa** — 15,3 MiB é nada, e o custo do caminho efêmero (+6s por
 episódio) é invisível porque a tradução é assíncrona. Por **consistência** compensa, e aí o caminho
 certo é o **(b)**: o (a) mantém o serviço residente, só dormindo. Decisão do user.
+
+**Encaminhamento**: o caminho **(b)** virou o **item 12** (P2).
+
 ### E2. Scripts do Sonarr como comandos efêmeros
 Hoje ainda há scripts do lado do Sonarr. Estudar como transformá-los em **comandos** no mesmo padrão
 dos outros (executor descartável), eliminando a última superfície de script em container de serviço.
