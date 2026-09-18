@@ -44,7 +44,7 @@
         "tcp"
     ],
     "prefetch-enabled": 1,
-    "proxy_url": "socks5h://__VPN_PROXY__",
+    "proxy_url": "__VPN_PROXY__",
     "queue-stalled-enabled": true,
     "queue-stalled-minutes": 30,
     "ratio-limit": 2.0,

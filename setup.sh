@@ -45,7 +45,7 @@ echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
 PUID="${PUID:-$(id -u)}"
-VPN_PROXY="${VPN_PROXY:-vpn:1080}"
+VPN_PROXY="${VPN_PROXY:-socks5h://vpn:1080}"
 PGID="${PGID:-$(id -g)}"
 TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
@@ -199,8 +199,8 @@ else
   # Num arquivo que ja existe, o setup so se permite mexer na linha do proxy: e o ponto
   # de troca de VPN. Sem isso, mudar de VPN exige editar na mao.
   if grep -q '"proxy_url"' transmission/config/settings.json 2>/dev/null; then
-    sed -i "s|\"proxy_url\": *\"[^\"]*\"|\"proxy_url\": \"socks5h://$VPN_PROXY\"|" transmission/config/settings.json
-    echo "  proxy_url ajustado para socks5h://$VPN_PROXY"
+    sed -i "s|\"proxy_url\": *\"[^\"]*\"|\"proxy_url\": \"$VPN_PROXY\"|" transmission/config/settings.json
+    echo "  proxy_url ajustado para $VPN_PROXY"
   fi
 fi
 

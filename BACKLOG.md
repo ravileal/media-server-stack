@@ -164,7 +164,16 @@ continua funcionando. O default do `VPN_PROXY` virou `vpn:1080`; o `up` do setup
 `--remove-orphans` (sem isso o container antigo fica vivo e dois respondem por `warp`); o
 harness usa `E2E_NO_VPN`; e os dois resíduos de script versionados saíram do repo.
 
-**Falta o sabor alternativo**, que depende de provedor:
+**Sabor alternativo escrito** (`docker-compose.vpn-gluetun.yml`), pronto pro teste com um
+provedor de verdade — falta só a escolha do provedor. O contrato ficou mais largo: o valor do
+`VPN_PROXY` carrega **a URL inteira**, então proxy HTTP também serve (`http://vpn:8888`, que e'
+o caso do gluetun) — antes o esquema `socks5h://` estava cravado no template e só aceitava
+SOCKS5. Imagem do gluetun baixada e o comando de healthcheck validado; **o que não foi testado
+é a conexão**, que exige credenciais.
+
+**Critério de escolha** (a motivação do estudo): P2P liberado **e** port forwarding. Exemplo do
+porquê: no Proton, a própria página do plano gratuito lista "P2P Support" como **recurso
+Premium** — ou seja, free tier não serve pra torrent, e port forwarding é só nos pagos.
 
 - sabor alternativo por `-f`: `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN, aceita `.conf`
   custom). **Depende de escolher provedor** — e a escolha tem critério técnico: o WARP não faz port
@@ -252,7 +261,9 @@ como o WARP **não oferece port forwarding**, não entra peer nenhum — o ratio
 ativo.
 
 **Feito agora (sem mudar comportamento nenhum)**: o `proxy_url` deixou de ser literal e virou
-`__VPN_PROXY__`, renderizado pelo `setup.sh` a partir de `VPN_PROXY` (default `warp:1080`). Num
+`__VPN_PROXY__`, renderizado pelo `setup.sh` a partir de `VPN_PROXY`. O valor carrega **a URL
+inteira** (default `socks5h://vpn:1080`), então proxy HTTP também encaixa — sem isso o
+esquema cravado em `socks5h://` barraria provedores que só oferecem HTTP, como o gluetun. Num
 install que já tem `settings.json`, o setup ajusta **só** essa linha. Testado em três cenários:
 
 | cenário | resultado |

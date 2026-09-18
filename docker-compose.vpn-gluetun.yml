@@ -1,0 +1,55 @@
+# VPN alternativa: gluetun, para qualquer provedor que nao seja o WARP.
+#
+# Uso (junto dos outros -f):
+#   docker compose -f docker-compose.yml -f docker-compose.vpn-gluetun.yml up -d
+#
+# ATENCAO: sobrepoe o servico `vpn` do compose base, que vem com a imagem do WARP. Com o
+# override, a imagem e o healthcheck do WARP saem — por isso os dois sao redeclarados aqui.
+#
+# Credenciais NAO vao neste arquivo nem no repo: ficam num `vpn.env` ao lado do stack
+# (fora do git) e entram por `--env-file`.
+#
+#   VPN_SERVICE_PROVIDER=protonvpn      # ou mullvad, custom, ...
+#   VPN_TYPE=openvpn                    # ou wireguard
+#   OPENVPN_USER=...                    # credenciais OpenVPN/IKEv2 do painel do provedor
+#   OPENVPN_PASSWORD=...
+#   SERVER_COUNTRIES=Brazil
+#
+# Depois aponte o consumidor: VPN_PROXY=http://vpn:8888
+#   (o proxy embutido do gluetun e' HTTP na 8888; o transmission aceita `http://` com
+#    CONNECT. Se o provedor exigir, da' pra usar Shadowsocks em vez do proxy HTTP.)
+#
+# NAO VALIDADO: este arquivo foi escrito a partir da documentacao do gluetun e nunca rodou
+# — validar exige credenciais de um provedor. Antes de confiar, suba com `up -d vpn` e
+# confira o log do gluetun + o healthcheck.
+
+services:
+  vpn:
+    image: qmcgaw/gluetun:latest
+    container_name: ${NAME_PREFIX:-}vpn
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
+      - VPN_TYPE=${VPN_TYPE:-openvpn}
+      - OPENVPN_USER=${OPENVPN_USER}
+      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD}
+      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-}
+      - HTTPPROXY=on
+      - HTTPPROXY_PORT=8888
+      - TZ=${TZ:-America/Fortaleza}
+    networks:
+      media_net:
+        aliases:
+          - warp
+    healthcheck:
+      # O gluetun ja' traz healthcheck proprio; a imagem anuncia o binario interno. Ajustar
+      # aqui se o nome mudar — o contrato do stack e' "declara-se saudavel".
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
