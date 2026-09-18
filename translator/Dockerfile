@@ -47,12 +47,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binu
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
-COPY --from=fetch /out/model/ /root/.local/share/argos-translate/packages/translate-en_pb-1_9/
+# O modelo fica FORA do /root de proposito: a image roda como PUID:PGID (nao-root) e
+# quem escreve na biblioteca e este processo — rodando como root, o .mkv muxado saia
+# root:root e o *arr (uid 1000) nao conseguia mais substituir nem apagar o arquivo.
+# O script acha o pacote via Path.home(), entao HOME aponta pro diretorio do modelo.
+ENV HOME=/opt/argos
+COPY --from=fetch /out/model/ /opt/argos/.local/share/argos-translate/packages/translate-en_pb-1_9/
 
 WORKDIR /app
 COPY scripts/translate-episode.sh /app/translate-episode.sh
 COPY translator/app.py /app/app.py
-RUN chmod +x /app/translate-episode.sh
+# 0755 explicito, nao "chmod +x": o arquivo vem do contexto de build e pode chegar com
+# modo restritivo (a copia no NTFS do e2e ficou 0711). Sobre 0711 o "+x" nao muda nada e
+# o script fica EXECUTAVEL mas ILEGIVEL pro uid nao-root — o bash entao falha com
+# "Permission denied" (RC=126) mesmo com o arquivo em maos.
+RUN chmod 0755 /app/translate-episode.sh
+
+# Roda como o mesmo PUID/PGID dos outros servicos: o que ele escreve na biblioteca
+# nasce com o dono certo. Daqui pra baixo tudo executa como esse usuario, inclusive
+# o smoke test abaixo (se a limpeza quebrar a LEITURA como nao-root, o build falha).
+ARG PUID=1000
+ARG PGID=1000
+USER ${PUID}:${PGID}
 
 # SMOKE TEST do build: prova que o motor translate de verdade depois da limpeza e do strip.
 # (se falhar, o build aborta — nao existe image quebrada chegando em producao)

@@ -102,12 +102,6 @@ do problema do item 4c — nao mexer nisso.
   não é alcançável sem grab manual.
 - **Fix proposto**: Prowlarr (entende alias) ou títulos alternativos por série.
 
-### 7. Resíduos do teste de 17/09
-- ~~Kijin E24 na biblioteca sem PT-BR~~ — moot: a pasta inteira sumiu do host no mesmo dia
-  (investigar pelo item 3b, que e o mesmo caso).
-- 2 arquivos órfãos em `/downloads` (o import não limpa a origem).
-- Arquivo traduzido ficou com dono `root` (uid do container do Sonarr) — **conferir se acontece no prod**.
-
 ### 7b. `progressive-import`: janela de ~280s por Grab, sem re-arme
 - **Onde**: `executor/scripts/progressive-import.sh` + timeout do assinante no `events.json`
 - **Comportamento**: o script se limita ao teto da entrega (`teto 280s` no proprio log) e nao tem
@@ -145,6 +139,16 @@ nada fora do contrato.
   `translate-episode.sh` (81), `progressive-import.sh` (54), `jellyfin-refresh.sh` (53),
   `translator/app.py` (52).
 - **legados de fora**: os 4 scripts do item 5 seguem em PT de proposito (vão ser deletados).
+**Achados de 17/09 (levantados durante o item 7):**
+
+- `pulado:` e **contrato cruzado entre dois arquivos**: o `translator/app.py` decide skip por
+  `res.startswith("pulado")` e quem escreve esse prefixo e' o `scripts/translate-episode.sh`
+  (rc=2). Renomear os dois **juntos**, senao o tradutor passa a tratar skip como falha.
+- `translator/app.py`: ainda tem `RECEBIDO`/`ERRO`/`PULADO` nas linhas de log, `enfileirado`
+  como **chave de resposta** do `POST /events`, `traduzir`/`arq`/`cauda` como identificadores,
+  e docstring + comentarios em PT.
+- `translator/Dockerfile`: a mensagem do smoke test ("translation inesperada") esta em PT.
+- `scripts/translate-episode.sh`: mensagens `pulado:`/`error:` e comentarios em PT.
 - **Cuidado**: nao usar replace cego (foi o glue que corrompeu `EVENTO` -> `AndVENTO`).
   O que funcionou: mapa explicito por arquivo, token-exato e case-sensitive, com build/testes
   depois de cada area.
@@ -200,6 +204,18 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 
+- **17/09/2026** · **item 7 fechado**: o `.mkv` traduzido nascia `root:root` porque o
+  tradutor rodava como root — os servicos do *arr (uid 1000) nao conseguem substituir nem
+  apagar arquivo de outro dono. Corrigido: a imagem roda como `${PUID}:${PGID}`, o modelo
+  Argos saiu do `/root` pra `/opt/argos` (o script acha via `Path.home()`) e o smoke test do
+  build roda depois do `USER`, provando a leitura como nao-root. Provado com fixture: faixa
+  PT-BR injetada e arquivo saindo `ravi:ravi`; os 5 arquivos da biblioteca do e2e estao
+  todos `ravi:ravi`. Os 2 orfaos em `/downloads` ja nao existiam mais.
+  **No prod nada acontecia** (286/286 `ravi`) so porque o tradutor ainda nao foi pra la —
+  era bug esperando o proximo deploy.
+  **Achado colateral**: a copia do script no NTFS do e2e chegou com modo **0711**, e
+  `chmod +x` sobre 0711 deixa o arquivo **executavel mas ilegivel** pro uid nao-root →
+  `Permission denied` (RC=126). O Dockerfile agora faz `chmod 0755` explicito.
 - **17/09/2026** · **item 9 fechado**: o isolamento `e2e-*` agora vem do repo, nao de
   edicao manual no clone. `container_name: ${NAME_PREFIX:-}nome` em todos os servicos,
   `BUS_CONTAINER`/`SABLIER_CONTAINER` unificados, portas que colidem viraram env

@@ -161,7 +161,7 @@ def processo_worker() -> None:
             elif res.startswith("failure"):
                 publica_status(arq, "failure", res, dt)
             if res.startswith("failure"):
-                alert(f"PT-BR subs: failure ao traduzir {os.path.basename(arq)}", res)
+                alert(f"PT-BR subs: failed to translate {os.path.basename(arq)}", res)
         except Exception as exc:  # nunca deixa o worker morrer
             log(f"ERRO inesperado em {arq}: {exc}")
             with _lock:
@@ -202,7 +202,7 @@ class Handler(BaseHTTPRequestHandler):
         """POST /events — receives o event do webhook-bus e enfileira o campo `path`."""
         path = self._corpo_json().get("path")
         if not isinstance(path, str) or not path.strip():
-            return self._resp(400, {"error": "path obrigatorio"})
+            return self._resp(400, {"error": "path required"})
         enfileira(path, dedup=True)
         self._resp(202, {"enfileirado": True, "path": path})
 
