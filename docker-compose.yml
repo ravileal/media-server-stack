@@ -59,7 +59,9 @@ services:
       - PEERPORT=48931
     volumes:
       - ./transmission/config:/config
-      - ./transmission/config/custom-cont-init.d:/custom-cont-init.d:ro
+      # custom-cont-init.d ficou de fora de proposito: o hook 10-wait-warp.sh esperava o
+      # proxy do warp, e o healthcheck do proprio warp ja' faz esse teste (mesmo curl
+      # --socks5-hostname no 1.1.1.1) com depends_on: service_healthy no transmission.
       - ${DOWNLOAD_DIR}:/downloads
     networks:
       - media_net

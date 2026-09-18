@@ -189,7 +189,6 @@ else
 fi
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
-mkdir -p transmission/config/custom-cont-init.d
 if [ ! -f transmission/config/settings.json ]; then
   sed "s|__LAN_WHITELIST__|$WHITELIST|g" transmission/settings.template.json > transmission/config/settings.json
   echo "transmission/config/settings.json gerado do template"
@@ -201,7 +200,8 @@ fi
 for d in config transcode jellyfin/config sonarr/config jellyseerr/config bus-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
-chmod +x transmission/config/on-seed-done.sh transmission/config/custom-cont-init.d/10-wait-warp.sh 2>/dev/null || true
+# (o antigo chmod do on-seed-done.sh/10-wait-warp.sh saiu: nada no repo cria esses
+# arquivos e o hook do warp ficou redundante com o healthcheck)
 
 # --- 8. Sobe o stack? ---
 if [ "$DO_UP" = "ask" ]; then

@@ -76,7 +76,6 @@ if os.environ.get("E2E_NO_WARP") == "1":
         del lines[start]
     src = "".join(lines)
     rep("    depends_on:\n      warp:\n        condition: service_healthy\n", "", "depends_on warp")
-    rep("      - ./transmission/config/custom-cont-init.d:/custom-cont-init.d:ro\n", "", "cont-init warp")
     print("E2E_NO_WARP=1: warp removido do compose")
 else:
 open(p, "w").write(src)

@@ -133,6 +133,23 @@ ocioso (15,3 MiB), e o uso manual continua possivel rodando o executor a mao:
 
 ---
 
+### 13. Limpeza das superfícies de script no PROD (depende de OK)
+
+Vem do estudo E2. Nada aqui toca produção sem autorização explícita:
+
+- **`qbt_rename.py`** em `/opt/stacks/plex/qbittorrent/config/scripts/`: resíduo de um serviço que
+  não está rodando (o qBittorrent não aparece no `docker ps` do prod). Decidir entre apagar ou
+  migrar para comando, caso o cliente volte.
+- **`10-wait-warp.sh`** em `/opt/stacks/plex/{transmission,qbittorrent}/config/custom-cont-init.d/`:
+  o repo já parou de montar esse diretório (E2), mas o **prod roda a cópia antiga** — o compose
+  dele é a cópia de 05/09. Ou seja: a limpeza acontece sozinha no próximo deploy; para fazer agora,
+  apagar os arquivos.
+- **`CustomScript` do Sonarr do prod** (Id=1, "Licença BR → Perfil"): sai quando o hub for para lá —
+  trocar pela notificação Webhook → `http://bus:8095/ingest` e apagar o `sonarr-licenca-br.sh`.
+- **Deploy do hub no prod** é o bloqueio comum dos três. Hoje suspenso por decisão do user.
+
+---
+
 ## Estudos (pesquisa antes de decidir)
 
 ### E1. Tradutor efêmero — **estudado em 17/09/2026, decisão pendente**
@@ -170,11 +187,30 @@ certo é o **(b)**: o (a) mantém o serviço residente, só dormindo. Decisão d
 
 **Encaminhamento**: o caminho **(b)** virou o **item 12** (P2).
 
-### E2. Scripts do Sonarr como comandos efêmeros
-Hoje ainda há scripts do lado do Sonarr. Estudar como transformá-los em **comandos** no mesmo padrão
-dos outros (executor descartável), eliminando a última superfície de script em container de serviço.
-Invariante do user: **zero script em container de serviço**.
+### E2. Scripts do Sonarr como comandos efêmeros — **estudado em 17/09/2026**
 
+**O invariante já vale no e2e** — e com o modelo certo: uma notificação **Webhook nativa** do Sonarr
+apontando para `http://bus:8095/ingest`, nenhum script dentro do container. O resto é coberto pelos
+5 comandos do executor.
+
+**O que ainda é script dentro de container de serviço:**
+
+| onde | o que | situação |
+|---|---|---|
+| prod · Sonarr | notificação `CustomScript` → `/config/scripts/sonarr-licenca-br.sh` (Id=1, "Licença BR → Perfil") | **ligada**. O equivalente `executor/scripts/license-br.sh` **já existe**: falta o deploy do hub no prod |
+| prod · qBittorrent | `config/scripts/qbt_rename.py` | **resíduo morto** — o container do qBittorrent não está rodando no prod |
+| prod · transmission e qBittorrent | `custom-cont-init.d/10-wait-warp.sh` | **redundante** — removido no repo em 17/09 |
+| e2e · transmission | o mesmo hook | removido em 17/09, junto com 3 logs mortos em `config/scripts/` |
+
+**A prova da redundância**: o healthcheck do warp roda exatamente o mesmo teste do hook
+(`curl -sf --socks5-hostname 127.0.0.1:1080 https://1.1.1.1/cdn-cgi/trace`) e o compose já usa
+`depends_on: warp: condition: service_healthy` na transmission — o hook esperava a mesma coisa, com
+timeout próprio de 10 min. Tirar o mount desliga o hook **sem apagar arquivo nenhum**.
+
+**Conclusão**: o único caminho para fechar o invariante no prod é o **deploy do hub** (decisão do
+user, hoje suspensa). Sem ele, o `CustomScript` fica. O resto é limpeza — **item 13**.
+
+---
 ### E3. Config JSON refletida online (sem reiniciar o hub)
 Hoje o `events.json` é lido **uma vez no boot**; mudança exige restart. Estudar hot reload
 (observar o arquivo, ou recarregar por endpoint), mantendo a validação que hoje recusa subir com
