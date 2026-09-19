@@ -2,7 +2,7 @@
 """Generate a WireGuard config for Cloudflare WARP, for gluetun to consume.
 
 Why this exists: gluetun's custom WireGuard mode needs a WireGuard config, but the official
-Cloudflare client (the one the `caomingjun/warp` image runs) never exposes one. This registers
+Cloudflare client never exposes one. This registers
 a free WARP identity through the same API endpoint the community tool `wgcf` uses, and writes
 a regular WireGuard config.
 
