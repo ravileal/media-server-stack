@@ -167,6 +167,13 @@ case "$VPN" in
     exit 1
     ;;
 esac
+
+# COMPOSE_FILE lets a bare `docker compose` in this directory — `ps`, `logs`, and the harness's
+# `down` — use the same file set the setup uses. Without it compose falls back to the default
+# and misses the VPN file. Computed here, OUTSIDE the .env heredoc below: inside an unquoted
+# heredoc `$( )` and backticks are expanded (and break the file's syntax).
+COMPOSE_FILE="$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')"
+export COMPOSE_FILE
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
@@ -230,9 +237,7 @@ BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
-# lets a plain `docker compose` in this directory (including `down`) use the same file
-# set the setup used — otherwise compose falls back to the default and misses the VPN file
-COMPOSE_FILE=$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')
+COMPOSE_FILE=$COMPOSE_FILE
 EOF
 echo ""
 echo ".env gerado:"
