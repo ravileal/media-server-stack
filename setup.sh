@@ -142,10 +142,17 @@ export SONARR_BASE
 # Idem para o projeto do compose: sem isto, um clone cujo projeto foi fixado na 1a rodada volta
 # a derivar do nome do diretorio na rodada seguinte (o e2e roda no diretorio 'stack' com projeto
 # 'e2e' — e o projeto errado faz o compose enxergar tudo como orfao).
-if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -f .env ]; then
+# NOMEADO = veio do ambiente ou do .env (alguem escolheu o nome). NAO nomeado = derivado do
+# diretorio, que e' o caso do prod. A distincao importa pro NAME_PREFIX logo abaixo.
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+  PROJECT_NAMED=1
+elif [ -f .env ] && [ -n "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)" ]; then
   COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
+  PROJECT_NAMED=1
+else
+  COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')"
+  PROJECT_NAMED=0
 fi
-COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')}"
 export COMPOSE_PROJECT_NAME
 
 # O executor do hub roda `docker run --network <nome>`: precisa do nome COMPLETO da rede, que o
@@ -254,6 +261,16 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
   printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
+
+# NAME_PREFIX vazio e' o default do prod (containers chamados nginx/sonarr/plex). Num clone que
+# divide a maquina com ele, prefixo vazio faz o compose tentar os MESMOS nomes: o Docker recusa
+# com conflito no meio do `up` (visto no e2e, que ficou sem subir) ou, pior, adota o container do
+# outro stack. Projeto nomeado => prefixo derivado dele. O prod nao nomeia, entao nada muda la.
+if [ "$PROJECT_NAMED" = 1 ] && [ -z "$NAME_PREFIX" ]; then
+  NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
+  export NAME_PREFIX
+  echo "   Nomes isolados pelo projeto: NAME_PREFIX=$NAME_PREFIX"
+fi
 
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
