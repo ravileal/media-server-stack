@@ -84,6 +84,12 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
+# STACK: lido do .env ANTES do ask. Em rodada nao interativa o ask devolve o default (plex), e
+# o clone inteiro trocava de flavor — os containers do outro flavor viravam orfaos e eram
+# removidos. E' o unico dos flags sem leitura do .env ate' aqui (SABLIER/BUS/VPN_CONF ja' tinham).
+if [ -z "${STACK:-}" ] && [ -f .env ]; then
+  STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
+fi
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
 # Sablier (opt-in): escala o jellyseerr para zero — acorda no request e para por inatividade.
 # SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
@@ -123,6 +129,24 @@ fi
 VPN="${VPN:-gluetun}"
 NETNS=""
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
+
+# SONARR_BASE: rodando no e2e, a espera do Sonarr caia no default (porta do prod) e o setup
+# abortava antes da customizacao. Fica lido do .env (como o STACK) e gravado, pra re-run nao
+# depender de flag na linha de comando.
+if [ -z "${SONARR_BASE:-}" ] && [ -f .env ]; then
+  SONARR_BASE="$(sed -n 's/^SONARR_BASE=//p' .env | head -1)"
+fi
+SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
+export SONARR_BASE
+
+# Idem para o projeto do compose: sem isto, um clone cujo projeto foi fixado na 1a rodada volta
+# a derivar do nome do diretorio na rodada seguinte (o e2e roda no diretorio 'stack' com projeto
+# 'e2e' — e o projeto errado faz o compose enxergar tudo como orfao).
+if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -f .env ]; then
+  COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
+fi
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')}"
+export COMPOSE_PROJECT_NAME
 TRANSMISSION_HOST="${TRANSMISSION_HOST:-transmission}"
 export TRANSMISSION_URL TRANSMISSION_HOST
 if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
@@ -251,6 +275,8 @@ VPN_CONF_FILE=$VPN_CONF_FILE
 COMPOSE_FILE=$COMPOSE_FILE
 TRANSMISSION_URL=$TRANSMISSION_URL
 TRANSMISSION_HOST=$TRANSMISSION_HOST
+SONARR_BASE=$SONARR_BASE
+COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 EOF
 echo ""
 echo ".env gerado:"
@@ -356,7 +382,7 @@ fi
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
 #        creates download client/indexer/formats/profiles de forma idempotente ---
 # SONARR_BASE: override p/ tests/portas alternativas (default: nginx do stack)
-export SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
+# SONARR_BASE ja' definido no topo (lido do .env quando existe)
 API="$SONARR_BASE/api/v3"
 HOST_H="Host: sonarr.localhost"
 
