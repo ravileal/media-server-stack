@@ -147,6 +147,13 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ] && [ -f .env ]; then
 fi
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')}"
 export COMPOSE_PROJECT_NAME
+
+# O executor do hub roda `docker run --network <nome>`: precisa do nome COMPLETO da rede, que o
+# Docker prefixa com o projeto. O default antigo era "media_net" cru, que so' existe se o projeto
+# se chamar "media" — em qualquer clone com projeto proprio (e2e, prod) o container nao subia e a
+# entrega morria em permanent_failure ("network media_net not found").
+BUS_EXECUTOR_NETWORK="${BUS_EXECUTOR_NETWORK:-${COMPOSE_PROJECT_NAME}_media_net}"
+export BUS_EXECUTOR_NETWORK
 TRANSMISSION_HOST="${TRANSMISSION_HOST:-transmission}"
 export TRANSMISSION_URL TRANSMISSION_HOST
 if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
@@ -277,6 +284,7 @@ TRANSMISSION_URL=$TRANSMISSION_URL
 TRANSMISSION_HOST=$TRANSMISSION_HOST
 SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
+BUS_EXECUTOR_NETWORK=$BUS_EXECUTOR_NETWORK
 EOF
 echo ""
 echo ".env gerado:"
