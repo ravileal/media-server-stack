@@ -129,7 +129,11 @@ VPN_CONF="${VPN_CONF:-vpn/warp.conf}"
 VPN_CONF_FILE="/vpn/$(basename "$VPN_CONF")"
 export VPN VPN_CONF VPN_CONF_FILE
 
-COMPOSE_F=""
+# The stack file is ALWAYS named explicitly: `-f` replaces compose's default file list, so
+# adding any other file (the VPN provider) to a plex install would silently drop
+# docker-compose.yml — and compose then fails with "service transmission has neither an image
+# nor a build context".
+COMPOSE_F="-f docker-compose.yml"
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
