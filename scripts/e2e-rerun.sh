@@ -58,7 +58,8 @@ trap cleanup EXIT
 
 # Isolamento do e2e: nomes e portas vem do repo (antes o compose era reescrito a mao
 # aqui, e qualquer sincronizacao do repo apagava a isolação).
-export NAME_PREFIX="${NAME_PREFIX:-e2e-}"
+# (removed: the prefix is derived from the project name above. Pinning `e2e-` here clashed
+# with a live e2e stack, which uses exactly that prefix.)
 export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-8080}"
 export NGINX_ALT_PORT="${NGINX_ALT_PORT:-32561}"
 export PLEX_PORT="${PLEX_PORT:-32401}"
