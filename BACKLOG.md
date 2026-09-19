@@ -170,8 +170,15 @@ provedor de verdade — falta só a escolha do provedor. O contrato ficou mais l
 e só aceitava SOCKS5). **Correção**: eu escrevi que o gluetun só teria proxy HTTP — ele tem
 SOCKS5, HTTP e Shadowsocks, e o SOCKS5 já escuta na 1080 por padrão, que é o mesmo contrato
 do WARP. Conferido subindo o container: `SOCKS5 proxy server settings: Listening address:
-:1080`. Ou seja, trocar pro gluetun **não muda o `VPN_PROXY`**. Imagem do gluetun baixada e o comando de healthcheck validado; **o que não foi testado
-é a conexão**, que exige credenciais.
+:1080`. Ou seja, trocar pro gluetun **não muda o `VPN_PROXY`**. Imagem do gluetun baixada e o comando de healthcheck validado; **A conexão foi testada** em 17/09 rodando WARP dentro do gluetun (registro próprio pela API
+   do WARP, já que o cliente oficial da Cloudflare não expõe config WireGuard): túnel de pé e
+   healthcheck OK. **O que segue não testado é a conexão com um provedor comercial**
+   (Proton/Mullvad), que depende de credenciais do dono.
+
+   **Medido, os dois com túnel de pé**: WARP no container próprio = **1,48 GB de imagem e
+   116,3 MiB de RAM**; WARP dentro do gluetun = **79,1 MB e 61,4 MiB**. O gluetun é ~19x menor
+   e ~55 MiB mais leve — a intuição se inverte: a imagem do `caomingjun/warp` carrega o cliente
+   oficial da Cloudflare inteiro, e o gluetun é um binário Go único usando o WireGuard do kernel.
 
 **Critério de escolha** (a motivação do estudo): P2P liberado **e** port forwarding. Exemplo do
 porquê: no Proton, a própria página do plano gratuito lista "P2P Support" como **recurso
