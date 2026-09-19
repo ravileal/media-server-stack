@@ -4,10 +4,10 @@
 #   (no flavor jellyfin: -f docker-compose.jellyfin.yml -f docker-compose.sablier.yml)
 #
 # O que faz: troca o nginx pela image com Proxy-WASM (nginx-wasm/Dockerfile), monta o conf
-# GERADO por scripts/sablier-render-conf.py, sobe o service `sablier` e marca o jellyseerr
+# GERADO por scripts/sablier-render-conf.py, sobe o service `sablier` e marca o seerr
 # com os labels + o healthcheck que ele exige.
 #
-# Target de hoje: jellyseerr (UI ociosa). NAO usar em transmission/vpn/jellyfin/plex: eles
+# Target de hoje: seerr (UI ociosa). NAO usar em transmission/vpn/jellyfin/plex: eles
 # transferem, semeam ou servem media continua (o Sablier dorme por ausencia de request e o
 # trafego BitTorrent nem passa pelo nginx — pararia download no meio).
 # Para adicionar outro target: (1) mais um bloco `server_name` no render (setup.sh), (2) os
@@ -33,10 +33,10 @@ services:
       - media_net
     restart: unless-stopped
 
-  jellyseerr:
+  seerr:
     labels:
       - "sablier.enable=true"
-      - "sablier.group=jellyseerr"
+      - "sablier.group=seerr"
     healthcheck:
       # obrigatorio: sem healthcheck o Sablier nao distingue "iniciou" de "pronto"
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5055/api/v1/status"]

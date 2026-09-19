@@ -2,7 +2,7 @@
 # e2e-estado.sh — assercoes de ESTADO do stack (o que o sistema E', nao o que o log diz).
 #
 # O harness principal checava so' o log do setup (grep por FALHOU/ERRO). Isso deixa passar
-# stack que sobe torto mas sem essas strings — foi assim que o jellyseerr ficou em 502, o hub
+# stack que sobe torto mas sem essas strings — foi assim que o seerr ficou em 502, o hub
 # em crash-loop e o nome de LAN caiu no servidor default (abrindo o Jellyfin) sem o E2E ver.
 # Aqui as checagens sao no comportamento observado:
 #
@@ -67,12 +67,12 @@ if [ "$STACK" = "jellyfin" ]; then
   case "$C_JF" in 200|302) ;; *) failure "jellyfin respondeu $C_JF" ;; esac
 fi
 
-H_JS="$(rota jellyseerr)"; R_JS="$(resp "$H_JS")"
+H_JS="$(rota seerr)"; R_JS="$(resp "$H_JS")"
 C_JS="${R_JS%% *}"
-line "jellyseerr ($H_JS)" "HTTP $C_JS ${R_JS#* }"
+line "seerr ($H_JS)" "HTTP $C_JS ${R_JS#* }"
 case "$C_JS" in
   200|307) ;;  # 200 = pagina de espera do Sablier; 307 = app (login/setup)
-  *) failure "jellyseerr respondeu $C_JS (502 = conf sem a diretiva do Sablier)" ;;
+  *) failure "seerr respondeu $C_JS (502 = conf sem a diretiva do Sablier)" ;;
 esac
 
 H_TR="$(rota transmission)"; R_TR="$(resp "$H_TR")"

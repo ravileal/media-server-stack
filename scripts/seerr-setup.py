@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""jellyseerr-setup.py — configuracao automatica do Jellyseerr (Seerr).
+"""seerr-setup.py — configuracao automatica do Seerr (Seerr).
 
 Faz o que o wizard de 1o acesso faria, via API, sem tela. O media server e o
-JELLYSEERR_SERVER (default jellyfin):
+SEERR_SERVER (default jellyfin):
   1. espera a API subir
   2. autentica e configura o media server:
      - jellyfin: login por user/password (hostname/port internos do compose,
-       serverType=JELLYFIN) — o Jellyseerr grava as settings do servidor, creates a
+       serverType=JELLYFIN) — o Seerr grava as settings do servidor, creates a
        API key dele no Jellyfin e creates o dono/admin (1o login)
      - plex: login com o token do plex.tv do dono (PLEX_TOKEN ou lido do
        Preferences.xml do Plex do stack) — valida a conta, testa o servidor
        (grava machineId/name) e salva as bibliotecas sincronizadas
   3. adiciona o Sonarr como servidor de series: valida a conexao
      (POST /settings/sonarr/test) e usa os profiles/root folders REAIS que o
-     Jellyseerr ve na API do Sonarr
+     Seerr ve na API do Sonarr
   4. foco em anime (default ON): filtro global de Discover (originalLanguage
      = ja + discoverRegion = JP), sliders de FILME/trending desligados (sem
      Radarr no stack nao teria como atender, e o Trending do TMDB nao aceita
@@ -22,29 +22,29 @@ JELLYSEERR_SERVER (default jellyfin):
      (REQUEST|AUTO_APPROVE) e AUTO_APPROVE nos usuarios comuns ja existentes
   6. (plex) Plex Watchlist Sync: liga watchlistSyncMovies/Tv nos usuarios com
      conta Plex vinculada — item new no Watchlist do Plex vira pedido sozinho
-  7. imprime o acesso e a API key do Jellyseerr (integracao externa)
+  7. imprime o acesso e a API key do Seerr (integracao externa)
 
 Idempotente: setup completo + Sonarr configurado + foco em anime -> nada a fazer.
 
-Env: JELLYSEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
-     JELLYSEERR_HOST (default jellyseerr.localhost — Host header da route),
+Env: SEERR_URL (default http://127.0.0.1:32560 — nginx do stack),
+     SEERR_HOST (default seerr.localhost — Host header da route),
      JELLYFIN_PASSWORD (default admin123 — password do admin do Jellyfin),
      JELLYFIN_ADMIN_USER (default admin),
      JELLYFIN_HOSTNAME / JELLYFIN_PORT (default jellyfin / 8096 — como o
-     Jellyseerr fala com o Jellyfin dentro da network do compose),
+     Seerr fala com o Jellyfin dentro da network do compose),
      SONARR_BASE (default http://127.0.0.1:32560 — API do Sonarr),
      SONARR_HOSTNAME / SONARR_PORT (default sonarr / 8989),
      SONARR_PROFILE (default 'CR default' se existir, senao o 1o profile),
-     JELLYSEERR_ANIME_FOCUS (default 1; 0 desliga),
-     JELLYSEERR_ORIGINAL_LANG / JELLYSEERR_DISCOVER_REGION (default ja / JP),
-     JELLYSEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe),
-     JELLYSEERR_SERVER (jellyfin|plex, default jellyfin),
+     SEERR_ANIME_FOCUS (default 1; 0 desliga),
+     SEERR_ORIGINAL_LANG / SEERR_DISCOVER_REGION (default ja / JP),
+     SEERR_DEFAULT_PERMISSIONS (default 160; 0 = nao mexe),
+     SEERR_SERVER (jellyfin|plex, default jellyfin),
      PLEX_TOKEN (token do plex.tv; default: le PlexOnlineToken de PLEX_CONFIG),
      PLEX_CONFIG (default <stack>/plex/config/.../Preferences.xml),
-     PLEX_HOSTNAME / PLEX_PORT (default plex / 32400 — como o Jellyseerr fala
+     PLEX_HOSTNAME / PLEX_PORT (default plex / 32400 — como o Seerr fala
      com o Plex dentro da network do compose),
      PLEX_LIBRARIES (names separados por virgula; default = todas),
-     JELLYSEERR_WATCHLIST_SYNC (default 1 no plex, 0 no jellyfin).
+     SEERR_WATCHLIST_SYNC (default 1 no plex, 0 no jellyfin).
 """
 import json
 import os
@@ -57,8 +57,8 @@ import urllib.request
 from http.cookiejar import CookieJar
 from typing import Any
 
-BASE = os.environ.get("JELLYSEERR_URL", "http://127.0.0.1:32560").rstrip("/")
-HOST = os.environ.get("JELLYSEERR_HOST", "jellyseerr.localhost")
+BASE = os.environ.get("SEERR_URL", "http://127.0.0.1:32560").rstrip("/")
+HOST = os.environ.get("SEERR_HOST", "seerr.localhost")
 JELLYFIN_PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "admin123")
 JELLYFIN_ADMIN_USER = os.environ.get("JELLYFIN_ADMIN_USER", "admin")
 JELLYFIN_HOSTNAME = os.environ.get("JELLYFIN_HOSTNAME", "jellyfin")
@@ -68,17 +68,17 @@ SONARR_HOSTNAME = os.environ.get("SONARR_HOSTNAME", "sonarr")
 SONARR_PORT = int(os.environ.get("SONARR_PORT") or "8989")
 SONARR_PROFILE = os.environ.get("SONARR_PROFILE", "CR default")
 # foco em anime: filtro global do Discover + sliders (ver step 5)
-ANIME_FOCUS = os.environ.get("JELLYSEERR_ANIME_FOCUS", "1").lower() not in ("0", "false", "no")
-ORIG_LANG = os.environ.get("JELLYSEERR_ORIGINAL_LANG", "ja" if ANIME_FOCUS else "")
-DISCOVER_REGION = os.environ.get("JELLYSEERR_DISCOVER_REGION", "JP" if ANIME_FOCUS else "")
+ANIME_FOCUS = os.environ.get("SEERR_ANIME_FOCUS", "1").lower() not in ("0", "false", "no")
+ORIG_LANG = os.environ.get("SEERR_ORIGINAL_LANG", "ja" if ANIME_FOCUS else "")
+DISCOVER_REGION = os.environ.get("SEERR_DISCOVER_REGION", "JP" if ANIME_FOCUS else "")
 # auto-approve: 160 = REQUEST(32)|AUTO_APPROVE(128); 0 desliga a etapa
-PERMS = int(os.environ.get("JELLYSEERR_DEFAULT_PERMISSIONS") or "160")
+PERMS = int(os.environ.get("SEERR_DEFAULT_PERMISSIONS") or "160")
 PORT = urllib.parse.urlparse(BASE).port or 80
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 
-# media server (JELLYSEERR_SERVER): jellyfin (default) ou plex
-SERVER = os.environ.get("JELLYSEERR_SERVER", "jellyfin").strip().lower()
+# media server (SEERR_SERVER): jellyfin (default) ou plex
+SERVER = os.environ.get("SEERR_SERVER", "jellyfin").strip().lower()
 PLEX_HOSTNAME = os.environ.get("PLEX_HOSTNAME", "plex")
 PLEX_PORT = int(os.environ.get("PLEX_PORT") or "32400")
 # onde o Plex guarda o Preferences.xml: o compose do template monta
@@ -92,10 +92,10 @@ PLEX_CONFIGS = [c for c in (os.environ.get("PLEX_CONFIG", ""),
 PLEX_LIBRARIES = [x.strip() for x in os.environ.get("PLEX_LIBRARIES", "").split(",")
                   if x.strip()]
 WATCHLIST_SYNC = os.environ.get(
-    "JELLYSEERR_WATCHLIST_SYNC", "1" if SERVER == "plex" else "0"
+    "SEERR_WATCHLIST_SYNC", "1" if SERVER == "plex" else "0"
 ).strip().lower() not in ("0", "false", "no")
 
-# MediaServerType do Jellyseerr (server/constants/server.ts): PLEX=1, JELLYFIN=2
+# MediaServerType do Seerr (server/constants/server.ts): PLEX=1, JELLYFIN=2
 SERVER_TYPE_JELLYFIN = 2
 
 
@@ -134,7 +134,7 @@ def bad(msg: str) -> None:
 
 def api(method: str, path: str, body: Any = None,
         timeout: int = 30) -> tuple[int, Any]:
-    """API do Jellyseerr (route pelo nginx: Host header jellyseerr.localhost)."""
+    """API do Seerr (route pelo nginx: Host header seerr.localhost)."""
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         f"{BASE}/api/v1{path}", data=data, method=method,
@@ -170,9 +170,9 @@ def wait_api(max_s: int = 180) -> bool:
     return False
 
 
-print("== Setup automatico do Jellyseerr ==")
+print("== Setup automatico do Seerr ==")
 if not wait_api():
-    bad("API do Jellyseerr nao respondeu (confira se o container subiu)")
+    bad("API do Seerr nao respondeu (confira se o container subiu)")
     sys.exit(1)
 ok("API no ar")
 
@@ -232,7 +232,7 @@ if SERVER == "plex":
 else:
     # -- Jellyfin (default). Tenta primeiro SO user/password (instancia ja
     #    configurada; mandar hostname da 500 'already configured'). Se o
-    #    Jellyseerr responder que falta hostname, e setup pendente: manda
+    #    Seerr responder que falta hostname, e setup pendente: manda
     #    hostname/port + serverType (grava as settings do servidor, creates a
     #    API key dele no Jellyfin e o dono/admin).
     creds: dict[str, Any] = {"username": JELLYFIN_ADMIN_USER,
@@ -241,7 +241,7 @@ else:
     setup_body.update({"hostname": JELLYFIN_HOSTNAME, "port": JELLYFIN_PORT,
                        "useSsl": False, "urlBase": "",
                        "serverType": SERVER_TYPE_JELLYFIN,
-                       "email": os.environ.get("JELLYSEERR_EMAIL",
+                       "email": os.environ.get("SEERR_EMAIL",
                                                f"{JELLYFIN_ADMIN_USER}@lan.local")})
     s, j = api("POST", "/auth/jellyfin", creds)
     if s in (200, 201) and isinstance(j, dict):
@@ -261,17 +261,17 @@ else:
         if initialized:
             ok("login ok (session de admin)")
         else:
-            ok(f"Jellyseerr inicializado (Jellyfin {JELLYFIN_HOSTNAME}:{JELLYFIN_PORT}, "
+            ok(f"Seerr inicializado (Jellyfin {JELLYFIN_HOSTNAME}:{JELLYFIN_PORT}, "
                f"dono '{JELLYFIN_ADMIN_USER}')")
     else:
         bad(f"autenticar no Jellyfin: HTTP {s} {j}")
         sys.exit(1)
 
-# 3) API key do Jellyseerr (integracao externa / API)
+# 3) API key do Seerr (integracao externa / API)
 s, main = api("GET", "/settings/main")
 api_key = (main or {}).get("apiKey", "") if isinstance(main, dict) else ""
 if api_key:
-    ok(f"API key do Jellyseerr: {api_key}")
+    ok(f"API key do Seerr: {api_key}")
 else:
     print(f"  (warning) sem API key em /settings/main: HTTP {s} {main}")
 
@@ -305,7 +305,7 @@ else:
         (profs[0] if profs else None)
     root = roots[0] if roots else None
     if not prof or not root:
-        bad("Sonarr sem profile/root folder — adicione pelo wizard no Jellyseerr")
+        bad("Sonarr sem profile/root folder — adicione pelo wizard no Seerr")
         sys.exit(1)
 
     # 4b) adiciona o servidor (is4k=False; series/anime 'standard' + folder
@@ -380,7 +380,7 @@ if ANIME_FOCUS:
             ok("sliders do Discover ja em modo anime")
 
 # 6) auto-approve: pedido de user comum cai aprovado direto no Sonarr (sem
-#    queue de aprovacao no Jellyseerr). REQUEST=32, AUTO_APPROVE=128; a checagem
+#    queue de aprovacao no Seerr). REQUEST=32, AUTO_APPROVE=128; a checagem
 #    do MediaRequest.ts e OR (AUTO_APPROVE || AUTO_APPROVE_TV || MANAGE_REQUESTS)
 #    — AUTO_APPROVE basta p/ series nao-4K.
 if PERMS:
@@ -453,7 +453,7 @@ else:
     else:
         bad(f"finalizar setup (POST /settings/initialize): HTTP {s} {j}")
 print("")
-print(f"== Jellyseerr: {PASS} passaram, {FAIL} falharam ==")
+print(f"== Seerr: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
     print(f"Acesso: http://localhost:{PORT} (Host: {HOST}) — login com o admin do "
           f"{'Plex' if SERVER == 'plex' else 'Jellyfin'}")

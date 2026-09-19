@@ -88,7 +88,7 @@ cleanup() {
     return
   fi
   (cd "$WORK/stack" 2>/dev/null && docker compose down -v >/dev/null 2>&1) || true
-  # jellyseerr escreve arquivos de root dentro do work dir: o rm do usuario falha neles
+  # seerr escreve arquivos de root dentro do work dir: o rm do usuario falha neles
   docker run --rm -v "$WORK":/w alpine:latest rm -rf /w >/dev/null 2>&1 || true
   rm -rf "$WORK" 2>/dev/null || true
 }
@@ -99,7 +99,7 @@ trap cleanup EXIT
 
 # O harness rodava SEM flavor (default plex) e SEM os opt-ins: bus, sablier e tradutor ficavam
 # fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
-# command em permanent_failure (ApiKey nao chegava ao executor) e o 502 do jellyseerr passaram.
+# command em permanent_failure (ApiKey nao chegava ao executor) e o 502 do seerr passaram.
 # Agora roda a MESMA configuracao que o stack de casa usa. E2E_STACK=plex volta pro flavor Plex.
 export STACK="${E2E_STACK:-jellyfin}"
 export BUS="${BUS:-1}"

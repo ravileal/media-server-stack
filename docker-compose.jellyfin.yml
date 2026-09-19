@@ -77,17 +77,17 @@ services:
       - media_net
     restart: unless-stopped
 
-  # Jellyseerr: pedidos de media (fork do Overseerr feito pro Jellyfin).
-  # Route: http://host:32560 com Host: jellyseerr.localhost (nginx.conf.jellyfin).
+  # Seerr: pedidos de media (fork do Overseerr feito pro Jellyfin).
+  # Route: http://host:32560 com Host: seerr.localhost (nginx.conf.jellyfin).
   # O wizard de 1o acesso pede o Jellyfin (http://jellyfin:8096) e o Sonarr
   # (http://sonarr:8989 + ApiKey de sonarr/config/config.xml) — o
-  # scripts/jellyseerr-setup.py faz isso automaticamente no pos-up.
+  # scripts/seerr-setup.py faz isso automaticamente no pos-up.
   # Cliente de TV/app (Litefin etc.) que espera o seerr na PORT PADRAO e nao
   # manda Host header: descomente as `ports` abaixo (e libere 5055 no firewall
   # do host) — o acesso direto e http://SEU_IP:5055.
-  jellyseerr:
-    image: fallenbagel/jellyseerr:latest
-    container_name: ${NAME_PREFIX:-}jellyseerr
+  seerr:
+    image: seerr/seerr:3.4.1
+    container_name: ${NAME_PREFIX:-}seerr
     depends_on:
       - jellyfin
       - sonarr
@@ -96,7 +96,7 @@ services:
       - PGID=${PGID:-1000}
       - TZ=${TZ:-America/Fortaleza}
     volumes:
-      - ${JELLYSEERR_CONFIG:-./jellyseerr/config}:/app/config
+      - ${SEERR_CONFIG:-./seerr/config}:/app/config
     # ports:
     #   - "5055:5055"
     networks:
@@ -171,7 +171,7 @@ services:
 volumes:
   jellyfin_config:
   sonarr_config:
-  jellyseerr_config:
+  seerr_config:
 
 networks:
   media_net:

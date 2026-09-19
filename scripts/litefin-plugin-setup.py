@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Instala e configura o plugin do Litefin no Jellyfin (cliente de TV Tizen/webOS).
 
-O Litefin NAO fala com o Jellyseerr direto: ele usa o plugin companion
+O Litefin NAO fala com o Seerr direto: ele usa o plugin companion
 `MoazSalem/litefin-plugin` rodando NO SERVIDOR Jellyfin, que guarda
 `SeerrUrl`+`SeerrApiKey` e expoe as routes `Litefin/Seerr/*` pro app.
 Sem o plugin o app mostra "o servidor nao encontra o seerr".
@@ -14,7 +14,7 @@ O que faz (idempotente, sem sudo/docker):
      <jellyfin-data>/plugins/Litefin/ (na image linuxserver = config/data/plugins,
      que e onde o Jellyfin realmente le); depois restarts o Jellyfin pela API;
   3. Grava `SeerrUrl` (default http://litefin-seerr — o bloco do nginx que forca
-     Discover so de anime) e `SeerrApiKey` (lida de jellyseerr/config/settings.json)
+     Discover so de anime) e `SeerrApiKey` (lida de seerr/config/settings.json)
      na configuracao do plugin;
   4. Confere com GET /Litefin/Seerr/Status.
 
@@ -202,8 +202,8 @@ def main():
             bad("plugin nao apareceu em /Plugins depois do restart (path de plugins errado?)")
             return 1
 
-    # 5) configura o Seerr (URL interna + api key do Jellyseerr)
-    settings_path = os.path.join(ROOT, "jellyseerr", "config", "settings.json")
+    # 5) configura o Seerr (URL interna + api key do Seerr)
+    settings_path = os.path.join(ROOT, "seerr", "config", "settings.json")
     api_key = ""
     if os.path.isfile(settings_path):
         try:
@@ -211,7 +211,7 @@ def main():
         except Exception:  # noqa: BLE001
             api_key = ""
     if not api_key:
-        bad(f"api key do Jellyseerr nao encontrada em {os.path.relpath(settings_path, ROOT)}")
+        bad(f"api key do Seerr nao encontrada em {os.path.relpath(settings_path, ROOT)}")
         return 1
 
     status, cfg = jf("GET", f"/Plugins/{PLUGIN_GUID}/Configuration", token=token)

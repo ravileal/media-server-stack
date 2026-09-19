@@ -77,13 +77,13 @@ http {
     }
 
     # QBITTORRENT (serviço desativado — 502 até reativar o bloco no compose)
-    # JELLYSEERR (pedidos de mídia; rota Host: jellyseerr.localhost)
+    # SEERR (pedidos de mídia; rota Host: seerr.localhost)
     server {
         listen 80;
-        server_name jellyseerr.localhost;
+        server_name seerr.localhost;
 
         location / {
-            set $js_upstream jellyseerr:5055;
+            set $js_upstream seerr:5055;
             proxy_pass http://$js_upstream;
 
             proxy_set_header Host $host;
@@ -121,7 +121,7 @@ http {
     #  - trending / filmes / upcoming de filme / studios / networks / gêneros de
     #    filme -> lista vazia (o app não renderiza linha com 0 itens);
     #  - séries -> genre=16 (Animation) forçado; com originalLanguage=ja do
-    #    Jellyseerr dá anime de verdade;
+    #    Seerr dá anime de verdade;
     #  - "Upcoming Series" -> Animation ordenado por estreia (a rota /tv/upcoming
     #    do Seerr não aceita gênero e trazia drama japonês junto);
     #  - gêneros de série -> só o tile "Animation";
@@ -144,7 +144,7 @@ http {
         # (Animation + ordenado por data de estreia) — fica logo no começo do
         # Discover, depois da linha "My Requests".
         location = /api/v1/discover/tv {
-            set $js_upstream jellyseerr:5055;
+            set $js_upstream seerr:5055;
             proxy_pass http://$js_upstream/api/v1/discover/tv?genre=16&sortBy=first_air_date.desc&$args;
 
             proxy_set_header Host $host;
@@ -157,7 +157,7 @@ http {
         # aceita gênero (trazia drama JP junto) -> vira ANIME POPULAR, pra não
         # repetir o conteúdo da linha de cima.
         location = /api/v1/discover/tv/upcoming {
-            set $js_upstream jellyseerr:5055;
+            set $js_upstream seerr:5055;
             proxy_pass http://$js_upstream/api/v1/discover/tv?genre=16&sortBy=popularity.desc&$args;
 
             proxy_set_header Host $host;
@@ -167,7 +167,7 @@ http {
         }
 
         location / {
-            set $js_upstream jellyseerr:5055;
+            set $js_upstream seerr:5055;
             proxy_pass http://$js_upstream;
 
             proxy_set_header Host $host;

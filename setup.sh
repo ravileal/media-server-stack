@@ -91,14 +91,14 @@ if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
-# Sablier (opt-in): escala o jellyseerr para zero — acorda no request e para por inatividade.
+# Sablier (opt-in): escala o seerr para zero — acorda no request e para por inatividade.
 # SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
 # override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
 if [ -z "${SABLIER:-}" ] && [ -f .env ]; then
   SABLIER="$(sed -n 's/^SABLIER=//p' .env | head -1)"
 fi
 SABLIER="${SABLIER:-0}"
-SABLIER_GRUPO="${SABLIER_GRUPO:-jellyseerr}"
+SABLIER_GRUPO="${SABLIER_GRUPO:-seerr}"
 SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
@@ -364,10 +364,10 @@ sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLY
 #   3. netns — o upstream do transmission passa a ser a vpn
 # Antes cada opt-in montava o proprio conf no mesmo target, e o compose deixava vencer o ULTIMO
 # -f: bastava a ordem mudar (ou um opt-in novo entrar) pra montar um conf intermediario, sem os
-# ajustes do outro — foi o que deixou o jellyseerr em 502 no e2e (conf sem o wasm do Sablier).
+# ajustes do outro — foi o que deixou o seerr em 502 no e2e (conf sem o wasm do Sablier).
 # Com um artefato unico e o override sempre por ultimo, qualquer combinacao monta o mesmo conf.
-CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="jellyseerr.localhost"
-[ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="jellyseerr.localhost litefin-seerr"; }
+CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="seerr.localhost"
+[ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="seerr.localhost litefin-seerr"; }
 SRC="$CONF_BASE"
 if [ -n "$LAN_DOMAIN" ]; then
   python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf "$LAN_DOMAIN"
@@ -409,11 +409,29 @@ else
 fi
 
 # --- 7. Diretorios + permissões ---
-for d in config transcode jellyfin/config sonarr/config jellyseerr/config bus-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+SEERR_CFG="${SEERR_CONFIG:-./seerr/config}"
+if [ -d jellyseerr/config ] && [ ! -d "$SEERR_CFG" ]; then
+  mkdir -p "$(dirname "$SEERR_CFG")"
+  mv jellyseerr/config "$SEERR_CFG" 2>/dev/null \
+    && echo "  config migrado: jellyseerr/config -> $SEERR_CFG (o service mudou de nome)"
+fi
+for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" bus-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 # (o antigo chmod do on-seed-done.sh/10-wait-warp.sh saiu: nada no repo cria esses
 # arquivos e o hook do warp ficou redundante com o healthcheck)
+
+# O seerr roda como `node` (uid/gid 1000) e NAO honra PUID/PGID: o entrypoint e' byte a byte o
+# mesmo do Jellyseerr antigo, que rodava como root — as duas variaveis que o compose passa sao
+# decorativas. Config que nao pertence ao 1000 faz o container morrer no boot com
+# `EACCES ... /app/config/logs`. Instalacao que vem do nome antigo tem o config root-owned, e o
+# usuario do host nao pode dar chown em arquivo de root: dai o container descartavel.
+SEERR_CFG_ABS="$(cd "$(dirname "$SEERR_CFG")" 2>/dev/null && pwd)/$(basename "$SEERR_CFG")"
+if [ -d "$SEERR_CFG" ] && [ "$(stat -c '%u:%g' "$SEERR_CFG" 2>/dev/null)" != "1000:1000" ]; then
+  docker run --rm -v "$SEERR_CFG_ABS":/c alpine:latest chown -R 1000:1000 /c >/dev/null 2>&1 \
+    && echo "  seerr: dono do config ajustado para 1000:1000 (o container roda como node)" \
+    || echo "  AVISO: nao ajustei o dono de $SEERR_CFG — o seerr pode falhar no boot com EACCES"
+fi
 
 # --- 8. Sobe o stack? ---
 if [ "$DO_UP" = "ask" ]; then
@@ -537,15 +555,15 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
     || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
 
-  # Jellyseerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
+  # Seerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
   # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
   # PLEX_TOKEN=... pra forcar outro token). Media server = plex.
   echo ""
-  echo "== Configurando Jellyseerr/Seerr (pedidos de media: Plex + Sonarr) =="
-  JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
-  JELLYSEERR_SERVER=plex \
-    python3 scripts/jellyseerr-setup.py \
-    || echo "  jellyseerr ainda subindo? rode depois: JELLYSEERR_SERVER=plex python3 scripts/jellyseerr-setup.py"
+  echo "== Configurando Seerr/Seerr (pedidos de media: Plex + Sonarr) =="
+  SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+  SEERR_SERVER=plex \
+    python3 scripts/seerr-setup.py \
+    || echo "  seerr ainda subindo? rode depois: SEERR_SERVER=plex python3 scripts/seerr-setup.py"
 elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Configurando Jellyfin (wizard automatico: admin + biblioteca) =="
@@ -554,11 +572,11 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
     || echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
 
   echo ""
-  echo "== Configurando Jellyseerr (pedidos de media: Jellyfin + Sonarr) =="
-  JELLYSEERR_URL="${JELLYSEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+  echo "== Configurando Seerr (pedidos de media: Jellyfin + Sonarr) =="
+  SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
   JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
-    python3 scripts/jellyseerr-setup.py \
-    || echo "  jellyseerr ainda subindo? rode depois: python3 scripts/jellyseerr-setup.py"
+    python3 scripts/seerr-setup.py \
+    || echo "  seerr ainda subindo? rode depois: python3 scripts/seerr-setup.py"
 
   # Plugin companion do Litefin (cliente de TV Tizen/webOS). Instala codigo de
   # terceiro (md5 conferido contra o manifesto), por isso e opt-in: LITEFIN_PLUGIN=1.
@@ -634,8 +652,8 @@ if [ "$STACK" = "plex" ]; then
   fi
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
-  echo "  Jellyseerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
-  echo "                    com Host: jellyseerr.localhost; ja configurado com Plex+Sonarr"
+  echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
+  echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
   echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
 else
   echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM password"
@@ -644,8 +662,8 @@ else
   echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como network de seguranca"
   echo "  Jellyfin: playback default audio japones + subtitle pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
-  echo "  Jellyseerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
-  echo "              com Host: jellyseerr.localhost; ja configurado com Jellyfin+Sonarr"
+  echo "  Seerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
+  echo "              com Host: seerr.localhost; ja configurado com Jellyfin+Sonarr"
   [ "${PTBR_SUBS:-0}" = "1" ] && echo "  translator: translation EN->PT-BR automatica no import (log: docker logs translator)"
   [ "${LITEFIN_PLUGIN:-0}" = "1" ] && echo "  Litefin (TV): plugin companion installed + Discover so de anime"
 fi

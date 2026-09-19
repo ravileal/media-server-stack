@@ -1,7 +1,7 @@
 # Media Stack reproduzível
 
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP por padrão)
-(proxy p/ trackers) — e, na variante jellyfin, **Jellyseerr** (pedidos de mídia)
+(proxy p/ trackers) — e, na variante jellyfin, **Seerr** (pedidos de mídia)
 — numa network docker `media_net`.
 
 ## Flavors
@@ -12,8 +12,8 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP
   + nginx/nginx.conf.jellyfin, default server → jellyfin:8096). 1º acesso em
   http://localhost:32560 (ou :8096 direto) → define o admin e adiciona a
   biblioteca apontando pra `/animes` (path DENTRO do container).
-  Inclui o **Jellyseerr** (pedidos de mídia, fork do Overseerr p/ Jellyfin) —
-  route `jellyseerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
+  Inclui o **Seerr** (pedidos de mídia, fork do Overseerr p/ Jellyfin) —
+  route `seerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
 
 ## Bugs conhecidos
 
@@ -109,13 +109,13 @@ sed -i '/^PLEX_CLAIM=/d' .env
 | Plex (via nginx) | `http://SEU_IP:32560` | default server — qualquer device da LAN |
 | Sonarr | `http://localhost:32560` com `Host: sonarr.localhost` | ou hosts entry abaixo |
 | Transmission | `http://localhost:32560` com `Host: transmission.localhost` | RPC em `/transmission/rpc` |
-| Jellyseerr | `http://localhost:32560` com `Host: jellyseerr.localhost` | só variante jellyfin — pedidos de mídia |
+| Seerr | `http://localhost:32560` com `Host: seerr.localhost` | só variante jellyfin — pedidos de mídia |
 
 Pra abrir Sonarr/Transmission no navegador do próprio host sem plugin, adicione
 ao `/etc/hosts` (Linux) ou `C:\Windows\System32\drivers\etc\hosts` (Windows):
 
 ```
-127.0.0.1 sonarr.localhost transmission.localhost plex.localhost jellyseerr.localhost
+127.0.0.1 sonarr.localhost transmission.localhost plex.localhost seerr.localhost
 ```
 
 e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
@@ -132,27 +132,27 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
    com alias `warp` pra compatibilidade),
    DHT enabled e cleanup automático (torrent para de semear após 60min ocioso e
    é removido com os data — o Sonarr move a cópia pra biblioteca antes).
-4. **Jellyseerr** (jellyfin): já vem linkado com o Jellyfin e o Sonarr
-   (`scripts/jellyseerr-setup.py` roda no pós-up). Login = admin do Jellyfin.
-   Quem pede série, o Jellyseerr adiciona no Sonarr com o profile default
+4. **Seerr** (jellyfin): já vem linkado com o Jellyfin e o Sonarr
+   (`scripts/seerr-setup.py` roda no pós-up). Login = admin do Jellyfin.
+   Quem pede série, o Seerr adiciona no Sonarr com o profile default
    ('CR padrão') — o script de licença BR corrige o profile por série no
    onSeriesAdd. A API key (integrações/automações) sai no fim do setup.
    O Discover já vem em **modo anime** (filtro JP + slider 'Anime').
 
-## Jellyseerr (pedidos de mídia — variante jellyfin)
+## Seerr (pedidos de mídia — variante jellyfin)
 
-Serviço `jellyseerr` (`fallenbagel/jellyseerr`), route
-`http://localhost:32560` com `Host: jellyseerr.localhost`. O wizard de 1º
-acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
+Serviço `seerr` (`seerr/seerr`), route
+`http://localhost:32560` com `Host: seerr.localhost`. O wizard de 1º
+acesso é automatizado pelo `scripts/seerr-setup.py` no pós-up:
 
 1. aponta o Jellyfin interno (`jellyfin:8096`) e autentica com o admin —
-   o 1º login vira o dono/admin do Jellyseerr e o Jellyseerr creates a própria
+   o 1º login vira o dono/admin do Seerr e o Seerr creates a própria
    API key no Jellyfin;
 2. valida a conexão com o Sonarr (`sonarr:8989` + ApiKey do
    `sonarr/config/config.xml`) e adiciona como servidor de séries usando os
    profiles/root folder reais (default: profile `CR padrão`, folder `/animes`;
    séries/anime em modo `standard`, folders flat — igual ao Sonarr do stack);
-3. imprime a API key do Jellyseerr pro uso em integrações;
+3. imprime a API key do Seerr pro uso em integrações;
 4. **foco em anime** (default on): filtra o Discover por idioma original
    japonês + região JP (`originalLanguage=ja` + `discoverRegion=JP` no
    `/settings/main` — é filtro global do TMDB em todas as routes do Discover),
@@ -162,7 +162,7 @@ acesso é automatizado pelo `scripts/jellyseerr-setup.py` no pós-up:
    creates um slider **"Anime"** (gênero Animation) no topo do Discover;
 5. **auto-approve dos pedidos** (default on): `defaultPermissions = 160`
    (`REQUEST|AUTO_APPROVE`) — quem logar já pede e o pedido entra **aprovado
-   direto no Sonarr**, sem queue de aprovação no Jellyseerr (usuários comuns
+   direto no Sonarr**, sem queue de aprovação no Seerr (usuários comuns
    que já existem também recebem `AUTO_APPROVE`, idempotente).
 
 Busca em **romaji funciona nativamente** (verificado): o TMDB casa títulos
@@ -172,17 +172,17 @@ O filtro de idioma deixa passar JP live-action ocasional nas sliders genéricas
 (Popular/Upcoming Series) — o slider "Anime" (gênero Animation) é o estrito.
 
 Idempotente (re-rodar não duplica nada). Overrides por env:
-`JELLYSEERR_URL`, `JELLYSEERR_HOST`, `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT`,
+`SEERR_URL`, `SEERR_HOST`, `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT`,
 `SONARR_HOSTNAME`/`SONARR_PORT`, `SONARR_PROFILE`,
-`JELLYSEERR_ANIME_FOCUS` (`0` desliga o foco em anime),
-`JELLYSEERR_ORIGINAL_LANG` / `JELLYSEERR_DISCOVER_REGION` (default `ja`/`JP`),
-`JELLYSEERR_DEFAULT_PERMISSIONS` (default `160`; `0` não mexe em permissões).
+`SEERR_ANIME_FOCUS` (`0` desliga o foco em anime),
+`SEERR_ORIGINAL_LANG` / `SEERR_DISCOVER_REGION` (default `ja`/`JP`),
+`SEERR_DEFAULT_PERMISSIONS` (default `160`; `0` não mexe em permissões).
 Route alternativa sem nginx: publique a port no compose
 (`5055:5055`) e acesse `http://host:5055`.
 
 ### Cliente de TV: Litefin (Tizen/webOS) — plugin companion + Discover só de anime
 
-O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
+O Litefin não fala com o Seerr direto: usa o plugin **Litefin**
 (`MoazSalem/litefin-plugin`, guid `f5c68360-ca47-4648-b47c-3da5f112aa8f`) no
 **servidor Jellyfin**, que guarda a URL+API key do Seerr e expõe `Litefin/Seerr/*`.
 
@@ -200,7 +200,7 @@ O Litefin não fala com o Jellyseerr direto: usa o plugin **Litefin**
    Esse bloco `server_name litefin-seerr` do `nginx/nginx.conf.jellyfin` delivery
    um **Discover só de anime**: lines de filme/trending/studios/networks vêm
    vazias (o app não renderiza line com 0 itens), séries vêm com `genre=16`
-   (Animation) — que junto com `originalLanguage=ja` do Jellyseerr dá anime —,
+   (Animation) — que junto com `originalLanguage=ja` do Seerr dá anime —,
    "Upcoming Series" vira Animation ordenado por estreia e "Series Genres"
    mostra só Animation.
    O app monta as lines numa ordem **fixa** (recentlyAdded, requests, watchlist,
@@ -279,17 +279,17 @@ desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
 `PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a queue). Desligar a feature:
 `PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioritize-episodes.log`.
 
-## Jellyseerr/Seerr na variante Plex (pedidos de mídia com o Plex)
+## Seerr/Seerr na variante Plex (pedidos de mídia com o Plex)
 
 O mesmo serviço da variante jellyfin, agora apontado pro **Plex**:
 
-- `docker-compose.yml`: serviço `jellyseerr` (image `fallenbagel/jellyseerr`, config em `./jellyseerr/config`)
-- `nginx/nginx.conf`: route `Host: jellyseerr.localhost` → `jellyseerr:5055`
-- no pós-up, o `setup.sh` chama o script com `JELLYSEERR_SERVER=plex`
+- `docker-compose.yml`: serviço `seerr` (image `seerr/seerr`, config em `./seerr/config`)
+- `nginx/nginx.conf`: route `Host: seerr.localhost` → `seerr:5055`
+- no pós-up, o `setup.sh` chama o script com `SEERR_SERVER=plex`
 
-É o **mesmo** `scripts/jellyseerr-setup.py`, só muda o path do media server:
+É o **mesmo** `scripts/seerr-setup.py`, só muda o path do media server:
 
-    JELLYSEERR_SERVER=plex python3 scripts/jellyseerr-setup.py
+    SEERR_SERVER=plex python3 scripts/seerr-setup.py
 
 1. **Login sem tela e sem PIN**: lê o `PlexOnlineToken` do `Preferences.xml` do Plex do stack (o Plex já
    claimado) e chama `POST /auth/plex` — o admin do Seerr fica vinculado à conta do plex.tv.
@@ -300,7 +300,7 @@ O mesmo serviço da variante jellyfin, agora apontado pro **Plex**:
 4. Igual ao fluxo jellyfin: Sonarr (test + add), foco em anime (`originalLanguage=ja`, slider "Anime"),
    auto-approve (`defaultPermissions` 160) e `POST /settings/initialize`.
 5. **Plex Watchlist Sync**: liga `watchlistSyncMovies/Tv` nos usuários com conta Plex vinculada — item new no
-   **Watchlist do Plex** vira pedido automático (job `plex-watchlist-sync`). `JELLYSEERR_WATCHLIST_SYNC=0` desliga.
+   **Watchlist do Plex** vira pedido automático (job `plex-watchlist-sync`). `SEERR_WATCHLIST_SYNC=0` desliga.
 
 ⚠️ O passo 2 exige que o Plex **responda requisições autenticadas** (o Seerr chama `GET /` com o token). Se o
 request handler do Plex estiver travado (o log do Plex mostra `GET /` com token sem `Completed`, e o contador
@@ -361,7 +361,7 @@ saía como só `"Mas ele está me enganando."`).
 
 Serviço que **acorda containers sob demanda** e os **para depois de um tempo sem uso**.
 Só vale para o que **não tem trabalho agendado próprio** (container dormindo não roda job nenhum):
-Sonarr/Transmission/Plex/Jellyfin ficam de fora; Jellyseerr, Filebrowser e o **ambiente de test
+Sonarr/Transmission/Plex/Jellyfin ficam de fora; Seerr, Filebrowser e o **ambiente de test
 inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usado 1x/semana" do projeto.
 
 | peça | o que é |
@@ -377,7 +377,7 @@ inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usad
 Sablier é uma variante e o `nginx:latest` continua valendo no path padrão. Estratégia: `dynamic` =
 página de espera com auto-refresh (navegador); `blocking` = segura a conexão (consumidor de API).
 
-### Resultado medido no e2e (`scripts/e2e-sablier.sh`, target Jellyseerr, sessão 1m)
+### Resultado medido no e2e (`scripts/e2e-sablier.sh`, target Seerr, sessão 1m)
 
 | passo | medição |
 |---|---|
@@ -401,9 +401,9 @@ E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
   gera `nginx/nginx.sablier.conf` a partir do conf da variante via `scripts/sablier-render-conf.py`
   (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no path normal)
   e roda `docker compose build nginx`.
-- Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
+- Ajustes por env: `SABLIER_GRUPO` (default `seerr`), `SABLIER_SESSAO` (default `1m`),
   `NAME_PREFIX` (prefixo dos nomes de container; vazio no prod, `e2e-` no e2e).
-- Alvos: hoje **só o `jellyseerr`**. **Não** usar em transmission/vpn/jellyfin/plex: eles
+- Alvos: hoje **só o `seerr`**. **Não** usar em transmission/vpn/jellyfin/plex: eles
   transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
   tráfego BitTorrent nem passa pelo nginx — pararia download no meio).
 - Para outro target: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os

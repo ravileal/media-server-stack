@@ -10,7 +10,7 @@ uso:
 
 example (flavor jellyfin):
   scripts/sablier-render-conf.py nginx/nginx.conf.jellyfin nginx/nginx.sablier.conf \\
-      jellyseerr 1m jellyseerr.localhost litefin-seerr
+      seerr 1m seerr.localhost litefin-seerr
 
 Gera: bloco `wasm {}` no topo + uma diretiva `proxy_wasm` dentro de cada bloco `server`
 cujo `server_name` esteja na lista (o contexto de `server` cobre todas as locations dele,
