@@ -401,6 +401,57 @@ por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não e
 `jellyseerr.ravipc-cachy.local` (é root, precisa de sudo): trocar por `seerr` na linha 7 do
 `/usr/local/bin/avahi-publish-subdomains.sh` e `systemctl restart avahi-publish-subdomains`.
 
+### E10. NATS JetStream como camada de mensageria — **estudado em 19/09/2026**
+**Pedido:** mensageria com retry — publicar para N consumidores, limites de retry configuráveis,
+log de 30 dias dos retries que falharam e rotina automática de limpeza. **E medir.**
+
+**O achado que muda a conversa:** o stack **já tem tudo isso**. O `webhook-bus` faz fan-out para N
+subscribers, retry configurável por subscriber, log de tentativas e **retenção de 30 dias com
+limpeza automática** (README, seção do Bus) — em **2,75 MB de RAM**. Ou seja: o NATS não viria
+preencher um buraco, viria **substituir um componente que já funciona**.
+
+**PoC executado** (`scripts/estudo-nats-jetstream.py`, NATS 2.15.0, storage em arquivo). As quatro
+exigências foram demonstradas, não deduzidas:
+
+| exigência | como foi demonstrado |
+|---|---|
+| publicar → N consumidores | 1 publicação em `media.imported` → **3 consumidores duráveis**, cada um com a mensagem pendente (fan-out; um consumidor com N workers seria work-queue, e o JetStream faz as duas) |
+| retry com limite configurável | consumidor `flaky` com `max_deliver=3`, `ack_wait=2s`, `backoff=[1,2]` → entregas em **1,0s e 2,0s** de intervalo, e parada no limite |
+| log de 30 dias dos que falharam | advisory `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.EVENTS.flaky` → serviço de dead-letter busca a mensagem por `stream_seq` e republica em `FAILED` (**`max_age=2592000s`**) com consumer, tentativas e corpo |
+| limpeza automática | **nativa**: stream com `max_age` se purga sozinha — provado com um stream de 15s que zerou sem cron nenhum |
+
+**Medições** (host CachyOS, localhost, storage em arquivo):
+
+| | NATS JetStream | `webhook-bus` (hoje) |
+|---|---|---|
+| RAM | **21,6 MB** | **2,75 MB** |
+| imagem | **26 MB** (scratch, sem shell) | build local |
+| disco | **396 KB** para 5 streams / 3.506 msgs (~75 B/msg) | — |
+| latência publish→consume | **p50 0,31ms · p95 0,35ms · p99 0,39ms · max 0,46ms** | — |
+| throughput | publish **7.355 msg/s** (com ack por msg) · consume **50.774 msg/s** (lote) | — |
+| cold start | **201–252 ms** | — |
+
+Ressalva de método, porque a primeira medição saiu errada: o bench publicava tudo e só depois
+consumia, e chamou de "latência" a espera na fila — deu **p95=395ms**. Com o consumidor rodando em
+paralelo (o caso real) o número caiu para **sub-milissegundo**. A diferença de três ordens de
+grandeza era artefato da medição, não do servidor.
+
+**O que o NATS NÃO substitui:** o hub faz duas coisas — (a) rotear/retentar/reter e (b) **executar
+comando em container** (o executor com `docker run`, que é como `license-br` e `jellyfin-refresh`
+rodam). O NATS faz (a) com padrão de mercado e clientes em 10+ linguagens; **(b) continuaria sendo
+código nosso**. Adotar NATS, então, **parte o sistema em dois** em vez de simplificá-lo — a menos
+que o executor também seja reescrito, e aí o ganho é trocar código próprio por código próprio com
+um broker no meio.
+
+**Recomendação:** não trocar por trocar. O hub resolve o pedido hoje, com 1/8 da RAM. O caso a
+favor do NATS é outro: se a mensageria virar **infra crítica** (clustering, persistência com
+garantia, vários serviços fora do stack publicando, KV/object store), aí um broker mantido pela
+CNCF vale os ~19 MB extras e o componente a mais pra operar. Se continuar sendo evento de
+Sonarr/Jellyfin dentro de casa, o hub já está no ponto.
+
+**PoC fica no repo** como evidência reprodutível: `scripts/estudo-nats-jetstream.py`
+(não é integração — sobe um `poc-nats` à parte e roda contra ele).
+
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
