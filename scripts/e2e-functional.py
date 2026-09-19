@@ -158,7 +158,15 @@ time.sleep(2)
 profiles = {p["name"]: p["id"] for p in api("GET", "/qualityprofile")[1]}
 rev = {v: k for k, v in profiles.items()}
 _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
-cand = next(x for x in lookup if x["title"].lower() == "bleach")
+# lookup nao-lista = a API respondeu erro (401 por chave/porta errada, 5xx, timeout). Antes isso
+# virava StopIteration e derrubava o RUN 3 com traceback, sem dizer o motivo.
+if not isinstance(lookup, list):
+    bad(f"lookup de serie falhou (API respondeu: {str(lookup)[:120]})")
+    sys.exit(1)
+cand = next((x for x in lookup if x["title"].lower() == "bleach"), None)
+if cand is None:
+    bad(f"lookup nao trouxe 'Bleach' ({len(lookup)} resultados — TVDB offline?)")
+    sys.exit(1)
 body = {k: v for k, v in cand.items() if k not in ("id", "images", "seasons")}
 body.update({"qualityProfileId": profiles["CR default"], "rootFolderPath": "/animes",
              "seasonFolder": False, "monitored": True, "seriesType": "anime",

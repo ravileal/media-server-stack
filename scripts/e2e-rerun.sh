@@ -36,8 +36,8 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e-rerun}"
 # and collide with a running e2e (or, if empty, with production). Deriving it makes the harness
 # own its isolation.
 export NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
-export COMPOSE_PROJECT_NAME SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32561}" \
-       PLEX_PORT=32401 PLEX_CONTAINER="${NAME_PREFIX}plex" \
+export COMPOSE_PROJECT_NAME SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:${NGINX_ALT_PORT}}" \
+       PLEX_CONTAINER="${NAME_PREFIX}plex" \
        BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}" \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
@@ -71,9 +71,32 @@ trap cleanup EXIT
 # aqui, e qualquer sincronizacao do repo apagava a isolação).
 # (removed: the prefix is derived from the project name above. Pinning `e2e-` here clashed
 # with a live e2e stack, which uses exactly that prefix.)
-export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-8080}"
-export NGINX_ALT_PORT="${NGINX_ALT_PORT:-32561}"
-export PLEX_PORT="${PLEX_PORT:-32401}"
+# Portas LIVRES: os defaults (8080/32561/32401) sao exatamente os de um e2e vivo na mesma
+# maquina. Com o stack de casa de pe' o nginx do clone nao conseguia bindar ("Bind for
+# 0.0.0.0:8080 failed: port is already allocated") e, pior, as checagens dos RUN 4/5/6 liam o
+# stack VIVO pela mesma porta — dando falso negativo (chave de um, Sonarr do outro) e falso
+# positivo (passava sem o clone ter subido). Agora o harness escolhe porta livre.
+porta_livre() { # porta_livre <base>
+  python3 - "$1" <<'PY'
+import socket, sys
+base = int(sys.argv[1])
+for p in range(base, base + 200):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p))
+        print(p)
+        break
+    except OSError:
+        continue
+    finally:
+        s.close()
+else:
+    sys.exit(1)
+PY
+}
+export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-$(porta_livre 8081)}"
+export NGINX_ALT_PORT="${NGINX_ALT_PORT:-$(porta_livre 32562)}"
+export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
 
 # O harness rodava SEM flavor (default plex) e SEM os opt-ins: bus, sablier e tradutor ficavam
 # fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
@@ -83,10 +106,11 @@ export STACK="${E2E_STACK:-jellyfin}"
 export BUS="${BUS:-1}"
 export SABLIER="${SABLIER:-1}"
 export PTBR_SUBS="${PTBR_SUBS:-1}"
-export JELLYFIN_PORT="${JELLYFIN_PORT:-8096}"
+export JELLYFIN_PORT="${JELLYFIN_PORT:-$(porta_livre 8097)}"
 export JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}"
 
 echo "== E2E re-run (vpn inclusa) em $WORK =="
+echo "  portas: nginx=$NGINX_HTTP_PORT/$NGINX_ALT_PORT plex=$PLEX_PORT jellyfin=$JELLYFIN_PORT"
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 

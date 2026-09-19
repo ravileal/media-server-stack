@@ -68,7 +68,7 @@ echo
 echo "  topics no hub:"
 docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/topics | python3 -c 'import json,sys
 for t in json.load(sys.stdin):
-    names = [a["name"] + "(" + a["tipo"] + ")" for a in t["subscribers"]]
+    names = [a["name"] + "(" + a.get("kind", "?") + ")" for a in t["subscribers"]]
     print("    %-22s subscribers: %s" % (t["name"], ", ".join(names) or "-"))'
 
 echo
