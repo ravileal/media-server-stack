@@ -11,9 +11,12 @@
 # Env:  ALVO (container, default e2e-jellyseerr) / HOST_HDR / PORT / SESSAO (informativo)
 set -uo pipefail
 
-ALVO="${ALVO:-e2e-jellyseerr}"
+# Parametrizado: o default antigo era o stack "de casa" (e2e-jellyseerr em 32561). O harness
+# roda com projeto proprio, entao os nomes vem do NAME_PREFIX.
+PRE="${NAME_PREFIX:-e2e-}"
+ALVO="${ALVO:-${PRE}jellyseerr}"
 HOST_HDR="${HOST_HDR:-jellyseerr.localhost}"
-PORT="${PORT:-32561}"
+PORT="${PORT:-${NGINX_ALT_PORT:-32561}}"
 SESSAO="${SESSAO:-1m}"
 API="http://127.0.0.1:${PORT}/"
 RESP="$(mktemp -d)"

@@ -13,7 +13,13 @@
 # (scripts/bus-provisionar.py).
 set -uo pipefail
 
-BASE=http://127.0.0.1:32561
+# Parametrizado pra rodar em qualquer projeto (o harness usa e2e-rerun-*): antes os nomes,
+# a porta e o caminho do config eram chumbados no e2e-* de 32561, entao o script so' valia
+# no stack "de casa".
+BASE="${BASE:-http://127.0.0.1:${NGINX_ALT_PORT:-32561}}"
+PRE="${NAME_PREFIX:-e2e-}"
+SONARR_CT="${PRE}sonarr"
+CONFIG_XML="${CONFIG_XML:-sonarr/config/config.xml}"
 FAILURES=0
 line(){ printf '  %-46s %s\n' "$1" "$2"; }
 failure(){ echo "  !! FALHOU: $1"; FAILURES=$((FAILURES+1)); }
@@ -23,7 +29,7 @@ failure(){ echo "  !! FALHOU: $1"; FAILURES=$((FAILURES+1)); }
 # host, então quem fala com ele está na media_net — exatamente como o Sonarr faria.
 dispara(){
   local event="$1" esperado="$2" json="$3" output topics
-  output=$(printf '%s' "$json" | docker exec -i e2e-sonarr \
+  output=$(printf '%s' "$json" | docker exec -i "$SONARR_CT" \
     curl -s -X POST -H 'Content-Type: application/json' --data-binary @- \
     http://bus:8095/ingest 2>/dev/null)
   topics=$(printf '%s' "$output" | python3 -c 'import json,sys
@@ -60,14 +66,14 @@ sleep 12
 
 echo
 echo "  topics no hub:"
-docker exec e2e-sonarr curl -s --max-time 10 http://bus:8095/topics | python3 -c 'import json,sys
+docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/topics | python3 -c 'import json,sys
 for t in json.load(sys.stdin):
     names = [a["name"] + "(" + a["tipo"] + ")" for a in t["subscribers"]]
     print("    %-22s subscribers: %s" % (t["name"], ", ".join(names) or "-"))'
 
 echo
 echo "  deliveries (o consumidor recebeu PELO HUB?):"
-docker exec e2e-sonarr curl -s --max-time 10 http://bus:8095/deliveries | python3 -c 'import json,sys,collections
+docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries | python3 -c 'import json,sys,collections
 d=json.load(sys.stdin)
 i=d if isinstance(d,list) else d.get("deliveries",[])
 c=collections.Counter((e["topic"], e["subscriber"], e["status"]) for e in i)
@@ -77,11 +83,11 @@ for (top,ass,st),n in sorted(c.items()):
 echo
 echo "  checagens:"
 # o hook morreu: nao pode existir script nenhum no container do Sonarr
-SOBROU=$(docker exec e2e-sonarr sh -c 'ls /config/scripts/*.sh 2>/dev/null | wc -l')
+SOBROU=$(docker exec "$SONARR_CT" sh -c 'ls /config/scripts/*.sh 2>/dev/null | wc -l')
 line "scripts no container do Sonarr" "$SOBROU [esperado 0]"
 [ "$SOBROU" = "0" ] || failure "ainda ha script no container do Sonarr"
 
-KEY=$(python3 -c 'import re,pathlib; print(re.search(r"<ApiKey>([^<]+)</ApiKey>", pathlib.Path("/mnt/hdd_storage/e2e-jellyfin/stack/sonarr/config/config.xml").read_text()).group(1))')
+KEY=$(python3 -c "import re,pathlib,sys; print(re.search(r'<ApiKey>([^<]+)</ApiKey>', pathlib.Path(sys.argv[1]).read_text()).group(1))" "$CONFIG_XML")
 NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
 n=[x for x in json.load(sys.stdin) if "Bus" in x["name"] or "/ingest" in str(x.get("fields"))]
 if not n: print("missing")
@@ -97,5 +103,9 @@ line "notification direta do translator" "$DIRETA [esperado 0]"
 [ "$DIRETA" = "0" ] || failure "o path direto do translator ainda existe no Sonarr"
 
 echo
-if [ "$FAILURES" = "0" ]; then echo "== E2E EVENTS: PASSOU"; else echo "== E2E EVENTS: $FAILURES FALHA(S)"; fi
-exit 0
+if [ "$FAILURES" = "0" ]; then
+  echo "== E2E EVENTS: PASSOU"
+  exit 0
+fi
+echo "== E2E EVENTS: $FAILURES FALHA(S)"
+exit 1

@@ -21,7 +21,9 @@ Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
 """
 import json
 import os
+import pathlib
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -42,6 +44,7 @@ SONARR_NAME = "Jellyfin Refresh"
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
 BUS_ON = os.environ.get("BUS", "0") == "1"
+COMPOSE_F = os.environ.get("COMPOSE_F", "-f docker-compose.yml")
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -215,6 +218,26 @@ if BUS_ON:
     #     acao nao pode rodar duas vezes. A API key 'sonarr-refresh' (acima)
     #     segue sendo criada — e ela que o operador usa como JELLYFIN_API_KEY
     #     no ambiente do hub/executor.
+    #
+    # A key e' publicada no .env AQUI: o hub a repassa ao executor por --executor-env e sem
+    # ela a entrega do jellyfin-refresh falha com "JELLYFIN_API_KEY nao definido" (o evento ja'
+    # foi consumido). O hub e' recriado depois pra pegar o valor — o .env e' lido no start.
+    if jf_key:
+        env = pathlib.Path(".env")
+        if env.exists():
+            linhas = [f"JELLYFIN_API_KEY={jf_key}\n" if l.startswith("JELLYFIN_API_KEY=") else l
+                      for l in env.read_text().splitlines(True)]
+            if not any(l.startswith("JELLYFIN_API_KEY=") for l in linhas):
+                linhas.append(f"JELLYFIN_API_KEY={jf_key}\n")
+            env.write_text("".join(linhas))
+            ok("JELLYFIN_API_KEY gravada no .env (o hub a repassa ao executor)")
+            subprocess.run(["docker", "compose", *COMPOSE_F.split(), "up", "-d",
+                            "--force-recreate", "bus"], capture_output=True, timeout=300)
+            ok("hub recriado para pegar a JELLYFIN_API_KEY")
+        else:
+            bad("sem .env para gravar a JELLYFIN_API_KEY")
+    else:
+        bad("sem a API key do Jellyfin — o command jellyfin-refresh vai falhar")
     ok("jellyfin-refresh: path direto disabled (BUS=1 — vira command do hub)")
 else:
     if os.path.exists(SCRIPT_SRC):

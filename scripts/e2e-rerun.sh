@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
 # e2e-rerun.sh — E2E seguro do fluxo completo (com VPN) em ambiente isolado.
 #
-# Sobe o stack NUM CLONE TEMPORARIO com names/portas/network renomeados
-# (e2e-*, 32401/32561) — NADA toca um stack vivo na mesma maquina — e roda o
-# setup.sh DUAS vezes (RUN 1 do zero + RUN 2 re-run, o cenario de quem ja
-# provisionou) + RUN 3 funcional (scripts/e2e-functional.py: health, auth da
-# UI, script de license com mock do AniList, regression da corrida do
-# monitor=future e plex claimado se E2E_PLEX_CLAIM). Failure se algo falhar.
+# Sobe o stack NUM CLONE TEMPORARIO com names/portas/network renomeados — NADA toca um stack
+# vivo na mesma maquina — e roda:
+#
+#   RUN 1  setup.sh do zero
+#   RUN 2  setup.sh de novo (re-run: o cenario de quem ja' provisionou)
+#   RUN 3  funcional (e2e-functional.py: health, auth da UI, license com mock do AniList,
+#          regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
+#   RUN 4  events (e2e-events.sh: Sonarr -> /ingest -> hub -> consumidores)
+#   RUN 5  sablier (e2e-sablier.sh: escala para zero com cold start e expiracao)
+#   RUN 6  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha
+#          permanente, stack vivo intacto)
+#
+# Roda a configuracao de casa por default: STACK=jellyfin, BUS=1, SABLIER=1, PTBR_SUBS=1.
+# E2E_STACK=plex volta pro flavor Plex (exige E2E_PLEX_CLAIM).
 #
 # Inclui a vpn de verdade (transmission espera vpn healthy via depends_on) —
 # cobre o atraso real de startup que o customize resolve com retry.
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
 #      E2E_KEEP=1 scripts/e2e-rerun.sh   (preserva o stack no fim p/ inspecao)
-# Env: E2E_TIMEOUT (default 1200s p/ cada run)
+# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / BUS / SABLIER / PTBR_SUBS
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -30,6 +38,7 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e-rerun}"
 export NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
 export COMPOSE_PROJECT_NAME SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32561}" \
        PLEX_PORT=32401 PLEX_CONTAINER="${NAME_PREFIX}plex" \
+       BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}" \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
 KEEP="${E2E_KEEP:-0}"
@@ -65,6 +74,17 @@ trap cleanup EXIT
 export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-8080}"
 export NGINX_ALT_PORT="${NGINX_ALT_PORT:-32561}"
 export PLEX_PORT="${PLEX_PORT:-32401}"
+
+# O harness rodava SEM flavor (default plex) e SEM os opt-ins: bus, sablier e tradutor ficavam
+# fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
+# command em permanent_failure (ApiKey nao chegava ao executor) e o 502 do jellyseerr passaram.
+# Agora roda a MESMA configuracao que o stack de casa usa. E2E_STACK=plex volta pro flavor Plex.
+export STACK="${E2E_STACK:-jellyfin}"
+export BUS="${BUS:-1}"
+export SABLIER="${SABLIER:-1}"
+export PTBR_SUBS="${PTBR_SUBS:-1}"
+export JELLYFIN_PORT="${JELLYFIN_PORT:-8096}"
+export JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}"
 
 echo "== E2E re-run (vpn inclusa) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
@@ -146,6 +166,61 @@ if [ "$rc" -eq 0 ]; then
 else
   echo "  RUN 3 falhou — log:"
   tail -25 "$WORK/run3.log"
+  FAIL=$((FAIL+1))
+fi
+
+# RUN 4: events (Sonarr -> /ingest -> hub -> consumidores). So' faz sentido com o hub ligado.
+if [ "$BUS" = "1" ]; then
+  echo ""
+  echo "########## RUN 4 (events) ##########"
+  (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-events.sh > "$WORK/run4.log" 2>&1)
+  rc=$?
+  echo "RUN4_EXIT=$rc"
+  if [ "$rc" -eq 0 ]; then
+    echo "  RUN 4: events OK"
+    PASS=$((PASS+1))
+  else
+    echo "  RUN 4 falhou — log:"
+    tail -25 "$WORK/run4.log"
+    FAIL=$((FAIL+1))
+  fi
+else
+  echo ""
+  echo "########## RUN 4 (events): PULADO (BUS=0) ##########"
+fi
+
+# RUN 5: Sablier (escala para zero). O ciclo tem cold start + expiracao de session (~2min).
+if [ "$SABLIER" = "1" ]; then
+  echo ""
+  echo "########## RUN 5 (sablier) ##########"
+  (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-sablier.sh > "$WORK/run5.log" 2>&1)
+  rc=$?
+  echo "RUN5_EXIT=$rc"
+  if [ "$rc" -eq 0 ]; then
+    echo "  RUN 5: sablier OK"
+    PASS=$((PASS+1))
+  else
+    echo "  RUN 5 falhou — log:"
+    tail -25 "$WORK/run5.log"
+    FAIL=$((FAIL+1))
+  fi
+else
+  echo ""
+  echo "########## RUN 5 (sablier): PULADO (SABLIER=0) ##########"
+fi
+
+# RUN 6: estado (rotas de LAN, conf gerado, netns, hub sem falha permanente, stack vivo intacto)
+echo ""
+echo "########## RUN 6 (estado) ##########"
+(cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-estado.sh > "$WORK/run6.log" 2>&1)
+rc=$?
+echo "RUN6_EXIT=$rc"
+if [ "$rc" -eq 0 ]; then
+  echo "  RUN 6: estado OK"
+  PASS=$((PASS+1))
+else
+  echo "  RUN 6 falhou — log:"
+  tail -30 "$WORK/run6.log"
   FAIL=$((FAIL+1))
 fi
 

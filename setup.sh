@@ -115,6 +115,12 @@ BUS_DATA="${BUS_DATA:-./bus-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
 export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
+# SONARR_URL: endereco do Sonarr NA REDE do compose, como o executor do hub o ve. O default do
+# compose e' `http://sonarr:8989`, que so' vale sem prefixo — num projeto com NAME_PREFIX o
+# servico e' `e2e-sonarr` e o nome curto nao resolve (o mesmo problema que o
+# BUS_EXECUTOR_NETWORK tinha). Aqui o prefixo ja' esta' resolvido.
+SONARR_URL="${SONARR_URL:-http://${NAME_PREFIX:-}sonarr:8989}"
+export SONARR_URL
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
@@ -303,6 +309,23 @@ if [ "$PROJECT_NAMED" = 1 ] && [ -z "$NAME_PREFIX" ]; then
   echo "   Nomes isolados pelo projeto: NAME_PREFIX=$NAME_PREFIX"
 fi
 
+# Grava/atualiza uma chave no .env preservando as demais. Usado depois do up, quando a
+# ApiKey do Sonarr/Jellyfin so' existe (o .env e' escrito antes de subir o stack).
+set_env() { # set_env CHAVE VALOR
+  local k="$1" v="$2"
+  if grep -q "^${k}=" .env 2>/dev/null; then
+    python3 - "$k" "$v" <<'PY'
+import pathlib, sys
+k, v = sys.argv[1], sys.argv[2]
+p = pathlib.Path(".env")
+linhas = [f"{k}={v}\n" if l.startswith(f"{k}=") else l for l in p.read_text().splitlines(True)]
+p.write_text("".join(linhas))
+PY
+  else
+    printf '%s=%s\n' "$k" "$v" >> .env
+  fi
+}
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -334,6 +357,7 @@ SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 BUS_EXECUTOR_NETWORK=$BUS_EXECUTOR_NETWORK
 LAN_DOMAIN=$LAN_DOMAIN
+SONARR_URL=$SONARR_URL
 EOF
 echo ""
 echo ".env gerado:"
@@ -444,6 +468,35 @@ if [ "$SABLIER" = "1" ]; then
 fi
 if [ "$BUS" = "1" ]; then
   echo "   Bus: hub de events em http://bus.localhost (retry por subscriber, retention de 30 days)."
+fi
+
+# --- 8b. ApiKeys do executor do hub ---
+# O .env e' escrito ANTES do up (o compose precisa dele), mas a ApiKey do Sonarr so' existe
+# depois que o container sobe e o config.xml e' criado — e a do Jellyfin so' depois do wizard.
+# O hub passa esses valores ao container do executor por --executor-env: sem eles, TODA entrega
+# por `command` falha com "SONARR_API_KEY nao definido" (license-br, jellyfin-refresh,
+# prioritize-episodes, progressive-import) e o evento ja' foi consumido. Por isso a gravacao e'
+# aqui: le' a key que o Sonarr gerou e recria o hub pra ele pegar o valor novo.
+if [ "$BUS" = "1" ]; then
+  echo "== ApiKeys do executor (hub) =="
+  CFG_SONARR=""
+  for i in $(seq 1 60); do
+    CFG_SONARR="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
+    [ -n "$CFG_SONARR" ] && break
+    sleep 4
+  done
+  if [ -n "$CFG_SONARR" ]; then
+    set_env SONARR_API_KEY "$CFG_SONARR"
+    echo "   SONARR_API_KEY: gravada (lida do config.xml do Sonarr)"
+  else
+    echo "   AVISO: sem ApiKey no config.xml — as entregas por command vao falhar." >&2
+  fi
+  # Jellyfin: a key e' criada pelo wizard (secao 11). Sem STACK=jellyfin nao ha' o que ler aqui.
+  if [ "$STACK" = "jellyfin" ]; then
+    echo "   JELLYFIN_API_KEY: gravada pelo wizard (secao 11) — o hub e' recriado la'."
+  fi
+  docker compose $COMPOSE_F up -d --force-recreate bus >/dev/null 2>&1 \
+    || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate bus'." >&2
 fi
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
