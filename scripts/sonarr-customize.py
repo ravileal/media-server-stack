@@ -556,6 +556,13 @@ def main():
                              "quem delivery e o hub via media.imported (command progressive-import)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
               "(BUS=1 — viram commands do hub)")
+    elif not os.path.exists(SCRIPT_SRC):
+        # Sem hub o caminho direto precisa do script, e ele nao existe neste repo: a versao viva
+        # da acao e' o command `license-br` do executor, entregue pelo hub em media.added. Sem hub
+        # E sem o script, pular e' melhor que derrubar o setup inteiro (era o que acontecia:
+        # FileNotFoundError aqui abortava toda a configuracao do Sonarr).
+        print("  licenca BR: sem hub (BUS=0) e sem scripts/sonarr-license-br.sh — notification")
+        print("             CustomScript nao instalada (a acao existe como command do hub)")
     else:
         # 6a) script de license PRIMEIRO (a notification valida o path no container)
         os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)

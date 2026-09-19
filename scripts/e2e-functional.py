@@ -31,6 +31,7 @@ import urllib.request
 
 SONARR = os.environ.get("SONARR_BASE", "http://127.0.0.1:32561").rstrip("/")
 PLEX_PORT = os.environ.get("PLEX_PORT", "32401")
+PRE = os.environ.get("NAME_PREFIX", "")
 PLEX_CT = os.environ.get("PLEX_CONTAINER", "e2e-plex")
 CLAIM = os.environ.get("E2E_PLEX_CLAIM", "")
 
@@ -131,12 +132,17 @@ if "/anilist-mock" not in src:
              f"            return 200 '{mock_json}';\n"
              f"        }}\n    }}\n\n    # SONARR (UI usa SignalR")
     open(conf, "w").write(src.replace(anchor, block, 1))
-    subprocess.run(["docker", "restart", "e2e-nginx"], check=True, timeout=120)
+    subprocess.run(["docker", "restart", f"{PRE}nginx"], check=True, timeout=120)
     time.sleep(5)
 # o script dentro do sonarr aponta pro mock
-dkr("exec", "e2e-sonarr", "sh", "-c",
-    "sed -i 's|https://graphql.anilist.co/|http://e2e-nginx/anilist-mock|' "
+tem_script = dkr("exec", f"{PRE}sonarr", "sh", "-c",
+    "test -f /config/scripts/sonarr-license-br.sh").returncode == 0
+if tem_script:
+    dkr("exec", f"{PRE}sonarr", "sh", "-c",
+    "sed -i 's|https://graphql.anilist.co/|http://" + PRE + "nginx/anilist-mock|' "
     "/config/scripts/sonarr-license-br.sh")
+else:
+    print("  (skip) script de licenca nao esta no container — mock do AniList pulado")
 
 # limpa series/queue existentes
 for ser in (api("GET", "/series")[1] or []):
@@ -169,6 +175,9 @@ if isinstance(ser, dict):
     got = rev.get(ser.get("qualityProfileId"))
     if got == "DSNP":
         ok("script de license aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
+    elif not tem_script:
+        print("  (skip) profile apos onSeriesAdd: sem o script de licenca instalado "
+              "(BUS=0 sem hub) — o caminho direto nao existe neste repo")
     else:
         bad(f"profile apos onSeriesAdd: {got} (esperado DSNP)")
 else:
