@@ -341,7 +341,7 @@ GitHub (Actions → registry). Hoje: o hub não tem remoto (branch `master`) e o
 remote. Definir fronteira: o que fica no stack (setup, compose, docs de integração) e o que vira
 imagem versionada.
 
-### E9. Migrar do Jellyseerr para o Seerr (3.x) — **estudado em 19/09/2026**
+### E9. Migrar do Jellyseerr para o Seerr (3.x) — **estudado e IMPLEMENTADO em 19/09/2026**
 **Decisão: migrar, e é barato** — questão de horas, não de um dia. O Seerr 3.x **lê o estado do
 2.7.3**; não é reconfiguração do zero.
 
@@ -386,9 +386,34 @@ a **PostgreSQL** via `DB_TYPE` (default segue `sqlite` — não é necessário p
 **Fica em aberto** (não bloqueia): revalidar o contrato de pedido do 2.7.3 (só temporada, sem pedido
 por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não existe.
 
+**Implementado em 19/09/2026.** Rename completo (11 arquivos, 143 substituições) + `git mv` do
+script para `scripts/seerr-setup.py`. A **tag é `v3.4.1` — com o `v`**: `3.4.1` sem o `v` não
+existe no Docker Hub (descoberto na prática, o setup quebrou com "not found"). O BACKLOG ficou
+fora do rename de propósito: aqui o Jellyseerr é o nome da coisa *antiga*. `setup.sh` passou a
+migrar o diretório do nome antigo e a ajustar o dono do config para `1000:1000` — e o `chown`
+olha o **conteúdo**, não só o diretório de topo (o diretório já estava no 1000 enquanto
+`settings.json`, `db/`, `logs/` e `cache/` seguiam root: foi assim que o e2e entrou em crash-loop
+com `EACCES` mesmo com o diretório "certo").
+
+**Fica em aberto** (não bloqueia): revalidar o contrato de pedido do 2.7.3 (só temporada, sem pedido
+por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não existe.
+**Depende do operador:** o `avahi-publish-subdomains.sh` do host ainda publica
+`jellyseerr.ravipc-cachy.local` (é root, precisa de sudo): trocar por `seerr` na linha 7 do
+`/usr/local/bin/avahi-publish-subdomains.sh` e `systemctl restart avahi-publish-subdomains`.
+
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
+  servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
+  disco**. O compose monta a conf como arquivo único, e bind-mount de arquivo fica preso ao
+  inode: o container lia **4345 bytes** enquanto o host tinha **9055** (inode do host `106620`,
+  do container `107133`). Nem `restart` resolve — o mount é do container, não do processo; só
+  recriar. Não aparece em log nenhum. O setup agora compara o sha256 do arquivo no host com o
+  que o container lê em `/etc/nginx/nginx.conf` e recria quando difere — o que também conserta um
+  container que subiu com conf velha. (A tentativa anterior, um `nginx -s reload`, era inútil por
+  dois motivos: não resolve inode preso, e o binário da imagem WASM mora em `/opt/nginx-wasm/nginx`,
+  fora do `PATH`.)
 - **auditoria da cobertura do E2E (19/09/2026)** — os quatro scripts existiam, mas o harness
   validava o que o setup DIZIA (grep por FALHOU/ERRO no log), nao o que o sistema E'. Passavam
   limpos: jellyseerr em 502, hub em crash-loop, nome de LAN caindo no servidor default (abria o
