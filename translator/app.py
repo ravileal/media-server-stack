@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlencode, urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs
 
 SCRIPT = os.environ.get("TRADUZ_EP", "/app/translate-episode.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
@@ -91,23 +91,6 @@ def traduzir(arq: str) -> str:
     return f"failure:rc={r.returncode} :: {cauda}"[:500]
 
 
-def alert(title: str, body: str, kind: str = "failure") -> None:
-    """Avisa o hub de notificação (Apprise) quando uma tradução failure.
-
-    Opt-in: sem APPRISE_NOTIFY_URL (ex.: http://apprise:8000/notify/media) nada acontece
-    — o comportamento padrão do serviço fica intacto. Alerta nunca derruba a tradução.
-    """
-    url = os.environ.get("APPRISE_NOTIFY_URL", "").strip()
-    if not url:
-        return
-    try:
-        data = urlencode({"title": title, "body": body[:1200], "type": kind}).encode()
-        with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=8) as r:
-            log(f"ALERTA enviado (HTTP {r.status}, type={kind}) {title}")
-    except Exception as exc:  # nunca propaga
-        log(f"alert nao enviado: {exc}")
-
-
 def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
     """Publica o resultado da translation em `subtitle.status` (fire-and-forget).
 
@@ -159,9 +142,11 @@ def processo_worker() -> None:
             if res == "ok":
                 publica_status(arq, "ok", "", dt)
             elif res.startswith("failure"):
+                # A falha ja' vai pro hub nesta linha (`subtitle.status`) e e' la' que a
+                # reentrega acontece. O POST direto pro Apprise saiu: `APPRISE_NOTIFY_URL` nunca
+                # era definido em lugar nenhum (nem no compose, nem no .env, nem no setup), entao
+                # era caminho morto — dava a impressao de existir notificacao sem existir.
                 publica_status(arq, "failure", res, dt)
-            if res.startswith("failure"):
-                alert(f"PT-BR subs: failed to translate {os.path.basename(arq)}", res)
         except Exception as exc:  # nunca deixa o worker morrer
             log(f"ERRO inesperado em {arq}: {exc}")
             with _lock:
