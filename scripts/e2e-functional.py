@@ -135,8 +135,10 @@ if "/anilist-mock" not in src:
     subprocess.run(["docker", "restart", f"{PRE}nginx"], check=True, timeout=120)
     time.sleep(5)
 # o script dentro do sonarr aponta pro mock
-tem_script = dkr("exec", f"{PRE}sonarr", "sh", "-c",
-    "test -f /config/scripts/sonarr-license-br.sh").returncode == 0
+tem_script = subprocess.run(
+    ["docker", "exec", f"{PRE}sonarr", "sh", "-c",
+     "test -f /config/scripts/sonarr-license-br.sh"],
+    capture_output=True).returncode == 0
 if tem_script:
     dkr("exec", f"{PRE}sonarr", "sh", "-c",
     "sed -i 's|https://graphql.anilist.co/|http://" + PRE + "nginx/anilist-mock|' "

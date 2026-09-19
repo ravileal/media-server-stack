@@ -601,6 +601,9 @@ def main():
                 break
         else:
             print("  notification direta 'PT-BR Subs → Tradução': ja missing")
+    elif PTBR_ON and not os.path.exists(PTBR_SRC):
+        print("  translator: PTBR_SUBS=1 mas scripts/translator-notify.sh nao existe — "
+              "notification nao instalada (a acao existe como command do hub)")
     elif PTBR_ON:
         if not os.path.exists(PTBR_DST):
             shutil.copy(PTBR_SRC, PTBR_DST)
@@ -673,6 +676,9 @@ def main():
         if BUS_ON:
             print("  prioritize-episodes: path direto disabled (BUS=1 — vira command "
                   "prioritize-episodes em episode.grabbed); script nao installed")
+        elif not os.path.exists(PRIORIZA_SRC):
+            print("  prioritize-episodes: sem hub (BUS=0) e sem "
+                  "scripts/sonarr-prioritize-episodes.sh — notification nao instalada")
         else:
             if not os.path.exists(PRIORIZA_DST):
                 shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
@@ -703,6 +709,9 @@ def main():
         if BUS_ON:
             print("  progressive-import: path direto disabled (BUS=1 — vira command "
                   "progressive-import em episode.grabbed); script nao installed")
+        elif not os.path.exists(IMP_SRC):
+            print("  progressive-import: sem hub (BUS=0) e sem "
+                  "scripts/sonarr-progressive-import.sh — notification nao instalada")
         else:
             if not os.path.exists(IMP_DST):
                 shutil.copy(IMP_SRC, IMP_DST)
