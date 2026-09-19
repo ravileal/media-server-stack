@@ -427,7 +427,10 @@ done
 # `EACCES ... /app/config/logs`. Instalacao que vem do nome antigo tem o config root-owned, e o
 # usuario do host nao pode dar chown em arquivo de root: dai o container descartavel.
 SEERR_CFG_ABS="$(cd "$(dirname "$SEERR_CFG")" 2>/dev/null && pwd)/$(basename "$SEERR_CFG")"
-if [ -d "$SEERR_CFG" ] && [ "$(stat -c '%u:%g' "$SEERR_CFG" 2>/dev/null)" != "1000:1000" ]; then
+# A checagem olha o CONTEUDO, nao so' o diretorio: o de topo pode ja' estar no 1000 enquanto os
+# arquivos dentro (settings.json, db/, logs/, cache/) continuam root-owned — foi assim que o
+# seerr entrou em crash-loop com EACCES mesmo com o diretorio "certo".
+if [ -d "$SEERR_CFG" ] && [ -n "$(find "$SEERR_CFG" \( ! -uid 1000 -o ! -gid 1000 \) -print -quit 2>/dev/null)" ]; then
   docker run --rm -v "$SEERR_CFG_ABS":/c alpine:latest chown -R 1000:1000 /c >/dev/null 2>&1 \
     && echo "  seerr: dono do config ajustado para 1000:1000 (o container roda como node)" \
     || echo "  AVISO: nao ajustei o dono de $SEERR_CFG — o seerr pode falhar no boot com EACCES"
