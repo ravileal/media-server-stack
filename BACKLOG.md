@@ -341,6 +341,36 @@ GitHub (Actions → registry). Hoje: o hub não tem remoto (branch `master`) e o
 remote. Definir fronteira: o que fica no stack (setup, compose, docs de integração) e o que vira
 imagem versionada.
 
+### E9. Migrar do Jellyseerr para o Seerr (3.x)
+Estudo **pedido em 19/09/2026**. A imagem em uso é `fallenbagel/jellyseerr:latest`, e a versão
+real dela é a **2.7.3** (lida da própria imagem, sem acordar o serviço) — o projeto trocou de
+casa e o `latest` do `fallenbagel` parou de andar. O sucessor é `seerr-team/seerr` (**3.4.1**,
+jul/2026 — **confirmar**: a consulta ao registry está bloqueada pelo guard hoje).
+
+A pergunta que decide o estudo é uma só: **o Seerr 3.x lê o estado do Jellyseerr 2.7.3, ou é
+reconfiguração do zero?** Todo o estado mora em `jellyseerr/config`: `db/db.sqlite3` (usuários,
+pedidos, mídia), `settings.json`, `cache/`, `logs/`. A resposta separa "migrar" de "subir limpo
+e reconfigurar pelo `jellyseerr-setup.py`" — e muda o esforço de horas para um dia.
+
+Superfície no repo (10 arquivos, verificado): `docker-compose.yml` e `docker-compose.jellyfin.yml`
+(image + `container_name`), `docker-compose.sablier.yml` (label `sablier.group=jellyseerr`),
+`nginx/nginx.conf*` (`server_name jellyseerr.localhost`, upstream `jellyseerr:5055`), `setup.sh`,
+`jellyseerr-setup.py`, `litefin-plugin-setup.py`, `sablier-render-conf.py`, `e2e-rerun.sh`,
+`e2e-sablier.sh`, `e2e-estado.sh`.
+
+Pontos a resolver antes de tocar:
+- rotas da API usadas pelos scripts (`/api/v1/...`) — o que mudou de 2.7.3 para 3.4.1
+- renomear o container para `seerr` ou manter `jellyseerr`? **Manter é o caminho de menor risco**:
+  o nginx, a label do Sablier, os três scripts de e2e e a regra de ufw (5055) dependem do nome
+- o plugin litefin-seerr continua funcionando (ele fala com a API do Seerr)
+- revalidar o contrato de pedido levantado em 2.7.3 (só temporada, sem pedido por episódio) — em
+  3.x a checagem já deu que `EpisodeRequest` também não existe; vale reconfirmar
+- **`latest` como tag**: hoje um pull qualquer pode pular versão sem ninguém pedir. Parte do
+  estudo é fixar tag explícita
+
+Caminho de verificação: no e2e primeiro — o RUN 6 do harness já cobre a rota do jellyseerr, e o
+RUN 5 cobre ele dormindo pelo Sablier.
+
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
