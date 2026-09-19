@@ -116,6 +116,17 @@ BUS_DATA="${BUS_DATA:-./bus-data}"
 BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
 export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
 
+# O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
+# scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
+# customizacao do deploy — entao a copia e' responsabilidade do setup. Sem ela o Docker cria um
+# DIRETORIO vazio no lugar do arquivo e o hub morre no boot ("Is a directory (os error 21)"),
+# em crash-loop — visto no build limpo do e2e. O rm -rf cobre justamente esse diretorio.
+if [ "$BUS" = "1" ]; then
+  rm -rf ./events.json
+  cp scripts/events.json ./events.json
+  echo "   events.json: copiado de scripts/ (rotas do POST /ingest)"
+fi
+
 # VPN provider. There is no VPN service in the base compose: it comes from
 # docker-compose.vpn-gluetun.yml, which the setup always passes. The engine is gluetun, running
 # whatever WireGuard config VPN_CONF points at (default: a WARP identity registered by
