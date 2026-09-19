@@ -163,10 +163,26 @@ _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
 if not isinstance(lookup, list):
     bad(f"lookup de serie falhou (API respondeu: {str(lookup)[:120]})")
     sys.exit(1)
-cand = next((x for x in lookup if x["title"].lower() == "bleach"), None)
+# O lookup vai no TVDB pelo Skyhook (servico do Sonarr, na rede): e' dependencia EXTERNA e
+# responde parcial enquanto o cache esta' frio ou sob rate limit. Ja' aconteceu de voltar 5
+# resultados sem o 'Bleach' no meio e o RUN 3 falhar sozinho, com a busca funcionando segundos
+# depois. Entao tenta algumas vezes antes de acusar.
+cand, tentativas = None, 0
+for tentativa in range(3):
+    tentativas = tentativa + 1
+    cand = next((x for x in lookup if x["title"].lower() == "bleach"), None)
+    if cand:
+        break
+    time.sleep(5)
+    _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
+    if not isinstance(lookup, list):
+        break
 if cand is None:
-    bad(f"lookup nao trouxe 'Bleach' ({len(lookup)} resultados — TVDB offline?)")
+    bad(f"lookup nao trouxe 'Bleach' ({len(lookup) if isinstance(lookup, list) else '?'} "
+        f"resultados em {tentativas} tentativa(s) — TVDB/Skyhook fora?)")
     sys.exit(1)
+if tentativas > 1:
+    ok(f"lookup do 'Bleach' so' veio na tentativa {tentativas} (TVDB/Skyhook instavel)")
 body = {k: v for k, v in cand.items() if k not in ("id", "images", "seasons")}
 body.update({"qualityProfileId": profiles["CR default"], "rootFolderPath": "/animes",
              "seasonFolder": False, "monitored": True, "seriesType": "anime",
