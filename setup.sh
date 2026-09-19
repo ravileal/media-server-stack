@@ -476,6 +476,19 @@ if [ "$BUS" = "1" ]; then
     || { echo "ERRO: image '$BUS_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
+
+# A conf do nginx e' bind-mount: reescrever o ARQUIVO nao muda o que o processo ja' tem em
+# memoria. Num clone novo nao faz falta (o nginx nasce depois da conf), mas num stack que ja'
+# estava de pe' toda mudanca de conf — rota renomeada, LAN ligada/desligada, Sablier — so' valia
+# quando outra coisa recriava o container. O sintoma e' traicoeiro: a rota NOVA cai no servidor
+# default (abre a UI errada) e a ANTIGA responde 502, sem nada no log do setup.
+if docker exec "${NAME_PREFIX:-}nginx" nginx -t >/dev/null 2>&1; then
+  if docker exec "${NAME_PREFIX:-}nginx" nginx -s reload >/dev/null 2>&1; then
+    echo "   nginx: conf recarregada (bind-mount nao recarrega sozinho)"
+  else
+    echo "   AVISO: nao recarreguei o nginx — rode: docker exec ${NAME_PREFIX:-}nginx nginx -s reload" >&2
+  fi
+fi
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
