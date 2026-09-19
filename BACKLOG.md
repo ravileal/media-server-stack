@@ -180,6 +180,11 @@ do WARP. Conferido subindo o container: `SOCKS5 proxy server settings: Listening
    e ~55 MiB mais leve — a intuição se inverte: a imagem do `caomingjun/warp` carrega o cliente
    oficial da Cloudflare inteiro, e o gluetun é um binário Go único usando o WireGuard do kernel.
 
+   **Sob carga** (30 x 10 MB pelo SOCKS5 de cada um, amostragem a cada 1s): pico de **122,4 MiB**
+   no container próprio contra **72,5 MiB** no gluetun, com banda equivalente (12,6 vs 13,0 MB/s).
+   Ou seja: transferir quase não move a RAM dos dois (a VPN é cano, não cocho) — a diferença é o
+   processo, não o tráfego.
+
 **Critério de escolha** (a motivação do estudo): P2P liberado **e** port forwarding. Exemplo do
 porquê: no Proton, a própria página do plano gratuito lista "P2P Support" como **recurso
 Premium** — ou seja, free tier não serve pra torrent, e port forwarding é só nos pagos.
