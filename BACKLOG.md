@@ -189,9 +189,15 @@ do WARP. Conferido subindo o container: `SOCKS5 proxy server settings: Listening
 porquê: no Proton, a própria página do plano gratuito lista "P2P Support" como **recurso
 Premium** — ou seja, free tier não serve pra torrent, e port forwarding é só nos pagos.
 
-- a variante do provedor entra por `-f`: `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN, aceita `.conf`
-  custom). **Depende de escolher provedor** — e a escolha tem critério técnico: o WARP não faz port
-  forwarding, então sem peer entrante o ratio fica limitado ao upload ativo
+- a variante do provedor entra por `-f`: `docker-compose.vpn-gluetun.yml` (aceita o `.conf` de
+  qualquer provedor WireGuard). **Feito em 17/09**: o `gluetun` virou o **default do setup**
+  (`VPN=gluetun`), com a credencial do WARP gerada uma vez por `scripts/warp-register.py` e
+  guardada em `vpn/warp.conf` (fora do git; entra no container por `WIREGUARD_CONF_SECRETFILE`,
+  sem chave em variável de ambiente). `VPN=warp` volta pro container do WARP e `VPN=none` não
+  sobe VPN. **Provado no e2e**: `e2e-vpn` sobe healthy em ~15s, o apelido `warp` segue
+  resolvendo e uma requisição pelo proxy sai com `warp=on`, com IP diferente do direto. O que
+  fica aberto é só a escolha de um **provedor comercial** — o WARP não faz port forwarding,
+  então sem peer entrante o ratio fica limitado ao upload ativo
 
 ---
 
