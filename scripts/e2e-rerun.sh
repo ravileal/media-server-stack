@@ -168,10 +168,24 @@ fi
 
 # RUN 2: re-run — espera-se tudo "ja existe", zero falhas (cenario do user)
 if run_setup 2; then
-  grep -q "Download client Transmission: ja existe" "$WORK/run2.log" \
-    && grep -q "Indexer Nyaa: ja existe" "$WORK/run2.log" \
-    && grep -q "ja existe (id=1)" "$WORK/run2.log" \
-    && PASS=$((PASS+1)) || { echo "  RUN 2 sem os 'ja existe' esperados"; FAIL=$((FAIL+1)); }
+  # A prova de idempotencia do media server depende do flavor: no Plex e' a biblioteca criada
+  # por plex-library.py; no Jellyfin e' a do wizard (jellyfin-setup.py). O "ja existe (id=1)"
+  # era do Plex apenas — com STACK=jellyfin o RUN 2 nunca podia passar, mesmo com o setup
+  # perfeitamente idempotente.
+  falta2=""
+  grep -q "Download client Transmission: ja existe" "$WORK/run2.log" || falta2="download client"
+  grep -q "Indexer Nyaa: ja existe" "$WORK/run2.log" || falta2="$falta2 indexer"
+  if [ "$STACK" = "plex" ]; then
+    grep -q "ja existe (id=" "$WORK/run2.log" || falta2="$falta2 biblioteca-plex"
+  else
+    grep -q "biblioteca 'Animes' ja existe" "$WORK/run2.log" || falta2="$falta2 biblioteca-jellyfin"
+  fi
+  if [ -z "$falta2" ]; then
+    PASS=$((PASS+1))
+  else
+    echo "  RUN 2 sem os 'ja existe' esperados (faltou:$falta2)"
+    FAIL=$((FAIL+1))
+  fi
 else
   FAIL=$((FAIL+1))
 fi
