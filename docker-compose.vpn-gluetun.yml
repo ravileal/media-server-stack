@@ -1,57 +1,37 @@
-# VPN alternativa: gluetun, para qualquer provedor que nao seja o WARP.
+# VPN provider override: gluetun reading a plain WireGuard config.
 #
-# Uso (junto dos outros -f):
-#   docker compose -f docker-compose.yml -f docker-compose.vpn-gluetun.yml up -d
+# Picked by setup.sh when VPN=gluetun (the default). The base compose still defines the `vpn`
+# service as the WARP container image; this override redeclares what must change.
 #
-# ATENCAO: sobrepoe o servico `vpn` do compose base, que vem com a imagem do WARP. Com o
-# override, a imagem e o healthcheck do WARP saem — por isso os dois sao redeclarados aqui.
+# The credential is a WireGuard config generated once by scripts/warp-register.py (for WARP)
+# and kept OUTSIDE git at vpn/. It is mounted read-only and read via WIREGUARD_CONF_SECRETFILE,
+# so the private key is never an environment variable — `docker inspect` shows env vars, not
+# mounted files.
 #
-# Credenciais NAO vao neste arquivo nem no repo: ficam num `vpn.env` ao lado do stack
-# (fora do git) e entram por `--env-file`.
+# Any other provider works the same way: drop its .conf in vpn/ and point
+# WIREGUARD_CONF_SECRETFILE at it. Nothing else changes: SOCKS5 keeps listening on 1080, which
+# is what the consumer (VPN_PROXY, default socks5h://vpn:1080) already expects.
 #
-#   VPN_SERVICE_PROVIDER=protonvpn      # ou mullvad, custom, ...
-#   VPN_TYPE=openvpn                    # ou wireguard
-#   OPENVPN_USER=...                    # credenciais OpenVPN/IKEv2 do painel do provedor
-#   OPENVPN_PASSWORD=...
-#   SERVER_COUNTRIES=Brazil
-#
-# O gluetun tem tres proxies embutidos: SOCKS5, HTTP e Shadowsocks. Aqui ligamos o SOCKS5
-# na 1080 — o MESMO contrato do WARP, entao `VPN_PROXY` nao muda ao trocar de provedor
-# (default `socks5h://vpn:1080`). Conferido no dump do proprio gluetun:
-#   SOCKS5 proxy server settings: Listening address: :1080
-# O HTTP dele escuta na 8000 e o Shadowsocks em outra porta; nao precisamos deles.
-#
-# NAO VALIDADO ponta a ponta: o container sobe, o healthcheck roda e o proxy e' anunciado na
-# 1080 — mas a CONEXAO exige credenciais de um provedor e nunca foi testada.
-
+# Compose merges lists: an override cannot REMOVE what the base defines, so this file
+# redeclares image, devices and healthcheck. Env left over from the base (WARP_SLEEP and
+# friends) rides along and is ignored by gluetun.
 services:
   vpn:
     image: qmcgaw/gluetun:latest
-    container_name: ${NAME_PREFIX:-}vpn
-    restart: unless-stopped
-    cap_add:
-      - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    volumes:
+      - ./vpn:/vpn:ro
     environment:
-      - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
-      - VPN_TYPE=${VPN_TYPE:-openvpn}
-      - OPENVPN_USER=${OPENVPN_USER}
-      - OPENVPN_PASSWORD=${OPENVPN_PASSWORD}
-      - SERVER_COUNTRIES=${SERVER_COUNTRIES:-}
-      # SOCKS5 na 1080: mesmo contrato do WARP, entao VPN_PROXY fica igual
+      - VPN_SERVICE_PROVIDER=custom
+      - VPN_TYPE=wireguard
+      - WIREGUARD_CONF_SECRETFILE=/vpn/warp.conf
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
-      - TZ=${TZ:-America/Fortaleza}
-    networks:
-      media_net:
-        aliases:
-          - warp
     healthcheck:
-      # O gluetun ja' traz healthcheck proprio; a imagem anuncia o binario interno. Ajustar
-      # aqui se o nome mudar — o contrato do stack e' "declara-se saudavel".
+      # gluetun's own check: it reports the tunnel state, which is what the consumer waits on.
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60s
+      start_period: 40s

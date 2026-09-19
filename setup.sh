@@ -110,11 +110,47 @@ BUS_DATA="${BUS_DATA:-./bus-data}"
 BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
 export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
 
+# VPN provider: gluetun (default) or warp.
+# gluetun runs WARP — or any custom WireGuard config — and is lighter: measured 79 MB of image
+# and 61 MiB of RAM idle, against 1.48 GB and 116 MiB for the WARP container image, same
+# throughput. warp keeps the previous behaviour.
+# Both expose SOCKS5 on 1080 as `vpn`, with the `warp` network alias kept, so VPN_PROXY
+# (default socks5h://vpn:1080) and anything already pointing at warp:1080 keep working.
+if [ -z "${VPN:-}" ] && [ -f .env ]; then
+  VPN="$(sed -n 's/^VPN=//p' .env | head -1)"
+fi
+VPN="${VPN:-gluetun}"
+export VPN
+
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$BUS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.bus.yml"
+
+# VPN: gluetun needs a WireGuard config. scripts/warp-register.py creates a WARP one on the
+# first run and keeps it in vpn/ (gitignored — it holds a private key). Fail loudly if it
+# cannot: the way out is VPN=warp.
+case "$VPN" in
+  gluetun)
+    mkdir -p vpn
+    if ! python3 scripts/warp-register.py --out vpn/warp.conf; then
+      echo "!! could not prepare vpn/warp.conf — re-run with VPN=warp to use the WARP container" >&2
+      exit 1
+    fi
+    COMPOSE_F="$COMPOSE_F -f docker-compose.vpn-gluetun.yml"
+    ;;
+  warp)
+    : # the base compose already defines the VPN service as the WARP container image
+    ;;
+  none)
+    : # no VPN service: the caller is responsible for removing it from the compose
+    ;;
+  *)
+    echo "!! VPN must be gluetun, warp or none (got '$VPN')" >&2
+    exit 1
+    ;;
+esac
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
@@ -172,6 +208,7 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 SABLIER=$SABLIER
 BUS=$BUS
 BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
+VPN=$VPN
 EOF
 echo ""
 echo ".env gerado:"

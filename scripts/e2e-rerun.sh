@@ -25,6 +25,9 @@ export COMPOSE_PROJECT_NAME SONARR_BASE=http://127.0.0.1:32561 \
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
 KEEP="${E2E_KEEP:-0}"
 export E2E_NO_VPN="${E2E_NO_VPN:-0}"
+# sem VPN: o harness tira o servico do compose, entao o setup nao pode acrescentar a
+# variante do gluetun de volta
+[ "$E2E_NO_VPN" = "1" ] && export VPN=none
 PASS=0
 FAIL=0
 
@@ -69,7 +72,7 @@ def rep(old, new, label):
     src = src.replace(old, new, 1)
 if os.environ.get("E2E_NO_VPN") == "1":
     lines = src.splitlines(keepends=True)
-    start = next(i for i, l in enumerate(lines) if l.startswith("  # Proxy SOCKS5 interno"))
+    start = next(i for i, l in enumerate(lines) if l.startswith("  vpn:"))
     end = next(i for i, l in enumerate(lines) if "start_period: 30s" in l)
     del lines[start:end + 1]
     if lines[start].strip() == "":
@@ -77,7 +80,6 @@ if os.environ.get("E2E_NO_VPN") == "1":
     src = "".join(lines)
     rep("    depends_on:\n      vpn:\n        condition: service_healthy\n", "", "depends_on vpn")
     print("E2E_NO_VPN=1: vpn removido do compose")
-else:
 open(p, "w").write(src)
 PY
 if [ "$E2E_NO_VPN" = "1" ]; then
