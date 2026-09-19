@@ -344,6 +344,33 @@ imagem versionada.
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **auditoria da cobertura do E2E (19/09/2026)** — os quatro scripts existiam, mas o harness
+  validava o que o setup DIZIA (grep por FALHOU/ERRO no log), nao o que o sistema E'. Passavam
+  limpos: jellyseerr em 502, hub em crash-loop, nome de LAN caindo no servidor default (abria o
+  Jellyfin) e entregas por command em permanent_failure — nenhum produz essas strings.
+  O harness tambem rodava o flavor plex (default) SEM BUS/SABLIER/PTBR: hub, escala para zero e
+  tradutor ficavam fora; e usava as mesmas portas de um e2e vivo, o que dava falso negativo
+  (chave de um, Sonarr do outro) e falso POSITIVO (RUN 5/6 passavam sem o clone subir).
+  Agora: roda a config de casa (jellyfin + BUS=1 + SABLIER=1 + PTBR_SUBS=1), escolhe porta
+  livre, e tem RUN 4 (events), RUN 5 (sablier) e RUN 6 (estado — rotas de LAN, conf gerado,
+  netns com egress diferente do host, hub sem falha permanente, stack vivo intacto).
+  Placar com o clone do zero: 6/6.
+
+  Bugs de produto que a auditoria expos (todos "so' o ambiente onde foi feito"):
+  (1) `SONARR_API_KEY` nunca ia pro `.env` — o `.env` sai antes do `up` e a chave so' existe
+  depois que o Sonarr cria o `config.xml`; o hub repassava vazio e TODA entrega por command
+  falhava com "SONARR_API_KEY nao definido", com o evento ja' consumido;
+  (2) `JELLYFIN_API_KEY` idem: o wizard cria a key 'sonarr-refresh' e o comentario dizia que o
+  operador a usa como `JELLYFIN_API_KEY`, mas ninguem publicava;
+  (3) `JELLYFIN_URL` do wizard (endereco do nginx no HOST) vazava pra recriacao do hub, entao o
+  executor tentava o proprio localhost e o jellyfin-refresh morria com HTTP 000;
+  (4) `sonarr-customize` com BUS=1 usa `COMPOSE_FILE` (o `COMPOSE_F` nao e' exportado) — a
+  recriacao caia no compose default, sem o service bus, e falhava em silencio.
+  Nos scripts: `e2e-events.sh` terminava com `exit 0` fixo (o harness nunca via falha), lia
+  `a["tipo"]` (o campo e' `kind`), e nomes/porta/caminho do config eram chumbados no stack de
+  casa. Entregas sao historicas: os dois passaram a aceitar linha de base, senao uma falha
+  antiga derrubaria a rodada pra sempre.
+
 - **build limpo do e2e com LAN_DOMAIN (19/09/2026)** — clone novo do repo + setup do zero
   (jellyfin, bus, sablier, tradutor, netns) fechou verde. Nove containers de pe; rotas pelo nome
   de LAN respondendo certo (sonarr 401, jellyseerr 307 -> /login, jellyfin 302 -> web/,
