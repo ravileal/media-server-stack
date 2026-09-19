@@ -356,13 +356,6 @@ echo ""
 echo ".env gerado:"
 sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
 
-# O hash da conf ANTES da cadeia. No fim o setup compara: se mudou, o container do nginx e'
-# RECRIADO. O compose monta a conf como ARQUIVO unico, e bind-mount de arquivo fica preso ao
-# inode — reescrever o arquivo no host nao chega no container, e `restart` nao resolve (o mount
-# e' do container, nao do processo). So' recriar.
-CONF_ANTES=""
-[ -f nginx/nginx.generated.conf ] && CONF_ANTES="$(sha256sum nginx/nginx.generated.conf 2>/dev/null | cut -d' ' -f1)"
-
 # --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
 # O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
 # anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
@@ -484,14 +477,20 @@ if [ "$BUS" = "1" ]; then
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
 
-# A conf do nginx e' montada como ARQUIVO unico, e bind-mount de arquivo fica preso ao inode:
-# reescrever o arquivo no host nao muda o que o container le' (nem `restart` resolve — o mount e'
-# do container, nao do processo). Sintoma silencioso, sem nada no log: a rota NOVA cai no servidor
-# default (abre a UI errada) e a ANTIGA responde 502 — foi o que aconteceu ao renomear a rota do
-# seerr (seerr.* abria o Jellyfin; jellyseerr.* dava 502, com a conf certa no disco).
-if [ -n "$CONF_ANTES" ] && [ "$CONF_ANTES" != "$(sha256sum nginx/nginx.generated.conf 2>/dev/null | cut -d' ' -f1)" ]; then
-  echo "   nginx: conf mudou — recriando o container (bind-mount de arquivo fica no inode antigo)"
-  docker compose $COMPOSE_F up -d --force-recreate nginx
+# O compose monta a conf do nginx como ARQUIVO unico, e bind-mount de arquivo fica preso ao
+# inode: reescrever a conf no host pode nao chegar no container, e nem `restart` resolve (o mount
+# e' do container, nao do processo). So' recriar. Por isso a checagem compara o que o container
+# REALMENTE esta' lendo com o arquivo no host — assim ela tambem conserta um container que subiu
+# com conf antiga, nao so' reage a uma mudanca desta rodada.
+# O sintoma nao aparece em log nenhum: a rota NOVA cai no servidor default (abre a UI errada) e a
+# ANTIGA responde 502 — foi o que aconteceu ao renomear a rota do seerr (seerr.* abria o Jellyfin).
+if docker inspect "${NAME_PREFIX:-}nginx" >/dev/null 2>&1; then
+  CONF_HOST="$(sha256sum nginx/nginx.generated.conf 2>/dev/null | cut -d' ' -f1)"
+  CONF_CTR="$(docker exec "${NAME_PREFIX:-}nginx" sha256sum /etc/nginx/nginx.conf 2>/dev/null | cut -d' ' -f1)"
+  if [ -n "$CONF_HOST" ] && [ "$CONF_HOST" != "$CONF_CTR" ]; then
+    echo "   nginx: o container le' uma conf antiga (bind-mount preso ao inode) — recriando"
+    docker compose $COMPOSE_F up -d --force-recreate nginx
+  fi
 fi
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
