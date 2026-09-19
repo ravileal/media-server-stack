@@ -9,7 +9,14 @@ Subcomandos:
   verify   mostra o que ficou no FAILED e prova a limpeza automatica por MaxAge
   bench    mede latencia publish->consume e throughput
 
-NAO e' integracao no repo: e' o PoC do estudo. Roda contra o poc-nats (porta 14222).
+NAO e' integracao no repo: e' o PoC do estudo E10 (BACKLOG). Sobe um `poc-nats` a parte e roda
+contra ele; nada do stack depende disto. O numero do E10 traz as medicoes.
+
+    docker run -d --name poc-nats -p 14222:4222 -p 18222:8222 -v /tmp/nats-poc/data:/data \\
+      nats:latest -js -sd /data -m 8222
+    uv venv /tmp/nats-poc/venv && uv pip install --python /tmp/nats-poc/venv/bin/python nats-py
+    /tmp/nats-poc/venv/bin/python scripts/estudo-nats-jetstream.py setup
+    # e entao: fanout | retry | dlq | verify | bench | latency
 """
 import asyncio, json, os, statistics, sys, time
 
