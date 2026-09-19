@@ -141,14 +141,6 @@ VPN="${VPN:-gluetun}"
 NETNS=""
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 
-# SONARR_BASE: rodando no e2e, a espera do Sonarr caia no default (porta do prod) e o setup
-# abortava antes da customizacao. Fica lido do .env (como o STACK) e gravado, pra re-run nao
-# depender de flag na linha de comando.
-if [ -z "${SONARR_BASE:-}" ] && [ -f .env ]; then
-  SONARR_BASE="$(sed -n 's/^SONARR_BASE=//p' .env | head -1)"
-fi
-SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32560}"
-export SONARR_BASE
 
 # Idem para o projeto do compose: sem isto, um clone cujo projeto foi fixado na 1a rodada volta
 # a derivar do nome do diretorio na rodada seguinte (o e2e roda no diretorio 'stack' com projeto
@@ -275,6 +267,17 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
   printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
+
+# SONARR_BASE: endereco do Sonarr DESTE stack, usado na espera da API e na customizacao. Tem que
+# ser a porta do proprio nginx — a do default (32560) e' a do prod, e num clone com porta
+# alternativa a espera batia no nginx de PRODUCAO (401, porque a ApiKey e' outra) ate' o timeout
+# de 6min abortar o setup antes de customizar. Derivado do NGINX_ALT_PORT, que ja' esta' resolvido
+# acima; o prod nao define porta alternativa, entao segue em 32560.
+if [ -z "${SONARR_BASE:-}" ] && [ -f .env ]; then
+  SONARR_BASE="$(sed -n 's/^SONARR_BASE=//p' .env | head -1)"
+fi
+SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:${NGINX_ALT_PORT:-32560}}"
+export SONARR_BASE
 
 # NAME_PREFIX vazio e' o default do prod (containers chamados nginx/sonarr/plex). Num clone que
 # divide a maquina com ele, prefixo vazio faz o compose tentar os MESMOS nomes: o Docker recusa
