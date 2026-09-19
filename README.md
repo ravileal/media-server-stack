@@ -1,7 +1,7 @@
 # Media Stack reproduzível
 
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP por padrão)
-(proxy p/ trackers) — e, no flavor jellyfin, **Jellyseerr** (pedidos de mídia)
+(proxy p/ trackers) — e, na variante jellyfin, **Jellyseerr** (pedidos de mídia)
 — numa network docker `media_net`.
 
 ## Flavors
@@ -109,7 +109,7 @@ sed -i '/^PLEX_CLAIM=/d' .env
 | Plex (via nginx) | `http://SEU_IP:32560` | default server — qualquer device da LAN |
 | Sonarr | `http://localhost:32560` com `Host: sonarr.localhost` | ou hosts entry abaixo |
 | Transmission | `http://localhost:32560` com `Host: transmission.localhost` | RPC em `/transmission/rpc` |
-| Jellyseerr | `http://localhost:32560` com `Host: jellyseerr.localhost` | só flavor jellyfin — pedidos de mídia |
+| Jellyseerr | `http://localhost:32560` com `Host: jellyseerr.localhost` | só variante jellyfin — pedidos de mídia |
 
 Pra abrir Sonarr/Transmission no navegador do próprio host sem plugin, adicione
 ao `/etc/hosts` (Linux) ou `C:\Windows\System32\drivers\etc\hosts` (Windows):
@@ -139,7 +139,7 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
    onSeriesAdd. A API key (integrações/automações) sai no fim do setup.
    O Discover já vem em **modo anime** (filtro JP + slider 'Anime').
 
-## Jellyseerr (pedidos de mídia — flavor jellyfin)
+## Jellyseerr (pedidos de mídia — variante jellyfin)
 
 Serviço `jellyseerr` (`fallenbagel/jellyseerr`), route
 `http://localhost:32560` com `Host: jellyseerr.localhost`. O wizard de 1º
@@ -279,9 +279,9 @@ desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
 `PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a queue). Desligar a feature:
 `PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioritize-episodes.log`.
 
-## Jellyseerr/Seerr no flavor Plex (pedidos de mídia com o Plex)
+## Jellyseerr/Seerr na variante Plex (pedidos de mídia com o Plex)
 
-O mesmo serviço do flavor jellyfin, agora apontado pro **Plex**:
+O mesmo serviço da variante jellyfin, agora apontado pro **Plex**:
 
 - `docker-compose.yml`: serviço `jellyseerr` (image `fallenbagel/jellyseerr`, config em `./jellyseerr/config`)
 - `nginx/nginx.conf`: route `Host: jellyseerr.localhost` → `jellyseerr:5055`
@@ -398,7 +398,7 @@ E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
     SABLIER=0 ./setup.sh     # desliga: remove o conf gerado e o nginx volta ao padrão
 
 - `SABLIER=1` acrescenta `-f docker-compose.sablier.yml` ao `COMPOSE_F` (todos os usos herdam),
-  gera `nginx/nginx.sablier.conf` a partir do conf do flavor via `scripts/sablier-render-conf.py`
+  gera `nginx/nginx.sablier.conf` a partir do conf da variante via `scripts/sablier-render-conf.py`
   (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no path normal)
   e roda `docker compose build nginx`.
 - Ajustes por env: `SABLIER_GRUPO` (default `jellyseerr`), `SABLIER_SESSAO` (default `1m`),
