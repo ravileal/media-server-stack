@@ -43,6 +43,18 @@ except Exception: print("")' 2>/dev/null)
 
 echo "== E2E de events (Sonarr -> POST /ingest -> hub -> consumidores)"
 echo
+
+# Linha de base: entregas sao historicas (ficam no banco pra sempre). Sem isso, falhas de
+# rodadas anteriores — de antes de um fix, por exemplo — seriam contadas como desta rodada e o
+# teste falharia pra sempre num stack que ja' rodou.
+BASE_ID="$(docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries 2>/dev/null \
+  | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); i = d if isinstance(d, list) else d.get("deliveries", [])
+    print(max([e.get("id", 0) for e in i] or [0]))
+except Exception: print(0)' 2>/dev/null || echo 0)"
+echo "  (entregas anteriores: id <= $BASE_ID — ignoradas)"
+echo
 echo "  postando um payload nativo por tipo de event:"
 
 dispara Download media.imported \
@@ -85,13 +97,16 @@ echo "  aguardando as entregas assentarem (executor roda um container por comman
 ACABOU=0
 for _ in $(seq 1 40); do
   docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries > /tmp/.ev-deliv.json 2>/dev/null || true
-  ACABOU=$(python3 - <<'PY' 2>/dev/null || echo 0
-import json
+  ACABOU=$(BASE_ID="$BASE_ID" python3 - <<'PY' 2>/dev/null || echo 0
+import json, os
 try:
     d = json.load(open("/tmp/.ev-deliv.json"))
 except Exception:
     print(0); raise SystemExit
 i = d if isinstance(d, list) else d.get("deliveries", [])
+base = int(os.environ.get("BASE_ID") or 0)
+if base:
+    i = [e for e in i if e.get("id", 0) > base]
 print(sum(1 for e in i if e.get("status") in ("pending", "delivering")))
 PY
 )
@@ -103,36 +118,45 @@ done
 # A prova de que o executor CONSEGUIU rodar: as entregas por `command` tem que terminar em
 # `delivered`. Sem isso o teste so' mostrava o status: as 4 falhavam com "SONARR_API_KEY nao
 # definido" (a chave nunca chegava ao hub) e o RUN 4 passava sorrindo.
-NOVAIS="$(python3 - <<'PY' 2>/dev/null || echo "?"
-import json, collections
+NOVAIS="$(BASE_ID="$BASE_ID" python3 - <<'PY' 2>/dev/null || echo "?"
+import json, collections, os
 try:
     d = json.load(open("/tmp/.ev-deliv.json"))
 except Exception:
     print("?"); raise SystemExit
 i = d if isinstance(d, list) else d.get("deliveries", [])
+base = int(os.environ.get("BASE_ID") or 0)
+if base:
+    i = [e for e in i if e.get("id", 0) > base]
 c = collections.Counter(e.get("status") for e in i)
 print(" ".join("%s=%d" % kv for kv in sorted(c.items())))
 PY
 )"
 line "status das entregas" "$NOVAIS"
-PERM=$(python3 - <<'PY' 2>/dev/null || echo 0
-import json
+PERM=$(BASE_ID="$BASE_ID" python3 - <<'PY' 2>/dev/null || echo 0
+import json, os
 try:
     d = json.load(open("/tmp/.ev-deliv.json"))
 except Exception:
     print(0); raise SystemExit
 i = d if isinstance(d, list) else d.get("deliveries", [])
+base = int(os.environ.get("BASE_ID") or 0)
+if base:
+    i = [e for e in i if e.get("id", 0) > base]
 print(sum(1 for e in i if e.get("status") == "permanent_failure"))
 PY
 )
 [ "$PERM" = "0" ] || failure "$PERM entrega(s) em permanent_failure (o executor nao rodou — ApiKey/rede do hub?)"
-CMD_FALHA=$(python3 - <<'PY' 2>/dev/null || echo 0
-import json
+CMD_FALHA=$(BASE_ID="$BASE_ID" python3 - <<'PY' 2>/dev/null || echo 0
+import json, os
 try:
     d = json.load(open("/tmp/.ev-deliv.json"))
 except Exception:
     print(0); raise SystemExit
 i = d if isinstance(d, list) else d.get("deliveries", [])
+base = int(os.environ.get("BASE_ID") or 0)
+if base:
+    i = [e for e in i if e.get("id", 0) > base]
 # subscriber de `command` que nao chegou em delivered (exclui os temporarios em retry)
 print(sum(1 for e in i if e.get("kind") == "command"
           and e.get("status") not in ("delivered", "pending", "delivering")))
