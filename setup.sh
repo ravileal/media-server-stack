@@ -230,6 +230,9 @@ BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
+# lets a plain `docker compose` in this directory (including `down`) use the same file
+# set the setup used — otherwise compose falls back to the default and misses the VPN file
+COMPOSE_FILE=$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')
 EOF
 echo ""
 echo ".env gerado:"

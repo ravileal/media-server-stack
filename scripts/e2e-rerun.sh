@@ -52,7 +52,9 @@ cleanup() {
     return
   fi
   (cd "$WORK/stack" 2>/dev/null && docker compose down -v >/dev/null 2>&1) || true
-  rm -rf "$WORK"
+  # jellyseerr escreve arquivos de root dentro do work dir: o rm do usuario falha neles
+  docker run --rm -v "$WORK":/w alpine:latest rm -rf /w >/dev/null 2>&1 || true
+  rm -rf "$WORK" 2>/dev/null || true
 }
 trap cleanup EXIT
 
