@@ -289,7 +289,7 @@ install que já tem `settings.json`, o setup ajusta **só** essa linha. Testado 
 
 | cenário | resultado |
 |---|---|
-| install novo | sai `socks5h://warp:1080` — idêntico a hoje, JSON válido |
+| install novo | sai `socks5h://vpn:1080` (default de hoje) — JSON válido |
 | outra VPN (`VPN_PROXY=gluetun:1080`) | sai `socks5h://gluetun:1080` |
 | arquivo existente com ajuste manual do dono | só o `proxy_url` mudou (o `rpc-username` sobreviveu), JSON válido |
 
@@ -298,10 +298,10 @@ os dois `depends_on: warp: service_healthy`, o `scripts/sonarr-customize.py` (es
 transmission subirem) e o `scripts/e2e-rerun.sh` (`E2E_NO_WARP`). O `depends_on` é o problema real:
 **o compose não parametriza nome de serviço**.
 
-**Desenho proposto**: serviço pelo **papel** (`vpn`) com **alias de rede `warp`** — quem cita
+**Desenho — implementado depois deste estudo**: serviço pelo **papel** (`vpn`) com **alias de rede `warp`** — quem cita
 `warp:1080` (inclusive o default do `VPN_PROXY`) continua funcionando, e o `depends_on` aponta para
 o papel. A variante entra por `-f` extra, no padrão que o Sablier já usa: `docker-compose.vpn-warp.yml`
-(o de hoje) e `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN + ~30 provedores, aceitando `.conf`
+(removido depois: o WARP dedicado saiu) e `docker-compose.vpn-gluetun.yml` (WireGuard/OpenVPN + ~30 provedores, aceitando `.conf`
 custom via `VPN_SERVICE_PROVIDER=custom`).
 
 **Alternativa registrada, não recomendada agora**: o modelo **netns**
