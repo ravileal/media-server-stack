@@ -344,6 +344,22 @@ imagem versionada.
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **build limpo do e2e com LAN_DOMAIN (19/09/2026)** — clone novo do repo + setup do zero
+  (jellyfin, bus, sablier, tradutor, netns) fechou verde. Nove containers de pe; rotas pelo nome
+  de LAN respondendo certo (sonarr 401, jellyseerr 307 -> /login, jellyfin 302 -> web/,
+  transmission 501) — antes o nome de LAN caia no servidor default e abria o Jellyfin; hub
+  `/health` ok e `/deliveries` vazio (sem falha permanente); Sonarr sem erro (so' o aviso de
+  update); transmission na netns com egress 104.28.193.73 (WARP). Prod intocado.
+  Fixes que o build limpo expos (todos "ajuste so' no ambiente onde foi feito"):
+  (1) LAN_DOMAIN so' existia por patch manual no prod — agora e' render + .env;
+  (2) cada opt-in montava o proprio conf no mesmo target e o ultimo -f vencia (o 502 do
+  jellyseerr) — agora ha' um artefato unico montado por um override que fica sempre por ultimo;
+  (3) `events.json` nao era copiado e o Docker criava um diretorio no lugar — hub em crash-loop;
+  (4) SONARR_BASE tinha default fixo na porta do PROD e a espera batia no nginx de producao
+  (401, ApiKey diferente) ate' abortar em 6min; (5) NAME_PREFIX vazio tentava os nomes do prod
+  (conflito de container); (6) BUS_EXECUTOR_NETWORK default `media_net` cru, que nunca existe
+  quando o projeto tem nome (entregas em permanent_failure).
+
 - **transmission dentro da netns da vpn (adotado, 19/09/2026)** — o modelo de proxy (SOCKS5) so'
 
   **Medicao de download real (19/09/2026):** ISO oficial do Debian 13.7.0 (netinst, 792,7 MB),
