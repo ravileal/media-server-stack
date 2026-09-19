@@ -180,6 +180,9 @@ COMPOSE_F="-f docker-compose.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$BUS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.bus.yml"
+# SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
+# ultimo, nenhum outro -f consegue montar um conf intermediario.
+COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
 
 # VPN: gluetun needs a WireGuard config. scripts/warp-register.py creates a WARP one on the
 # first run and keeps it in vpn/ (gitignored — it holds a private key). Fail loudly if it
@@ -302,34 +305,45 @@ TRANSMISSION_HOST=$TRANSMISSION_HOST
 SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 BUS_EXECUTOR_NETWORK=$BUS_EXECUTOR_NETWORK
+LAN_DOMAIN=$LAN_DOMAIN
 EOF
 echo ""
 echo ".env gerado:"
 sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
 
-# --- 5b. Sablier: gera o conf do nginx a partir do conf default ---
-# O conf default nunca e editado: com SABLIER=0 nao existe wasm{} nem proxy_wasm (o nginx
-# oficial nao carrega WASM) e o file gerado e removido — idempotente e reversivel.
+# --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
+# O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
+# anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
+#   1. nomes de LAN (celular) — scripts/lan-domain-render.py, quando ha' LAN_DOMAIN
+#   2. Sablier — scripts/sablier-render-conf.py, quando SABLIER=1
+#   3. netns — o upstream do transmission passa a ser a vpn
+# Antes cada opt-in montava o proprio conf no mesmo target, e o compose deixava vencer o ULTIMO
+# -f: bastava a ordem mudar (ou um opt-in novo entrar) pra montar um conf intermediario, sem os
+# ajustes do outro — foi o que deixou o jellyseerr em 502 no e2e (conf sem o wasm do Sablier).
+# Com um artefato unico e o override sempre por ultimo, qualquer combinacao monta o mesmo conf.
+CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="jellyseerr.localhost"
+[ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="jellyseerr.localhost litefin-seerr"; }
+SRC="$CONF_BASE"
+if [ -n "$LAN_DOMAIN" ]; then
+  python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf "$LAN_DOMAIN"
+  SRC="nginx/nginx.lan.conf"
+else
+  rm -f nginx/nginx.lan.conf
+fi
 if [ "$SABLIER" = "1" ]; then
-  CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="jellyseerr.localhost"
-  [ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="jellyseerr.localhost litefin-seerr"; }
-  python3 scripts/sablier-render-conf.py "$CONF_BASE" nginx/nginx.sablier.conf \
+  python3 scripts/sablier-render-conf.py "$SRC" nginx/nginx.sablier.conf \
     "$SABLIER_GRUPO" "$SABLIER_SESSAO" $CONF_SERVERS
+  SRC="nginx/nginx.sablier.conf"
 else
   rm -f nginx/nginx.sablier.conf
 fi
-
-# --- 5c. netns: o upstream do transmission passa a ser a vpn ---
-# Aplicado SOBRE o que o passo 5b deixou (por isso le' o conf do sablier quando ele existe):
-# no modo netns o transmission nao tem rede propria e quem responde na 9091 e' o container da vpn.
 if [ -n "$NETNS" ]; then
-  SRC="nginx/nginx.conf"; [ "$STACK" = "jellyfin" ] && SRC="nginx/nginx.conf.jellyfin"
-  [ "$SABLIER" = "1" ] && SRC="nginx/nginx.sablier.conf"
-  sed 's|set \$tr_upstream transmission:9091;|set $tr_upstream vpn:9091;|' "$SRC" > nginx/nginx.netns.conf
-  echo "  nginx: upstream do transmission -> vpn:9091 (conf do netns gerado)"
+  sed 's|set \$tr_upstream transmission:9091;|set $tr_upstream vpn:9091;|' "$SRC" > nginx/nginx.generated.conf
+  echo "  nginx: upstream do transmission -> vpn:9091"
 else
-  rm -f nginx/nginx.netns.conf
+  cp "$SRC" nginx/nginx.generated.conf
 fi
+echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} sablier=$SABLIER netns=${NETNS:-0})"
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do

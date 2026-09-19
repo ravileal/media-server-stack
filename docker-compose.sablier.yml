@@ -18,9 +18,7 @@ services:
     build:
       context: ./nginx-wasm
     image: media-stack-nginx-wasm:latest
-    volumes:
-      # mesmo target do compose base = este conf prevalece (o file e gerado pelo setup)
-      - ./nginx/nginx.sablier.conf:/etc/nginx/nginx.conf:ro
+      # o conf montado vem de docker-compose.nginx-conf.yml (artefato final do setup)
 
   sablier:
     image: sablierapp/sablier:1.18.0

@@ -12,8 +12,4 @@ services:
     network_mode: service:vpn
     networks: !reset []
 
-  # Este conf e' o ultimo montado em /etc/nginx/nginx.conf, entao prevalece: ele e' gerado a
-  # partir do conf do flavor com os ajustes do sablier (quando ligado) + o upstream da vpn.
-  nginx:
-    volumes:
-      - ./nginx/nginx.netns.conf:/etc/nginx/nginx.conf:ro
+  # O conf montado (com o upstream da vpn) vem de docker-compose.nginx-conf.yml.

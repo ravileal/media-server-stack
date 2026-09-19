@@ -1,0 +1,12 @@
+# Monta o conf GERADO do nginx (nginx/nginx.generated.conf), escrito pelo setup a partir do
+# conf do flavor encadeando os renders ativos: nomes de LAN -> Sablier -> netns.
+#
+# Existe pra resolver um risco de ordem: cada opt-in (Sablier, netns) tinha o proprio volume
+# no mesmo target /etc/nginx/nginx.conf, e o compose deixa vencer o ULTIMO -f. Bastava a ordem
+# mudar (ou um opt-in novo entrar) pra montar um conf intermediario — sem os ajustes do outro.
+# Agora os opt-ins cuidam so' dos proprios servicos e ESTE file, aplicado sempre por ultimo,
+# monta o artefato final. Assim qualquer combinacao monta o mesmo conf.
+services:
+  nginx:
+    volumes:
+      - ./nginx/nginx.generated.conf:/etc/nginx/nginx.conf:ro
