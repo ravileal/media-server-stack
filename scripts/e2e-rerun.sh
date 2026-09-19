@@ -20,7 +20,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d /tmp/e2e-rerun.XXXXXX)"
 # override por ambiente: rodar com outro projeto evita colidir com um stack e2e que ja
 # esteja de pe (o cleanup deste harness faz `down -v` no projeto dele).
-COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e}"
+# Default project is deliberately NOT `e2e`: that is the name a live e2e stack uses, and
+# this harness ends with `down -v` on its own project — targeting it would wipe that stack.
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e-rerun}"
 
 # Container names come from the project name: an inherited NAME_PREFIX would leak into the clone
 # and collide with a running e2e (or, if empty, with production). Deriving it makes the harness
