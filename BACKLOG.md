@@ -341,35 +341,50 @@ GitHub (Actions → registry). Hoje: o hub não tem remoto (branch `master`) e o
 remote. Definir fronteira: o que fica no stack (setup, compose, docs de integração) e o que vira
 imagem versionada.
 
-### E9. Migrar do Jellyseerr para o Seerr (3.x)
-Estudo **pedido em 19/09/2026**. A imagem em uso é `fallenbagel/jellyseerr:latest`, e a versão
-real dela é a **2.7.3** (lida da própria imagem, sem acordar o serviço) — o projeto trocou de
-casa e o `latest` do `fallenbagel` parou de andar. O sucessor é `seerr-team/seerr` (**3.4.1**,
-jul/2026 — **confirmar**: a consulta ao registry está bloqueada pelo guard hoje).
+### E9. Migrar do Jellyseerr para o Seerr (3.x) — **estudado em 19/09/2026**
+**Decisão: migrar, e é barato** — questão de horas, não de um dia. O Seerr 3.x **lê o estado do
+2.7.3**; não é reconfiguração do zero.
 
-A pergunta que decide o estudo é uma só: **o Seerr 3.x lê o estado do Jellyseerr 2.7.3, ou é
-reconfiguração do zero?** Todo o estado mora em `jellyseerr/config`: `db/db.sqlite3` (usuários,
-pedidos, mídia), `settings.json`, `cache/`, `logs/`. A resposta separa "migrar" de "subir limpo
-e reconfigurar pelo `jellyseerr-setup.py`" — e muda o esforço de horas para um dia.
+Imagem oficial: **`seerr/seerr`** (Docker Hub — é o badge do README deles). `ghcr.io/seerr-team/seerr`
+também existe e dá a mesma versão. Release **v3.4.1** (30/07/2026). O `fallenbagel/jellyseerr:latest`
+parou na **2.7.3** — confirmado lendo o `/app/package.json` das duas imagens, não de memória.
 
-Superfície no repo (10 arquivos, verificado): `docker-compose.yml` e `docker-compose.jellyfin.yml`
-(image + `container_name`), `docker-compose.sablier.yml` (label `sablier.group=jellyseerr`),
-`nginx/nginx.conf*` (`server_name jellyseerr.localhost`, upstream `jellyseerr:5055`), `setup.sh`,
-`jellyseerr-setup.py`, `litefin-plugin-setup.py`, `sablier-render-conf.py`, `e2e-rerun.sh`,
-`e2e-sablier.sh`, `e2e-estado.sh`.
+**A pergunta que decidia o estudo, respondida por teste:** rodei o `seerr/seerr:latest` contra uma
+cópia do config do 2.7.3. Ele subiu, rodou o *Settings Migrator* (migrações `0001`–`0008`) e chegou
+em `Server ready on port 5055`. Os dados **sobreviveram**: 2 usuários, 1 pedido, 1 mídia — e a API
+os devolve (`/api/v1/request` e `/api/v1/user` respondem 200 com o conteúdo de antes).
 
-Pontos a resolver antes de tocar:
-- rotas da API usadas pelos scripts (`/api/v1/...`) — o que mudou de 2.7.3 para 3.4.1
-- renomear o container para `seerr` ou manter `jellyseerr`? **Manter é o caminho de menor risco**:
-  o nginx, a label do Sablier, os três scripts de e2e e a regra de ufw (5055) dependem do nome
-- o plugin litefin-seerr continua funcionando (ele fala com a API do Seerr)
-- revalidar o contrato de pedido levantado em 2.7.3 (só temporada, sem pedido por episódio) — em
-  3.x a checagem já deu que `EpisodeRequest` também não existe; vale reconfirmar
-- **`latest` como tag**: hoje um pull qualquer pode pular versão sem ninguém pedir. Parte do
-  estudo é fixar tag explícita
+**O único pré-requisito duro: `chown` do config para `1000:1000`.**
+O Jellyseerr rodava como **root** (por isso o config de hoje é `root:root`). O Seerr roda como
+**`node` — uid/gid 1000** — e **não honra `PUID`/`PGID`**: testei com `PUID=1500` e o processo
+continuou como `node`, morrendo com `EACCES: permission denied, mkdir '/app/config/logs/'`. O
+entrypoint é idêntico nas duas imagens (388 bytes, sem tratamento de PUID/PGID) — as variáveis que
+o compose passa hoje são decorativas. Sem o `chown`, o container **não sobe**.
 
-Caminho de verificação: no e2e primeiro — o RUN 6 do harness já cobre a rota do jellyseerr, e o
-RUN 5 cobre ele dormindo pelo Sablier.
+**O que NÃO muda** (verificado, não suposto):
+- porta **5055** e o layout `/app/config` (`db/`, `logs/`, `cache/`, `settings.json`)
+- o upstream do nginx `jellyseerr:5055` usa o nome do **serviço**, então a rota fica igual
+- a raiz devolve **307 → /login**, que é o que o `e2e-estado.sh` já assere
+- o healthcheck do Sablier (`wget /api/v1/status`) → **200**
+- o `jellyseerr-setup.py` roda **9/9 sem nenhuma alteração** (login por cookie `connect.sid` +
+  `POST /auth/jellyfin` funcionam no 3.4.1)
+- `X-Api-Key` responde 200 em `/status`, `/settings/main`, `/request` e `/user`
+
+**Manter o nome `jellyseerr`** (service e container): o nginx, a label `sablier.group=jellyseerr`,
+os três scripts de e2e e a regra de ufw (5055) todos dependem dele. Renomear é risco sem ganho.
+
+**Passos da migração:**
+1. backup do `jellyseerr/config` (é o estado: `db/db.sqlite3`, `settings.json`)
+2. `chown -R 1000:1000` no config
+3. trocar a imagem nos **dois** composes (`docker-compose.yml`, `docker-compose.jellyfin.yml`) —
+   **fixando a tag** (`seerr/seerr:3.4.1`), porque `latest` é o mesmo alvo móvel que nos trouxe aqui
+4. subir e conferir com o `RUN 6` do harness (rota) e o `RUN 5` (Sablier)
+
+**Dois ganhos de brinde:** a imagem cai de **2,08 GB para 1,3 GB** (~780 MB), e o 3.x ganhou suporte
+a **PostgreSQL** via `DB_TYPE` (default segue `sqlite` — não é necessário para migrar).
+
+**Fica em aberto** (não bloqueia): revalidar o contrato de pedido do 2.7.3 (só temporada, sem pedido
+por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não existe.
 
 ---
 
