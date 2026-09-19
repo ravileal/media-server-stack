@@ -268,6 +268,20 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
   export "${v?}"
 done
 
+# LAN_DOMAIN: sufixo mDNS dos nomes de LAN. As rotas do nginx sao por Host header e
+# `*.localhost` so' vale na propria maquina — no celular resolve pro proprio aparelho. Com o
+# dominio, cada rota ganha um segundo nome (`sonarr.<dominio>`) que o avahi publica apontando
+# pro host. Sem ele o pedido do celular cai no servidor DEFAULT do nginx (UI errada).
+# Default: o hostname desta maquina (o mesmo nome que o avahi ja' publica). `LAN_DOMAIN=-` desliga.
+if [ -z "${LAN_DOMAIN:-}" ] && [ -f .env ]; then
+  LAN_DOMAIN="$(sed -n 's/^LAN_DOMAIN=//p' .env | head -1)"
+fi
+if [ -z "${LAN_DOMAIN:-}" ]; then
+  LAN_DOMAIN="$(hostname | tr 'A-Z' 'a-z').local"
+fi
+[ "$LAN_DOMAIN" = "-" ] && LAN_DOMAIN=""
+export LAN_DOMAIN
+
 # SONARR_BASE: endereco do Sonarr DESTE stack, usado na espera da API e na customizacao. Tem que
 # ser a porta do proprio nginx — a do default (32560) e' a do prod, e num clone com porta
 # alternativa a espera batia no nginx de PRODUCAO (401, porque a ApiKey e' outra) ate' o timeout
