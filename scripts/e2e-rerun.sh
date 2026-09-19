@@ -18,7 +18,9 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d /tmp/e2e-rerun.XXXXXX)"
-COMPOSE_PROJECT_NAME=e2e
+# override por ambiente: rodar com outro projeto evita colidir com um stack e2e que ja
+# esteja de pe (o cleanup deste harness faz `down -v` no projeto dele).
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e}"
 export COMPOSE_PROJECT_NAME SONARR_BASE=http://127.0.0.1:32561 \
        PLEX_PORT=32401 PLEX_CONTAINER=e2e-plex \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
