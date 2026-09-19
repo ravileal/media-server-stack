@@ -29,7 +29,7 @@ PLEX_DB = os.path.join(PMS, "Plug-in Support", "Databases",
                        "com.plexapp.plugins.library.db")
 PREFS = os.path.join(PMS, "Preferences.xml")
 CONTAINER = os.environ.get("PLEX_CONTAINER", "plex")
-PORT = int(os.environ.get("PLEX_PORT", "32400"))
+PORT = int(os.environ.get("PLEX_PORT") or "32400")
 SECTION = "Animes"
 
 
