@@ -121,6 +121,10 @@ if [ -z "${VPN:-}" ] && [ -f .env ]; then
   VPN="$(sed -n 's/^VPN=//p' .env | head -1)"
 fi
 VPN="${VPN:-gluetun}"
+NETNS=""
+TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
+TRANSMISSION_HOST="${TRANSMISSION_HOST:-transmission}"
+export TRANSMISSION_URL TRANSMISSION_HOST
 if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
   VPN_CONF="$(sed -n 's/^VPN_CONF=//p' .env | head -1)"
 fi
@@ -157,7 +161,14 @@ case "$VPN" in
       echo "   (or point VPN_CONF at it; the file is mounted read-only at $VPN_CONF_FILE)" >&2
       exit 1
     fi
-    COMPOSE_F="$COMPOSE_F -f docker-compose.vpn-gluetun.yml"
+    COMPOSE_F="$COMPOSE_F -f docker-compose.vpn-gluetun.yml -f docker-compose.vpn-netns.yml"
+    NETNS=1
+    # netns: o trafego ja' sai pelo tunel, entao o proxy do gluetun viraria proxy duplo
+    VPN_PROXY=""
+    export VPN_PROXY
+    TRANSMISSION_URL="http://vpn:9091/transmission/rpc"
+    TRANSMISSION_HOST="vpn"
+    export TRANSMISSION_URL TRANSMISSION_HOST
     ;;
   none)
     : # no VPN service at all: the base compose has none and no provider file is passed
@@ -238,6 +249,8 @@ VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
 COMPOSE_FILE=$COMPOSE_FILE
+TRANSMISSION_URL=$TRANSMISSION_URL
+TRANSMISSION_HOST=$TRANSMISSION_HOST
 EOF
 echo ""
 echo ".env gerado:"
@@ -253,6 +266,18 @@ if [ "$SABLIER" = "1" ]; then
     "$SABLIER_GRUPO" "$SABLIER_SESSAO" $CONF_SERVERS
 else
   rm -f nginx/nginx.sablier.conf
+fi
+
+# --- 5c. netns: o upstream do transmission passa a ser a vpn ---
+# Aplicado SOBRE o que o passo 5b deixou (por isso le' o conf do sablier quando ele existe):
+# no modo netns o transmission nao tem rede propria e quem responde na 9091 e' o container da vpn.
+if [ -n "$NETNS" ]; then
+  SRC="nginx/nginx.conf"; [ "$STACK" = "jellyfin" ] && SRC="nginx/nginx.conf.jellyfin"
+  [ "$SABLIER" = "1" ] && SRC="nginx/nginx.sablier.conf"
+  sed 's|set \$tr_upstream transmission:9091;|set $tr_upstream vpn:9091;|' "$SRC" > nginx/nginx.netns.conf
+  echo "  nginx: upstream do transmission -> vpn:9091 (conf do netns gerado)"
+else
+  rm -f nginx/nginx.netns.conf
 fi
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---

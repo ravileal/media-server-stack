@@ -105,7 +105,7 @@ def put(path: str, body: Any) -> tuple[int, Any]:
 CLIENT = {"enable": True, "priority": 1, "name": "Transmission",
           "implementation": "Transmission", "implementationName": "Transmission",
           "configContract": "TransmissionSettings",
-          "fields": [{"name": "host", "value": "transmission"},
+          "fields": [{"name": "host", "value": os.environ.get("TRANSMISSION_HOST") or "transmission"},
                      {"name": "port", "value": 9091},
                      {"name": "useSsl", "value": False},
                      {"name": "urlBase", "value": "/transmission"},

@@ -338,6 +338,17 @@ imagem versionada.
 ---
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **transmission dentro da netns da vpn (adotado, 19/09/2026)** — o modelo de proxy (SOCKS5) so'
+  carrega TCP: o DHT (UDP) saia fora do tunel. Agora o transmission roda em
+  `network_mode: service:vpn`, entao sai tudo pelo tunel — tracker, peer e DHT. Aplicado pelo
+  setup sempre que ha' VPN (`docker-compose.vpn-netns.yml`); sem VPN ele mantem rede propria.
+  Efeitos tratados: o transmission perde hostname proprio (nginx, cliente do Sonarr e executor do
+  hub passam a falar com `vpn:9091`), o proxy do gluetun sai do settings.json (proxy duplo) e o
+  nginx usa um conf renderizado (passo 5c). Medido no e2e: egress de dentro do container =
+  104.28.193.73 (WARP), socket UDP do DHT (48931) dentro da netns, `proxy_url` vazio, nginx ->
+  HTTP 301 e Sonarr -> `vpn:9091` HTTP 409 (handshake do RPC). Fail-closed: caiu o tunel, o
+  transmission fica sem rede. Rever feito: aqui a alternativa que antes estava "nao recomendada".
+
 
 - **17/09/2026** · **item 4c fechado — config do e2e fora do NTFS, e o item 10 junto com ele.**
   O gatilho ja' tinha caido hoje (o `DELETE` destrutivo do `SeriesDelete`); faltava a

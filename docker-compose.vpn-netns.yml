@@ -1,0 +1,19 @@
+# Passa o transmission para dentro da netns do container da VPN: todo o trafego dele sai pelo
+# tunel — TCP e UDP, tracker, peer e DHT — sem proxy e sem caminho alternativo. Aplicado pelo
+# setup sempre que ha' VPN (VPN != none); sem VPN o transmission mantem rede propria.
+#
+# O que muda por causa disto, e ja' tratado no setup:
+#   - o transmission deixa de ter IP/hostname proprio: quem falava com `transmission:9091`
+#     passa a falar com `vpn:9091` (nginx, cliente do Sonarr, executor do hub)
+#   - o proxy SOCKS5 do gluetun fica redundante e sai do settings.json (senao e' proxy duplo)
+#   - fail-closed: se o tunel cai, o transmission fica sem rede nenhuma
+services:
+  transmission:
+    network_mode: service:vpn
+    networks: !reset []
+
+  # Este conf e' o ultimo montado em /etc/nginx/nginx.conf, entao prevalece: ele e' gerado a
+  # partir do conf do flavor com os ajustes do sablier (quando ligado) + o upstream da vpn.
+  nginx:
+    volumes:
+      - ./nginx/nginx.netns.conf:/etc/nginx/nginx.conf:ro
