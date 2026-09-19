@@ -239,8 +239,14 @@ if BUS_ON:
             _args = ["docker", "compose"]
             if not COMPOSE_FILE and COMPOSE_F:
                 _args += COMPOSE_F.split()
+            # O wizard roda no HOST, entao o JELLYFIN_URL dele e' o endereco do nginx
+            # (127.0.0.1:<porta>). O executor roda na rede do compose, onde esse endereco e' o
+            # proprio localhost dele — foi assim que o jellyfin-refresh falhou com HTTP 000.
+            # Tira a variavel do ambiente do subprocesso: o compose volta ao default
+            # (`http://jellyfin:8096`, alias do servico na rede).
+            _env = {k: v for k, v in os.environ.items() if k != "JELLYFIN_URL"}
             _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "bus"],
-                                capture_output=True, text=True, timeout=300)
+                                capture_output=True, text=True, timeout=300, env=_env)
             if _r.returncode == 0:
                 ok("hub recriado para pegar a JELLYFIN_API_KEY")
             else:
