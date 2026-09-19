@@ -81,6 +81,66 @@ for (top,ass,st),n in sorted(c.items()):
     print("    %-22s %-20s %-18s x%d" % (top, ass, st, n))'
 
 echo
+echo "  aguardando as entregas assentarem (executor roda um container por command):"
+ACABOU=0
+for _ in $(seq 1 40); do
+  docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries > /tmp/.ev-deliv.json 2>/dev/null || true
+  ACABOU=$(python3 - <<'PY' 2>/dev/null || echo 0
+import json
+try:
+    d = json.load(open("/tmp/.ev-deliv.json"))
+except Exception:
+    print(0); raise SystemExit
+i = d if isinstance(d, list) else d.get("deliveries", [])
+print(sum(1 for e in i if e.get("status") in ("pending", "delivering")))
+PY
+)
+  [ "$ACABOU" = "0" ] && break
+  sleep 5
+done
+[ "$ACABOU" = "0" ] && echo "    todas assentaram" || echo "    ainda $ACABOU em voo apos ~3min"
+
+# A prova de que o executor CONSEGUIU rodar: as entregas por `command` tem que terminar em
+# `delivered`. Sem isso o teste so' mostrava o status: as 4 falhavam com "SONARR_API_KEY nao
+# definido" (a chave nunca chegava ao hub) e o RUN 4 passava sorrindo.
+NOVAIS="$(python3 - <<'PY' 2>/dev/null || echo "?"
+import json, collections
+try:
+    d = json.load(open("/tmp/.ev-deliv.json"))
+except Exception:
+    print("?"); raise SystemExit
+i = d if isinstance(d, list) else d.get("deliveries", [])
+c = collections.Counter(e.get("status") for e in i)
+print(" ".join("%s=%d" % kv for kv in sorted(c.items())))
+PY
+)"
+line "status das entregas" "$NOVAIS"
+PERM=$(python3 - <<'PY' 2>/dev/null || echo 0
+import json
+try:
+    d = json.load(open("/tmp/.ev-deliv.json"))
+except Exception:
+    print(0); raise SystemExit
+i = d if isinstance(d, list) else d.get("deliveries", [])
+print(sum(1 for e in i if e.get("status") == "permanent_failure"))
+PY
+)
+[ "$PERM" = "0" ] || failure "$PERM entrega(s) em permanent_failure (o executor nao rodou — ApiKey/rede do hub?)"
+CMD_FALHA=$(python3 - <<'PY' 2>/dev/null || echo 0
+import json
+try:
+    d = json.load(open("/tmp/.ev-deliv.json"))
+except Exception:
+    print(0); raise SystemExit
+i = d if isinstance(d, list) else d.get("deliveries", [])
+# subscriber de `command` que nao chegou em delivered (exclui os temporarios em retry)
+print(sum(1 for e in i if e.get("kind") == "command"
+          and e.get("status") not in ("delivered", "pending", "delivering")))
+PY
+)
+[ "$CMD_FALHA" = "0" ] || failure "$CMD_FALHA entrega(s) por command nao chegaram em delivered"
+
+echo
 echo "  checagens:"
 # o hook morreu: nao pode existir script nenhum no container do Sonarr
 SOBROU=$(docker exec "$SONARR_CT" sh -c 'ls /config/scripts/*.sh 2>/dev/null | wc -l')

@@ -23,6 +23,10 @@ STACK="${STACK:-plex}"
 SABLIER="${SABLIER:-0}"
 NETNS="${NETNS:-}"
 PROD_PROJECT="${PROD_PROJECT:-plex}"
+# Entregas sao HISTORICAS: num stack que ja' rodou, falhas antigas (de antes de um fix) ficam
+# no banco pra sempre e fariam a checagem falhar em toda rodada. Com a linha de base so' as
+# entregas novas contam — o harness captura o maior id antes do RUN 4 e passa aqui.
+MIN_ID="${E2E_DELIVERY_MIN_ID:-0}"
 FAILURES=0
 
 line()    { printf '  %-44s %s\n' "$1" "$2"; }
@@ -139,10 +143,18 @@ echo "  4) entregas do hub:"
 if [ "${BUS:-0}" = "1" ]; then
   docker exec "${PRE}sonarr" curl -s --max-time 15 http://bus:8095/deliveries > /tmp/.e2e-deliv.json 2>/dev/null || true
   if [ -s /tmp/.e2e-deliv.json ]; then
-    python3 - <<'PY' || failure "entregas em falha permanente"
-import json, collections, sys
+    E2E_DELIVERY_MIN_ID="$MIN_ID" python3 - <<'PY' || failure "entregas em falha permanente"
+import json, collections, os, sys
 d = json.load(open("/tmp/.e2e-deliv.json"))
 i = d if isinstance(d, list) else d.get("deliveries", [])
+min_id = int(os.environ.get("E2E_DELIVERY_MIN_ID") or 0)
+# so' as entregas novas (id > MIN_ID); sem baseline considera todas
+novas = [e for e in i if e.get("id", 0) > min_id]
+if min_id:
+    print("    (considerando %d entrega(s) com id > %d de %d no total)" % (len(novas), min_id, len(i)))
+i = novas
+if not i and min_id:
+    print("    (nenhuma entrega nova desde a linha de base — rode scripts/e2e-events.sh)")
 c = collections.Counter((e["topic"], e["subscriber"], e["status"]) for e in i)
 for (t, s, st), n in sorted(c.items()):
     print("    %-22s %-20s %-18s x%d" % (t, s, st, n))
@@ -152,7 +164,7 @@ if perm:
           % (len(perm), ", ".join(k[1] for k in perm)))
     print("     (o executor nao conseguiu rodar — ApiKey/rede do hub?)")
     sys.exit(1)
-if not i:
+if not i and not min_id:
     print("    (nenhuma entrega — rode scripts/e2e-events.sh p/ exercitar)")
 PY
   else

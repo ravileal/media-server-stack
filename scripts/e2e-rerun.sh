@@ -206,6 +206,20 @@ else
   FAIL=$((FAIL+1))
 fi
 
+# Linha de base das entregas: o RUN 6 so' considera o que nasceu depois daqui, pra uma falha
+# antiga (de antes de um fix) nao derrubar a rodada pra sempre.
+E2E_DELIVERY_MIN_ID="0"
+if [ "$BUS" = "1" ]; then
+  E2E_DELIVERY_MIN_ID="$(docker exec "${NAME_PREFIX}sonarr" curl -s --max-time 15 \
+    http://bus:8095/deliveries 2>/dev/null | python3 -c 'import json,sys
+try:
+    d = json.load(sys.stdin); i = d if isinstance(d, list) else d.get("deliveries", [])
+    print(max([e.get("id", 0) for e in i] or [0]))
+except Exception: print(0)' 2>/dev/null || echo 0)"
+  echo "  linha de base das entregas: id <= $E2E_DELIVERY_MIN_ID (ignoradas)"
+fi
+export E2E_DELIVERY_MIN_ID
+
 # RUN 4: events (Sonarr -> /ingest -> hub -> consumidores). So' faz sentido com o hub ligado.
 if [ "$BUS" = "1" ]; then
   echo ""

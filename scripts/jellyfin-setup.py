@@ -44,7 +44,12 @@ SONARR_NAME = "Jellyfin Refresh"
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
 BUS_ON = os.environ.get("BUS", "0") == "1"
-COMPOSE_F = os.environ.get("COMPOSE_F", "-f docker-compose.yml")
+# O setup exporta COMPOSE_FILE (lista de arquivos separada por `:`), que o compose le'
+# nativamente; o COMPOSE_F NAO e' exportado. Usar o COMPOSE_F aqui caia no default
+# `-f docker-compose.yml`, que nao tem o service `bus` — o `up` falhava e a recriacao do hub
+# nao acontecia (e o erro era engolido, porque o return code nao era checado).
+COMPOSE_F = os.environ.get("COMPOSE_F", "")
+COMPOSE_FILE = os.environ.get("COMPOSE_FILE", "")
 EMBY = ('MediaBrowser Client="jellyfin-setup", Device="setup", '
         'DeviceId="jellyfin-setup", Version="1.0"')
 
@@ -231,9 +236,16 @@ if BUS_ON:
                 linhas.append(f"JELLYFIN_API_KEY={jf_key}\n")
             env.write_text("".join(linhas))
             ok("JELLYFIN_API_KEY gravada no .env (o hub a repassa ao executor)")
-            subprocess.run(["docker", "compose", *COMPOSE_F.split(), "up", "-d",
-                            "--force-recreate", "bus"], capture_output=True, timeout=300)
-            ok("hub recriado para pegar a JELLYFIN_API_KEY")
+            _args = ["docker", "compose"]
+            if not COMPOSE_FILE and COMPOSE_F:
+                _args += COMPOSE_F.split()
+            _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "bus"],
+                                capture_output=True, text=True, timeout=300)
+            if _r.returncode == 0:
+                ok("hub recriado para pegar a JELLYFIN_API_KEY")
+            else:
+                bad("nao recriei o hub: "
+                    + (((_r.stderr or _r.stdout) or "").strip()[:160] or "sem saida"))
         else:
             bad("sem .env para gravar a JELLYFIN_API_KEY")
     else:

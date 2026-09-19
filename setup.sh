@@ -115,12 +115,6 @@ BUS_DATA="${BUS_DATA:-./bus-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
 export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
-# SONARR_URL: endereco do Sonarr NA REDE do compose, como o executor do hub o ve. O default do
-# compose e' `http://sonarr:8989`, que so' vale sem prefixo — num projeto com NAME_PREFIX o
-# servico e' `e2e-sonarr` e o nome curto nao resolve (o mesmo problema que o
-# BUS_EXECUTOR_NETWORK tinha). Aqui o prefixo ja' esta' resolvido.
-SONARR_URL="${SONARR_URL:-http://${NAME_PREFIX:-}sonarr:8989}"
-export SONARR_URL
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
@@ -357,7 +351,6 @@ SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 BUS_EXECUTOR_NETWORK=$BUS_EXECUTOR_NETWORK
 LAN_DOMAIN=$LAN_DOMAIN
-SONARR_URL=$SONARR_URL
 EOF
 echo ""
 echo ".env gerado:"
