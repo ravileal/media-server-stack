@@ -73,7 +73,7 @@ services:
   # Route: Host: seerr.localhost (nginx/nginx.conf). Setup automatico por API:
   # scripts/seerr-setup.py (server type Plex) roda no pos-up do setup.sh.
   seerr:
-    image: seerr/seerr:3.4.1
+    image: seerr/seerr:v3.4.1
     container_name: ${NAME_PREFIX:-}seerr
     environment:
       - PUID=${PUID:-1000}

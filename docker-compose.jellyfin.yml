@@ -86,7 +86,7 @@ services:
   # manda Host header: descomente as `ports` abaixo (e libere 5055 no firewall
   # do host) — o acesso direto e http://SEU_IP:5055.
   seerr:
-    image: seerr/seerr:3.4.1
+    image: seerr/seerr:v3.4.1
     container_name: ${NAME_PREFIX:-}seerr
     depends_on:
       - jellyfin

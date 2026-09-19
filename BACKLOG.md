@@ -377,7 +377,7 @@ os três scripts de e2e e a regra de ufw (5055) todos dependem dele. Renomear é
 1. backup do `jellyseerr/config` (é o estado: `db/db.sqlite3`, `settings.json`)
 2. `chown -R 1000:1000` no config
 3. trocar a imagem nos **dois** composes (`docker-compose.yml`, `docker-compose.jellyfin.yml`) —
-   **fixando a tag** (`seerr/seerr:3.4.1`), porque `latest` é o mesmo alvo móvel que nos trouxe aqui
+   **fixando a tag** (`seerr/seerr:v3.4.1`), porque `latest` é o mesmo alvo móvel que nos trouxe aqui
 4. subir e conferir com o `RUN 6` do harness (rota) e o `RUN 5` (Sablier)
 
 **Dois ganhos de brinde:** a imagem cai de **2,08 GB para 1,3 GB** (~780 MB), e o 3.x ganhou suporte
