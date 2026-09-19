@@ -184,6 +184,9 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
   if [ -z "${!v:-}" ] && [ -f .env ]; then
     printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
   fi
+  # garante que existe mesmo vazia: cada flavor usa so' parte destes portos, e o heredoc do
+  # .env expande todos — com set -u, um indefinido derruba o setup
+  printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
 
@@ -227,6 +230,9 @@ else
 fi
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
+# O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do
+# transmission e' gitignored) e o redirect falharia. O mkdir do passo 7 vem depois.
+mkdir -p transmission/config
 if [ ! -f transmission/config/settings.json ]; then
   sed -e "s|__LAN_WHITELIST__|$WHITELIST|g" -e "s|__VPN_PROXY__|$VPN_PROXY|g" \
     transmission/settings.template.json > transmission/config/settings.json
