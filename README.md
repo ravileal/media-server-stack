@@ -452,17 +452,26 @@ instalações existentes no re-run.
 - **nginx**: port única `32560` (e `80`), upstreams por Host header com
   `resolve 127.0.0.11` (DNS do docker, resolução em runtime — serviço
   desativado = 502, não derruba o nginx). Plex é o `default_server`.
-- **VPN**: container `vpn` (imagem `caomingjun/warp` por padrão) em modo proxy SOCKS5 interno
-- **Trocar de provedor**: o override `docker-compose.vpn-gluetun.yml` sobe o gluetun com
-  SOCKS5 na 1080 — **o mesmo contrato do WARP**, então `VPN_PROXY` não muda. As credenciais
-  ficam num `vpn.env` fora do repo, entrando por `--env-file`. `VPN_PROXY` aceita a URL
-  inteira, então outro esquema/porta também serve (`http://vpn:8000` é o proxy HTTP do
-  gluetun, se algum dia precisar).
-  **Critério técnico na escolha**: o WARP não faz *port forwarding*, então sem peer entrante o
-  ratio fica limitado; e alguns provedores (Proton, por exemplo) só têm P2P nos planos pagos.
-  (`vpn:1080`), sem port publicada. SÓ o Transmission usa (trackers via VPN,
-  peers diretos). Remover = tirar o serviço do compose e setar
-  `proxy_url: null` no settings.json do Transmission.
+- **VPN**: container `vpn` em modo proxy SOCKS5 interno (`vpn:1080`), sem port publicada. SÓ o
+  Transmission usa (trackers via VPN, peers diretos). Remover = tirar o serviço do compose e
+  setar `proxy_url: null` no settings.json do Transmission.
+- **Qual VPN** (`VPN=` no setup): `gluetun` (default) sobe o gluetun; `warp` usa a imagem do
+  container do WARP; `none` não sobe VPN nenhuma. Os dois primeiros expõem o **mesmo SOCKS5 na
+  1080** sob o nome `vpn`, com o apelido `warp` mantido — então `VPN_PROXY` (default
+  `socks5h://vpn:1080`) não muda e nada do lado do Transmission precisa ser tocado.
+- **A credencial** (só no `VPN=gluetun`): o setup gera **uma vez**, com
+  `scripts/warp-register.py`, uma config WireGuard do WARP e a guarda em `vpn/warp.conf` — fora
+  do git, porque tem chave privada. O arquivo entra no container por
+  `WIREGUARD_CONF_SECRETFILE`, então a chave **nunca** vira variável de ambiente. Reinstalar não
+  registra de novo (`--force` registra uma identidade nova).
+- **Outro provedor**: mesmo caminho — ponha o `.conf` do provedor em `vpn/` e aponte
+  `WIREGUARD_CONF_SECRETFILE` para ele no `docker-compose.vpn-gluetun.yml`. `VPN_PROXY` aceita a
+  URL inteira, então outro esquema ou porta também serve.
+- **Por que `gluetun` é o default** (medido, os dois com túnel de pé): 79 MB de imagem e 61 MiB
+  de RAM ocioso (72 MiB sob carga) contra 1,48 GB e 116 MiB (122 MiB sob carga) do container do
+  WARP, com a mesma banda. **Critério técnico na escolha do provedor**: o WARP não faz *port
+  forwarding*, então sem peer entrante o ratio fica limitado; e alguns provedores (Proton, por
+  exemplo) só têm P2P nos planos pagos.
 - **Transmission 4.1.x**: `proxy_url` é a key real (não existe mais
   `proxy`/`proxy-type`). RPC `session-get` não expõe proxy — ler settings.json.
 - **Cleanup de seed**: `on-seed-done.sh` roda via
