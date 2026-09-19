@@ -194,7 +194,7 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
   (`VPN=gluetun`), com a credencial do WARP gerada uma vez por `scripts/warp-register.py` e
   guardada em `vpn/warp.conf` (fora do git; entra no container por `WIREGUARD_CONF_SECRETFILE`,
   sem chave em variável de ambiente). `VPN=warp` volta pro container do WARP e `VPN=none` não
-  sobe VPN. **Provado no e2e**: `e2e-vpn` sobe healthy em ~15s, o apelido `warp` segue
+  sobe VPN. **O WARP dedicado foi removido**: a VPN só vem do arquivo da variante. **Provado no e2e**: `e2e-vpn` sobe healthy em ~15s, o apelido `warp` segue
   resolvendo e uma requisição pelo proxy sai com `warp=on`, com IP diferente do direto. O que
   fica aberto é só a escolha de um **provedor comercial** — o WARP não faz port forwarding,
   então sem peer entrante o ratio fica limitado ao upload ativo

@@ -1,37 +1,46 @@
-# VPN provider override: gluetun reading a plain WireGuard config.
+# VPN provider: gluetun.
 #
-# Picked by setup.sh when VPN=gluetun (the default). The base compose still defines the `vpn`
-# service as the WARP container image; this override redeclares what must change.
+# Esta e' a UNICA definicao do servico de VPN — o compose base nao carrega mais VPN nenhuma,
+# entao o provedor e' um arquivo que o setup sempre passa. Trocar de provedor e' trocar o
+# `.conf` consumido por ele (VPN_CONF no setup): o diretorio `vpn/` entra montado somente
+# leitura e a credencial nunca vira variavel de ambiente (`docker inspect` mostra env, nao
+# arquivo montado).
 #
-# The credential is a WireGuard config generated once by scripts/warp-register.py (for WARP)
-# and kept OUTSIDE git at vpn/. It is mounted read-only and read via WIREGUARD_CONF_SECRETFILE,
-# so the private key is never an environment variable — `docker inspect` shows env vars, not
-# mounted files.
-#
-# Any other provider works the same way: drop its .conf in vpn/ and point
-# WIREGUARD_CONF_SECRETFILE at it. Nothing else changes: SOCKS5 keeps listening on 1080, which
-# is what the consumer (VPN_PROXY, default socks5h://vpn:1080) already expects.
-#
-# Compose merges lists: an override cannot REMOVE what the base defines, so this file
-# redeclares image, devices and healthcheck. Env left over from the base (WARP_SLEEP and
-# friends) rides along and is ignored by gluetun.
+# O alias `warp` fica: `socks5h://warp:1080` esta' gravado no settings.json de instalacoes que
+# ja' existem, e e' o alias que mantem essas instalacoes funcionando sem tocar em nada.
 services:
   vpn:
     image: qmcgaw/gluetun:latest
+    container_name: ${NAME_PREFIX:-}vpn
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
     volumes:
       - ./vpn:/vpn:ro
+    networks:
+      media_net:
+        aliases:
+          - warp
     environment:
       - VPN_SERVICE_PROVIDER=custom
       - VPN_TYPE=wireguard
-      - WIREGUARD_CONF_SECRETFILE=/vpn/warp.conf
+      # arquivo que o setup escolheu (VPN_CONF); o diretorio inteiro ja' esta' montado
+      - WIREGUARD_CONF_SECRETFILE=${VPN_CONF_FILE:-/vpn/warp.conf}
       - SOCKS5_ENABLED=on
       - SOCKS5_LISTENING_ADDRESS=:1080
     healthcheck:
-      # gluetun's own check: it reports the tunnel state, which is what the consumer waits on.
+      # o check do proprio gluetun: reporta o estado do tunel, que e' o que o consumidor espera
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 40s
+
+  # O consumidor declara a dependencia aqui, junto do servico que ele espera: assim o compose
+  # base continua valido sozinho (sem VPN) e nada fica apontando para servico inexistente.
+  transmission:
+    depends_on:
+      vpn:
+        condition: service_healthy

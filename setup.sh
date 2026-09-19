@@ -110,17 +110,24 @@ BUS_DATA="${BUS_DATA:-./bus-data}"
 BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
 export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
 
-# VPN provider: gluetun (default) or warp.
-# gluetun runs WARP — or any custom WireGuard config — and is lighter: measured 79 MB of image
-# and 61 MiB of RAM idle, against 1.48 GB and 116 MiB for the WARP container image, same
-# throughput. warp keeps the previous behaviour.
-# Both expose SOCKS5 on 1080 as `vpn`, with the `warp` network alias kept, so VPN_PROXY
+# VPN provider. There is no VPN service in the base compose: it comes from
+# docker-compose.vpn-gluetun.yml, which the setup always passes. The engine is gluetun, running
+# whatever WireGuard config VPN_CONF points at (default: a WARP identity registered by
+# scripts/warp-register.py). To use another provider, put its .conf in vpn/ and set VPN_CONF.
+# VPN=none runs without any VPN (the harness does that).
+# The service exposes SOCKS5 on 1080 as `vpn` with the `warp` network alias kept, so VPN_PROXY
 # (default socks5h://vpn:1080) and anything already pointing at warp:1080 keep working.
 if [ -z "${VPN:-}" ] && [ -f .env ]; then
   VPN="$(sed -n 's/^VPN=//p' .env | head -1)"
 fi
 VPN="${VPN:-gluetun}"
-export VPN
+if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
+  VPN_CONF="$(sed -n 's/^VPN_CONF=//p' .env | head -1)"
+fi
+VPN_CONF="${VPN_CONF:-vpn/warp.conf}"
+# caminho dentro do container: e' o diretorio vpn/ montado em /vpn
+VPN_CONF_FILE="/vpn/$(basename "$VPN_CONF")"
+export VPN VPN_CONF VPN_CONF_FILE
 
 COMPOSE_F=""
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
@@ -133,21 +140,26 @@ COMPOSE_F=""
 # cannot: the way out is VPN=warp.
 case "$VPN" in
   gluetun)
+    mkdir -p "$(dirname "$VPN_CONF")"
     mkdir -p vpn
-    if ! python3 scripts/warp-register.py --out vpn/warp.conf; then
-      echo "!! could not prepare vpn/warp.conf — re-run with VPN=warp to use the WARP container" >&2
+    if [ "$VPN_CONF" = "vpn/warp.conf" ]; then
+      # idempotent: an existing config is kept, so a hand-placed one is never overwritten
+      if ! python3 scripts/warp-register.py --out "$VPN_CONF"; then
+        echo "!! could not prepare $VPN_CONF" >&2
+        exit 1
+      fi
+    elif [ ! -f "$VPN_CONF" ]; then
+      echo "!! $VPN_CONF not found — put your provider's WireGuard config there" >&2
+      echo "   (or point VPN_CONF at it; the file is mounted read-only at $VPN_CONF_FILE)" >&2
       exit 1
     fi
     COMPOSE_F="$COMPOSE_F -f docker-compose.vpn-gluetun.yml"
     ;;
-  warp)
-    : # the base compose already defines the VPN service as the WARP container image
-    ;;
   none)
-    : # no VPN service: the caller is responsible for removing it from the compose
+    : # no VPN service at all: the base compose has none and no provider file is passed
     ;;
   *)
-    echo "!! VPN must be gluetun, warp or none (got '$VPN')" >&2
+    echo "!! VPN must be gluetun or none (got '$VPN')" >&2
     exit 1
     ;;
 esac
@@ -212,6 +224,8 @@ SABLIER=$SABLIER
 BUS=$BUS
 BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
 VPN=$VPN
+VPN_CONF=$VPN_CONF
+VPN_CONF_FILE=$VPN_CONF_FILE
 EOF
 echo ""
 echo ".env gerado:"
@@ -264,7 +278,7 @@ fi
 
 if [ "$DO_UP" = "no" ]; then
   echo ""
-  echo "== Configs prontas. Suba com: docker compose up -d =="
+  echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
   echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
   exit 0
 fi

@@ -60,9 +60,8 @@ echo "== E2E re-run (vpn inclusa) em $WORK =="
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
-# isola o compose: so names de container + portas do host mudam (vpn FICA);
-# E2E_NO_VPN=1 remove a vpn (registro na Cloudflare pode falhar em CI/IP de
-# datacenter) + depends_on + proxy_url do transmission
+# E2E_NO_VPN=1 roda sem VPN: com VPN=none o setup nao passa o arquivo do provedor, entao o
+# servico de VPN simplesmente nao existe no compose (nem o depends_on do transmission).
 python3 - "$WORK/stack/docker-compose.yml" <<'PY'
 import os
 import sys
@@ -73,14 +72,6 @@ def rep(old, new, label):
     assert old in src, f"anchor: {label}"
     src = src.replace(old, new, 1)
 if os.environ.get("E2E_NO_VPN") == "1":
-    lines = src.splitlines(keepends=True)
-    start = next(i for i, l in enumerate(lines) if l.startswith("  vpn:"))
-    end = next(i for i, l in enumerate(lines) if "start_period: 30s" in l)
-    del lines[start:end + 1]
-    if lines[start].strip() == "":
-        del lines[start]
-    src = "".join(lines)
-    rep("    depends_on:\n      vpn:\n        condition: service_healthy\n", "", "depends_on vpn")
     print("E2E_NO_VPN=1: vpn removido do compose")
 open(p, "w").write(src)
 PY

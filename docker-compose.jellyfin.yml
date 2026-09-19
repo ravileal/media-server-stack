@@ -25,38 +25,9 @@ services:
       - media_net
     restart: unless-stopped
 
-  # VPN do stack. O contrato e' um proxy SOCKS5 que se declara saudavel (o healthcheck
-  # testa o proxy de verdade, nao so' o processo). O consumidor aponta em VPN_PROXY.
-  # O alias `warp` existe pra nao quebrar quem tem socks5h://warp:1080 cravado. Para
-  # trocar de provedor, ver docker-compose.vpn-*.yml — o WARP nao faz port forwarding.
-  vpn:
-    image: caomingjun/warp:latest
-    container_name: ${NAME_PREFIX:-}vpn
-    restart: unless-stopped
-    environment:
-      - WARP_SLEEP=2
-      # - WARP_LICENSE_KEY=<key WARP+ se tiver>
-    cap_add:
-      - NET_ADMIN
-    sysctls:
-      - net.ipv6.conf.all.disable_ipv6=0
-    networks:
-      media_net:
-        aliases:
-          - warp
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "--socks5-hostname", "127.0.0.1:1080", "--max-time", "10", "https://1.1.1.1/cdn-cgi/trace"]
-      interval: 15s
-      timeout: 10s
-      retries: 5
-      start_period: 30s
-
   transmission:
     image: lscr.io/linuxserver/transmission:latest
     container_name: ${NAME_PREFIX:-}transmission
-    depends_on:
-      vpn:
-        condition: service_healthy
     environment:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
