@@ -6,8 +6,8 @@
 # leitura e a credencial nunca vira variavel de ambiente (`docker inspect` mostra env, nao
 # arquivo montado).
 #
-# O alias `warp` fica: `socks5h://warp:1080` esta' gravado no settings.json de instalacoes que
-# ja' existem, e e' o alias que mantem essas instalacoes funcionando sem tocar em nada.
+# O nome do servico e' o papel (`vpn`). Instalacoes antigas que ainda tenham
+# `socks5h://warp:1080` gravado sao ajustadas pelo setup na proxima rodada.
 services:
   vpn:
     image: qmcgaw/gluetun:latest
@@ -21,8 +21,6 @@ services:
       - ./vpn:/vpn:ro
     networks:
       media_net:
-        aliases:
-          - warp
     environment:
       - VPN_SERVICE_PROVIDER=custom
       - VPN_TYPE=wireguard

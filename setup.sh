@@ -116,7 +116,7 @@ export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
 # scripts/warp-register.py). To use another provider, put its .conf in vpn/ and set VPN_CONF.
 # VPN=none runs without any VPN (the harness does that).
 # The service exposes SOCKS5 on 1080 as `vpn` with the `warp` network alias kept, so VPN_PROXY
-# (default socks5h://vpn:1080) and anything already pointing at warp:1080 keep working.
+# (default socks5h://vpn:1080). An install with the old value gets it rewritten here.
 if [ -z "${VPN:-}" ] && [ -f .env ]; then
   VPN="$(sed -n 's/^VPN=//p' .env | head -1)"
 fi
@@ -141,7 +141,7 @@ COMPOSE_F="-f docker-compose.yml"
 
 # VPN: gluetun needs a WireGuard config. scripts/warp-register.py creates a WARP one on the
 # first run and keeps it in vpn/ (gitignored — it holds a private key). Fail loudly if it
-# cannot: the way out is VPN=warp.
+# cannot: the way out is another provider's .conf (VPN_CONF).
 case "$VPN" in
   gluetun)
     mkdir -p "$(dirname "$VPN_CONF")"

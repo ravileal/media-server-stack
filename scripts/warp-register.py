@@ -81,7 +81,7 @@ def main():
         response = register(public_key)
     except Exception as exc:  # offline, API changed, rate limited
         print(f"!! WARP registration failed: {exc}", file=sys.stderr)
-        print("   use VPN=warp to fall back to the WARP container image", file=sys.stderr)
+        print("   or point VPN_CONF at another provider's .conf", file=sys.stderr)
         return 1
 
     config = response.get("config", {})
