@@ -34,6 +34,12 @@ do problema do item 4c — nao mexer nisso.
 ---
 
 ## P2 — higiene e alcance
+- **transmission nao baixa .torrent por URL na netns** — `torrent-add` com `filename` = URL
+  devolve `Couldn't fetch torrent: No Response (0)`, mas HTTPS generico do mesmo container
+  funciona (wget em api.ipify.org responde). Nao atrapalha o fluxo real (o Sonarr/grab entrega
+  o .torrent), mas quebra o add-por-URL manual. Suspeita: cliente HTTP interno do transmission
+  sem proxy dentro da netns. Contorno: entregar o .torrent por caminho ou base64 (`metainfo`).
+
 
 
 ### 6. Match de título falha em catálogo antigo
@@ -339,6 +345,13 @@ imagem versionada.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 - **transmission dentro da netns da vpn (adotado, 19/09/2026)** — o modelo de proxy (SOCKS5) so'
+
+  **Medicao de download real (19/09/2026):** ISO oficial do Debian 13.7.0 (netinst, 792,7 MB),
+  entregue ao daemon por caminho (o fetch por URL falhou, ver P2). Resultado: 100% baixado,
+  pico de **18,9 MB/s**, **595 conexoes de peer**, egress de dentro do container =
+  **104.28.193.73** (WARP). Upload ficou em **0** durante todo o teste apesar dos 595 peers —
+  bate com o previsto: sem port forwarding, o WARP so' conecta para fora, entao upload depende
+  de conexao iniciada por nos. Teste removido depois (torrent + dados + metadados).
   carrega TCP: o DHT (UDP) saia fora do tunel. Agora o transmission roda em
   `network_mode: service:vpn`, entao sai tudo pelo tunel — tracker, peer e DHT. Aplicado pelo
   setup sempre que ha' VPN (`docker-compose.vpn-netns.yml`); sem VPN ele mantem rede propria.
