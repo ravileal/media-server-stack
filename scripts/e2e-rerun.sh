@@ -32,6 +32,33 @@ WORK="$(mktemp -d /tmp/e2e-rerun.XXXXXX)"
 # this harness ends with `down -v` on its own project — targeting it would wipe that stack.
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e-rerun}"
 
+# Portas LIVRES: os defaults (8080/32561/32401) sao exatamente os de um e2e vivo na mesma
+# maquina. Com o stack de casa de pe' o nginx do clone nao conseguia bindar ("Bind for
+# 0.0.0.0:8080 failed: port is already allocated") e, pior, as checagens dos RUN 4/5/6 liam o
+# stack VIVO pela mesma porta — dando falso negativo (chave de um, Sonarr do outro) e falso
+# positivo (passava sem o clone ter subido). Agora o harness escolhe porta livre.
+porta_livre() { # porta_livre <base>
+  python3 - "$1" <<'PY'
+import socket, sys
+base = int(sys.argv[1])
+for p in range(base, base + 200):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p))
+        print(p)
+        break
+    except OSError:
+        continue
+    finally:
+        s.close()
+else:
+    sys.exit(1)
+PY
+}
+export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-$(porta_livre 8081)}"
+export NGINX_ALT_PORT="${NGINX_ALT_PORT:-$(porta_livre 32562)}"
+export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
+
 # Container names come from the project name: an inherited NAME_PREFIX would leak into the clone
 # and collide with a running e2e (or, if empty, with production). Deriving it makes the harness
 # own its isolation.
@@ -69,34 +96,6 @@ trap cleanup EXIT
 
 # Isolamento do e2e: nomes e portas vem do repo (antes o compose era reescrito a mao
 # aqui, e qualquer sincronizacao do repo apagava a isolação).
-# (removed: the prefix is derived from the project name above. Pinning `e2e-` here clashed
-# with a live e2e stack, which uses exactly that prefix.)
-# Portas LIVRES: os defaults (8080/32561/32401) sao exatamente os de um e2e vivo na mesma
-# maquina. Com o stack de casa de pe' o nginx do clone nao conseguia bindar ("Bind for
-# 0.0.0.0:8080 failed: port is already allocated") e, pior, as checagens dos RUN 4/5/6 liam o
-# stack VIVO pela mesma porta — dando falso negativo (chave de um, Sonarr do outro) e falso
-# positivo (passava sem o clone ter subido). Agora o harness escolhe porta livre.
-porta_livre() { # porta_livre <base>
-  python3 - "$1" <<'PY'
-import socket, sys
-base = int(sys.argv[1])
-for p in range(base, base + 200):
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", p))
-        print(p)
-        break
-    except OSError:
-        continue
-    finally:
-        s.close()
-else:
-    sys.exit(1)
-PY
-}
-export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-$(porta_livre 8081)}"
-export NGINX_ALT_PORT="${NGINX_ALT_PORT:-$(porta_livre 32562)}"
-export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
 
 # O harness rodava SEM flavor (default plex) e SEM os opt-ins: bus, sablier e tradutor ficavam
 # fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
