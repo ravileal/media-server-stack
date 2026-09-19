@@ -21,6 +21,11 @@ WORK="$(mktemp -d /tmp/e2e-rerun.XXXXXX)"
 # override por ambiente: rodar com outro projeto evita colidir com um stack e2e que ja
 # esteja de pe (o cleanup deste harness faz `down -v` no projeto dele).
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e}"
+
+# Container names come from the project name: an inherited NAME_PREFIX would leak into the clone
+# and collide with a running e2e (or, if empty, with production). Deriving it makes the harness
+# own its isolation.
+export NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
 export COMPOSE_PROJECT_NAME SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:32561}" \
        PLEX_PORT=32401 PLEX_CONTAINER=e2e-plex \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
