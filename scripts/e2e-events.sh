@@ -44,6 +44,25 @@ except Exception: print("")' 2>/dev/null)
 echo "== E2E de events (Sonarr -> POST /ingest -> hub -> consumidores)"
 echo
 
+# Espera o nginx da borda responder antes de testar.
+#
+# Por que isto existe: este E2E faz 2 checagens QUE PASSAM PELO NGINX (a notification do bus e o
+# path do translator, ambas via `-H 'Host: sonarr.localhost'`). Quando o `e2e-rerun.sh` o chama
+# logo depois do RUN 1/2 (que recriam os containers), o nginx ainda esta' subindo e as duas
+# checagens leem `?` — o E2E falhava com "a notification do bus nao e Webhook nativa -> /ingest"
+# mesmo com a config CORRETA (medido: rodando isolado com o stack estavel, passa; dentro do rerun
+# logo apos o setup, falha). Nao era o sistema: era a corrida.
+#
+# Espera ate' 60s, e nao falha se nao subir: quem decide isso sao as checagens abaixo (elas
+# reportam o que viram). Esperar aqui e' so' dar tempo de o stack assentar.
+for _ in $(seq 1 60); do
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Host: sonarr.localhost' \
+        "$BASE/api/v3/system/status" 2>/dev/null)" != "000" ]; then
+    break
+  fi
+  sleep 1
+done
+
 # Linha de base: entregas sao historicas (ficam no banco pra sempre). Sem isso, falhas de
 # rodadas anteriores — de antes de um fix, por exemplo — seriam contadas como desta rodada e o
 # teste falharia pra sempre num stack que ja' rodou.
