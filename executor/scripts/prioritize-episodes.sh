@@ -30,6 +30,15 @@ export PATH
 #   PRIORIZA_EPS_PRIMEIROS_PACK=2 quantos files do pack entram na frente
 #   PRIORIZA_EPS_TENTATIVAS=20 tentativas de 5s esperando a queue do Sonarr
 #
+# ACOPLAMENTO COM O TIMEOUT DO HUB (importante): estas tentativas sao a ESPERA MAXIMA deste
+# script — 20 x 5s = 100s. O `timeout_ms` do subscriber no events.json tem que ser MAIOR que
+# isso, porque depois de achar a fila o script ainda faz chamadas de rede (fila do Sonarr +
+# handshake de 2 etapas do Transmission, 2 requisicoes por torrent). Se o timeout for proximo
+# dos 100s, a fila pode encher na ultima tentativa e o hub mata o processo no meio do trabalho
+# real. Medido em 20/09/2026: estava 120s (folga de 20s, apertado) -> ajustado para 240s.
+#
+# Ao mudar PRIORIZA_EPS_TENTATIVAS, ajuste o `timeout_ms` do subscriber `prioritize-episodes`.
+#
 # Idempotente: reordenar de new converge pro mesmo estado.
 # ============================================================
 set -u

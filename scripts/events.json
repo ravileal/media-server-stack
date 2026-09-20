@@ -25,7 +25,7 @@
           "name": "license-br",
           "kind": "command",
           "command": "license-br",
-          "timeout_ms": 120000
+          "timeout_ms": 210000
         }
       ]
     },
@@ -70,7 +70,7 @@
           "name": "prioritize-episodes",
           "kind": "command",
           "command": "prioritize-episodes",
-          "timeout_ms": 120000
+          "timeout_ms": 240000
         },
         {
           "name": "progressive-import",
