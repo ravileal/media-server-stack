@@ -770,9 +770,44 @@ a ponte entre o mundo TMDB (Seerr) e o mundo TVDB (Sonarr/Jellyfin).
 | `series_id` + season + ep | o episódio dentro do Sonarr | **sim** | **100% dos eventos** |
 | `path` do arquivo | o arquivo no disco (o que o Jellyfin indexa) | **sim** | 14 arquivos reais |
 
-**Desenho recomendado: `tvdbId` como chave primária do trace, `hash` como detalhe da fase de
-download.** O trace fica ancorado no **título/episódio** (que vive para sempre) e o hash entra
-como atributo de uma das etapas, não como a espinha.
+**Por que NÃO o `series_id` + season + ep** (pergunta do usuário: *"pq não o series_id+season+ep?"*).
+O trio é a chave mais completa **dentro** do Sonarr — 100% dos eventos — mas falha em três pontos
+que o trace exige, e cada um foi medido:
+
+1. **É id INTERNO — não cruza sistemas.** O mesmo episódio tem ids diferentes em cada serviço:
+
+   ```
+   SONARR    Mushoku Tensei S03E01  →  series_id = 1
+   JELLYFIN  o MESMO episódio       →  SeriesId  = ee8b4ca942be67857dc1f657873ce255
+   ```
+
+   `series_id = 1` não significa nada no Jellyfin: é um número que o Sonarr inventou no banco
+   dele. O trio funciona **dentro** do Sonarr e para na porta.
+2. **O `series_id` é REUSADO.** O "Test Hub" pegou o **id 42 três vezes** (add → delete → add).
+   Ancorar no trio faria o histórico de uma série **antiga** se fundir com uma **nova** que
+   herdou o número. O `tvdbId` não colide: é id do catálogo externo.
+3. **Não cobre 16% dos eventos.** `SeriesAdd`, `SeriesDelete` e rename de série não têm episódio
+   (medido: **7 de 42**) — não há trio para ancorar.
+
+| chave | dentro do Sonarr | **entre sistemas** | estável | cobre evento de série |
+|---|---|---|---|---|
+| `series_id` + season + ep | 100% | **não** (id interno) | **não** (reusa) | não |
+| **`tvdbId`** | 100% | **sim** (3 sistemas) | sim | sim (é do título) |
+
+**Mas não são excludentes — complementam,** e é assim que o desenho deve usar os dois:
+
+- **`tvdbId` = a espinha do trace.** Liga Seerr → Sonarr → Jellyfin e sobrevive ao download
+  (import, rename, upgrade, delete). Responde "esta série".
+- **`series_id` + season + ep = a âncora do episódio.** Diz **qual** episódio, dentro do sistema
+  onde ele vive. Responde "esta série, neste episódio".
+- O Jellyfin **também expõe `Tvdb` por episódio** (o S03E01 tem `Tvdb=10569214`), o que permite
+  ancorar o episódio por **id externo** em vez de depender do `series_id` interno de qualquer um
+  dos dois sistemas. Melhor ainda que o trio.
+
+**Desenho recomendado: `tvdbId` como chave primária do trace, trio como detalhamento do episódio,
+`hash` como detalhe da fase de download.** O trace fica ancorado no **título** (que vive para
+sempre); o episódio entra pelo trio (ou pelo `tvdbId` do episódio, quando disponível); e o hash é
+atributo de uma das etapas, não a espinha.
 
 **Custo: baixo, e sem componente novo.** O `tvdbId` **já está no evento do hub** (é um dos campos
 do payload, 54 ocorrências) e **já passa pelo proxy** — quando o Seerr consulta o Sonarr ou o
