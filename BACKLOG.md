@@ -1396,31 +1396,62 @@ limite, não como promessa.
 - **16/09/2026 — `037c2f2`** · QA do tradutor só avalia diálogo, limpa tags HTML e traduz por frase;
   E12 do Mushoku passou a injetar PT-BR.
 
-### E14. Subscriber `command` falhando: `SONARR_API_KEY nao definido` — **aberto (20/09/2026)**
+### E14. Reprocessamento em lote das entregas falhas — **ENTREGUE (commit `34f8544`)**
 
-**Descoberto pelo trace (E13 etapa 4), não por busca.** O `GET /trace?tvdb=371310` mostrou todos os
-eventos de `Grab`/`SeriesAdd` com `parmanent_failure` no destino, e o erro nas `deliveries`:
+#### O diagnóstico: o trace sugeriu mais do que havia
 
-```
-/scripts/license-br.sh: line 29: SONARR_API_KEY: SONARR_API_KEY nao definido
-/scripts/prioritize-episodes.sh: line 38: SONARR_API_KEY nao definido
-/scripts/progressive-import.sh: line 42: SONARR_API_KEY nao definido
-```
+O trace do E13 mostrou **todos** os eventos de `Grab`/`SeriesAdd` em `permanent_failure` e eu
+registrei como *"três features do stack paradas"*. **A investigação mostrou que não era bug ativo:**
 
-**Impacto medido:** 37 de 74 deliveries em `permanent_failure` (os 37 que chegam são das outras
-rotas). As features afetadas:
-
-| script | feature |
+| evidência | resultado |
 |---|---|
-| `license-br.sh` | licenciamento PT-BR (`media.added`) |
-| `prioritize-episodes.sh` | priorização de episódios (`sonarr-prioriza-eps`) |
-| `progressive-import.sh` | import progressivo (`sonarr-import-progressivo`) |
+| disparo controlado **agora** (`eventType: SeriesAdd`) | os 4 subscribers de `command` **entregam** |
+| retry manual do delivery `#47` (falha histórica) | passou para **`delivered`** com a chave de hoje |
+| janela das falhas | `#1` (19/09 17:30:10) até `#49` (17:56:31) — **~26 min** de setup |
+| a partir de `#50` (18:22) | **todas** entregam, sem exceção |
 
-**Causa:** o subscriber é do tipo `command` (`url=None`, `kind=command`) e chama o script sem
-exportar `SONARR_API_KEY`. O hub não injeta variáveis de ambiente nos comandos — cada script espera
-que o ambiente tenha a chave.
+**A causa:** as chaves (`SONARR_API_KEY`, `JELLYFIN_API_KEY`) faltavam no `.env` do host durante a
+janela de setup. Hoje estão lá, e o hub as repassa via `--executor-env`. O `permanent_failure`
+ficou **gravado no histórico** — que é o que faz o trace parecer quebrado hoje.
 
-**A decidir:** (a) o hub passa a injetar env nos subscribers de tipo `command` (variáveis por
-subscriber na config), ou (b) os scripts leem a chave direto do `config.xml` do Sonarr (como os
-outros scripts do stack já fazem com `sed`). A opção (b) é mais simples e não aumenta a superfície
-do hub; a (a) é mais correta a longo prazo (o script não deveria saber onde mora a config).
+#### O problema real que a investigação expôs
+
+**`permanent_failure` não tinha caminho de reprocessamento em lote.** O retry por id funciona
+(`POST /deliveries/{id}/retry`), mas **36 chamadas manuais não são caminho operacional** — e falhas
+históricas **já resolvidas** continuavam listadas, poluindo qualquer leitura.
+
+#### O que foi entregue
+
+**`POST /deliveries/retry-falhas`**
+
+| modo | comportamento |
+|---|---|
+| sem `confirmar` | **dry-run** — devolve quantas seriam reprocessadas **e a URL pronta** para executar |
+| com `confirmar=1` | reprocessa de fato |
+| filtros | `?subscriber=nome` e `?topic=nome` |
+| `?limite=N` | padrão 100, máximo 1000 |
+
+**A confirmação explícita é deliberada:** a operação mexe em muitas linhas de uma vez — um `curl`
+no endpoint errado não pode recolocar centenas de entregas falhas na fila.
+
+**Os filtros existem porque reprocessar tudo cegamente repetiria erros que não fazem mais sentido**
+(payload antigo, subscriber removido). O operador escolhe o escopo.
+
+#### Medição no e2e
+
+```
+dry-run:    36 falhas no escopo
+filtrado:   jellyfin-refresh 11 | license-br 1 | prioritize-episodes 12 | media.imported 11
+execução:   36 recolocadas, restantes 0
+resultado:  permanent_failure  37 -> 0     (52 entregues, contra 37 antes)
+```
+
+#### Achado de desempenho (não é bug)
+
+O lote drena **devagar** porque `prioritize-episodes.sh` leva **100,9 s por execução** — espera
+interna do script, **consistente em todas as medições** (`ms=100913, 100913, 100912, 100889…`).
+Medido: avança ~2 entregas a cada 90 s, **não é travamento**. Se incomodar em operação, o caminho é
+paralelizar o dispatcher ou reduzir a espera do script — **o hub está correto**.
+
+**4 testes novos** (contagem, filtros, limite, e "só mexe em falha permanente"). **Total: 44.**
+
