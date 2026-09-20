@@ -401,7 +401,7 @@ por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não e
 `jellyseerr.ravipc-cachy.local` (é root, precisa de sudo): trocar por `seerr` na linha 7 do
 `/usr/local/bin/avahi-publish-subdomains.sh` e `systemctl restart avahi-publish-subdomains`.
 
-### E10. NATS JetStream como camada de mensageria — **estudado em 19/09/2026**
+### E10. NATS JetStream como camada de mensageria — **estudado em 19/09/2026, DECIDIDO: fica com o hub**
 **Pedido:** mensageria com retry — publicar para N consumidores, limites de retry configuráveis,
 log de 30 dias dos retries que falharam e rotina automática de limpeza. **E medir.**
 
@@ -448,6 +448,19 @@ favor do NATS é outro: se a mensageria virar **infra crítica** (clustering, pe
 garantia, vários serviços fora do stack publicando, KV/object store), aí um broker mantido pela
 CNCF vale os ~19 MB extras e o componente a mais pra operar. Se continuar sendo evento de
 Sonarr/Jellyfin dentro de casa, o hub já está no ponto.
+
+**DECISÃO (19/09/2026): fica com o hub.** O NATS não entra. O hub resolve as quatro exigências com
+1/8 da RAM e sem partir o sistema em dois — adotar broker só se justificaria se a mensageria virasse
+infra crítica, o que não é o caso de evento de Sonarr/Jellyfin dentro de casa. O PoC fica no repo
+como evidência (e como ponto de partida, se o cenário mudar).
+
+**O Apprise saiu no mesmo movimento** (commit `8a1fb7d`, fora deste estudo — está aqui só pra não
+parecer que ficou pendente): era **caminho morto**. O `alert()` do `translator/app.py` mandava um
+POST opt-in por `APPRISE_NOTIFY_URL`, que **não era definido em lugar nenhum** — nem no compose, nem
+no `.env`, nem no `setup.sh`. E o Apprise nunca foi dependência: o `alert()` postava num endpoint
+HTTP e **não existe container apprise no stack**. Ou seja, dava a impressão de existir notificação
+de falha sem existir. Removido sem perda: o `publica_status()` na linha de cima já publica a falha
+no hub (`subtitle.status`), e é lá que a reentrega acontece.
 
 **PoC fica no repo** como evidência reprodutível: `scripts/estudo-nats-jetstream.py`
 (não é integração — sobe um `poc-nats` à parte e roda contra ele).
