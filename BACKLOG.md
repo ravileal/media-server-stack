@@ -209,7 +209,7 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
 
 ## Estudos (pesquisa antes de decidir)
 
-### E1. Tradutor efêmero — **estudado em 17/09/2026, decisão pendente**
+### E1. Tradutor efêmero — **estudado em 17/09/2026, ENCAMINHADO (item 12 / P2)**
 
 **O achado principal**: estar de pé **não esquenta nada**. O init do modelo é **sub-segundo** e
 acontece **a cada tradução** (o `translate-episode.sh` carrega o ctranslate2 por chamada), então o
@@ -584,8 +584,11 @@ os três scripts de e2e e a regra de ufw (5055) todos dependem dele. Renomear é
 **Dois ganhos de brinde:** a imagem cai de **2,08 GB para 1,3 GB** (~780 MB), e o 3.x ganhou suporte
 a **PostgreSQL** via `DB_TYPE` (default segue `sqlite` — não é necessário para migrar).
 
-**Fica em aberto** (não bloqueia): revalidar o contrato de pedido do 2.7.3 (só temporada, sem pedido
-por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não existe.
+**FECHADO**: o contrato de pedido é **por temporada** em 2.7.3 e em 3.4.1 — a checagem de 3.x já
+confirmou que `EpisodeRequest` não existe, e o E11/`E13` validaram o `POST /api/v1/request` com
+`seasons` no e2e. O que sobra como limitação (não como pendência) está registrado no item de
+Jellyseerr: **pedido por episódio não é suportado pelo projeto** — o workaround é pedir a temporada
+e desmarcar no Sonarr.
 
 **Implementado em 19/09/2026.** Rename completo (11 arquivos, 143 substituições) + `git mv` do
 script para `scripts/seerr-setup.py`. A **tag é `v3.4.1` — com o `v`**: `3.4.1` sem o `v` não
@@ -596,8 +599,11 @@ olha o **conteúdo**, não só o diretório de topo (o diretório já estava no 
 `settings.json`, `db/`, `logs/` e `cache/` seguiam root: foi assim que o e2e entrou em crash-loop
 com `EACCES` mesmo com o diretório "certo").
 
-**Fica em aberto** (não bloqueia): revalidar o contrato de pedido do 2.7.3 (só temporada, sem pedido
-por episódio) — em 3.x a checagem já deu que `EpisodeRequest` também não existe.
+**FECHADO**: o contrato de pedido é **por temporada** em 2.7.3 e em 3.4.1 — a checagem de 3.x já
+confirmou que `EpisodeRequest` não existe, e o E11/`E13` validaram o `POST /api/v1/request` com
+`seasons` no e2e. O que sobra como limitação (não como pendência) está registrado no item de
+Jellyseerr: **pedido por episódio não é suportado pelo projeto** — o workaround é pedir a temporada
+e desmarcar no Sonarr.
 **Depende do operador:** o `avahi-publish-subdomains.sh` do host ainda publica
 `jellyseerr.ravipc-cachy.local` (é root, precisa de sudo): trocar por `seerr` na linha 7 do
 `/usr/local/bin/avahi-publish-subdomains.sh` e `systemctl restart avahi-publish-subdomains`.
