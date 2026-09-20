@@ -1084,28 +1084,74 @@ do Sonarr. As duas pontas se ligam.
 **10 testes novos** (`tests/proxy_extract.rs`), incluindo o caso do `[]` aninhado e o do valor vazio.
 **Total: 33 testes.**
 
-#### ETAPA 4 — Estrutura de correlação — **viável: o elo já foi provado**
+#### ETAPA 4 — Estrutura de correlação — **✅ IMPLEMENTADA (commit `32c2558`)**
 
-O elo existe: **`tvdbId=371310` está no Seerr, no Sonarr e no hub** (medido).
+O elo já estava provado (`tvdbId=371310` nos três sistemas). A etapa 4 é a **consulta**: juntar as
+duas fontes numa linha do tempo única.
 
-```sql
-proxied_requests
-  + correlation_key  TEXT  -- nullable, INDEXADO
-  + correlation_kind TEXT  -- 'tvdb' | 'episode' | 'torrent' | 'path'
+**As duas fontes, e por que precisam ser juntadas:**
 
-trace_keys
-  kind TEXT, value TEXT, first_seen TEXT, last_seen TEXT
-  PRIMARY KEY (kind, value)
+| fonte | o que vê | o que não vê |
+|---|---|---|
+| **`proxied_requests`** (proxy) | quem chamou quem, quando, com que resultado | o **significado** (o `POST /api/v3/command` não diz que é refresh de série) |
+| **`events` + `deliveries`** (hub) | o que aconteceu com o título — Grab, Download, SeriesAdd | o **tráfego** entre serviços |
+
+**`GET /trace?tvdb=371310`** (ou `?tmdb=`, `?imdb=`, `?torrent=`, `?path=`). Exatamente **uma
+âncora** por consulta — aceitar várias misturaria traces de títulos diferentes numa resposta só.
+
+**O que o trace NÃO faz, de propósito:** inventar ligação. Se as duas fontes não têm a mesma
+chave, ele devolve os dois lados **separados** e diz `correlacionado: false`, com aviso explicando
+qual lado respondeu. **Misturar por tempo daria um trace plausível e falso — pior que não ligar.**
+
+**O primeiro trace real** (`tvdb=371310`) devolveu **29 linhas** (2 do proxy, 27 do hub), ordenadas:
+
+```
+17:30:10 [hub]   evento SeriesAdd — Mushoku Tensei: Jobless Reincarnation
+                 para: media.added(permanent_failure)
+17:30:27 [hub]   evento Grab — Mushoku Tensei: Jobless Reincarnation S03 score ...
+                 para: episode.grabbed(permanent_failure)
+   ... (12 Grabs) ...
+15:16:20 [hub]   evento Download — Mushoku Tensei: Jobless Reincarnation
+                 para: media.imported
+21:27:53 [proxy] GET /api/v3/series -> 200     quem=172.22.0.10  para=sonarr:8989
+                 ids: imdb=tt13293588, path=/animes/..., tmdb=94664, tvdb=371310
 ```
 
-**Por que a chave é escrita em dois tempos:** a request `seerr → sonarr` **não tem `tvdbId` no
-path**. O extrator pega o `tvdbId` do **corpo da resposta** e grava na **mesma linha**
-(`correlation_key`). A correlação acontece **depois** de a request ter passado — e é justamente
-por isso que ela precisa ser gravada, não decidida na hora.
+#### QUATRO bugs/achados no caminho
 
-**A hierarquia de chaves (do E12), aplicada:** `tvdbId` ancora o **título**; `season`+`ep` ancoram
-o **episódio**; `hash`/`path` ancoram o **arquivo**. Cada camada responde uma pergunta e nenhuma
-sozinha cobre tudo.
+1. **A busca dos eventos usava `%"371310"%`** (o valor **entre aspas**), mas no payload o id vem
+   como **número JSON** — `"tvdb_id":371310`. O `LIKE` não achava nada e o trace dizia *"só o proxy
+   respondeu"* para um evento que existia. Agora busca as duas formas (`:%valor%` e `"valor"`).
+2. **Os tópicos não estão no payload** (o payload guarda o evento cru do Sonarr). Vivem em
+   `deliveries`, e a ligação é **`deliveries → subscribers → topics`** — `deliveries` **não tem**
+   `topic_id` (quem tem é o subscriber). A primeira query juntava direto com `topics` e falhava com
+   *"no such column: d.topic_id"*.
+3. **O campo `raw` do payload** traz informação de domínio valiosa (release, formato, score) que
+   estava sendo ignorada. Agora vira resumo na linha: *"evento Grab — Mushoku Tensei S03 score"*.
+4. **Um dos testes estava errado, não o código.** `chave_de_outro_tipo_nao_colide` verificava se o
+   evento era *achado* — mas a busca por `LIKE` é ampla de propósito (payload cru, nomes de campo
+   variados). O comportamento correto é o evento aparecer com o id **nomeado** como `series_id`:
+   isso é **contexto**, não colisão. Colisão seria tratar `series_id=1` como `tvdb=1`. O teste
+   passou a verificar o **nome** do id reportado.
+
+#### ⚠️ ACHADO OPERACIONAL que o trace revelou sozinho
+
+**Todos os 37 eventos** de `Grab`/`SeriesAdd` destinados a `episode.grabbed`/`media.added` estão em
+**`permanent_failure`**, enquanto 37 entregas chegam. O erro registrado nas `deliveries`:
+
+```
+/scripts/license-br.sh: line 29: SONARR_API_KEY: SONARR_API_KEY nao definido
+/scripts/prioritize-episodes.sh: line 38: SONARR_API_KEY nao definido
+/scripts/progressive-import.sh: line 42: SONARR_API_KEY nao definido
+```
+
+**Três features do stack não estão funcionando** — o subscriber de tipo `command` chama os scripts
+sem a variável de ambiente. Não é bug do trace: **é o trace mostrando um problema real que estava
+invisível.** Registrado como **E14**.
+
+**7 testes novos** (`tests/trace_correlacao.rs`), incluindo os casos em que o trace **não deve
+fingir** correlação (só proxy, só hub, nada encontrado) e o do título que contém o número (não pode
+virar id). **Total: 40 testes.**
 
 ---
 
@@ -1349,3 +1395,32 @@ limite, não como promessa.
 - **17/09/2026 — `1c82927`** · Sablier validado no e2e (escala para zero do jellyseerr).
 - **16/09/2026 — `037c2f2`** · QA do tradutor só avalia diálogo, limpa tags HTML e traduz por frase;
   E12 do Mushoku passou a injetar PT-BR.
+
+### E14. Subscriber `command` falhando: `SONARR_API_KEY nao definido` — **aberto (20/09/2026)**
+
+**Descoberto pelo trace (E13 etapa 4), não por busca.** O `GET /trace?tvdb=371310` mostrou todos os
+eventos de `Grab`/`SeriesAdd` com `parmanent_failure` no destino, e o erro nas `deliveries`:
+
+```
+/scripts/license-br.sh: line 29: SONARR_API_KEY: SONARR_API_KEY nao definido
+/scripts/prioritize-episodes.sh: line 38: SONARR_API_KEY nao definido
+/scripts/progressive-import.sh: line 42: SONARR_API_KEY nao definido
+```
+
+**Impacto medido:** 37 de 74 deliveries em `permanent_failure` (os 37 que chegam são das outras
+rotas). As features afetadas:
+
+| script | feature |
+|---|---|
+| `license-br.sh` | licenciamento PT-BR (`media.added`) |
+| `prioritize-episodes.sh` | priorização de episódios (`sonarr-prioriza-eps`) |
+| `progressive-import.sh` | import progressivo (`sonarr-import-progressivo`) |
+
+**Causa:** o subscriber é do tipo `command` (`url=None`, `kind=command`) e chama o script sem
+exportar `SONARR_API_KEY`. O hub não injeta variáveis de ambiente nos comandos — cada script espera
+que o ambiente tenha a chave.
+
+**A decidir:** (a) o hub passa a injetar env nos subscribers de tipo `command` (variáveis por
+subscriber na config), ou (b) os scripts leem a chave direto do `config.xml` do Sonarr (como os
+outros scripts do stack já fazem com `sed`). A opção (b) é mais simples e não aumenta a superfície
+do hub; a (a) é mais correta a longo prazo (o script não deveria saber onde mora a config).
