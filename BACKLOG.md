@@ -903,26 +903,51 @@ que extrair; sem a 3 não há chave; sem a 4 as chaves não se ligam.
 
 ---
 
-#### ETAPA 1 — Isolar o que não entra — **o mecanismo JÁ EXISTE**
+#### ETAPA 1 — Isolar o que não entra — **✅ IMPLEMENTADA (commits `f3ab7e3`, `8b2ad67`)**
 
-O bypass está implementado e testado (8 testes de unidade + E2E):
+**A distinção que organiza tudo:** existem **duas** exclusões, e elas são coisas diferentes:
 
-| regra | valor hoje | função |
+| mecanismo | decide | a request passa? |
 |---|---|---|
-| `self_names` | `bus`, `localhost`, `127.0.0.1` | evita loop consigo mesmo (o 431 medido) |
-| `ingress` | `nginx` | não duplica o ingress |
-| `egress` | *(vazio)* | nada sai da rede hoje |
-| `services` | *(vazio)* | nenhum serviço excluído |
+| `bypass` (host/porta) | o que **não é interceptado** | **não** — nem passa pelo proxy |
+| **`ignore_paths`** (destino/rota) | o que **não é registrado** | **sim** — passa e funciona, só não vira linha |
 
-**O que falta:** decidir o que **mais** não entra, com o tráfego real na mão (1.000 transações):
+O `bypass` já existia (8 testes + E2E). A etapa 1 acrescentou o `ignore_paths`.
 
-| rota | requests | candidato a excluir? |
-|---|---|---|
-| `/transmission/rpc` | 341 | **sim** — maior volume (207KB req), tem credencial de tracker, pouca informação útil |
-| `/api/v3/queue` | 321 | **não** — é o polling que dá o estado da fila |
-| `/api/v3/command` | 320 | **não** — é o que se quer saber (a ação pedida) |
-| `/api/v3/qualityProfile` | 5 | **sim** — config estática, nunca muda |
-| `/Items`, `/api/v3/series`, `/api/v1/media`, `/api/v3/episode`, `/api/v1/request` | 1-4 cada | **não** — são exatamente as que trazem os ids |
+**Regras aplicadas** (medidas no tráfego real, 1.000 transações):
+
+| rota | requests | volume | decisão |
+|---|---|---|---|
+| `/transmission/rpc` | 341 | **207 KB req + 419 KB resp** | **ignorada** — polling do RPC; **uma chamada carrega 44 KB de magnet COM CREDENCIAL DE TRACKER**; o que interessa (`hashString`) será extraído na etapa 3 |
+| `/api/v3/qualityProfile` | 5 | 12 KB | **ignorada** — config estática, nunca muda |
+| `/api/v3/queue` | 321 | 42 KB | registrada — é o estado da fila |
+| `/api/v3/command` | 320 | 114 KB | registrada — é a ação pedida |
+| `/Items`, `/api/v3/series`, `/api/v1/media`, `/api/v3/episode`, `/api/v1/request` | 1-4 cada | — | registradas — **são as que trazem os ids** |
+
+**A regra casa por `(destino, prefixo de rota)`** e compara o caminho **sem query** — senão
+`?apikey=` mudaria o match a cada request. O destino é o **resolvido** (nome lógico, ex.: `vpn`),
+e o match ignora maiúscula e porta. Cada regra carrega um **`motivo`** obrigatório na config, para
+que a omissão não vire mistério depois.
+
+**Ganho:** o `/transmission/rpc` sozinho era **78% do volume** gravado e **35% das linhas**. Nada
+de valor se perde — a informação útil (o hash) entra na etapa 3 por extração, não por log de corpo.
+
+**7 testes novos** (`tests/proxy_ignore.rs`), incluindo o caso que mais importa: **a mesma rota em
+outro destino NÃO é ignorada** (a regra é o par, não a rota solta) e **a query não muda o match**.
+
+**Medição — e o erro do primeiro medidor.** A primeira tentativa deu **falso negativo**: eu lia
+`?limite=400` duas vezes e comparava contagens, mas o Sonarr gera tráfego contínuo — as duas
+leituras caíam na mesma **janela deslizante** e nada se movia. O contador correto é **`/metrics`**,
+que é cumulativo. Com ele, o resultado é inequívoco:
+
+```
+chamar /transmission/rpc     -> proxied_total delta=0  (mas o Transmission RESPONDEU)
+chamar /api/v3/qualityProfile-> proxied_total delta=0  (mas veio com dados)
+chamar /api/v3/queue         -> proxied_total delta=+1
+```
+
+**Os quatro critérios passaram:** ignora a rota declarada, mantém as úteis, **e o fluxo entre
+serviços não quebrou** — a request ignorada continua sendo encaminhada e respondida de verdade.
 
 #### ETAPA 2 — Salvar payload — **viável, com teto obrigatório**
 
