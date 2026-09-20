@@ -717,6 +717,114 @@ um dos dois muda sozinho — sem subir o fluxo inteiro. Roda em segundos, não e
 É a camada que fica no meio: o E2E diz "o fluxo funciona hoje"; o contrato diz "e vai continuar
 funcionando quando um lado mudar, ou eu aviso".
 
+### E12. Correlação entre chamadas + corpo do comando — **estudado em 20/09/2026**
+
+**A pergunta de origem:** "conseguimos traçar as chamadas que são realizadas no sistema?" A
+resposta medida: **traçar, sim** — o proxy registra 1.000+ transações com origem, destino,
+método, caminho, status, bytes e ms. Mas dois buracos ficam visíveis:
+
+1. **Não há correlação.** O proxy vê chamadas **isoladas**. Não existe id ligando "o Seerr pediu
+   X" a "o Sonarr baixou Y". Vê-se as duas pontas, sem poder provar que são a mesma operação.
+2. **Não se sabe *qual* ação foi pedida.** O log diz `POST /api/v3/command → 201`; não diz se foi
+   `RefreshSeries`, `MissingEpisodeSearch` ou `RescanSeries`. A **intenção** da ação é invisível.
+
+---
+
+#### PARTE 1 — Correlação: **o elo já existe e já trafega**
+
+**O identificador comum é o HASH DO TORRENT**, e a prova é medida, não deduzida:
+
+- O hub já grava o hash como **`download_id`** no evento do Sonarr (é um dos `fields` do mapa de
+  rotas em `events.json`, e aparece em 13 eventos reais).
+- O Transmission expõe **o mesmo hash** como `hashString`.
+- Cruzando os dois conjuntos: **13 de 13 hashes coincidiram**.
+
+```
+Sonarr (evento do hub)              Transmission (via proxy)
+2C386F2B4DCD6EF17A1DE60F55A8CAF5F5C2B0F4  ==  2C386F2B4DCD6EF17A1DE60F55A8CAF5F5C2B0F4
+FA27479E6A77DB25748BF7DA62108D9506F931E5  ==  FA27479E6A77DB25748BF7DA62108D9506F931E5
+(... 13 de 13 coincidem ...)
+```
+
+**O que falta é só a extração.** O proxy **já vê** a chamada que traz o hash — é o
+`POST /transmission/rpc` com corpo de ~496 bytes (`torrent-get`, a lista de torrents). O hash está
+**dentro do corpo da resposta**, e como hoje só se guarda metadados, ele se perde.
+
+**Custo da correlação: baixo, e sem componente novo.** É a mesma técnica que o
+`mascarar_sensiveis` já usa — olhar o corpo que **já passa** e extrair dele um campo específico,
+sem persistir o corpo. Precisaria de:
+
+1. Um extrator por rota (só para as que importam): do `/transmission/rpc` tirar `hashString`; do
+   evento do hub já vem `download_id`.
+2. Uma coluna `correlation_id` em `proxied_requests` (nullable, indexada) — mesmo padrão do
+   `idempotency_key` que o hub já usa em `events`.
+3. Um `GET /trace/{hash}` que junta as duas tabelas: a linha do tempo do torrent, do evento do
+   Sonarr até o RPC no Transmission.
+
+**O que isso habilita:** responder "o download deste episódio — quem pediu, quando chegou no
+Transmission, quanto demorou em cada salto". É a jornada ponta a ponta.
+
+**O que NÃO resolve:** as chamadas que não têm hash (ex.: `RefreshSeries`, que não é de um
+torrent). Para essas, a correlação só é possível por **tempo + sessão** — mais frágil. Vale
+registrar como limite honesto em vez de prometer trace completo.
+
+---
+
+#### PARTE 2 — Corpo do comando: **por rota, e o que interessa é barato**
+
+**O que o corpo do comando contém** (verificado disparando um `RefreshSeries` pelo proxy):
+
+```json
+POST /api/v3/command?apikey=***   (24 bytes de request)
+{"name":"RefreshSeries"}
+→ resposta 201: {"name":"RefreshSeries","commandName":"Refresh Series","body":{...}}
+```
+
+**Sem credencial no corpo.** A credencial (`apikey`) vai na **query**, e essa já é mascarada.
+Ou seja: as duas coisas são ortogonais — o mascaramento de hoje não conflita com guardar o corpo.
+
+**Volume real medido** (1.000 transações do e2e):
+
+| rota | chamadas | maior request | maior response | conteúdo | veredito |
+|---|---|---|---|---|---|
+| `/api/v3/command` | 322 | **36 B** | 331 B | `{"name":"RefreshSeries"}` | **alto valor / baixo risco** |
+| `/api/v3/queue` | 324 | 0 B | 972 B | títulos, caminhos, tamanhos | valor médio / risco baixo |
+| `/transmission/rpc` | 350 | **44.420 B** | 2.725 B | magnet/link de tracker | **risco: credencial de tracker vem do release** |
+
+**Números que decidem o desenho:**
+
+- Guardar **só o `/api/v3/command`**: ~115 KB = **14,5%** do tráfego observado.
+- Guardar **tudo**: 796 KB = 100% — e o de maior volume é justamente o `torrent-add` (44 KB de
+  magnet), que **não agrega nada** ao trace e carrega credencial de tracker do release.
+
+**Conclusão do desenho: corpo é opt-in POR ROTA, não global.** É o mesmo padrão que o projeto já
+usa em toda parte (`LITEFIN_PLUGIN`, `SABLIER`, `BUS_*`). A config do proxy ganha algo como:
+
+```json
+"capture_body": { "/api/v3/command": true }
+```
+
+E aí a decisão original do usuário ("metadados, por enquanto") **continua válida** como padrão —
+o corpo entra como exceção declarada, rota a rota.
+
+**Riscos a tratar antes de ligar:**
+1. **Tamanho:** o `44 KB` do `torrent-add` mostra que sem teto o SQLite incharia. Teto por captura
+   (ex.: 4 KB) + `truncated: true` resolve.
+2. **Credencial de tracker** no magnet de um `/transmission/rpc`: se um dia alguém ligar captura
+   nessa rota, o mascaramento tem que cobrir **URL com `passkey=`/`authkey=`**, não só querystring.
+3. **Retenção:** corpo é mais sensível; herda os 30 dias do hub, mas vale considerar prazo menor
+   para conteúdo do que para metadado.
+
+---
+
+#### Recomendação de ordem
+
+1. **Correlação primeiro** — o elo já existe (13/13 provados), o custo é baixo, e é o que
+   transforma "log de chamadas" em "trace". Não mexe na decisão de metadados.
+2. **Corpo do comando depois**, restrito ao `/api/v3/command` (14,5% do volume, zero credencial),
+   como opt-in declarado. Resolve o "qual ação foi pedida" sem abrir o corpo de tudo.
+3. **Não ligar captura no `/transmission/rpc`** — é o de maior volume, menor valor e maior risco.
+
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 - **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
   servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
