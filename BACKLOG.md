@@ -478,6 +478,55 @@ no hub (`subtitle.status`), e é lá que a reentrega acontece.
 
 ---
 
+### E11. Testes de contrato em todo o sistema (garantir as integrações)
+**Pedido:** testes de contrato cobrindo o sistema, pra garantir que as integrações não quebrem
+caladas. É o que o E2E por estado **não** dá: ele prova que o caminho de hoje funciona, não que o
+contrato do outro lado continua o mesmo.
+
+**O problema, com o que já custou.** Hoje o e2e valida ESTADO (rota→serviço, netns/egress, ApiKeys)
+e isso pegou 7 bugs de raiz. Mas todos os contratos entre serviços são **implícitos**, e é aí que o
+sistema quebra:
+
+| contrato | onde vive hoje | o que acontece se mudar |
+|---|---|---|
+| `POST /ingest` do hub (payload, `topic`, `kind`) | só no código do hub (Rust) + `events.json` | hub aceita, executor não acha o tópico |
+| formato do `events.json` | validado no boot do hub | hub não sobe |
+| `GET /translate?path=` do tradutor | o harness chama, mas nada fixa o formato | silencioso |
+| `POST /auth/plex`, `/settings/plex`, `?sync=1` | descoberto a mão | o `seerr-setup.py` falha no meio |
+| API do Sonarr (`/api/v3/...`, `X-Api-Key`, enums numéricos) | contrato de terceiro | pega só em produção |
+| shape do `subtitle.status` | consumido pelo hub | tradução "passa" e nada chega |
+| resposta do Sablier (página de espera vs 200) | **já mordeu**: sem `blocking` o hub recebe 200 e acha que entregou | perda silenciosa de entrega |
+
+Os três últimos são do tipo que **não dá erro**: o fluxo termina "com sucesso" e a coisa não
+aconteceu. Foi exatamente o padrão do `SONARR_API_KEY` vazio (as 4 entregas por `command` falhavam
+com o evento já consumido) e do `JELLYFIN_URL` vazando.
+
+**O que um teste de contrato faz diferente:** ele fixa o **acordo** entre dois lados e falha quando
+um dos dois muda sozinho — sem subir o fluxo inteiro. Roda em segundos, não em minutos.
+
+**Escopo a definir (é o miolo do estudo):**
+
+1. **Que contratos entram na primeira leva.** Sugestão: os **internos** primeiro (`/ingest`, o
+   `events.json`, o `subtitle.status`, as rotas do nginx), porque são nossos e mudam sem aviso. Os
+   **de terceiro** (Sonarr, Jellyfin, Seerr) valem como *smoke* de forma de resposta — pegam
+   upgrade de imagem que muda campo, que é o risco real do `latest`/tag fixada.
+2. **Onde os contratos são declarados.** Um `contracts.json` versionado com o repo, lido pelo
+   mesmo harness — **não** esquema espalhado em asserts. Discussão: escrever à mão ou **derivar do
+   próprio serviço** (o hub sabe seus tópicos; o tradutor sabe seus endpoints).
+3. **Contrato contra esquema.** Para o que for JSON, comparar com JSON Schema dá mensagem de erro
+   útil ("faltou `kind`"), em vez de `KeyError`. Vale o custo de manter os esquemas?
+4. **Modo.** `--contract` no harness (roda só os contratos), e se entra como RUN 7 do `e2e-rerun.sh`
+   ou como passo do setup — lembrando que o harness exige **portas livres** e o e2e vivo não pode
+   ser perturbado.
+5. **Provar que pega.** Um teste de contrato que nunca falhou não vale nada: incluir um caso que
+   **muda o payload de propósito** e exige que o contrato acuse. Sem isso, é decoração.
+6. **Fronteira com o E2E.** O E2E prova *fluxo de ponta a ponta*; o contrato prova *acordo entre
+   dois lados*. Deixar explícito o que é de quem, senão viram dois conjuntos se sobrepondo.
+
+**O que não é:** não é teste unitário (não é sobre função nossa) e não substitui o E2E por estado.
+É a camada que fica no meio: o E2E diz "o fluxo funciona hoje"; o contrato diz "e vai continuar
+funcionando quando um lado mudar, ou eu aviso".
+
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 - **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
   servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
