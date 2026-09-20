@@ -1011,23 +1011,78 @@ chamam a função direto e não o caminho HTTP):
 instrumento antes de concluir que a regra falhou**. Nos dois casos desta etapa o código estava
 certo e a medição é que estava olhando para o lugar errado.
 
-#### ETAPA 3 — Extrair os valores — **viável: a técnica já está no código**
+#### ETAPA 3 — Extrair os valores — **✅ IMPLEMENTADA (commit `d23ed87`)**
 
-O `mascarar_sensiveis` **já percorre** a query e decide campo a campo. O extrator é a **mesma
-caminhada**, com outra regra: em vez de apagar, **capturar**. Não é infraestrutura nova — é uma
-função irmã da que já existe.
+O `mascarar_sensiveis` já percorria a query campo a campo; o extrator é a **mesma caminhada**, com
+outra regra: em vez de apagar, **capturar**. Não foi infraestrutura nova — é função irmã da que já
+existia.
 
-**7 extratores necessários** (regras declarativas, não código por rota):
+**O ACHADO QUE MUDOU O DESENHO** (medido, não suposto): o teto da etapa 2 corta o corpo em 4096 B,
+mas no JSON do Sonarr o **`tvdbId` está no offset 4134** — o corte joga fora exatamente o campo que
+ancora o trace. **Truncar por tamanho não serve para extrair.**
 
-| rota | valor a extrair | onde está |
-|---|---|---|
-| `/ingest` (evento) | `tvdb_id`, `series_id`, `season`, `download_id` | já é JSON mapeado |
-| `/api/v3/series` | `tvdbId`, `tmdbId`, `imdbId`, `id` | corpo da resposta |
-| `/api/v3/episode` | `id`, `seasonNumber`, `episodeNumber` | corpo da resposta |
-| `/api/v3/queue` | `downloadId`, `seriesId`, `episodeId` | corpo da resposta |
-| `/Items` (Jellyfin) | `ProviderIds.Tvdb/Tmdb/Imdb`, `SeriesId` | corpo da resposta |
-| `/transmission/rpc` | `hashString` | corpo da resposta |
-| `/api/v1/media` (Seerr) | `tvdbId`, `tmdbId`, `mediaType`, `status` | corpo da resposta |
+```
+title              offset 2
+alternateTitles    offset 52      ← 1.100 bytes de títulos alternativos
+path               offset 3943
+tvdbId             offset 4134    ← o teto (4096) corta ANTES daqui
+tmdbId             offset 4186
+```
+
+**A correção é a ORDEM das operações: extrair do corpo COMPLETO, depois truncar para guardar.** O
+extrator vê o JSON inteiro (onde estão os ids); o banco guarda o recorte higienizado. Há teste
+fixando isso (`extrair_tem_que_ser_antes_do_truncamento`), com um corpo onde o campo está depois do
+teto — e ele prova que extrair depois do truncamento perde o valor.
+
+**Desenho implementado:**
+
+- **Extrator declarativo por rota** (`extract_fields`), com caminho de campo:
+  `[].tvdbId` ou `arguments.torrents[].hashString`.
+- **Independente de `capture_body`** — dá para extrair sem guardar o corpo, que é o que resolve o
+  caso do transmission (rota que não se quer guardar).
+- **A âncora** (`correlation_key` + `correlation_kind`) é escolhida pela hierarquia do E12:
+  `tvdb > tmdb > imdb > torrent > path`. O conjunto completo vai em `extracted` (contexto).
+- **Valor vazio não vira chave** (`downloadId: ""` numa fila vazia não identifica nada, e faria
+  todas as transações vazias colidirem entre si).
+- **Corpo não-JSON não inventa valor**: devolve vazio e conta o descarte.
+
+**Config aplicada no e2e** (3 rotas): `/api/v3/series` (tvdb/tmdb/imdb/title/path),
+`/api/v3/queue` (downloadId/seriesId), `/transmission/rpc` (hashString).
+
+**Medição:**
+
+| rota | resultado |
+|---|---|
+| `/api/v3/series` (resposta **truncada=1**) | `correlation_key='371310' kind='tvdb'` — **o id depois do teto veio** |
+| `extracted` da mesma linha | `{"imdb":"tt13293588","path":"/animes/...","title":"Mushoku Tensei..."}` |
+| `/transmission/rpc` (rota em `ignore_paths`) | `correlation_key=<hash> kind='torrent'` |
+| o mesmo hash nos eventos do hub | **2 eventos** — `download_id` do Sonarr |
+
+**=> O TRACE FECHA:** o proxy extrai o hash da fase de download, e o hub tem o mesmo hash no evento
+do Sonarr. As duas pontas se ligam.
+
+#### TRÊS bugs encontrados ao ligar no e2e
+
+1. **O `ignore_paths` (etapa 1) anulava a extração.** Ele fazia `return` antes de gravar e levava a
+   extração junto: uma rota ignorada **nunca extraía**, mesmo com `extract_fields` declarado. Isso
+   tornava inúteis as duas declarações justamente na rota que mais precisa delas
+   (`/transmission/rpc`: volumosa e com credencial, mas dona do `hashString`). **Agora são
+   independentes:** a rota ignorada com valor extraído grava uma **linha magra**, com `path` marcado
+   `extraido:/transmission/rpc` para não poluir a leitura de tráfego. Extrair o que interessa de uma
+   rota que não se quer guardar é exatamente o ponto — **o valor tem 40 chars, o corpo é que é
+   grande.**
+
+2. **O extrator só tratava `[]` no início do caminho.** O caminho do transmission é
+   `arguments.torrents[].hashString` (lista **dentro de um objeto**) e devolvia vazio **em
+   silêncio** — descoberto num exemplo de depuração, **não** num teste. Corrigido para aceitar `[]`
+   em qualquer posição.
+
+3. **O JSON truncado não parseia** (confirmado: *"Expecting property name… char 4094"*). A extração
+   precisa rodar antes; e quando recebe corpo inválido, devolve vazio e **reporta o descarte** em vez
+   de devolver ids soltos de um texto cortado — era o que a regex fazia, e estava errado.
+
+**10 testes novos** (`tests/proxy_extract.rs`), incluindo o caso do `[]` aninhado e o do valor vazio.
+**Total: 33 testes.**
 
 #### ETAPA 4 — Estrutura de correlação — **viável: o elo já foi provado**
 
