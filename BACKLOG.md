@@ -348,13 +348,23 @@ nginx", e a conclusão de "não fazer" valia para *isso*. Para o que o usuário 
 poucos passos de ser o lugar certo: já tem servidor, cliente e `tower`; já fala com metade dos
 serviços; e o tráfego interno é HTTP sem TLS.
 
-**Relatório de análise — o que falta decidir:**
-1. **Escopo de serviços**: só os 2 fluxos Leste-Oeste reais (sonarr→transmission,
-   seerr→sonarr/jellyfin), ou tudo que não sai da rede?
-2. **Metadado ou corpo**: logar só `quem→quem/status/ms/bytes` (seguro) ou também o payload
-   (útil pra debug, mas passa a guardar credencial de API em SQLite)?
-3. **Sempre ligado ou opt-in**: proxy ligado por padrão ou por `--proxy` (padrão das flags do hub)?
-4. **Onde mora a tabela de rotas do proxy**: junto do `events.json` (uma config só) ou separada?
+**DECISÕES (20/09/2026):**
+1. **Escopo: TUDO que não sai da rede.** Não só os 2 fluxos mapeados — qualquer tráfego
+   Leste-Oeste entre containers da `media_net`. O que sai/entra do host fica de fora (regra).
+2. **Metadados, por enquanto.** `origem`, `destino`, método, caminho, status, ms, bytes de
+   request e response. **Sem corpo** — nada de payload/token em SQLite nesta fase. (Quando/se
+   quiser corpo, é opt-in por rota, com mascaramento de header de auth.)
+3. **Sempre ligado.** Não é flag: o proxy sobe junto do hub. Implica que o hub **não pode
+   dormir** (nada de Sablier nele) — vira dependência de caminho, não só de mensageria.
+4. **Tabela de rotas separada.** Arquivo próprio de config do proxy, distinto do `events.json`
+   (que segue governando o `/ingest` e os topics). Uma coisa é rotear evento; outra é
+   interceptar tráfego — e elas mudam por razões diferentes.
+
+**Consequência do item 1 + 4 (o que isso obriga a resolver):** com "tudo que não sai da rede" e
+uma tabela separada, o proxy precisa saber **o que é "sair da rede"** para não interceptar. Ou
+seja, a config do proxy tem que declarar o **bypass**: o próprio hub, o nginx, e os destinos de
+egress (internet). Sem isso, o item 1 vira loop ou vira saída de rede — os dois estão na lista de
+riscos.
 
 **Ordem sugerida (cada fase entregável sozinha):**
 1. Proxy + log de metadados para **1 fluxo** (sonarr→transmission), comparando com o log do nginx.
