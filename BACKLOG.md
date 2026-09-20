@@ -730,43 +730,70 @@ método, caminho, status, bytes e ms. Mas dois buracos ficam visíveis:
 
 ---
 
-#### PARTE 1 — Correlação: **o elo já existe e já trafega**
+#### PARTE 1 — Correlação: a chave certa **NÃO é o hash**
 
-**O identificador comum é o HASH DO TORRENT**, e a prova é medida, não deduzida:
+> **Correção de rumo importante.** A primeira versão deste estudo propôs o **hash do torrent**
+> como elo. O usuário objetou: *"não tem outra opção? lembre-se que o sistema gerencia tudo que
+> ocorrer **mesmo depois do download terminar**"*. Ele está certo, e a medição confirma: o hash
+> **morre no import**. A chave certa é o **`tvdbId`**.
 
-- O hub já grava o hash como **`download_id`** no evento do Sonarr (é um dos `fields` do mapa de
-  rotas em `events.json`, e aparece em 13 eventos reais).
-- O Transmission expõe **o mesmo hash** como `hashString`.
-- Cruzando os dois conjuntos: **13 de 13 hashes coincidiram**.
+**Por que o hash não serve.** Cobertura medida nos eventos reais do hub:
+
+| evento | total | tem hash | tem `series_id` | tem episódio |
+|---|---|---|---|---|
+| Download | 16 | 13 | 16 | 16 |
+| Grab | 16 | 13 | 16 | 16 |
+| SeriesAdd | 4 | **0** | 4 | 0 |
+| SeriesDelete | 3 | **0** | 3 | 0 |
+| **EpisodeFileDelete** | 3 | **0** | 3 | 3 |
+
+O `EpisodeFileDelete` é a prova do ponto: **zero hash**, mas o episódio está identificado. Todo o
+pós-download (import, rename, scan, upgrade, delete) acontece **sem torrent** — logo, sem hash.
+
+**O `tvdbId` cruza os TRÊS sistemas.** Verificado ponta a ponta, com o mesmo título:
 
 ```
-Sonarr (evento do hub)              Transmission (via proxy)
-2C386F2B4DCD6EF17A1DE60F55A8CAF5F5C2B0F4  ==  2C386F2B4DCD6EF17A1DE60F55A8CAF5F5C2B0F4
-FA27479E6A77DB25748BF7DA62108D9506F931E5  ==  FA27479E6A77DB25748BF7DA62108D9506F931E5
-(... 13 de 13 coincidem ...)
+Sonarr:   tvdbId=371310                                    'Mushoku Tensei: Jobless Reincarnation'
+Jellyfin: Tvdb=371310   Tmdb=94664                         'Mushoku Tensei: Jobless Reincarnation'
+Seerr:    tvdbId=371310 tmdbId=94664   {status:4, mediaType:tv}
 ```
 
-**O que falta é só a extração.** O proxy **já vê** a chamada que traz o hash — é o
-`POST /transmission/rpc` com corpo de ~496 bytes (`torrent-get`, a lista de torrents). O hash está
-**dentro do corpo da resposta**, e como hoje só se guarda metadados, ele se perde.
+**O mesmo `371310` nos três.** E o Seerr expõe **os dois** ids (`tmdbId` e `tvdbId`), o que fecha
+a ponte entre o mundo TMDB (Seerr) e o mundo TVDB (Sonarr/Jellyfin).
 
-**Custo da correlação: baixo, e sem componente novo.** É a mesma técnica que o
-`mascarar_sensiveis` já usa — olhar o corpo que **já passa** e extrair dele um campo específico,
-sem persistir o corpo. Precisaria de:
+**A hierarquia de identificadores, medida:**
 
-1. Um extrator por rota (só para as que importam): do `/transmission/rpc` tirar `hashString`; do
-   evento do hub já vem `download_id`.
+| identificador | cobre o quê | sobrevive pós-download | cobertura observada |
+|---|---|---|---|
+| `hash` / `download_id` | o torrent (só a fase de download) | **não** — morre no import | 13/16 eventos |
+| **`tvdbId`** | **o título, entre sistemas** | **sim** (id externo) | 54 eventos, 3 sistemas |
+| `series_id` + season + ep | o episódio dentro do Sonarr | **sim** | **100% dos eventos** |
+| `path` do arquivo | o arquivo no disco (o que o Jellyfin indexa) | **sim** | 14 arquivos reais |
+
+**Desenho recomendado: `tvdbId` como chave primária do trace, `hash` como detalhe da fase de
+download.** O trace fica ancorado no **título/episódio** (que vive para sempre) e o hash entra
+como atributo de uma das etapas, não como a espinha.
+
+**Custo: baixo, e sem componente novo.** O `tvdbId` **já está no evento do hub** (é um dos campos
+do payload, 54 ocorrências) e **já passa pelo proxy** — quando o Seerr consulta o Sonarr ou o
+Jellyfin, os ids vêm nas respostas. Mesma técnica do `mascarar_sensiveis`: olhar o corpo que
+**já passa** e extrair um campo, sem persistir o corpo. Precisaria de:
+
+1. Um extrator por rota: do `/api/v3/*` do Sonarr tirar `tvdbId`; do Jellyfin idem; o hub já tem
+   `tvdb_id` no payload do evento.
 2. Uma coluna `correlation_id` em `proxied_requests` (nullable, indexada) — mesmo padrão do
    `idempotency_key` que o hub já usa em `events`.
-3. Um `GET /trace/{hash}` que junta as duas tabelas: a linha do tempo do torrent, do evento do
-   Sonarr até o RPC no Transmission.
+3. Um `GET /trace?tvdb=371310` que junta as tabelas: a linha do tempo do **título** — pedido no
+   Seerr → busca no Sonarr → grab → download no Transmission → import → indexação no Jellyfin →
+   rename/upgrade/delete. **Tudo**, não só a janela do download.
 
-**O que isso habilita:** responder "o download deste episódio — quem pediu, quando chegou no
-Transmission, quanto demorou em cada salto". É a jornada ponta a ponta.
+**O que isso habilita:** responder "esta série — quem pediu, quando chegou, onde está, o que já
+aconteceu com ela". É o que o usuário descreveu: o sistema gerencia **tudo que ocorrer**, e o
+trace tem que acompanhar isso.
 
-**O que NÃO resolve:** as chamadas que não têm hash (ex.: `RefreshSeries`, que não é de um
-torrent). Para essas, a correlação só é possível por **tempo + sessão** — mais frágil. Vale
-registrar como limite honesto em vez de prometer trace completo.
+**Limite honesto remanescente:** chamadas que não tocam um título (ex.: `RefreshSeries` global,
+sem `seriesId`) não têm `tvdbId` para ancorar. Para essas, resta **tempo + origem** — mais frágil.
+Vale registrar como limite em vez de prometer trace universal.
 
 ---
 
@@ -819,8 +846,10 @@ o corpo entra como exceção declarada, rota a rota.
 
 #### Recomendação de ordem
 
-1. **Correlação primeiro** — o elo já existe (13/13 provados), o custo é baixo, e é o que
-   transforma "log de chamadas" em "trace". Não mexe na decisão de metadados.
+1. **Correlação primeiro, ancorada no `tvdbId`** (não no hash — ver a correção de rumo na
+   Parte 1). O id já existe nos três sistemas e sobrevive ao download; é o que transforma "log de
+   chamadas" em "trace" e cobre o ciclo inteiro, não só a janela do torrent. Não mexe na decisão
+   de metadados.
 2. **Corpo do comando depois**, restrito ao `/api/v3/command` (14,5% do volume, zero credencial),
    como opt-in declarado. Resolve o "qual ação foi pedida" sem abrir o corpo de tudo.
 3. **Não ligar captura no `/transmission/rpc`** — é o de maior volume, menor valor e maior risco.
