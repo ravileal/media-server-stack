@@ -244,7 +244,7 @@ certo é o **(b)**: o (a) mantém o serviço residente, só dormindo. Decisão d
 
 **Encaminhamento**: o caminho **(b)** virou o **item 12** (P2).
 
-### E2. Scripts do Sonarr como comandos efêmeros — **estudado em 17/09/2026**
+### E2. Scripts do Sonarr como comandos efêmeros — **estudado em 17/09/2026, FECHADO**
 
 **O invariante já vale no e2e** — e com o modelo certo: uma notificação **Webhook nativa** do Sonarr
 apontando para `http://bus:8095/ingest`, nenhum script dentro do container. O resto é coberto pelos
@@ -266,6 +266,17 @@ timeout próprio de 10 min. Tirar o mount desliga o hook **sem apagar arquivo ne
 
 **Conclusão**: o único caminho para fechar o invariante no prod é o **deploy do hub** (decisão do
 user, hoje suspensa). Sem ele, o `CustomScript` fica. O resto é limpeza — **item 13**.
+
+**FECHADO (19/09/2026): não é pendência — foi superado.** O estudo foi escrito quando o caminho para
+fechar o invariante no prod era *deployar o hub*. O que estamos construindo agora é **outra versão do
+sistema**, então "o prod ainda tem o `CustomScript`" deixa de ser furo em aberto e vira **consequência
+natural de quando o prod for reconstruído** — não há o que perseguir nem o que atualizar no prod
+agora. O invariante já vale no e2e (Webhook nativa → `http://bus:8095/ingest`, nenhum script dentro
+de container de serviço), e é isso que a versão nova carrega.
+
+O que sobra do E2 é só a **limpeza do prod** (o `CustomScript` do Sonarr e os resíduos do qBittorrent),
+e ela **não é trabalho próprio** — é item do pacote de limpeza/OK do prod, que acontece junto com o
+redeploy. Ver **item 13**.
 
 ---
 ### E3. Config JSON refletida online (sem reiniciar o hub)
