@@ -420,10 +420,64 @@ enquanto" está no schema, não só no comentário.
    não estava no `bypass.self_names`. É exatamente o risco "loop de proxy" se materializando, e a
    correção é declarativa (o nome entra no bypass), não no código.
 
-**O que ainda não está feito (fases 2-3 do plano, não pedidas):** apontar os **nomes reais** dos
-serviços para o proxy (hoje o teste mandou o `Host` na mão; em produção isso é registro/alias de
-rede, no padrão do E5) e a retenção própria exposta num `GET /proxied` mais rico. A tabela já
-nasce coberta pela retenção de 30 dias do hub, porque herda o `--retention-days`.
+**ESCOPO LIGADO EM TODA CONEXÃO INTERNA (20/09/2026, commits `154fb76` e `29d7f1f`).** A pedido
+do usuário, o proxy passou a interceptar **toda** conexão Leste-Oeste:
+
+| fluxo | antes | agora |
+|---|---|---|
+| sonarr → transmission | `vpn:9091` | **`bus:9090`** → `vpn:9091` |
+| seerr → sonarr | `sonarr:8989` | **`bus:8989`** → `sonarr:8989` |
+| seerr → jellyfin | `jellyfin:8096` | **`bus:8096`** → `jellyfin:8096` |
+| nginx → serviços | direto | **fica direto** (é o ingress, está no `bypass`) |
+
+O proxy escuta **uma porta por destino** (`9090=vpn, 8989=sonarr, 8096=jellyfin, 5055=seerr`),
+porque uma porta só não tem como saber qual alvo se quer. Tráfego real registrado, com o Seerr
+reiniciado e a config nova: `seerr → sonarr:8989 /api/v3/queue status=200`,
+`seerr → sonarr:8989 /api/v3/command status=201`, `sonarr → vpn:9091 /transmission/rpc status=200`.
+
+**ACHADO QUE MUDA A DECISÃO "METADADOS" (o mais importante desta fase).** Com tráfego real,
+descobri que **15 de 20 transações gravadas carregavam a API key do Sonarr em texto claro**, no
+próprio PATH:
+
+```
+/api/v3/queue?apikey=fcc5fd8046a9484491e27ef36a354dc9&includeEpisode=true
+```
+
+Ou seja: **"metadados, não corpo" não protege sozinho** — metadado inclui o path, e o cliente
+real (Seerr → Sonarr) autentica por **querystring**. A decisão do usuário estava certa na
+intenção e incompleta na implementação.
+
+Corrigido com `mascarar_sensiveis` (`apikey`, `api_key`, `token`, `password`, `secret`, `auth`,
+`session`, `sig`, `signature`): mascara o **valor** e preserva a **chave** (`?apikey=***`) —
+saber que houve credencial é útil, saber qual é é risco. O encaminhamento usa o caminho
+**original** (o destino precisa autenticar); só o que se **persiste** é mascarado. Essa separação
+entre encaminhar e persistir é o ponto todo. As 22 linhas já escritas foram **purgadas** (o banco:
+69 → 47 transações, **0 credenciais expostas**), porque credencial em repouso é risco.
+
+Prova de que o mascaramento não quebrou o caminho: o Seerr **autentica** através do proxy
+(retorna os quality profiles reais) **e** o log guarda `apikey=***` — as duas coisas ao mesmo tempo.
+
+**Três bugs de implementação que só apareceram com tráfego real** (os 8 testes de unidade não
+pegavam nenhum):
+
+1. **O mapa de portas vinha vazio em silêncio.** JSON só tem chave string, e o `serde_json` não
+   converte string→inteiro em chave de mapa por padrão: com `BTreeMap<u16, String>` a config
+   parecia certa e não carregava (o proxy dizia "fora do escopo").
+2. **A porta vinha do `ConnectInfo`** — que é a do **cliente** (efêmera, tipo `57942`), não a do
+   socket. Só apareceu instrumentando: `porta_local=57942 portas_conhecidas=["9090"]`.
+3. **O escopo era decidido pelo `Host` recebido**, então quando o cliente pedia `bus:9090` para
+   alcançar o `vpn`, o proxy via **o próprio nome** no bypass e recusava com 502. A decisão tem
+   que ser sobre o **destino resolvido**.
+
+**Armadilha do nome compartilhado (medida, não suposta):** se `sonarr` apontar para o proxy **e**
+o Sonarr real continuar respondendo por `sonarr`, o Docker faz **round-robin** entre os dois — no
+teste, **3 de 6 requisições furaram o proxy**. Metade do tráfego escaparia e o log mentiria por
+omissão. Para interceptar por **nome**, o alvo real tem que **sair do caminho** (virar
+`sonarr-real`); por **porta**, não há esse problema — e foi o caminho escolhido.
+
+**O que ainda não está feito:** a retenção própria exposta num `GET /proxied` mais rico (a tabela
+já nasce coberta pelos 30 dias do hub, porque herda o `--retention-days`), e o mesmo esquema no
+**prod** — que depende do redeploy (hoje suspenso).
 
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
