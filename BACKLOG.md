@@ -949,17 +949,67 @@ chamar /api/v3/queue         -> proxied_total delta=+1
 **Os quatro critérios passaram:** ignora a rota declarada, mantém as úteis, **e o fluxo entre
 serviços não quebrou** — a request ignorada continua sendo encaminhada e respondida de verdade.
 
-#### ETAPA 2 — Salvar payload — **viável, com teto obrigatório**
+#### ETAPA 2 — Salvar payload — **✅ IMPLEMENTADA (commit `1839a74`, `247e4bf`)**
 
 Volume medido: request 218.713 B, response 741.969 B (1.000 transações).
 
 **Risco concreto medido:** uma **única** request carrega **44.420 B** — um magnet com **credencial
-de tracker**. E uma resposta chegou a **44.827 B**.
+de tracker**. E uma resposta chegou a **44.827 B**. Sem teto, o SQLite incha e guarda segredo de
+terceiro.
 
-Sem teto, o SQLite incha e guarda segredo de tracker. **Teto proposto: 4 KB por payload + flag
-`truncated`**, guardando o **hash do corpo completo** (para provar integridade sem guardar o
-conteúdo). Mesmo padrão do mascaramento: o que se encaminha é íntegro, o que se persiste é
-recortado e higienizado.
+**Desenho implementado:**
+
+- **Captura OPT-IN POR ROTA** (`capture_body` na config). A lista nasce **vazia**: o padrão
+  continua sendo "só metadados", a decisão original do usuário. Mesmo padrão de
+  `LITEFIN_PLUGIN`/`SABLIER`/`BUS`.
+- **Por rota, e não por flag global**, porque o risco e o volume variam brutalmente:
+  `/api/v3/command` tem **36 B** e traz `{"name":"RefreshSeries"}`; `/transmission/rpc` tem
+  **44 KB** e traz credencial de tracker. Um flag global obrigaria a escolher entre não ter um ou
+  guardar o outro.
+- **Teto padrão: 4 KB** (o maior corpo útil medido é 970 B).
+- **O hash é do corpo COMPLETO**, mesmo quando o texto guardado está truncado — é o que permite
+  dizer "truncado, mas sei exatamente o que era". Há teste específico para isso.
+- Corpo binário cai para **base64**, sem dependência nova (~20 linhas).
+
+**Config aplicada no e2e:**
+
+```json
+"capture_body": [
+  { "destination": "sonarr", "path_prefix": "/api/v3/command", "response": false,
+    "motivo": "o corpo diz QUAL ação foi pedida (36B, sem credencial)" },
+  { "destination": "sonarr", "path_prefix": "/api/v3/series",  "response": true,
+    "motivo": "a resposta traz tvdbId/tmdbId/imdbId — os ids que ancoram o trace (etapa 3)" }
+],
+"max_body_bytes": 4096
+```
+
+**Medição final** (tráfego real, 4 critérios):
+
+| critério | resultado |
+|---|---|
+| rota declarada (`/command`) guarda o corpo | **SIM** — `{"name":"RefreshSeries"}` |
+| rota não declarada (`/queue`) guarda corpo | **NÃO** (correto — o padrão se mantém) |
+| o corpo guardado é legível | **SIM** — dá para ver **qual** comando foi pedido |
+| o hash confere com o corpo real | **SIM** — `161859df…` bate com o `sha256sum` independente |
+
+**O ganho prático:** o log passou a dizer **qual ação foi pedida** — `RefreshSeries`,
+`RefreshMonitoredDownloads` — em vez de apenas "houve um POST".
+
+**DOIS bugs encontrados ao ligar no e2e** (invisíveis nos 8 testes de unidade, porque estes
+chamam a função direto e não o caminho HTTP):
+
+1. **O `SELECT` de `list_proxied` não trazia as colunas novas**, e a struct `ProxiedRequest`
+   também não as tinha na serialização. O dado **estava gravado** no SQLite (confirmado lendo o
+   banco direto), mas a API devolvia `null` — e depois passou a devolver **500**. Ou seja: o
+   instrumento de leitura mentia sobre o próprio sucesso da escrita.
+2. Antes disso, eu quase concluí "a captura não funciona": o teste lia `GET /proxied` e via tudo
+   vazio. Lendo o **banco direto**, as linhas com corpo estavam lá, com o hash batendo. **O
+   instrumento estava errado de novo, não a regra** — a segunda vez nesta etapa (a primeira foi
+   na etapa 1, com a janela deslizante do `?limite=`).
+
+**Lição que vale para a etapa 3:** quando o resultado esperado não aparece, **verificar o
+instrumento antes de concluir que a regra falhou**. Nos dois casos desta etapa o código estava
+certo e a medição é que estava olhando para o lugar errado.
 
 #### ETAPA 3 — Extrair os valores — **viável: a técnica já está no código**
 
