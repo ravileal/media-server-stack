@@ -284,73 +284,82 @@ Hoje o `events.json` é lido **uma vez no boot**; mudança exige restart. Estuda
 (observar o arquivo, ou recarregar por endpoint), mantendo a validação que hoje recusa subir com
 tópico inexistente, e o reconcile aditivo que nunca remove.
 
-### E4. Módulo Proxy no hub — **estudado em 20/09/2026, DECIDIDO: não fazer**
+### E4. Módulo Proxy no hub — **estudado em 20/09/2026, ESCOPO REAL DEFINIDO**
 
-**O achado que muda o enunciado: metade do E4 já está construída — e a outra metade é a errada.**
-O estudo foi escrito pedindo "um proxy que permita **rastrear e logar** as interações". Fui ler o
-hub antes de projetar e a instrumentação **já existe e já está em uso**:
+**O desenho (do usuário, que corrige meu primeiro entendimento):** o hub vira um **proxy
+transparente** que recebe **todo o tráfego que circula dentro do sistema** — exceto o que sai e
+entra do host — e loga **request e response, de onde veio e para onde vai**. Objetivo: **visão do
+que acontece por dentro**. O módulo de webhooks e de comandos **continua igual**; isto é uma
+capacidade nova, não uma mudança no que já existe.
 
-`GET /metrics` (medido agora no e2e, com o sistema vivo):
-```json
-{"attempts_total":227,"deliveries":{"delivered":33,"permanent_failure":37},
- "events_total":40,"subscribers":7,"topics":8}
-```
+**Onde o tráfego realmente está (levantado agora no e2e):**
 
-E o rastreio não é um contador agregado — é **por tentativa**, no schema
-(`src/db/migration.rs`, tabela `attempts`):
-
-| coluna | o que registra |
-|---|---|
-| `delivery_id` + `attempt_number` | qual entrega, qual tentativa |
-| `status_http` / `exit_code` | o resultado, nos dois tipos de destino |
-| `output` / `error` | **o corpo da resposta e o erro** |
-| `ms` | duração da tentativa |
-| `created_at` | quando |
-
-Com índices em `deliveries(updated_at)`, `deliveries(subscriber_id)` e `attempts(delivery_id)`, o
-`GET /deliveries?status=&topic=&limite=` filtra por status e tópico, e
-`POST /deliveries/{id}/retry` reagenda uma falha na mão. Tentativa -> erro -> retry é o que o E4
-pediu, **por entrega e por subscriber**, já em SQLite com retenção de 30 dias.
-
-**O que sobra do E4, então, é só o "proxy"** — e aí é que ele não se sustenta, por três razões:
-
-1. **O ganho de rastreio é negativo.** O hub já vê tudo que **é dele**: 40 events, 227 tentativas,
-   falhas classificadas. O que um proxy acrescentaria é o tráfego que **não** passa pelo hub — e
-   para esse tráfego o hub é um ponto cego: ele não tem sessão, cookie, header de auth nem o
-   contexto de quem pediu. Um proxy no hub logaria "GET /api/v3/series 200" sem saber de quem.
-2. **Custo em latência num caminho que hoje não tem intermediário.** O hub fala **direto** com o
-   subscriber (`destinations/webhook.rs`). Pôr o hub no meio de todo HTTP da stack insere um salto
-   — em Rust + SQLite, com escrita por entrega — num caminho que hoje é direto. O E4 já pedia medir
-   isso; a resposta é que **não há o que ganhar que justifique medir**.
-3. **O nginx já é o ingress, e já loga.** Todo tráfego dos serviços entra por ele, com `Host`
-   roteando e access_log. Um proxy no hub seria um **segundo** ingress — e o invariante do usuário
-   é explícito: **1 ingress** (auditado: "0 script em container de serviço, 1 ingress").
-
-**Comparação com o nginx (que o E4 pedia fazer):**
-
-| | nginx (hoje) | proxy no hub (hipótese) |
+| fluxo | passa pelo hub? | natureza |
 |---|---|---|
-| posição | ingress, todo o tráfego dos serviços | ao lado, sem substituir |
-| log | access_log por request, com Host/URL/status | SQLite por entrega |
-| conhece o domínio | não (é HTTP genérico) | sim (sabe o que é `media.imported`) |
-| auth/sessão | sim (termina TLS, vê os headers) | não |
-| custo | já está no caminho | **novo salto** |
+| sonarr → hub | ✅ **sim** (Webhook nativo → `http://bus:8095/ingest`) | já logado |
+| hub → jellyfin, sonarr, translator, transmission | ✅ **sim** (5 subscribers, 60 entregas, 227 tentativas) | já logado |
+| sonarr → transmission (`vpn:9091/transmission`) | ❌ **não** | RPC de download client |
+| seerr → sonarr / jellyfin | ❌ **não** | pedidos, biblioteca |
+| jellyfin → internet (metadata) | ❌ não | **sai da rede** |
+| transmission → internet (torrents) | ❌ não | **sai da rede** |
+| qualquer → host:32560 | ❌ não | **sai da rede** |
 
-O nginx ganha onde o E4 queria ganhar (ver todo o tráfego), e o hub ganha onde o nginx não
-alcança (ver o significado das entregas). **São camadas diferentes — e as duas já existem.** Juntar
-as duas num componente só daria o pior dos dois: um ingress que não entende HTTP de verdade,
-logando entrega que não é dele.
+Leitura: **o hub já é o maior nó do tráfego Leste-Oeste**, mas o que ele vê hoje é só o que é
+**dele** (as entregas que ele mesmo faz). O que o E4 pede é enxergar **o resto** — e o "resto" tem
+duas partes bem diferentes:
 
-**DECISÃO (20/09/2026): não fazer.** O rastreio que o E4 pediu **já está entregue** pelo par
-`attempts` + `/metrics` + `/deliveries`, com retry manual e retenção. O proxy não se justifica:
-duplicaria o ingress (contra o invariante), custaria latência num caminho hoje direto, e logaria
-tráfego sem contexto de sessão. Se um dia a pergunta virar "quero ver o tráfego *entre* os serviços
-com o significado do domínio", aí o caminho é **correlação** (o hub já tem `idempotency_key` em
-`events`, e o nginx tem o `$request_id`) — não um proxy novo.
+- **Leste-Oeste real** (sonarr→transmission, seerr→sonarr/jellyfin): é isto que faz sentido
+  interceptar. Volume baixo, mas é onde as integrações se quebram caladas — foi por aqui que o
+  `SONARR_API_KEY` vazio e o download órfão passaram sem ninguém ver.
+- **Saída pra internet / host**: o usuário **já excluiu explicitamente**. Faz sentido: egress é
+  outro problema (privacidade, TLS, volume), e o proxy não deve virar saída de rede.
 
-**Nota de método:** o E4 ficou parado porque o enunciado pedia "definir escopo: só HTTP da LAN? só
-os serviços?" — e eu tratei isso como pergunta ao usuário. Lendo o hub, a resposta apareceu sozinha:
-o escopo do que vale rastrear **já é** o que entra no hub, e ampliar daí só degrada.
+**Como se faz transparente (o desenho técnico):**
+
+1. **O hub já tem o essencial**: `axum 0.8` (servidor HTTP), `reqwest` (cliente, com rustls) e
+   **`tower`** — que é exatamente a camada de middleware de proxy. Não é começar do zero: é um
+   `service` de forwarding em vez de um `handler` de negócio.
+2. **Transparência sem mudar os serviços**: o modo mais limpo é **nome de serviço + alias de
+   rede**, no padrão que o E5 já usa (serviço pelo papel, alias preservando o nome antigo). O
+   serviço de destino ganha um alias que aponta pro hub, e o hub resolve o destino real pelo
+   `Host`/porta. Assim **nenhum container cliente é editado** — some editar 6 lugares e troca por
+   uma variável, igual ao `VPN_PROXY`.
+3. **O que se loga por transação**: `origem`, `destino`, método, caminho, status do response,
+   latência, bytes de request e response. O esquema de `attempts` que já existe
+   (`status_http`, `ms`, `output`, `error`) é o molde — o proxy seria uma tabela irmã
+   (`proxied_requests`), com a mesma retenção de 30 dias e o mesmo cleanup.
+4. **TLS**: o tráfego interno é **HTTP puro** dentro da `media_net` (o nginx termina TLS na borda).
+   Isso é o que torna a interceptação viável sem CA própria — **não há o que descriptografar**.
+   É a condição que faz este desenho ser simples aqui e complicado em qualquer lugar com mTLS.
+
+**Os riscos, honestos:**
+
+| risco | por quê | mitigação |
+|---|---|---|
+| **mitm involuntário** (dado) | o hub passa a ver corpos de request/response que hoje não são dele (tokens, credenciais de API dos serviços) | logar **metadados por padrão**; corpo só opt-in, e mascarar headers de auth |
+| **ponto único de falha** | hoje sonarr→transmission é direto; com o proxy, o hub cai e o download para | o hub é leve (Rust) mas é serviço que **não pode dormir** (nada de Sablier nele) |
+| **latência** | insere um salto em fluxo hoje direto | medir; o volume Leste-Oeste é baixo (RPC de download client, não streaming) |
+| **loop de proxy** | se o alias pegar o próprio hub ou o nginx, o tráfego pode voltar | regra explícita de bypass para o próprio hub e para o que sai da rede |
+| **volume** | se um dia entrar mídia/streaming, o log cresce sem limite | allowlist por serviço; streaming **fora** por definição |
+
+**Não é o que eu havia concluído antes.** Minha primeira leitura tratou o E4 como "substituir o
+nginx", e a conclusão de "não fazer" valia para *isso*. Para o que o usuário descreveu —
+**interceptação do tráfego interno, com o nginx intacto** — o desenho é coerente e o hub está a
+poucos passos de ser o lugar certo: já tem servidor, cliente e `tower`; já fala com metade dos
+serviços; e o tráfego interno é HTTP sem TLS.
+
+**Relatório de análise — o que falta decidir:**
+1. **Escopo de serviços**: só os 2 fluxos Leste-Oeste reais (sonarr→transmission,
+   seerr→sonarr/jellyfin), ou tudo que não sai da rede?
+2. **Metadado ou corpo**: logar só `quem→quem/status/ms/bytes` (seguro) ou também o payload
+   (útil pra debug, mas passa a guardar credencial de API em SQLite)?
+3. **Sempre ligado ou opt-in**: proxy ligado por padrão ou por `--proxy` (padrão das flags do hub)?
+4. **Onde mora a tabela de rotas do proxy**: junto do `events.json` (uma config só) ou separada?
+
+**Ordem sugerida (cada fase entregável sozinha):**
+1. Proxy + log de metadados para **1 fluxo** (sonarr→transmission), comparando com o log do nginx.
+2. Estender por allowlist e decidir metadado vs corpo com dado real na mão.
+3. Retenção/cleanup próprios (reusar o do hub) e um `GET /proxied` para consultar.
 
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
