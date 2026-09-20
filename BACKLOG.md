@@ -284,10 +284,73 @@ Hoje o `events.json` é lido **uma vez no boot**; mudança exige restart. Estuda
 (observar o arquivo, ou recarregar por endpoint), mantendo a validação que hoje recusa subir com
 tópico inexistente, e o reconcile aditivo que nunca remove.
 
-### E4. Módulo Proxy no hub
-Ampliar o escopo do hub para incluir um **proxy** que permita rastrear e logar as interações que
-passam por ele. Definir escopo: só HTTP da LAN? só os serviços da stack? impacto em latência?
-Comparar com o nginx que já faz parte do caminho.
+### E4. Módulo Proxy no hub — **estudado em 20/09/2026, DECIDIDO: não fazer**
+
+**O achado que muda o enunciado: metade do E4 já está construída — e a outra metade é a errada.**
+O estudo foi escrito pedindo "um proxy que permita **rastrear e logar** as interações". Fui ler o
+hub antes de projetar e a instrumentação **já existe e já está em uso**:
+
+`GET /metrics` (medido agora no e2e, com o sistema vivo):
+```json
+{"attempts_total":227,"deliveries":{"delivered":33,"permanent_failure":37},
+ "events_total":40,"subscribers":7,"topics":8}
+```
+
+E o rastreio não é um contador agregado — é **por tentativa**, no schema
+(`src/db/migration.rs`, tabela `attempts`):
+
+| coluna | o que registra |
+|---|---|
+| `delivery_id` + `attempt_number` | qual entrega, qual tentativa |
+| `status_http` / `exit_code` | o resultado, nos dois tipos de destino |
+| `output` / `error` | **o corpo da resposta e o erro** |
+| `ms` | duração da tentativa |
+| `created_at` | quando |
+
+Com índices em `deliveries(updated_at)`, `deliveries(subscriber_id)` e `attempts(delivery_id)`, o
+`GET /deliveries?status=&topic=&limite=` filtra por status e tópico, e
+`POST /deliveries/{id}/retry` reagenda uma falha na mão. Tentativa -> erro -> retry é o que o E4
+pediu, **por entrega e por subscriber**, já em SQLite com retenção de 30 dias.
+
+**O que sobra do E4, então, é só o "proxy"** — e aí é que ele não se sustenta, por três razões:
+
+1. **O ganho de rastreio é negativo.** O hub já vê tudo que **é dele**: 40 events, 227 tentativas,
+   falhas classificadas. O que um proxy acrescentaria é o tráfego que **não** passa pelo hub — e
+   para esse tráfego o hub é um ponto cego: ele não tem sessão, cookie, header de auth nem o
+   contexto de quem pediu. Um proxy no hub logaria "GET /api/v3/series 200" sem saber de quem.
+2. **Custo em latência num caminho que hoje não tem intermediário.** O hub fala **direto** com o
+   subscriber (`destinations/webhook.rs`). Pôr o hub no meio de todo HTTP da stack insere um salto
+   — em Rust + SQLite, com escrita por entrega — num caminho que hoje é direto. O E4 já pedia medir
+   isso; a resposta é que **não há o que ganhar que justifique medir**.
+3. **O nginx já é o ingress, e já loga.** Todo tráfego dos serviços entra por ele, com `Host`
+   roteando e access_log. Um proxy no hub seria um **segundo** ingress — e o invariante do usuário
+   é explícito: **1 ingress** (auditado: "0 script em container de serviço, 1 ingress").
+
+**Comparação com o nginx (que o E4 pedia fazer):**
+
+| | nginx (hoje) | proxy no hub (hipótese) |
+|---|---|---|
+| posição | ingress, todo o tráfego dos serviços | ao lado, sem substituir |
+| log | access_log por request, com Host/URL/status | SQLite por entrega |
+| conhece o domínio | não (é HTTP genérico) | sim (sabe o que é `media.imported`) |
+| auth/sessão | sim (termina TLS, vê os headers) | não |
+| custo | já está no caminho | **novo salto** |
+
+O nginx ganha onde o E4 queria ganhar (ver todo o tráfego), e o hub ganha onde o nginx não
+alcança (ver o significado das entregas). **São camadas diferentes — e as duas já existem.** Juntar
+as duas num componente só daria o pior dos dois: um ingress que não entende HTTP de verdade,
+logando entrega que não é dele.
+
+**DECISÃO (20/09/2026): não fazer.** O rastreio que o E4 pediu **já está entregue** pelo par
+`attempts` + `/metrics` + `/deliveries`, com retry manual e retenção. O proxy não se justifica:
+duplicaria o ingress (contra o invariante), custaria latência num caminho hoje direto, e logaria
+tráfego sem contexto de sessão. Se um dia a pergunta virar "quero ver o tráfego *entre* os serviços
+com o significado do domínio", aí o caminho é **correlação** (o hub já tem `idempotency_key` em
+`events`, e o nginx tem o `$request_id`) — não um proxy novo.
+
+**Nota de método:** o E4 ficou parado porque o enunciado pedia "definir escopo: só HTTP da LAN? só
+os serviços?" — e eu tratei isso como pergunta ao usuário. Lendo o hub, a resposta apareceu sozinha:
+o escopo do que vale rastrear **já é** o que entra no hub, e ampliar daí só degrada.
 
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
