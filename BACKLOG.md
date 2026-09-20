@@ -889,6 +889,109 @@ o corpo entra como exceção declarada, rota a rota.
    como opt-in declarado. Resolve o "qual ação foi pedida" sem abrir o corpo de tudo.
 3. **Não ligar captura no `/transmission/rpc`** — é o de maior volume, menor valor e maior risco.
 
+### E13. Trace: plano de execução em 4 etapas — **viável e em execução (20/09/2026)**
+
+**Plano do usuário, validado etapa por etapa contra o que já existe:**
+
+1. **Mapear e isolar requests que não vão entrar** (o bypass/escopo)
+2. **Salvar o payload das requests**
+3. **Extrair os valores que interessam** dos payloads
+4. **Criar estrutura de correlação** para identificação
+
+A ordem está certa e cada etapa **depende da anterior**: sem a 1 guarda-se ruído; sem a 2 não há o
+que extrair; sem a 3 não há chave; sem a 4 as chaves não se ligam.
+
+---
+
+#### ETAPA 1 — Isolar o que não entra — **o mecanismo JÁ EXISTE**
+
+O bypass está implementado e testado (8 testes de unidade + E2E):
+
+| regra | valor hoje | função |
+|---|---|---|
+| `self_names` | `bus`, `localhost`, `127.0.0.1` | evita loop consigo mesmo (o 431 medido) |
+| `ingress` | `nginx` | não duplica o ingress |
+| `egress` | *(vazio)* | nada sai da rede hoje |
+| `services` | *(vazio)* | nenhum serviço excluído |
+
+**O que falta:** decidir o que **mais** não entra, com o tráfego real na mão (1.000 transações):
+
+| rota | requests | candidato a excluir? |
+|---|---|---|
+| `/transmission/rpc` | 341 | **sim** — maior volume (207KB req), tem credencial de tracker, pouca informação útil |
+| `/api/v3/queue` | 321 | **não** — é o polling que dá o estado da fila |
+| `/api/v3/command` | 320 | **não** — é o que se quer saber (a ação pedida) |
+| `/api/v3/qualityProfile` | 5 | **sim** — config estática, nunca muda |
+| `/Items`, `/api/v3/series`, `/api/v1/media`, `/api/v3/episode`, `/api/v1/request` | 1-4 cada | **não** — são exatamente as que trazem os ids |
+
+#### ETAPA 2 — Salvar payload — **viável, com teto obrigatório**
+
+Volume medido: request 218.713 B, response 741.969 B (1.000 transações).
+
+**Risco concreto medido:** uma **única** request carrega **44.420 B** — um magnet com **credencial
+de tracker**. E uma resposta chegou a **44.827 B**.
+
+Sem teto, o SQLite incha e guarda segredo de tracker. **Teto proposto: 4 KB por payload + flag
+`truncated`**, guardando o **hash do corpo completo** (para provar integridade sem guardar o
+conteúdo). Mesmo padrão do mascaramento: o que se encaminha é íntegro, o que se persiste é
+recortado e higienizado.
+
+#### ETAPA 3 — Extrair os valores — **viável: a técnica já está no código**
+
+O `mascarar_sensiveis` **já percorre** a query e decide campo a campo. O extrator é a **mesma
+caminhada**, com outra regra: em vez de apagar, **capturar**. Não é infraestrutura nova — é uma
+função irmã da que já existe.
+
+**7 extratores necessários** (regras declarativas, não código por rota):
+
+| rota | valor a extrair | onde está |
+|---|---|---|
+| `/ingest` (evento) | `tvdb_id`, `series_id`, `season`, `download_id` | já é JSON mapeado |
+| `/api/v3/series` | `tvdbId`, `tmdbId`, `imdbId`, `id` | corpo da resposta |
+| `/api/v3/episode` | `id`, `seasonNumber`, `episodeNumber` | corpo da resposta |
+| `/api/v3/queue` | `downloadId`, `seriesId`, `episodeId` | corpo da resposta |
+| `/Items` (Jellyfin) | `ProviderIds.Tvdb/Tmdb/Imdb`, `SeriesId` | corpo da resposta |
+| `/transmission/rpc` | `hashString` | corpo da resposta |
+| `/api/v1/media` (Seerr) | `tvdbId`, `tmdbId`, `mediaType`, `status` | corpo da resposta |
+
+#### ETAPA 4 — Estrutura de correlação — **viável: o elo já foi provado**
+
+O elo existe: **`tvdbId=371310` está no Seerr, no Sonarr e no hub** (medido).
+
+```sql
+proxied_requests
+  + correlation_key  TEXT  -- nullable, INDEXADO
+  + correlation_kind TEXT  -- 'tvdb' | 'episode' | 'torrent' | 'path'
+
+trace_keys
+  kind TEXT, value TEXT, first_seen TEXT, last_seen TEXT
+  PRIMARY KEY (kind, value)
+```
+
+**Por que a chave é escrita em dois tempos:** a request `seerr → sonarr` **não tem `tvdbId` no
+path**. O extrator pega o `tvdbId` do **corpo da resposta** e grava na **mesma linha**
+(`correlation_key`). A correlação acontece **depois** de a request ter passado — e é justamente
+por isso que ela precisa ser gravada, não decidida na hora.
+
+**A hierarquia de chaves (do E12), aplicada:** `tvdbId` ancora o **título**; `season`+`ep` ancoram
+o **episódio**; `hash`/`path` ancoram o **arquivo**. Cada camada responde uma pergunta e nenhuma
+sozinha cobre tudo.
+
+---
+
+#### Veredito
+
+| etapa | viável? | base |
+|---|---|---|
+| 1. isolar o que não entra | ✅ | mecanismo já existe (8 testes + E2E) |
+| 2. salvar payload | ✅ | com teto de 4 KB — há 44 KB e credencial de tracker |
+| 3. extrair valores | ✅ | mesma técnica do `mascarar_sensiveis` |
+| 4. estrutura de correlação | ✅ | o elo `tvdbId` já foi provado (3 sistemas) |
+
+**O limite honesto que permanece:** requests que **não mencionam título** (`{"name":"RefreshSeries"}`
+sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** — registrado como
+limite, não como promessa.
+
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 - **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
   servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
