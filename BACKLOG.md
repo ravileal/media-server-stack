@@ -889,7 +889,9 @@ o corpo entra como exceção declarada, rota a rota.
    como opt-in declarado. Resolve o "qual ação foi pedida" sem abrir o corpo de tudo.
 3. **Não ligar captura no `/transmission/rpc`** — é o de maior volume, menor valor e maior risco.
 
-### E13. Trace: plano de execução em 4 etapas — **viável e em execução (20/09/2026)**
+### E13. Trace: plano de execução em 4 etapas — **✅ TODAS AS 4 ETAPAS ENTREGUES (20/09/2026)**
+
+*Etapas 1-4 implementadas, testadas contra tráfego real e medidas. Ver as seções por etapa abaixo.*
 
 **Plano do usuário, validado etapa por etapa contra o que já existe:**
 
@@ -1454,4 +1456,101 @@ Medido: avança ~2 entregas a cada 90 s, **não é travamento**. Se incomodar em
 paralelizar o dispatcher ou reduzir a espera do script — **o hub está correto**.
 
 **4 testes novos** (contagem, filtros, limite, e "só mexe em falha permanente"). **Total: 44.**
+
+---
+
+### E15. O trace não deve confundir falha histórica com falha ativa — **ENTREGUE (commit `2f9b771`)**
+
+#### O bug era meu, e nasceu do E14
+
+No E14 eu vi `permanent_failure` nas linhas do trace e registrei *"três features paradas"* — **com
+confiança**. As falhas eram de uma janela de 26 min de setup, **já resolvidas**. O trace mostrava
+o **status da delivery**, que **não é o estado atual dela**: uma entrega pode ter falhado 5× ontem
+e sido concluída hoje.
+
+#### O dado que resolve já estava no banco
+
+A tabela `attempts` guarda cada tentativa com `exit_code`. Cruzando as duas informações:
+
+| estado atual | histórico de tentativas | significado |
+|---|---|---|
+| `delivered` | sem falhas | ✅ entregue |
+| `delivered` | **com falhas** | ✅ **entregue apesar de N falhas** — histórico |
+| `permanent_failure` | — | ❌ **falha ativa** — pede ação |
+| `pending` / `delivering` | — | ⏳ em andamento |
+
+**Não basta olhar o status: a informação está na comparação.**
+
+#### Como ficou
+
+```
+media.added (ok após 5 falhas)      ← histórico
+episode.grabbed (FALHA)             ← pede ação
+
+AVISO: 1 entrega(s) com FALHA ATIVA — pede acao
+AVISO: 25 entrega(s) falharam no passado e foram concluidas depois — historico, nao problema
+```
+
+**Os dois casos foram provados na mesma resposta** (forçando uma falha ativa e revertendo depois).
+
+#### Por que isso importa mais do que parece
+
+Depois do reprocessamento, as 37 falhas viraram **62 entregues com 6 tentativas registradas cada** —
+**os dados estavam todos lá**, o trace é que não os lia. E o custo do erro foi real: eu registrei
+um problema inexistente no BACKLOG e quase priorizei trabalho em cima dele.
+
+**3 testes novos**, incluindo *"entrega limpa não gera aviso de falha"* — para o alerta não virar
+ruído. **Total: 47.**
+
+---
+
+### E16. Warnings de compilação: zero — **ENTREGUE (commit `0c7b01e`)**
+
+Os **13 warnings** do build, resolvidos:
+
+| origem | quantos | o que era |
+|---|---|---|
+| **bollard** | 9 | `ListContainersOptions`/`RemoveContainerOptions`/`InspectContainerOptions` deprecated desde 0.19.0 — a API nova vem de `bollard::query_parameters` (gerado do OpenAPI), com builders |
+| **introduzidos no E15** | 2 | parênteses desnecessários em `trace.rs`; import `info` não usado |
+| **pré-existente** | 1 | variável `porta` não usada em `main.rs` (sobrou de quando o proxy tinha uma porta só, antes do mapa `ports` do E13) |
+| rustc | 1 | contando os anteriores |
+
+**Verificado que a faxina continua funcionando** (`faxina: nenhum orphan executor`) — não adianta
+trocar API e quebrar o comportamento. 47 testes seguem passando.
+
+---
+
+### E17. Acoplamento `timeout_ms` × espera do script — **ENTREGUE (commit `da58bb3`)**
+
+**Achado ao investigar o "prioritize-episodes leva 100,9 s":** não era bug — era **espera legítima**.
+O script espera a fila do Sonarr popular (`PRIORIZA_EPS_TENTATIVAS=20 × sleep 5 = 100 s`) para
+reordenar as prioridades do download recém-pego. O log confirma: *"queue do Sonarr vazia apos 20
+tentativas — nada feito"* quando o evento não gerou download real.
+
+**O que a investigação expôs de real: o aperto entre a espera do script e o timeout do hub.**
+
+```
+prioritize-episodes:  espera até 100s  |  timeout_ms era 120s  -> folga de 20s
+license-br:           espera até  90s  |  timeout_ms era 120s  -> folga de 30s
+```
+
+Depois de achar a fila, o script **ainda faz chamadas de rede** (fila do Sonarr + handshake de 2
+etapas do Transmission, 2 requisições por torrent). Se a fila encher na **última** tentativa, o
+trabalho real começa com ~20 s de orçamento e **o hub mata o processo no meio**.
+
+**Corrigido:** `prioritize-episodes` 120→**240 s**; `license-br` 120→**210 s**
+(`jellyfin-refresh` fica em 120 s — não tem espera longa).
+
+**E o acoplamento ficou documentado no próprio script**, porque o número vive em outro arquivo
+(`events.json`) e quem mexesse em `PRIORIZA_EPS_TENTATIVAS` não tinha como saber que precisava
+ajustar o timeout. **É o tipo de dependência que só aparece quando quebra.**
+
+#### O que NÃO foi feito, e por que
+
+**Backoff progressivo nas tentativas.** Cheguei a avaliar e o cálculo mostrou que ganha
+**segundos** no caso comum (~3 s em vez de ~5 s para achar um download que aparece em 2 s) e
+**não resolve** o caso de 100 s. Não vale mexer na lógica de um script que funciona para ganhar
+segundos. **A espera longa é decisão de operação:** quem quiser cortar, baixa
+`PRIORIZA_EPS_TENTATIVAS` no ambiente, sem tocar no código.
+
 
