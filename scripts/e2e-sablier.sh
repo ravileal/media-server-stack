@@ -51,6 +51,18 @@ else
 fi
 sleep 2
 EST=$(estado); SAU=$(saude)
+
+# A assercao original exigia `running` depois de um `sleep 2` fixo e falhava: o app leva ~14s
+# para subir (medido no passo 3), entao 2s depois do request ele ainda esta' iniciando — e o
+# healthcheck reporta `unhealthy` enquanto o `start_period` nao termina. O que o passo 2 tem que
+# provar e' que o SABLIER REAGIU ao request (saiu de `exited`), nao que o app ja' esta' pronto —
+# isso e' o passo 3. Esperar um pouco evita o falso negativo sem esconder o caso real de falha:
+# se o Sablier nao subir, o container continua `exited` e a assercao ainda falha.
+for _ in $(seq 1 15); do
+  [ "$(estado)" != "exited" ] && break
+  sleep 1
+done
+EST=$(estado); SAU=$(saude)
 line "   container apos o request" "$EST / saude=$SAU [esperado running]"
 [ "$EST" = "running" ] || failure "o Sablier nao subiu o container"
 
