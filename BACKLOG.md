@@ -284,7 +284,7 @@ Hoje o `events.json` é lido **uma vez no boot**; mudança exige restart. Estuda
 (observar o arquivo, ou recarregar por endpoint), mantendo a validação que hoje recusa subir com
 tópico inexistente, e o reconcile aditivo que nunca remove.
 
-### E4. Módulo Proxy no hub — **estudado em 20/09/2026, ESCOPO REAL DEFINIDO**
+### E4. Módulo Proxy no hub — **IMPLEMENTADO em 20/09/2026**
 
 **O desenho (do usuário, que corrige meu primeiro entendimento):** o hub vira um **proxy
 transparente** que recebe **todo o tráfego que circula dentro do sistema** — exceto o que sai e
@@ -370,6 +370,60 @@ riscos.
 1. Proxy + log de metadados para **1 fluxo** (sonarr→transmission), comparando com o log do nginx.
 2. Estender por allowlist e decidir metadado vs corpo com dado real na mão.
 3. Retenção/cleanup próprios (reusar o do hub) e um `GET /proxied` para consultar.
+
+**IMPLEMENTADO (20/09/2026, commit `4509ac1` no repo do hub).** Fase 1 entregue: proxy +
+log de metadados, **sempre ligado**, config em arquivo próprio, escopo "tudo que não sai da rede".
+
+**A regra de escopo, em código.** Como "tudo que não sai da rede" é uma regra **negativa**, a
+config declara o que fica de fora (`bypass`): `self_names` (o próprio hub — senão vira loop),
+`ingress` (o nginx — já é o ingress), `egress` (internet — excluído por decisão) e `services`.
+**8 testes** cobrem exatamente os casos que viram risco (`tests/proxy_scope.rs`): loop consigo
+mesmo, o ingress, o egress, case-insensitive, com/sem porta e config malformada. Passando 8/8.
+
+**O que foi construído** (reusa o que o hub já tinha — `axum` como servidor, `reqwest` como
+cliente; **nenhuma dependência nova**):
+
+| peça | o que faz |
+|---|---|
+| `proxy.rs` | a config (arquivo próprio) + a regra de escopo + `destino_real` |
+| `proxy_server.rs` | o forwarding (fallback do axum) + log **assíncrono** |
+| `db/proxied.rs` | gravar, listar (com filtro) e agregar por destino |
+| migration | tabela `proxied_requests` + índices (`created_at`, `destination`, `source`) |
+| `GET /proxied` | a visão "de onde veio e para onde vai", filtrável |
+| `--proxy-config` | sobe o proxy junto do hub (sempre ligado em produção) |
+
+**O log não pode derrubar a transação.** Se o SQLite falhar, o encaminhamento já aconteceu — o
+erro vai pro log do processo, não pro cliente. A escrita é assíncrona (`tokio::spawn`) de
+propósito: o proxy está **no caminho** do tráfego, então nada que ele faça pode adicionar
+latência ou falha à transação.
+
+**E2E contra o e2e vivo** (`/tmp/e2e-proxy2.log`):
+
+```
+172.22.0.11 -> sonarr:8989   GET /ping              status=200   20B    1ms
+172.22.0.11 -> vpn:9091      GET /transmission/rpc  status=409   581B   0ms
+'bus'   via proxy -> 502  (fora do escopo, correto — senão seria loop)
+'nginx' via proxy -> 502  (fora do escopo, correto — já é o ingress)
+```
+
+Registra `source`, `destination` (**o alvo real**, resolvido pelo mapa), método, caminho, status,
+bytes de request/response, ms e erro. **Nenhum corpo é persistido** — a decisão "metadados por
+enquanto" está no schema, não só no comentário.
+
+**Dois achados do teste, que valem como correção do mapa:**
+
+1. **O `transmission` NÃO está na `media_net`** — vive na netns do gluetun. O Sonarr fala com ele
+   por **`vpn:9091`**, não `transmission:9091`. Eu tinha assumido o nome errado no primeiro teste
+   e o proxy registrou corretamente o que aconteceu: `status=None` + `error` (destino
+   inalcançável). **O proxy estava certo; a minha config é que estava.**
+2. **O `431` da primeira rodada era o proxy falando consigo mesmo** — o nome do container de teste
+   não estava no `bypass.self_names`. É exatamente o risco "loop de proxy" se materializando, e a
+   correção é declarativa (o nome entra no bypass), não no código.
+
+**O que ainda não está feito (fases 2-3 do plano, não pedidas):** apontar os **nomes reais** dos
+serviços para o proxy (hoje o teste mandou o `Host` na mão; em produção isso é registro/alias de
+rede, no padrão do E5) e a retenção própria exposta num `GET /proxied` mais rico. A tabela já
+nasce coberta pela retenção de 30 dias do hub, porque herda o `--retention-days`.
 
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
