@@ -122,6 +122,13 @@ services:
     environment:
       - TRADUZ_NOME=PT-BR
       - TZ=${TZ:-America/Fortaleza}
+      # O translator usa isto para descobrir o `tvdbId` de cada arquivo traduzido (o trace
+      # correlaciona por tvdb, e o caminho do .mkv nao carrega esse id). Sem eles a traducao
+      # funciona igual — so' o `subtitle.status` sai sem a ancora de titulo.
+      # SONARR_API_KEY e' SEGREDO: vem do .env do host, nunca do repo.
+      - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
+      - SONARR_API_KEY=${SONARR_API_KEY:-}
+      - BUS_URL=${BUS_URL:-http://bus:8095}
     volumes:
       - ${MEDIA_DIR}:/animes
     networks:

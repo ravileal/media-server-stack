@@ -30,6 +30,10 @@ NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
 PORT = int(os.environ.get("PORT", "8080"))
 LOG = os.environ.get("TRADUZ_LOG", "/var/log/translator.log")
 BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
+# Usados para descobrir o `tvdbId` de um arquivo (o trace correlaciona por tvdb, e o caminho do
+# .mkv nao carrega esse id). Sem eles, a traducao acontece igual — so' o status sai sem ancora.
+SONARR_URL = os.environ.get("SONARR_URL", "http://sonarr:8989")
+SONARR_API_KEY = os.environ.get("SONARR_API_KEY", "")
 
 queue: "queue.Queue[str]" = queue.Queue()
 _lock = threading.Lock()
@@ -91,22 +95,103 @@ def traduzir(arq: str) -> str:
     return f"failure:rc={r.returncode} :: {cauda}"[:500]
 
 
-def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
-    """Publica o resultado da translation em `subtitle.status` (fire-and-forget).
+def tvdb_do_caminho(caminho: str) -> int | None:
+    """Descobre o `tvdbId` da serie a partir do caminho do arquivo, consultando o Sonarr.
 
-    Nunca pode derrubar a translation: qualquer error (bus fora do ar, topic
-    missing) vira so uma line no log. Sem listener/servidor new — e um
-    POST de output no hub.
+    ## Por que isto existe
+
+    O translator recebe o caminho de um .mkv. O hub/trace correlaciona por `tvdb_id` (o unico id
+    que cruza Seerr, Sonarr e hub). O caminho NAO tem o tvdbId — entao alguem tem que traduzir
+    "caminho" -> "serie". Quem sabe isso e' o Sonarr, que gerencia a biblioteca.
+
+    ## Como
+
+    1. `GET /api/v3/series` (lista, ja' vem com `path` e `tvdbId`)
+    2. casa pelo prefixo de caminho mais LONGO (uma serie pode estar dentro do diretorio de outra
+       em casos de pastas aninhadas; o prefixo mais longo e' o mais especifico)
+
+    ## Custo e degradacao
+
+    Uma consulta por arquivo traduzido, com cache em memoria por 5 min (as series nao mudam de
+    tvdbId). Se o Sonarr estiver fora ou a serie nao for encontrada, devolve `None` — o status
+    ainda e' publicado, so' sem a ancora de titulo (melhor publicar sem tvdb do que nao publicar).
     """
+    global _SERIES_CACHE
+    agora = time.time()
+    with _CACHE_LOCK:
+        if _SERIES_CACHE["em"] and agora - _SERIES_CACHE["em"] < 300:
+            series = _SERIES_CACHE["dados"]
+        else:
+            series = None
+
+    if series is None:
+        url = f"{SONARR_URL.rstrip('/')}/api/v3/series"
+        try:
+            req = urllib.request.Request(url, headers={"X-Api-Key": SONARR_API_KEY})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                series = json.loads(r.read().decode())
+            with _CACHE_LOCK:
+                _SERIES_CACHE["dados"] = series
+                _SERIES_CACHE["em"] = agora
+        except Exception as exc:
+            log(f"tvdb_do_caminho: falha ao consultar o Sonarr: {exc}")
+            return None
+
+    melhor_tvdb = None
+    melhor_tam = -1
+    for s in series or []:
+        raiz = (s.get("path") or "").rstrip("/")
+        if raiz and caminho.startswith(raiz) and len(raiz) > melhor_tam:
+            melhor_tam = len(raiz)
+            melhor_tvdb = s.get("tvdbId")
+    return melhor_tvdb
+
+
+# Cache das series do Sonarr (caminho -> tvdbId). 5 min e' suficiente: a biblioteca muda pouco.
+_SERIES_CACHE: dict = {"dados": None, "em": 0.0}
+_CACHE_LOCK = threading.Lock()
+
+
+def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
+    """Publica o resultado da traducao no hub, para o trace ancorar.
+
+    Nunca pode derrubar a traducao: qualquer erro (bus fora do ar, topic inexistente) vira so'
+    uma linha no log.
+
+    ## Por que manda `tvdb_id` e usa `/ingest` (e nao `/events/subtitle.status`)
+
+    O trace correlaciona por `tvdb_id` — e' o unico identificador que cruza Seerr, Sonarr e o hub.
+    O payload antigo so' tinha o `file`, entao o evento chegava e **nao ancorava em titulo
+    nenhum**: o trace mostrava tudo do anime e nada da traducao.
+
+    O `/events/subtitle.status` existe, mas nao tem producer declarado no `events.json` — cai em
+    `unclassified`. O `/ingest` e' o caminho que aceita o topico explicito e o `fields` do produtor
+    para extrair o `tvdb_id`. Ver `PRODUCERS` no events.json.
+
+    O `tvdb_id` sai do proprio caminho do arquivo, via `tvdb_do_caminho` (consulta o Sonarr, que e'
+    quem sabe a serie de cada arquivo).
+    """
+    tvdb = tvdb_do_caminho(file)
     body = json.dumps({
-        "source": "translator", "event": "translation", "status": status,
-        "file": file, "reason": reason, "seconds": round(seconds, 1),
+        "source": "translator",
+        "event": "translation",
+        "eventType": "translation",
+        "status": status,
+        "file": file,
+        "path": file,
+        "reason": reason,
+        "seconds": round(seconds, 1),
+        # a ancora do trace: sem isto o evento chega mas nao entra no trace de nenhum titulo
+        "tvdb_id": tvdb,
     }).encode()
+    # `/ingest?topic=subtitle.status` aceita o topico explicito; o `/events/<topico>` depende de um
+    # producer declarado, que o translator nao tem.
+    url = f"{BUS}/ingest?topic=subtitle.status"
     try:
         with urllib.request.urlopen(urllib.request.Request(
-                f"{BUS}/events/subtitle.status", data=body, method="POST",
+                url, data=body, method="POST",
                 headers={"Content-Type": "application/json"}), timeout=8) as r:
-            log(f"STATUS publicado (HTTP {r.status}) {status} {file}")
+            log(f"STATUS publicado (HTTP {r.status}) {status} tvdb={tvdb or '?'} {file}")
     except Exception as exc:  # nunca propaga
         log(f"status nao publicado: {exc}")
 
@@ -125,11 +210,17 @@ def processo_worker() -> None:
                 log(f"PULADO  (ja tem PT: {','.join(langs)})  {arq}")
                 with _lock:
                     stats["skipped"] += 1
+                # Publica o PULADO tambem: sem isto o trace nao mostra nada deste arquivo, e o
+                # silencio e' indistinguivel de "o translator nunca recebeu o evento". Medido:
+                # 100% dos releases do e2e caem aqui (trazem `por`), entao o trace de traducao
+                # ficava permanentemente vazio sem que houvesse bug na traducao em si.
+                publica_status(arq, "skipped", f"ja tem PT: {','.join(langs)}", 0.0)
                 continue
             if not any(l == "eng" for l in langs):
                 log(f"PULADO  (sem subtitle EN: {','.join(langs) or 'nenhuma'})  {arq}")
                 with _lock:
                     stats["skipped"] += 1
+                publica_status(arq, "skipped", f"sem subtitle EN: {','.join(langs) or 'nenhuma'}", 0.0)
                 continue
             t0 = time.time()
             log(f"TRADUZINDO  {arq}")
@@ -141,6 +232,9 @@ def processo_worker() -> None:
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
             if res == "ok":
                 publica_status(arq, "ok", "", dt)
+            elif res.startswith("pulado"):
+                # `traduzir` tambem pode pular (ex.: sem faixa EN no nivel do mkvmerge)
+                publica_status(arq, "skipped", res, dt)
             elif res.startswith("failure"):
                 # A falha ja' vai pro hub nesta linha (`subtitle.status`) e e' la' que a
                 # reentrega acontece. O POST direto pro Apprise saiu: `APPRISE_NOTIFY_URL` nunca
