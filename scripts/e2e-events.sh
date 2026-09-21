@@ -19,7 +19,19 @@ set -uo pipefail
 BASE="${BASE:-http://127.0.0.1:${NGINX_ALT_PORT:-32561}}"
 PRE="${NAME_PREFIX:-e2e-}"
 SONARR_CT="${PRE}sonarr"
-CONFIG_XML="${CONFIG_XML:-sonarr/config/config.xml}"
+# O caminho do config e' resolvido a partir do DIRETORIO DO SCRIPT, nao do cwd de quem chamou.
+#
+# BUG que isto corrige (custou horas de diagnostico): era `sonarr/config/config.xml` relativo.
+# O `e2e-rerun.sh` chama este E2E de um CLONE TEMPORARIO, e quem o chama pode estar em qualquer
+# cwd. Com o caminho relativo, o `python3` que extrai a ApiKey levantava FileNotFoundError; como
+# o script roda com `set -uo pipefail` (sem `-e`), a falha NAO abortava — a `KEY` ficava VAZIA e
+# as duas ultimas checagens mediam uma requisicao sem autenticacao, reportando `?`. O `?` ainda
+# escondia o motivo, entao parecia que o problema era o Sonarr/rede.
+#
+# Agora o default e' absoluto (derivado de $0), entao vale de qualquer cwd; `CONFIG_XML` no
+# ambiente continua tendo prioridade para quem quiser apontar outro arquivo.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_XML="${CONFIG_XML:-$SCRIPT_DIR/../sonarr/config/config.xml}"
 FAILURES=0
 line(){ printf '  %-46s %s\n' "$1" "$2"; }
 failure(){ echo "  !! FALHOU: $1"; FAILURES=$((FAILURES+1)); }
@@ -191,6 +203,18 @@ line "scripts no container do Sonarr" "$SOBROU [esperado 0]"
 [ "$SOBROU" = "0" ] || failure "ainda ha script no container do Sonarr"
 
 KEY=$(python3 -c "import re,pathlib,sys; print(re.search(r'<ApiKey>([^<]+)</ApiKey>', pathlib.Path(sys.argv[1]).read_text()).group(1))" "$CONFIG_XML")
+
+# As duas checagens abaixo passam pelo nginx. O `|| echo "?"` original ESCONDIA o motivo da
+# falha: `?` tanto faz se o nginx devolveu 502 (upstream ainda subindo) quanto se o curl nao
+# alcancou a porta. Foi assim que o RUN 4 falhou duas vezes sem eu saber POR QUE — mesmo problema
+# de instrumento que apareceu no E13 (janela do `?limite=`) e no E14 (status da delivery que nao
+# e' o estado atual). Agora o codigo HTTP e' reportado junto: `?` nunca mais esconde um 502.
+http_code() { # http_code <url> — COM a key, senao o proprio diagnostico mede 401 e mente
+  local url="$1"
+  curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H 'Host: sonarr.localhost' \
+    -H "X-Api-Key: $KEY" "$url" 2>/dev/null
+}
+
 NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
 n=[x for x in json.load(sys.stdin) if "Bus" in x["name"] or "/ingest" in str(x.get("fields"))]
 if not n: print("missing")
@@ -198,10 +222,17 @@ else:
     x=n[0]
     url=[f.get("value") for f in (x.get("fields") or []) if f.get("name")=="url"]
     print("%s -> %s" % (x["implementation"], url[0] if url else "?"))' 2>/dev/null || echo "?")
+if [ "$NOTIF" = "?" ]; then
+  # o `?` sozinho nao diz nada: registra o que o nginx devolveu para o diagnostico ser possivel
+  NOTIF="? (HTTP $(http_code "$BASE/api/v3/notification"))"
+fi
 line "notification do bus" "$NOTIF"
 case "$NOTIF" in Webhook*ingest*) ;; *) failure "a notification do bus nao e Webhook nativa -> /ingest" ;; esac
 
 DIRETA=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?")
+if [ "$DIRETA" = "?" ]; then
+  DIRETA="? (HTTP $(http_code "$BASE/api/v3/notification"))"
+fi
 line "notification direta do translator" "$DIRETA [esperado 0]"
 [ "$DIRETA" = "0" ] || failure "o path direto do translator ainda existe no Sonarr"
 
