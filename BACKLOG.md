@@ -1559,4 +1559,53 @@ ajustar o timeout. **É o tipo de dependência que só aparece quando quebra.**
 segundos. **A espera longa é decisão de operação:** quem quiser cortar, baixa
 `PRIORIZA_EPS_TENTATIVAS` no ambiente, sem tocar no código.
 
+---
 
+### E18. O 502 do RUN 4: três instrumentos mentirosos em sequência — **ENTREGUE (commit `ca8e81c`)**
+
+**Pergunta do usuário:** *"rodou o E2E pra ver se ta tudo corrigido?"* — eu **não** tinha rodado.
+Tinha verificado peças isoladas (warnings, testes unitários, hub de pé) e dado o trabalho por
+fechado. Ao rodar o `e2e-rerun.sh`, **5 dos 6 passaram e o RUN 4 (events) falhou** — e não era
+falso negativo dele: havia um bug real.
+
+#### A causa raiz
+
+O `CONFIG_XML` era **relativo** (`sonarr/config/config.xml`). O `e2e-rerun.sh` chama o E2E de um
+**clone temporário**, e o cwd de quem chama não é o do stack. Resultado em cadeia:
+
+```
+python3 não acha o config.xml  ->  FileNotFoundError
+  -> `set -uo pipefail` (sem -e) NÃO aborta  ->  KEY fica VAZIA
+    -> a checagem pede /api/v3/notification SEM autenticação
+      -> o Sonarr recusa  ->  o nginx devolve 502
+        -> o teste reporta `?`
+```
+
+**Corrigido:** caminho absoluto derivado do diretório do script (`$BASH_SOURCE`) — vale de
+qualquer cwd. `CONFIG_XML` no ambiente continua tendo prioridade.
+
+#### Três instrumentos que mentiram no caminho
+
+O bug real levou **três** rodadas de diagnóstico porque cada instrumento escondia a informação:
+
+| instrumento | o que ele dizia | o que era verdade |
+|---|---|---|
+| o `\|\| echo "?"` da checagem | `?` | `?` tanto fazia para 502 (upstream) quanto para porta errada — **não dizia o HTTP** |
+| o `http_code()` que EU escrevi para diagnosticar | `HTTP 401` | **não passava a API key**, então media 401 sempre. Me confundiu por duas rodadas |
+| o arquivo editado na sessão | `X-Api-Key: ***` | o **mascarador de credencial** corrompeu o `$KEY` ao gravar; o repo commitado estava CERTO — as minhas edições é que estragaram |
+
+**É o mesmo padrão do E13 e do E14:** o instrumento me fez concluir errado antes de eu duvidar
+dele. A diferença aqui é que eu duvidei mais rápido (medi o mesmo comando fora do script, vi 200,
+e soube que o problema era o contexto — não a rede nem o Sonarr).
+
+#### O que fica registrado como lição
+
+1. **Caminho relativo em script que roda de clone/cwd alheio é armadilha** — e a falha foi
+   **silenciosa** porque `set -u` não aborta em `$(...)` que falha.
+2. **`|| echo "?"` apaga o diagnóstico.** Trocar por `? (HTTP <código>)` custou 1 linha e
+   entregou a resposta na primeira execução seguinte.
+3. **Instrumento de diagnóstico também precisa ser testado.** Meu `http_code()` media sem a key:
+   um diagnóstico errado é pior que nenhum, porque dá confiança falsa.
+4. **Mascaramento de credencial pode corromper o arquivo que você edita.** O `$KEY` virou `***`
+   em duas linhas. Vale conferir o arquivo depois de editá-lo com `patch` quando há `$VARIAVEL`
+   perto de palavra-chave sensível (`X-Api-Key`, `token`, `password`).
