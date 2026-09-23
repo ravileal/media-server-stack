@@ -137,7 +137,52 @@ fi
 if [ -z "${VPN:-}" ] && [ -f .env ]; then
   VPN="$(sed -n 's/^VPN=//p' .env | head -1)"
 fi
-VPN="${VPN:-gluetun}"
+
+# --- 4b. VPN: pergunta em 3 passos ---
+#
+# Antes o VPN tinha default silencioso (`gluetun` = WARP) e nunca perguntava: quem queria
+# configurar outra VPN descobria depois que o setup ignorou a intencao e subiu o WARP.
+#
+# Agora o setup pergunta, na ordem que a decisao acontece:
+#   1) vai usar VPN?                 (s/n)      -> s: gluetun   n: none
+#   2) qual credencial?              (warp/outro)
+#   3) (se outro) onde esta' o .conf?           -> o setup copia para vpn/ e resolve
+#
+# Em `--yes` (AUTOYES) o `ask` devolve o default e nao le' stdin: a rodada nao interativa fica
+# igual a antes (gluetun + warp.conf). Quem roda o harness com VPN=none continua passando a env.
+VPN_ESCOLHA="${VPN:-}"
+if [ -z "$VPN_ESCOLHA" ]; then
+  ask VPN_USA "Usar VPN? (s/n)" "s"
+  case "$(echo "$VPN_USA" | tr 'A-Z' 'a-z')" in
+    n|nao|não|no|none|0) VPN_ESCOLHA="none" ;;
+    *)                   VPN_ESCOLHA="gluetun" ;;
+  esac
+fi
+
+if [ "$VPN_ESCOLHA" = "gluetun" ]; then
+  # Passo 2: credencial. `warp` = gera uma identidade Cloudflare (warp-register.py, sem conta).
+  # Qualquer outra resposta = .conf WireGuard de outro provedor (Proton, Mullvad, ...).
+  VPN_CRED="${VPN_CRED:-}"
+  # so' pergunta a credencial se ninguem apontou um .conf pelo ambiente
+  if [ -z "$VPN_CRED" ] && [ -z "${VPN_CONF:-}" ]; then
+    ask VPN_CRED "Credencial da VPN (warp|outro)" "warp"
+  fi
+  case "$(echo "${VPN_CRED:-warp}" | tr 'A-Z' 'a-z')" in
+    warp|""|cloudflare|default)
+      : # segue com o default vpn/warp.conf (o warp-register.py gera)
+      ;;
+    *)
+      # Passo 3: outro provedor -> pede o caminho do .conf
+      ask VPN_CONF "Caminho do .conf WireGuard" "${VPN_CONF:-}"
+      if [ -z "${VPN_CONF:-}" ]; then
+        echo "!! escolheu outro provedor mas nao informou o .conf" >&2
+        echo "   rode de novo e informe o caminho, ou passe VPN_CONF=/caminho/proton.conf" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+VPN="${VPN_ESCOLHA:-gluetun}"
 NETNS=""
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 
