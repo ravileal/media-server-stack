@@ -160,27 +160,36 @@ if [ -z "$VPN_ESCOLHA" ]; then
 fi
 
 if [ "$VPN_ESCOLHA" = "gluetun" ]; then
-  # Passo 2: credencial. `warp` = gera uma identidade Cloudflare (warp-register.py, sem conta).
-  # Qualquer outra resposta = .conf WireGuard de outro provedor (Proton, Mullvad, ...).
+  # Passo 2: qual credencial.
+  #
+  # A pergunta aceita as duas formas que o usuario pensa, em vez de exigir uma palavra-chave:
+  #   [Enter]      -> WARP (o default; o warp-register.py gera a identidade Cloudflare)
+  #   /caminho/x   -> .conf WireGuard de outro provedor (Proton, Mullvad, ...)
+  #   outro/other  -> pergunta o caminho no passo 3, para quem prefere responder por palavra
   VPN_CRED="${VPN_CRED:-}"
   # so' pergunta a credencial se ninguem apontou um .conf pelo ambiente
   if [ -z "$VPN_CRED" ] && [ -z "${VPN_CONF:-}" ]; then
-    ask VPN_CRED "Credencial da VPN (warp|outro)" "warp"
+    ask VPN_CRED "Credencial da VPN ([Enter]=warp, ou o caminho do .conf)" ""
   fi
-  case "$(echo "${VPN_CRED:-warp}" | tr 'A-Z' 'a-z')" in
-    warp|""|cloudflare|default)
-      : # segue com o default vpn/warp.conf (o warp-register.py gera)
+  case "${VPN_CRED:-}" in
+    ""|warp|WARP|cloudflare|default)
+      : # Enter / warp -> segue com vpn/warp.conf (o warp-register.py gera)
+      ;;
+    outro|other|OUTRO|Other)
+      # resposta por palavra: pede o caminho (o que o usuario ja' sabe que precisa informar)
+      ask VPN_CONF "Caminho do .conf WireGuard" "${VPN_CONF:-}"
       ;;
     *)
-      # Passo 3: outro provedor -> pede o caminho do .conf
-      ask VPN_CONF "Caminho do .conf WireGuard" "${VPN_CONF:-}"
-      if [ -z "${VPN_CONF:-}" ]; then
-        echo "!! escolheu outro provedor mas nao informou o .conf" >&2
-        echo "   rode de novo e informe o caminho, ou passe VPN_CONF=/caminho/proton.conf" >&2
-        exit 1
-      fi
+      # O usuario digitou um CAMINHO direto na pergunta da credencial — usa como o .conf.
+      # E' o atalho: um Enter a menos para quem ja' sabe onde esta' o arquivo.
+      VPN_CONF="$VPN_CRED"
       ;;
   esac
+  # a partir daqui, ter caminho sem ter escolhido "outro" tambem e' legittimo (o caso acima)
+  if [ -n "${VPN_CONF:-}" ] && [ "$VPN_CONF" != "vpn/warp.conf" ] && [ ! -f "$VPN_CONF" ]; then
+    echo "!! VPN_CONF=$VPN_CONF nao encontrado" >&2
+    exit 1
+  fi
 fi
 VPN="${VPN_ESCOLHA:-gluetun}"
 NETNS=""
