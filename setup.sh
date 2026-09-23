@@ -167,12 +167,54 @@ export BUS_EXECUTOR_NETWORK
 TRANSMISSION_HOST="${TRANSMISSION_HOST:-transmission}"
 export TRANSMISSION_URL TRANSMISSION_HOST
 if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
-  VPN_CONF="$(sed -n 's/^VPN_CONF=//p' .env | head -1)"
+  VPN_CONF="$(sed -n 's/^VPN_CONF=//p' .env 2>/dev/null | head -1)"
 fi
 VPN_CONF="${VPN_CONF:-vpn/warp.conf}"
+
+# --- VPN: aceitar um .conf de QUALQUER lugar e trazer para vpn/ ---
+#
+# Antes: o setup exigia que o arquivo JA' estivesse em vpn/ (so' esse diretorio e' montado em
+# /vpn). Passar um caminho de fora quebrava em silencio: o `basename` virava /vpn/<nome>, o
+# arquivo nao estava montado ali, e o gluetun falhava dizendo que o .conf nao existia — sem
+# ligacao obvia com o caminho que voce passou.
+#
+# Agora: ponha o .conf onde ele estiver e aponte. O setup COPIA para vpn/ e ajusta o valor.
+#   VPN_CONF=~/Downloads/proton.conf ./setup.sh
+VPN_ORIGEM=""   # de onde o arquivo veio, quando houve copia (para a mensagem final)
+if [ "$VPN" = "gluetun" ] && [ -f "$VPN_CONF" ]; then
+  # caminho canonico do diretorio montado (compara realpath: `vpn/`, `./vpn` e o absoluto sao
+  # o mesmo lugar, e copiar um arquivo sobre ele mesmo daria "same file")
+  VPN_DIR_ABS="$(cd vpn 2>/dev/null && pwd || echo "$(pwd)/vpn")"
+  CONF_DIR="$(cd "$(dirname "$VPN_CONF")" 2>/dev/null && pwd || echo "")"
+  if [ "$CONF_DIR" != "$VPN_DIR_ABS" ]; then
+    NOME_CONF="$(basename "$VPN_CONF")"
+    mkdir -p vpn
+    if [ -e "vpn/$NOME_CONF" ] && [ "$(readlink -f "$VPN_CONF")" != "$(readlink -f "vpn/$NOME_CONF")" ]; then
+      # Se o conteudo for IDENTICO, nao ha' o que decidir: ja' foi copiado antes, so' segue.
+      # (sem isto, rodar o setup duas vezes com o mesmo arquivo abortava na segunda.)
+      if cmp -s "$VPN_CONF" "vpn/$NOME_CONF"; then
+        VPN_CONF="vpn/$NOME_CONF"
+        CONF_JA_COPIADO=1
+        echo "   VPN: vpn/$NOME_CONF ja' esta' igual ao de origem — usando o existente"
+      else
+        echo "!! vpn/$NOME_CONF ja' existe e e' outro arquivo — nao vou sobrescrever" >&2
+        echo "   renomeie o novo ($NOME_CONF) ou remova o antigo de vpn/" >&2
+        exit 1
+      fi
+    fi
+    if [ "${CONF_JA_COPIADO:-0}" != "1" ]; then
+      cp "$VPN_CONF" "vpn/$NOME_CONF" || { echo "!! falhou copiar $VPN_CONF para vpn/" >&2; exit 1; }
+      chmod 600 "vpn/$NOME_CONF"   # tem chave privada
+      VPN_ORIGEM="$VPN_CONF"
+      VPN_CONF="vpn/$NOME_CONF"
+      echo "   VPN: $VPN_ORIGEM copiado para $VPN_CONF (600, gitignored)"
+    fi
+  fi
+fi
+
 # caminho dentro do container: e' o diretorio vpn/ montado em /vpn
 VPN_CONF_FILE="/vpn/$(basename "$VPN_CONF")"
-export VPN VPN_CONF VPN_CONF_FILE
+export VPN VPN_CONF VPN_CONF_FILE VPN_ORIGEM
 
 # The stack file is ALWAYS named explicitly: `-f` replaces compose's default file list, so
 # adding any other file (the VPN provider) to a plex install would silently drop
@@ -192,7 +234,6 @@ COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
 # cannot: the way out is another provider's .conf (VPN_CONF).
 case "$VPN" in
   gluetun)
-    mkdir -p "$(dirname "$VPN_CONF")"
     mkdir -p vpn
     if [ "$VPN_CONF" = "vpn/warp.conf" ]; then
       # idempotent: an existing config is kept, so a hand-placed one is never overwritten
@@ -201,8 +242,10 @@ case "$VPN" in
         exit 1
       fi
     elif [ ! -f "$VPN_CONF" ]; then
-      echo "!! $VPN_CONF not found — put your provider's WireGuard config there" >&2
-      echo "   (or point VPN_CONF at it; the file is mounted read-only at $VPN_CONF_FILE)" >&2
+      echo "!! VPN_CONF=$VPN_CONF nao encontrado" >&2
+      echo "   aponte para o .conf WireGuard do seu provedor, de onde ele estiver:" >&2
+      echo "     VPN_CONF=/caminho/proton.conf ./setup.sh" >&2
+      echo "   (o setup copia para vpn/ e o gluetun le em $VPN_CONF_FILE)" >&2
       exit 1
     fi
     COMPOSE_F="$COMPOSE_F -f docker-compose.vpn-gluetun.yml -f docker-compose.vpn-netns.yml"
