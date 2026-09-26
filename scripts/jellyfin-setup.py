@@ -313,7 +313,8 @@ else:
 
 # 4) user SEM password (o admin tem password obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin
-#    deixa o login do user sem atrito)
+#    deixa o login do user sem atrito). No 12.x HasPassword vem True mesmo sem
+#    senha; o criterio e' o EFEITO: autenticar com senha vazia e receber token.
 s, users = api("GET", "/Users", token=tok)
 suid = None
 if isinstance(users, list):
@@ -321,15 +322,25 @@ if isinstance(users, list):
         if u.get("Name") == PASSWORDLESS:
             suid = u.get("Id")
             break
+created = False
 if not suid:
     s, j = api("POST", "/Users/New", {"Name": PASSWORDLESS}, token=tok)
-    if s in (200, 201) and isinstance(j, dict) and j.get("HasPassword") is False:
-        ok(f"user sem password '{PASSWORDLESS}' criado")
+    if s in (200, 201) and isinstance(j, dict):
         suid = j.get("Id")
+        created = True
     else:
         bad(f"create user sem password: HTTP {s} {j}")
-else:
-    ok(f"user sem password '{PASSWORDLESS}' ja existe")
+if suid:
+    s, j = api("POST", "/Users/AuthenticateByName",
+               {"Username": PASSWORDLESS, "Pw": ""})
+    if s in (200, 201) and isinstance(j, dict) and j.get("AccessToken"):
+        if created:
+            ok(f"user sem password '{PASSWORDLESS}' criado (login sem senha OK)")
+        else:
+            ok(f"user sem password '{PASSWORDLESS}' ja existe (login sem senha OK)")
+    else:
+        bad(f"create user sem password: HTTP {s} {j}")
+        suid = None
 if suid:
     s, u = api("GET", f"/Users/{suid}", token=tok)
     pol = dict(cast(dict, (u or {})).get("Policy") or {})

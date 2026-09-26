@@ -105,11 +105,12 @@ export STACK="${E2E_STACK:-jellyfin}"
 export HUB="${HUB:-1}"
 export SABLIER="${SABLIER:-1}"
 export PTBR_SUBS="${PTBR_SUBS:-1}"
-export JELLYFIN_PORT="${JELLYFIN_PORT:-$(porta_livre 8097)}"
+export JELLYFIN_HTTP_PORT="${JELLYFIN_HTTP_PORT:-$(porta_livre 8097)}"
+export JELLYFIN_PORT=8096
 export JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}"
 
 echo "== E2E re-run (vpn inclusa) em $WORK =="
-echo "  portas: nginx=$NGINX_HTTP_PORT/$NGINX_ALT_PORT plex=$PLEX_PORT jellyfin=$JELLYFIN_PORT"
+echo "  portas: nginx=$NGINX_HTTP_PORT/$NGINX_ALT_PORT plex=$PLEX_PORT jellyfin=$JELLYFIN_HTTP_PORT(host)/$JELLYFIN_PORT(interno)"
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 

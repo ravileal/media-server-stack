@@ -357,7 +357,7 @@ export PTBR_SUBS
 # Isolamento opcional de nomes e portas. Vazio = comportamento do prod (default
 # vem do proprio compose). O e2e usa NAME_PREFIX=e2e- e as portas alternativas
 # pra nao colidir com os containers/portas de producao na mesma maquina.
-for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
+for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT; do
   if [ -z "${!v:-}" ] && [ -f .env ]; then
     printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
   fi
@@ -366,6 +366,11 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_PORT; do
   printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
+
+# JELLYFIN_HTTP_PORT e' a porta PUBLICADA no HOST; JELLYFIN_PORT e' a porta INTERNA do
+# container (fixa 8096), usada pelos scripts que falam com o jellyfin dentro da network.
+JELLYFIN_PORT=8096
+export JELLYFIN_PORT
 
 # LAN_DOMAIN: sufixo mDNS dos nomes de LAN. As rotas do nginx sao por Host header e
 # `*.localhost` so' vale na propria maquina — no celular resolve pro proprio aparelho. Com o
@@ -436,6 +441,7 @@ NAME_PREFIX=$NAME_PREFIX
 NGINX_HTTP_PORT=$NGINX_HTTP_PORT
 NGINX_ALT_PORT=$NGINX_ALT_PORT
 PLEX_PORT=$PLEX_PORT
+JELLYFIN_HTTP_PORT=$JELLYFIN_HTTP_PORT
 JELLYFIN_PORT=$JELLYFIN_PORT
 SABLIER=$SABLIER
 HUB=$HUB

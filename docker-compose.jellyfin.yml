@@ -17,7 +17,9 @@ services:
       - PGID=${PGID:-1000}
       - TZ=${TZ:-America/Fortaleza}
     ports:
-      - "${JELLYFIN_PORT:-8096}:8096"
+      # JELLYFIN_HTTP_PORT = porta PUBLICADA no HOST; JELLYFIN_PORT = porta INTERNA
+      # do container (8096), usada pelos scripts que falam com ele dentro da network.
+      - "${JELLYFIN_HTTP_PORT:-8096}:8096"
     volumes:
       - ${JELLYFIN_CONFIG:-./jellyfin/config}:/config
       - ${MEDIA_DIR}:/animes
