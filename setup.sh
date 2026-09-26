@@ -86,7 +86,7 @@ PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 # STACK: lido do .env ANTES do ask. Em rodada nao interativa o ask devolve o default (plex), e
 # o clone inteiro trocava de flavor — os containers do outro flavor viravam orfaos e eram
-# removidos. E' o unico dos flags sem leitura do .env ate' aqui (SABLIER/BUS/VPN_CONF ja' tinham).
+# removidos. E' o unico dos flags sem leitura do .env ate' aqui (SABLIER/HUB/VPN_CONF ja' tinham).
 if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
@@ -102,26 +102,26 @@ SABLIER_GRUPO="${SABLIER_GRUPO:-seerr}"
 SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
-# BUS=1 applies o override docker-compose.bus.yml (hub de events por webhook) e constroi a
-# image do hub a partir do projeto dele (BUS_DIR) e a do executor a partir de ./executor.
+# HUB=1 applies o override docker-compose.hub.yml (hub de events por webhook) e constroi a
+# image do hub a partir do projeto dele (HUB_DIR) e a do executor a partir de ./executor.
 # Preserva as flags do .env anterior.
 if [ -f .env ]; then
-  [ -z "${BUS:-}" ] && BUS="$(sed -n 's/^BUS=//p' .env | head -1)"
-  [ -z "${BUS_EXECUTOR_IMAGE:-}" ] && BUS_EXECUTOR_IMAGE="$(sed -n 's/^BUS_EXECUTOR_IMAGE=//p' .env | head -1)"
+  [ -z "${HUB:-}" ] && HUB="$(sed -n 's/^HUB=//p' .env | head -1)"
+  [ -z "${HUB_EXECUTOR_IMAGE:-}" ] && HUB_EXECUTOR_IMAGE="$(sed -n 's/^HUB_EXECUTOR_IMAGE=//p' .env | head -1)"
 fi
-BUS="${BUS:-0}"
-BUS_DIR="${BUS_DIR:-$HOME/projects/webhook-bus}"
-BUS_DATA="${BUS_DATA:-./bus-data}"
+HUB="${HUB:-0}"
+HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
+HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
-BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}"
-export BUS BUS_DIR BUS_DATA BUS_EXECUTOR_IMAGE
+HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
+export HUB HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
 # customizacao do deploy — entao a copia e' responsabilidade do setup. Sem ela o Docker cria um
 # DIRETORIO vazio no lugar do arquivo e o hub morre no boot ("Is a directory (os error 21)"),
 # em crash-loop — visto no build limpo do e2e. O rm -rf cobre justamente esse diretorio.
-if [ "$BUS" = "1" ]; then
+if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
   cp scripts/events.json ./events.json
   echo "   events.json: copiado de scripts/ (rotas do POST /ingest)"
@@ -216,8 +216,8 @@ export COMPOSE_PROJECT_NAME
 # Docker prefixa com o projeto. O default antigo era "media_net" cru, que so' existe se o projeto
 # se chamar "media" — em qualquer clone com projeto proprio (e2e, prod) o container nao subia e a
 # entrega morria em permanent_failure ("network media_net not found").
-BUS_EXECUTOR_NETWORK="${BUS_EXECUTOR_NETWORK:-${COMPOSE_PROJECT_NAME}_media_net}"
-export BUS_EXECUTOR_NETWORK
+HUB_EXECUTOR_NETWORK="${HUB_EXECUTOR_NETWORK:-${COMPOSE_PROJECT_NAME}_media_net}"
+export HUB_EXECUTOR_NETWORK
 TRANSMISSION_HOST="${TRANSMISSION_HOST:-transmission}"
 export TRANSMISSION_URL TRANSMISSION_HOST
 if [ -z "${VPN_CONF:-}" ] && [ -f .env ]; then
@@ -278,7 +278,7 @@ COMPOSE_F="-f docker-compose.yml"
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
-[ "$BUS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.bus.yml"
+[ "$HUB" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.hub.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -436,8 +436,8 @@ NGINX_ALT_PORT=$NGINX_ALT_PORT
 PLEX_PORT=$PLEX_PORT
 JELLYFIN_PORT=$JELLYFIN_PORT
 SABLIER=$SABLIER
-BUS=$BUS
-BUS_EXECUTOR_IMAGE=$BUS_EXECUTOR_IMAGE
+HUB=$HUB
+HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
@@ -446,7 +446,7 @@ TRANSMISSION_URL=$TRANSMISSION_URL
 TRANSMISSION_HOST=$TRANSMISSION_HOST
 SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
-BUS_EXECUTOR_NETWORK=$BUS_EXECUTOR_NETWORK
+HUB_EXECUTOR_NETWORK=$HUB_EXECUTOR_NETWORK
 LAN_DOMAIN=$LAN_DOMAIN
 EOF
 echo ""
@@ -512,7 +512,7 @@ if [ -d jellyseerr/config ] && [ ! -d "$SEERR_CFG" ]; then
   mv jellyseerr/config "$SEERR_CFG" 2>/dev/null \
     && echo "  config migrado: jellyseerr/config -> $SEERR_CFG (o service mudou de nome)"
 fi
-for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" bus-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
+for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" hub-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
 # (o antigo chmod do on-seed-done.sh/10-wait-warp.sh saiu: nada no repo cria esses
@@ -557,20 +557,20 @@ echo ""
 echo "== Subindo o stack (STACK=$STACK) =="
 # com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
-# com BUS=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
+# com HUB=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 # CARGO_BUILD_JOBS limita os jobs paralelos do cargo: sem isso o build do hub
 # dentro do Docker pega todos os nucleos e trava o uso interativo da maquina.
-[ "$BUS" = "1" ] && docker build -q --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
-  -t "${BUS_IMAGE:-webhook-bus:local}" "$BUS_DIR" >/dev/null
+[ "$HUB" = "1" ] && docker build -q --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
+  -t "${HUB_IMAGE:-event-hub:local}" "$HUB_DIR" >/dev/null
 # A image do executor (subscribers de `command`) mora NESTE repo, em executor/, e NAO e um
 # service do compose: se faltar, o hub sobe normal e so descobre na hora da entrega — o
 # container nao pode ser criado (404 no pull), o comando vira falha permanente e o evento ja
 # foi consumido. Builda e confere aqui, antes de subir o stack, pra falhar cedo e alto.
-if [ "$BUS" = "1" ]; then
-  docker build -q -t "$BUS_EXECUTOR_IMAGE" ./executor >/dev/null \
+if [ "$HUB" = "1" ]; then
+  docker build -q -t "$HUB_EXECUTOR_IMAGE" ./executor >/dev/null \
     || { echo "ERRO: build da image do executor falhou — os comandos do hub nao vao rodar." >&2; exit 1; }
-  docker image inspect "$BUS_EXECUTOR_IMAGE" >/dev/null 2>&1 \
-    || { echo "ERRO: image '$BUS_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
+  docker image inspect "$HUB_EXECUTOR_IMAGE" >/dev/null 2>&1 \
+    || { echo "ERRO: image '$HUB_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
 
@@ -593,8 +593,8 @@ if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
 fi
-if [ "$BUS" = "1" ]; then
-  echo "   Bus: hub de events em http://bus.localhost (retry por subscriber, retention de 30 days)."
+if [ "$HUB" = "1" ]; then
+  echo "   Hub: hub de events em http://hub.localhost (retry por subscriber, retention de 30 days)."
 fi
 
 # --- 8b. ApiKeys do executor do hub ---
@@ -604,7 +604,7 @@ fi
 # por `command` falha com "SONARR_API_KEY nao definido" (license-br, jellyfin-refresh,
 # prioritize-episodes, progressive-import) e o evento ja' foi consumido. Por isso a gravacao e'
 # aqui: le' a key que o Sonarr gerou e recria o hub pra ele pegar o valor novo.
-if [ "$BUS" = "1" ]; then
+if [ "$HUB" = "1" ]; then
   echo "== ApiKeys do executor (hub) =="
   CFG_SONARR=""
   for i in $(seq 1 60); do
@@ -622,8 +622,8 @@ if [ "$BUS" = "1" ]; then
   if [ "$STACK" = "jellyfin" ]; then
     echo "   JELLYFIN_API_KEY: gravada pelo wizard (secao 11) — o hub e' recriado la'."
   fi
-  docker compose $COMPOSE_F up -d --force-recreate bus >/dev/null 2>&1 \
-    || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate bus'." >&2
+  docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
+    || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
 fi
 
 # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)

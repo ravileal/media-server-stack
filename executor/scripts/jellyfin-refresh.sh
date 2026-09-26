@@ -5,7 +5,7 @@
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 # ============================================================
-# jellyfin-refresh.sh — command do bus-executor (flavor STACK=jellyfin)
+# jellyfin-refresh.sh — command do hub-executor (flavor STACK=jellyfin)
 #
 # Mantem o Jellyfin sincronizado com o Sonarr. O Jellyfin NAO watcheia o
 # filesystem e NAO remove item cujo file sumiu (scan so adiciona/updates —
@@ -20,7 +20,7 @@ export PATH
 # (media.imported, series.removed e file.removed) — o fan-out que era do
 # script virou fan-out do hub.
 #
-# Input: WEBHOOK_BUS_EVENT (JSON) com event, titulo, tvdb_id e path.
+# Input: EVENT_HUB_EVENT (JSON) com event, titulo, tvdb_id e path.
 # APIs por env (nunca fixas no codigo; nada de /config/config.xml):
 #   JELLYFIN_URL (default http://jellyfin:8096), JELLYFIN_API_KEY,
 #   SONARR_URL, SONARR_API_KEY (so no SeriesDelete, p/ o restart).
@@ -46,9 +46,9 @@ ok_code() {
 }
 
 # ---------- event ----------
-EVENT_JSON="${WEBHOOK_BUS_EVENT:-}"
+EVENT_JSON="${EVENT_HUB_EVENT:-}"
 if [ -z "$EVENT_JSON" ]; then
-  log "sem WEBHOOK_BUS_EVENT — nada a fazer"
+  log "sem EVENT_HUB_EVENT — nada a fazer"
   exit 2
 fi
 EVENT=$(printf '%s' "$EVENT_JSON" | jq -r '.event // empty' 2>/dev/null)

@@ -1,9 +1,9 @@
-# TASK: image `bus-executor` — os scripts que o hub runs
+# TASK: image `hub-executor` — os scripts que o hub runs
 
-O webhook-bus creates um **container descartável** desta image por execução. O container:
+O event-hub creates um **container descartável** desta image por execução. O container:
 
-- receives o event pelas variáveis `WEBHOOK_BUS_EVENT` (JSON), `WEBHOOK_BUS_EVENT_ID`,
-  `WEBHOOK_BUS_ATTEMPT`
+- receives o event pelas variáveis `EVENT_HUB_EVENT` (JSON), `EVENT_HUB_EVENT_ID`,
+  `EVENT_HUB_ATTEMPT`
 - receives o **name do command** como primeiro argumento (`argv[1]`)
 - resolve o name para um script em `/scripts/<name>.{py,sh}` — **só o que existe ali roda**; a
   allowlist é o próprio diretório

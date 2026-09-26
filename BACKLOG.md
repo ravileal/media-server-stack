@@ -1,7 +1,7 @@
-# BACKLOG — sistema de mídia (media-stack + webhook-bus)
+# BACKLOG — sistema de mídia (media-stack + event-hub)
 
 Fila única de trabalho aberto do sistema: stack (`~/projects/media-stack`), hub
-(`~/projects/webhook-bus`) e a integração entre os dois.
+(`~/projects/event-hub`) e a integração entre os dois.
 
 ## Como usar
 
@@ -107,7 +107,7 @@ nada fora do contrato.
 
 Hoje o tradutor e' o **unico consumidor residente** do hub — os outros quatro
 (`jellyfin-refresh`, `license-br`, `prioritize-episodes`, `progressive-import`) entregam por
-**comando** no `bus-executor` descartavel. Migrar deixa um mecanismo so'.
+**comando** no `hub-executor` descartavel. Migrar deixa um mecanismo so'.
 
 **Escopo**
 
@@ -116,12 +116,12 @@ Hoje o tradutor e' o **unico consumidor residente** do hub — os outros quatro
 - `events.json`: o assinante do `media.imported` muda de `kind: http` para `kind: command`, com o
   nome do comando novo (ex.: `translate-episode`)
 - wrapper no executor no padrao do `progressive-import`: roda o `translate-episode.sh` e publica
-  `subtitle.status` no hub pela `BUS_URL`
+  `subtitle.status` no hub pela `HUB_URL`
 - o `translator/app.py` (fila + endpoints `/events`, `/translate`, `/health`) sai de cena
 
 **O que se ganha**: um mecanismo so' (todos os consumidores por comando), zero servico residente
 ocioso (15,3 MiB), e o uso manual continua possivel rodando o executor a mao:
-`docker run --rm bus-executor:local translate-episode <path>`.
+`docker run --rm hub-executor:local translate-episode <path>`.
 
 **O que se perde / o que conferir**
 
@@ -156,7 +156,7 @@ Vem do estudo E2. Nada aqui toca produção sem autorização explícita:
   mão, mas ele (e o `10-wait-warp.sh`) **estavam versionados no repo** — chegavam em todo
   clone. Saíram do repo em 17/09; a cópia do prod segue até o redeploy.
 - **`CustomScript` do Sonarr do prod** (Id=1, "Licença BR → Perfil"): sai quando o hub for para lá —
-  trocar pela notificação Webhook → `http://bus:8095/ingest` e apagar o `sonarr-licenca-br.sh`.
+  trocar pela notificação Webhook → `http://hub:8095/ingest` e apagar o `sonarr-licenca-br.sh`.
 - **Deploy do hub no prod** é o bloqueio comum dos três. Hoje suspenso por decisão do user.
 
 ---
@@ -222,7 +222,7 @@ residente guarda 15,3 MiB e mais nada — o único ganho real é evitar o cold s
 | tradução realista (~2.000 blocos) | **76s** |
 | cold start (stop → start → healthy) | **6s** |
 | imagem | **787 MB** (Argos 80M + site-packages 81M + ffmpeg 153M + mkvtoolnix 7M) |
-| `bus-executor:local` (comparação) | 209 MB |
+| `hub-executor:local` (comparação) | 209 MB |
 | wake do Sablier no jellyseerr (comparação) | 4s |
 
 **Caminho (a) — Sablier**: *viável*, ao contrário do que eu supus de primeira. O que atrapalha é o
@@ -247,7 +247,7 @@ certo é o **(b)**: o (a) mantém o serviço residente, só dormindo. Decisão d
 ### E2. Scripts do Sonarr como comandos efêmeros — **estudado em 17/09/2026, FECHADO**
 
 **O invariante já vale no e2e** — e com o modelo certo: uma notificação **Webhook nativa** do Sonarr
-apontando para `http://bus:8095/ingest`, nenhum script dentro do container. O resto é coberto pelos
+apontando para `http://hub:8095/ingest`, nenhum script dentro do container. O resto é coberto pelos
 5 comandos do executor.
 
 **O que ainda é script dentro de container de serviço:**
@@ -271,7 +271,7 @@ user, hoje suspensa). Sem ele, o `CustomScript` fica. O resto é limpeza — **i
 fechar o invariante no prod era *deployar o hub*. O que estamos construindo agora é **outra versão do
 sistema**, então "o prod ainda tem o `CustomScript`" deixa de ser furo em aberto e vira **consequência
 natural de quando o prod for reconstruído** — não há o que perseguir nem o que atualizar no prod
-agora. O invariante já vale no e2e (Webhook nativa → `http://bus:8095/ingest`, nenhum script dentro
+agora. O invariante já vale no e2e (Webhook nativa → `http://hub:8095/ingest`, nenhum script dentro
 de container de serviço), e é isso que a versão nova carrega.
 
 O que sobra do E2 é só a **limpeza do prod** (o `CustomScript` do Sonarr e os resíduos do qBittorrent),
@@ -296,7 +296,7 @@ capacidade nova, não uma mudança no que já existe.
 
 | fluxo | passa pelo hub? | natureza |
 |---|---|---|
-| sonarr → hub | ✅ **sim** (Webhook nativo → `http://bus:8095/ingest`) | já logado |
+| sonarr → hub | ✅ **sim** (Webhook nativo → `http://hub:8095/ingest`) | já logado |
 | hub → jellyfin, sonarr, translator, transmission | ✅ **sim** (5 subscribers, 60 entregas, 227 tentativas) | já logado |
 | sonarr → transmission (`vpn:9091/transmission`) | ❌ **não** | RPC de download client |
 | seerr → sonarr / jellyfin | ❌ **não** | pedidos, biblioteca |
@@ -402,7 +402,7 @@ latência ou falha à transação.
 ```
 172.22.0.11 -> sonarr:8989   GET /ping              status=200   20B    1ms
 172.22.0.11 -> vpn:9091      GET /transmission/rpc  status=409   581B   0ms
-'bus'   via proxy -> 502  (fora do escopo, correto — senão seria loop)
+'hub'   via proxy -> 502  (fora do escopo, correto — senão seria loop)
 'nginx' via proxy -> 502  (fora do escopo, correto — já é o ingress)
 ```
 
@@ -425,9 +425,9 @@ do usuário, o proxy passou a interceptar **toda** conexão Leste-Oeste:
 
 | fluxo | antes | agora |
 |---|---|---|
-| sonarr → transmission | `vpn:9091` | **`bus:9090`** → `vpn:9091` |
-| seerr → sonarr | `sonarr:8989` | **`bus:8989`** → `sonarr:8989` |
-| seerr → jellyfin | `jellyfin:8096` | **`bus:8096`** → `jellyfin:8096` |
+| sonarr → transmission | `vpn:9091` | **`hub:9090`** → `vpn:9091` |
+| seerr → sonarr | `sonarr:8989` | **`hub:8989`** → `sonarr:8989` |
+| seerr → jellyfin | `jellyfin:8096` | **`hub:8096`** → `jellyfin:8096` |
 | nginx → serviços | direto | **fica direto** (é o ingress, está no `bypass`) |
 
 O proxy escuta **uma porta por destino** (`9090=vpn, 8989=sonarr, 8096=jellyfin, 5055=seerr`),
@@ -465,7 +465,7 @@ pegavam nenhum):
    parecia certa e não carregava (o proxy dizia "fora do escopo").
 2. **A porta vinha do `ConnectInfo`** — que é a do **cliente** (efêmera, tipo `57942`), não a do
    socket. Só apareceu instrumentando: `porta_local=57942 portas_conhecidas=["9090"]`.
-3. **O escopo era decidido pelo `Host` recebido**, então quando o cliente pedia `bus:9090` para
+3. **O escopo era decidido pelo `Host` recebido**, então quando o cliente pedia `hub:9090` para
    alcançar o `vpn`, o proxy via **o próprio nome** no bypass e recusava com 502. A decisão tem
    que ser sobre o **destino resolvido**.
 
@@ -612,9 +612,9 @@ e desmarcar no Sonarr.
 **Pedido:** mensageria com retry — publicar para N consumidores, limites de retry configuráveis,
 log de 30 dias dos retries que falharam e rotina automática de limpeza. **E medir.**
 
-**O achado que muda a conversa:** o stack **já tem tudo isso**. O `webhook-bus` faz fan-out para N
+**O achado que muda a conversa:** o stack **já tem tudo isso**. O `event-hub` faz fan-out para N
 subscribers, retry configurável por subscriber, log de tentativas e **retenção de 30 dias com
-limpeza automática** (README, seção do Bus) — em **2,75 MB de RAM**. Ou seja: o NATS não viria
+limpeza automática** (README, seção do Hub) — em **2,75 MB de RAM**. Ou seja: o NATS não viria
 preencher um buraco, viria **substituir um componente que já funciona**.
 
 **PoC executado** (`scripts/estudo-nats-jetstream.py`, NATS 2.15.0, storage em arquivo). As quatro
@@ -629,7 +629,7 @@ exigências foram demonstradas, não deduzidas:
 
 **Medições** (host CachyOS, localhost, storage em arquivo):
 
-| | NATS JetStream | `webhook-bus` (hoje) |
+| | NATS JetStream | `event-hub` (hoje) |
 |---|---|---|
 | RAM | **21,6 MB** | **2,75 MB** |
 | imagem | **26 MB** (scratch, sem shell) | build local |
@@ -969,7 +969,7 @@ terceiro.
 
 - **Captura OPT-IN POR ROTA** (`capture_body` na config). A lista nasce **vazia**: o padrão
   continua sendo "só metadados", a decisão original do usuário. Mesmo padrão de
-  `LITEFIN_PLUGIN`/`SABLIER`/`BUS`.
+  `LITEFIN_PLUGIN`/`SABLIER`/`HUB`.
 - **Por rota, e não por flag global**, porque o risco e o volume variam brutalmente:
   `/api/v3/command` tem **36 B** e traz `{"name":"RefreshSeries"}`; `/transmission/rpc` tem
   **44 KB** e traz credencial de tracker. Um flag global obrigaria a escolher entre não ter um ou
@@ -1191,10 +1191,10 @@ limite, não como promessa.
   validava o que o setup DIZIA (grep por FALHOU/ERRO no log), nao o que o sistema E'. Passavam
   limpos: jellyseerr em 502, hub em crash-loop, nome de LAN caindo no servidor default (abria o
   Jellyfin) e entregas por command em permanent_failure — nenhum produz essas strings.
-  O harness tambem rodava o flavor plex (default) SEM BUS/SABLIER/PTBR: hub, escala para zero e
+  O harness tambem rodava o flavor plex (default) SEM HUB/SABLIER/PTBR: hub, escala para zero e
   tradutor ficavam fora; e usava as mesmas portas de um e2e vivo, o que dava falso negativo
   (chave de um, Sonarr do outro) e falso POSITIVO (RUN 5/6 passavam sem o clone subir).
-  Agora: roda a config de casa (jellyfin + BUS=1 + SABLIER=1 + PTBR_SUBS=1), escolhe porta
+  Agora: roda a config de casa (jellyfin + HUB=1 + SABLIER=1 + PTBR_SUBS=1), escolhe porta
   livre, e tem RUN 4 (events), RUN 5 (sablier) e RUN 6 (estado — rotas de LAN, conf gerado,
   netns com egress diferente do host, hub sem falha permanente, stack vivo intacto).
   Placar com o clone do zero: 6/6.
@@ -1207,15 +1207,15 @@ limite, não como promessa.
   operador a usa como `JELLYFIN_API_KEY`, mas ninguem publicava;
   (3) `JELLYFIN_URL` do wizard (endereco do nginx no HOST) vazava pra recriacao do hub, entao o
   executor tentava o proprio localhost e o jellyfin-refresh morria com HTTP 000;
-  (4) `sonarr-customize` com BUS=1 usa `COMPOSE_FILE` (o `COMPOSE_F` nao e' exportado) — a
-  recriacao caia no compose default, sem o service bus, e falhava em silencio.
+  (4) `sonarr-customize` com HUB=1 usa `COMPOSE_FILE` (o `COMPOSE_F` nao e' exportado) — a
+  recriacao caia no compose default, sem o service hub, e falhava em silencio.
   Nos scripts: `e2e-events.sh` terminava com `exit 0` fixo (o harness nunca via falha), lia
   `a["tipo"]` (o campo e' `kind`), e nomes/porta/caminho do config eram chumbados no stack de
   casa. Entregas sao historicas: os dois passaram a aceitar linha de base, senao uma falha
   antiga derrubaria a rodada pra sempre.
 
 - **build limpo do e2e com LAN_DOMAIN (19/09/2026)** — clone novo do repo + setup do zero
-  (jellyfin, bus, sablier, tradutor, netns) fechou verde. Nove containers de pe; rotas pelo nome
+  (jellyfin, hub, sablier, tradutor, netns) fechou verde. Nove containers de pe; rotas pelo nome
   de LAN respondendo certo (sonarr 401, jellyseerr 307 -> /login, jellyfin 302 -> web/,
   transmission 501) — antes o nome de LAN caia no servidor default e abria o Jellyfin; hub
   `/health` ok e `/deliveries` vazio (sem falha permanente); Sonarr sem erro (so' o aviso de
@@ -1227,7 +1227,7 @@ limite, não como promessa.
   (3) `events.json` nao era copiado e o Docker criava um diretorio no lugar — hub em crash-loop;
   (4) SONARR_BASE tinha default fixo na porta do PROD e a espera batia no nginx de producao
   (401, ApiKey diferente) ate' abortar em 6min; (5) NAME_PREFIX vazio tentava os nomes do prod
-  (conflito de container); (6) BUS_EXECUTOR_NETWORK default `media_net` cru, que nunca existe
+  (conflito de container); (6) HUB_EXECUTOR_NETWORK default `media_net` cru, que nunca existe
   quando o projeto tem nome (entregas em permanent_failure).
 
 - **transmission dentro da netns da vpn (adotado, 19/09/2026)** — o modelo de proxy (SOCKS5) so'
@@ -1340,9 +1340,9 @@ limite, não como promessa.
   em **volume nomeado** do Docker (root do docker = btrfs), deixando so a midia no NTFS.
   No script: o `jf_call` agora loga o **corpo** da resposta fora do 2xx (foi esse corpo no log do
   container que revelou a causa; antes so aparecia `refresh_http=500 (error)`).
-- **17/09/2026** · healthcheck do `docker-compose.bus.yml` batia em `/saude` — rota que **nao
+- **17/09/2026** · healthcheck do `docker-compose.hub.yml` batia em `/saude` — rota que **nao
   existe** (a real e `/health`). O container passava horas como `unhealthy` mesmo respondendo 200.
-  Sem impacto no boot hoje (nada usa `depends_on: bus: service_healthy`), mas e armadilha latente
+  Sem impacto no boot hoje (nada usa `depends_on: hub: service_healthy`), mas e armadilha latente
   e sinal falso. Corrigido; agora fica `healthy` em ~10s.
   **Licao pra auditoria**: o scanner nao pega PT sem acento fora do vocabulario (`saude`), e
   rota em healthcheck de YAML nao parece `.route()` — vale conferir a rota real, nao so o nome.
@@ -1375,15 +1375,15 @@ limite, não como promessa.
   `id=55 delivered` → `TRADUZINDO` → `OK (1s)` → `STATUS publicado`, com o arquivo passando de
   `1,eng` para `1,eng` + `2,por,PT-BR` e a legenda correta. Fixture removida depois.
 - **17/09/2026 — `05f9137` + `f169ab1`** · **P0 fechado**: o `setup.sh` constroi a imagem
-  `bus-executor:local` a partir de `executor/` e **confere** que existe antes de subir o stack
+  `hub-executor:local` a partir de `executor/` e **confere** que existe antes de subir o stack
   (rc=1 se o build falhar); o hub avisa ALTO no boot quando falta, em vez de so descobrir na
   entrega. Os 4 comandos voltaram: `jellyfin-refresh` (8 entregas `delivered`, `refresh_http=204`),
   `license-br`, `prioritize-episodes` e `progressive-import`. Antes: 20 entregas em
   `permanent_failure` com `docker create: 404 No such image`.
 - **17/09/2026 — `f169ab1`** · os nomes das variaveis que o hub injeta no executor estavam
-  **corrompidos pela propria conversao PT→EN**: `WEBHOOK_BUS_AndVENTO` (o glue transformou `EVENTO`
-  em `AndVENTO`) e `WEBHOOK_BUS_TENTATIVA`. Contrato restaurado para `WEBHOOK_BUS_EVENT` /
-  `_EVENT_ID` / `_ATTEMPT`; sem isso todo comando morria com "sem WEBHOOK_BUS_EVENT — nada a fazer".
+  **corrompidos pela propria conversao PT→EN**: `EVENT_HUB_AndVENTO` (o glue transformou `EVENTO`
+  em `AndVENTO`) e `EVENT_HUB_TENTATIVA`. Contrato restaurado para `EVENT_HUB_EVENT` /
+  `_EVENT_ID` / `_ATTEMPT`; sem isso todo comando morria com "sem EVENT_HUB_EVENT — nada a fazer".
 - **17/09/2026 — `05f9137`** · `episode.priority` virou `episode.grabbed` com os dois consumidores
   do Grab (`prioritize-episodes` + `progressive-import`) — era o que impedia o "EP por EP" de pack.
 - **17/09/2026 — `05f9137`** · regressao do rename de profiles corrigida (`license-br.sh`,

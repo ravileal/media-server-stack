@@ -203,7 +203,7 @@ if isinstance(ser, dict):
         ok("script de license aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
     elif not tem_script:
         print("  (skip) profile apos onSeriesAdd: sem o script de licenca instalado "
-              "(BUS=0 sem hub) — o caminho direto nao existe neste repo")
+              "(HUB=0 sem hub) — o caminho direto nao existe neste repo")
     else:
         bad(f"profile apos onSeriesAdd: {got} (esperado DSNP)")
 else:

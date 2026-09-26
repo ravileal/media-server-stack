@@ -5,7 +5,7 @@
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 # ============================================================
-# progressive-import.sh — command do bus-executor
+# progressive-import.sh — command do hub-executor
 #
 # Importa os episodes de um SEASON PACK conforme cada file termina de
 # baixar — pra assistir o ep 1 sem esperar o pack inteiro. A cada INTERVALO
@@ -17,7 +17,7 @@ export PATH
 # "import falhou" nem re-importa. O import pede importMode=hardlink: mover
 # tiraria o file do torrent em andamento.
 #
-# Input: WEBHOOK_BUS_EVENT (JSON) com titulo, series_id e, se houver,
+# Input: EVENT_HUB_EVENT (JSON) com titulo, series_id e, se houver,
 #        download_id/tvdb_id.
 # Output: importa os eps que ja terminaram e PUBLICA um Download por ep no hub
 #         (media.imported), porque o ManualImport do Sonarr nao emite webhook —
@@ -48,9 +48,9 @@ DEADLINE="${IMPORT_PROGRESSIVO_TIMEOUT:-280}"
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
 
 # ---------- event ----------
-EVENT_JSON="${WEBHOOK_BUS_EVENT:-}"
+EVENT_JSON="${EVENT_HUB_EVENT:-}"
 if [ -z "$EVENT_JSON" ]; then
-  log "sem WEBHOOK_BUS_EVENT — nada a fazer"
+  log "sem EVENT_HUB_EVENT — nada a fazer"
   exit 2
 fi
 SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
@@ -58,7 +58,7 @@ TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
 DOWNLOAD_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.download_id // empty' 2>/dev/null)
 TVDB_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
 # hub de events — para onde publicamos o Download dos eps importados daqui (ver publica_importados)
-BUS_URL="${BUS_URL:-http://bus:8095}"
+HUB_URL="${HUB_URL:-http://hub:8095}"
 
 [ -n "$SID" ] || { log "sem series_id no event — nada a fazer"; exit 0; }
 
@@ -101,7 +101,7 @@ publica_evento() {  # publica_evento <path> <season> <episode>
     '{source:"progressive-import", event:"Download", title:$t, series_id:$sid, tvdb_id:$tvdb,
       path:$p, season:$se, episodes:$ep, download_id:$h}')
   s=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-        -d "$corpo" "$BUS_URL/events/media.imported")
+        -d "$corpo" "$HUB_URL/events/media.imported")
   log "series=$TITLE | Download publicado: $(basename "$path") (hub HTTP $s)"
 }
 

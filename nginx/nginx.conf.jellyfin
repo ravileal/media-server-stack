@@ -181,16 +181,16 @@ http {
         }
     }
 
-    # WEBHOOK-BUS (hub de eventos; rota Host: bus.localhost)
-    # Upstream por variavel de proposito: com BUS=0 o container `bus` nao existe e a rota
+    # EVENT-HUB (hub de eventos; rota Host: hub.localhost)
+    # Upstream por variavel de proposito: com HUB=0 o container `hub` nao existe e a rota
     # devolve 502 — em vez de o nginx NAO subir por causa de um nome que nao resolve.
     server {
         listen 80;
-        server_name bus.localhost;
+        server_name hub.localhost;
 
         location / {
-            set $bus_upstream bus:8095;
-            proxy_pass http://$bus_upstream;
+            set $hub_upstream hub:8095;
+            proxy_pass http://$hub_upstream;
 
             proxy_set_header Host $host;
             proxy_set_header X-Real-IP $remote_addr;

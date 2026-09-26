@@ -13,7 +13,7 @@ do bug #8770, cache de tracked downloads); em EpisodeFileDelete busca por **Path
 Em `/home/ravi/projects/media-stack/executor/scripts/jellyfin-refresh.sh` (ler a source em
 `scripts/jellyfin-refresh.sh` e **preservar a lógica**):
 
-- Event em `WEBHOOK_BUS_EVENT`; fields usados: `event`, `title`, `tvdb_id`, `path`.
+- Event em `EVENT_HUB_EVENT`; fields usados: `event`, `title`, `tvdb_id`, `path`.
 - Tudo por env, **nunca hardcode**: `JELLYFIN_URL` (default `http://jellyfin:8096`),
   `JELLYFIN_API_KEY`, `SONARR_URL`, `SONARR_API_KEY`. A API key do Jellyfin **não pode ficar no
   script** (hoje ela está fixa no file — o setup substitui; no command ela vem do ambiente).
@@ -29,17 +29,17 @@ Em `/home/ravi/projects/media-stack/executor/scripts/jellyfin-refresh.sh` (ler a
 - `scripts/bus-provisionar.py`: ativar `jellyfin-refresh` (tipo `command`, 120000 ms) nos **três**
   tópicos: `media.imported`, `series.removed` e `file.removed` (o mesmo command assina os três;
   ele decide pelo campo `event` — é o fan-out do hub fazendo o trabalho que era do script).
-- `scripts/sonarr-customize.py`: com `BUS=1`, remover a notification `Jellyfin Refresh` **e limpar os
+- `scripts/sonarr-customize.py`: com `HUB=1`, remover a notification `Jellyfin Refresh` **e limpar os
   scripts mortos** que não são mais usados dentro do container: `sonarr-license-br.sh`,
   `sonarr-prioritize-episodes.sh`, `sonarr-progressive-import.sh`, `translator-notify.sh` e o log
-  `bus-notify.log` (name antigo). Idempotente, logando o que removeu. Com `BUS=0`, comportamento de hoje.
-- `scripts/jellyfin-setup.py`: com `BUS=1`, **não** install o `jellyfin-refresh.sh` no container nem
+  `bus-notify.log` (name antigo). Idempotente, logando o que removeu. Com `HUB=0`, comportamento de hoje.
+- `scripts/jellyfin-setup.py`: com `HUB=1`, **não** install o `jellyfin-refresh.sh` no container nem
   create a notification (vira command); o resto do setup do Jellyfin continua igual.
-- `docker-compose.bus.yml`: acrescentar `JELLYFIN_URL` e `JELLYFIN_API_KEY` à lista de
+- `docker-compose.hub.yml`: acrescentar `JELLYFIN_URL` e `JELLYFIN_API_KEY` à lista de
   `--executor-env` (a key vem do ambiente do host/`.env`, **nunca do repo**).
 
 ## Verificação
 
 - `bash -n` nos shell, `python3 -m py_compile` nos .py, e um test local do script portado com um
-  `WEBHOOK_BUS_EVENT` falso apontando para um mock (não precisa de Docker).
+  `EVENT_HUB_EVENT` falso apontando para um mock (não precisa de Docker).
 - NÃO mexer em nada fora de `/home/ravi/projects/media-stack`.

@@ -140,8 +140,8 @@ fi
 # ---------------------------------------------------------------- 4. hub
 echo
 echo "  4) entregas do hub:"
-if [ "${BUS:-0}" = "1" ]; then
-  docker exec "${PRE}sonarr" curl -s --max-time 15 http://bus:8095/deliveries > /tmp/.e2e-deliv.json 2>/dev/null || true
+if [ "${HUB:-0}" = "1" ]; then
+  docker exec "${PRE}sonarr" curl -s --max-time 15 http://hub:8095/deliveries > /tmp/.e2e-deliv.json 2>/dev/null || true
   if [ -s /tmp/.e2e-deliv.json ]; then
     E2E_DELIVERY_MIN_ID="$MIN_ID" python3 - <<'PY' || failure "entregas em falha permanente"
 import json, collections, os, sys
@@ -172,7 +172,7 @@ PY
     failure "o hub nao respondeu (crash-loop? events.json?)"
   fi
 else
-  line "hub" "desligado (BUS=0)"
+  line "hub" "desligado (HUB=0)"
 fi
 
 # ---------------------------------------------------------------- 5. stack vivo intacto

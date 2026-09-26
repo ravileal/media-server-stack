@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """runner.py — resolve o command do subscriber e o runs dentro do container.
 
-O webhook-bus creates um container disposable desta image por run e passa:
+O event-hub creates um container disposable desta image por run e passa:
 
   argv[1]                    name do command (sem extensao)
-  WEBHOOK_BUS_EVENT         event em JSON
-  WEBHOOK_BUS_EVENT_ID      id do event
-  WEBHOOK_BUS_ATTEMPT      numero da tentativa
+  EVENT_HUB_EVENT         event em JSON
+  EVENT_HUB_EVENT_ID      id do event
+  EVENT_HUB_ATTEMPT      numero da tentativa
 
 O command e resolvido em /scripts/<name>.py (python3) ou /scripts/<name>.sh (bash).
 A allowlist e o proprio directory: nada fora de /scripts roda. stdout/stderr sao
@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 
-DIR = os.environ.get("WEBHOOK_BUS_SCRIPTS_DIR", "/scripts")
+DIR = os.environ.get("EVENT_HUB_SCRIPTS_DIR", "/scripts")
 
 INTERPRETADOR = {
     ".py": ["python3"],

@@ -43,7 +43,7 @@ dispara(){
   local event="$1" esperado="$2" json="$3" output topics
   output=$(printf '%s' "$json" | docker exec -i "$SONARR_CT" \
     curl -s -X POST -H 'Content-Type: application/json' --data-binary @- \
-    http://bus:8095/ingest 2>/dev/null)
+    http://hub:8095/ingest 2>/dev/null)
   topics=$(printf '%s' "$output" | python3 -c 'import json,sys
 try: print(",".join(json.load(sys.stdin).get("topics") or []))
 except Exception: print("")' 2>/dev/null)
@@ -58,10 +58,10 @@ echo
 
 # Espera o nginx da borda responder antes de testar.
 #
-# Por que isto existe: este E2E faz 2 checagens QUE PASSAM PELO NGINX (a notification do bus e o
+# Por que isto existe: este E2E faz 2 checagens QUE PASSAM PELO NGINX (a notification do hub e o
 # path do translator, ambas via `-H 'Host: sonarr.localhost'`). Quando o `e2e-rerun.sh` o chama
 # logo depois do RUN 1/2 (que recriam os containers), o nginx ainda esta' subindo e as duas
-# checagens leem `?` — o E2E falhava com "a notification do bus nao e Webhook nativa -> /ingest"
+# checagens leem `?` — o E2E falhava com "a notification do hub nao e Webhook nativa -> /ingest"
 # mesmo com a config CORRETA (medido: rodando isolado com o stack estavel, passa; dentro do rerun
 # logo apos o setup, falha). Nao era o sistema: era a corrida.
 #
@@ -78,7 +78,7 @@ done
 # Linha de base: entregas sao historicas (ficam no banco pra sempre). Sem isso, falhas de
 # rodadas anteriores — de antes de um fix, por exemplo — seriam contadas como desta rodada e o
 # teste falharia pra sempre num stack que ja' rodou.
-BASE_ID="$(docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries 2>/dev/null \
+BASE_ID="$(docker exec "$SONARR_CT" curl -s --max-time 10 http://hub:8095/deliveries 2>/dev/null \
   | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin); i = d if isinstance(d, list) else d.get("deliveries", [])
@@ -109,14 +109,14 @@ sleep 12
 
 echo
 echo "  topics no hub:"
-docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/topics | python3 -c 'import json,sys
+docker exec "$SONARR_CT" curl -s --max-time 10 http://hub:8095/topics | python3 -c 'import json,sys
 for t in json.load(sys.stdin):
     names = [a["name"] + "(" + a.get("kind", "?") + ")" for a in t["subscribers"]]
     print("    %-22s subscribers: %s" % (t["name"], ", ".join(names) or "-"))'
 
 echo
 echo "  deliveries (o consumidor recebeu PELO HUB?):"
-docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries | python3 -c 'import json,sys,collections
+docker exec "$SONARR_CT" curl -s --max-time 10 http://hub:8095/deliveries | python3 -c 'import json,sys,collections
 d=json.load(sys.stdin)
 i=d if isinstance(d,list) else d.get("deliveries",[])
 c=collections.Counter((e["topic"], e["subscriber"], e["status"]) for e in i)
@@ -127,7 +127,7 @@ echo
 echo "  aguardando as entregas assentarem (executor roda um container por command):"
 ACABOU=0
 for _ in $(seq 1 40); do
-  docker exec "$SONARR_CT" curl -s --max-time 10 http://bus:8095/deliveries > /tmp/.ev-deliv.json 2>/dev/null || true
+  docker exec "$SONARR_CT" curl -s --max-time 10 http://hub:8095/deliveries > /tmp/.ev-deliv.json 2>/dev/null || true
   ACABOU=$(BASE_ID="$BASE_ID" python3 - <<'PY' 2>/dev/null || echo 0
 import json, os
 try:
@@ -216,7 +216,7 @@ http_code() { # http_code <url> — COM a key, senao o proprio diagnostico mede 
 }
 
 NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
-n=[x for x in json.load(sys.stdin) if "Bus" in x["name"] or "/ingest" in str(x.get("fields"))]
+n=[x for x in json.load(sys.stdin) if "Hub" in x["name"] or "/ingest" in str(x.get("fields"))]
 if not n: print("missing")
 else:
     x=n[0]
@@ -226,8 +226,8 @@ if [ "$NOTIF" = "?" ]; then
   # o `?` sozinho nao diz nada: registra o que o nginx devolveu para o diagnostico ser possivel
   NOTIF="? (HTTP $(http_code "$BASE/api/v3/notification"))"
 fi
-line "notification do bus" "$NOTIF"
-case "$NOTIF" in Webhook*ingest*) ;; *) failure "a notification do bus nao e Webhook nativa -> /ingest" ;; esac
+line "notification do hub" "$NOTIF"
+case "$NOTIF" in Webhook*ingest*) ;; *) failure "a notification do hub nao e Webhook nativa -> /ingest" ;; esac
 
 DIRETA=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?")
 if [ "$DIRETA" = "?" ]; then

@@ -1,6 +1,6 @@
-# bus-executor
+# hub-executor
 
-Image disposable que o [webhook-bus] usa para run **um** script por event.
+Image disposable que o [event-hub] usa para run **um** script por event.
 O container nasce, roda e morre — sem estado e sem mounts. A network e definida pelo
 hub (`--executor-network`); a image traz `bash`, `curl` e `jq` para os commands
 falarem com as APIs do stack.
@@ -10,9 +10,9 @@ falarem com as APIs do stack.
 - `argv[1]` (input do `ENTRYPOINT`) = **name do command**, que e o **name do file**
   em `/scripts` **sem a extensao**. O runner resolve `.py` (python3) ou `.sh` (bash).
 - O event chega por variavel de ambiente:
-  - `WEBHOOK_BUS_EVENT` — event em JSON
-  - `WEBHOOK_BUS_EVENT_ID` — id do event
-  - `WEBHOOK_BUS_ATTEMPT` — numero da tentativa
+  - `EVENT_HUB_EVENT` — event em JSON
+  - `EVENT_HUB_EVENT_ID` — id do event
+  - `EVENT_HUB_ATTEMPT` — numero da tentativa
 - `stdout`/`stderr` passam direto (o hub guarda em `tentativas.output`).
 - **exit code 0 = success**; diferente de 0 = failure e o hub retenta pelo backoff do
   subscriber. Name missing imprime `command unknown: <name>` e sai com **64**.
@@ -23,9 +23,9 @@ Contexto do hub (sempre):
 
 | variavel | descricao |
 |----------|-----------|
-| `WEBHOOK_BUS_EVENT` | event em JSON |
-| `WEBHOOK_BUS_EVENT_ID` | id do event |
-| `WEBHOOK_BUS_ATTEMPT` | numero da tentativa |
+| `EVENT_HUB_EVENT` | event em JSON |
+| `EVENT_HUB_EVENT_ID` | id do event |
+| `EVENT_HUB_ATTEMPT` | numero da tentativa |
 
 Fields do event (JSON) que os commands usam: `event`, `title`, `series_id`,
 `episodes`, `download_id`, `path`, `season`, `tvdb_id` (depende do topic).
@@ -71,17 +71,17 @@ foi feita, sai 0 com uma line explicando.
 
 1. Crie `executor/scripts/<name>.py` (roda com `python3`) ou `executor/scripts/<name>.sh`
    (roda com `bash`). A allowlist e o proprio directory: **so o que existe ali roda**.
-2. Leia o event de `WEBHOOK_BUS_EVENT` e as APIs das variaveis de ambiente;
+2. Leia o event de `EVENT_HUB_EVENT` e as APIs das variaveis de ambiente;
    escreva tudo em stdout/stderr e termine com 0 (success) ou != 0 (failure).
-3. No subscriber do bus, use `command: <name>` — o name do file **sem extensao**.
-4. Reconstrua a image (`docker build -t bus-executor:local executor/`).
+3. No subscriber do hub, use `command: <name>` — o name do file **sem extensao**.
+4. Reconstrua a image (`docker build -t hub-executor:local executor/`).
 
 ### Example minimo
 
 ```python
 # executor/scripts/echo.py  ->  command: echo
 import os
-print(os.environ.get("WEBHOOK_BUS_EVENT_ID"), os.environ.get("WEBHOOK_BUS_EVENT"))
+print(os.environ.get("EVENT_HUB_EVENT_ID"), os.environ.get("EVENT_HUB_EVENT"))
 ```
 
 ## Testar localmente
@@ -89,25 +89,25 @@ print(os.environ.get("WEBHOOK_BUS_EVENT_ID"), os.environ.get("WEBHOOK_BUS_EVENT"
 Sem Docker, simulando as variaveis e passando o name do command:
 
 ```sh
-WEBHOOK_BUS_SCRIPTS_DIR=executor/scripts \
-WEBHOOK_BUS_EVENT='{"source":"test"}' WEBHOOK_BUS_EVENT_ID=42 WEBHOOK_BUS_ATTEMPT=1 \
+EVENT_HUB_SCRIPTS_DIR=executor/scripts \
+EVENT_HUB_EVENT='{"source":"test"}' EVENT_HUB_EVENT_ID=42 EVENT_HUB_ATTEMPT=1 \
   python3 executor/runner.py echo
 ```
 
 Os commands que falam com as APIs podem ser testados apontando `SONARR_URL`,
 `TRANSMISSION_URL` e `JUSTWATCH_URL` para um mock local, com um
-`WEBHOOK_BUS_EVENT` falso:
+`EVENT_HUB_EVENT` falso:
 
 ```sh
-WEBHOOK_BUS_SCRIPTS_DIR=executor/scripts \
+EVENT_HUB_SCRIPTS_DIR=executor/scripts \
 SONARR_URL=http://127.0.0.1:8899 SONARR_API_KEY=test \
 TRANSMISSION_URL=http://127.0.0.1:8899/transmission/rpc \
 JUSTWATCH_URL=http://127.0.0.1:8899/graphql \
 LICENCA_BR_ESPERA=0 \
-WEBHOOK_BUS_EVENT='{"title":"Anime X","series_id":1}' \
+EVENT_HUB_EVENT='{"title":"Anime X","series_id":1}' \
   python3 executor/runner.py license-br
 ```
 
-Em produção `WEBHOOK_BUS_SCRIPTS_DIR` não é definida e o `runner.py` usa `/scripts`.
+Em produção `EVENT_HUB_SCRIPTS_DIR` não é definida e o `runner.py` usa `/scripts`.
 
-[webhook-bus]: ../README.md
+[event-hub]: ../README.md

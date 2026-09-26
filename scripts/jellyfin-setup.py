@@ -14,7 +14,7 @@ Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
      JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
      SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
      do refresh do Jellyfin; aponte pra outra port em tests, ex: 32561),
-     BUS=1 (o refresh/delete vira command do hub: nao instala o script no
+     HUB=1 (o refresh/delete vira command do hub: nao instala o script no
      container do Sonarr nem creates a notification direta),
      JELLYFIN_AUDIO_LANG (default jpn), JELLYFIN_SUBTITLE_LANG (default por),
      JELLYFIN_SUBTITLE_MODE (default Always — subtitle sempre visivel).
@@ -43,10 +43,10 @@ CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 SONARR_NAME = "Jellyfin Refresh"
 SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
-BUS_ON = os.environ.get("BUS", "0") == "1"
+HUB_ON = os.environ.get("HUB", "0") == "1"
 # O setup exporta COMPOSE_FILE (lista de arquivos separada por `:`), que o compose le'
 # nativamente; o COMPOSE_F NAO e' exportado. Usar o COMPOSE_F aqui caia no default
-# `-f docker-compose.yml`, que nao tem o service `bus` — o `up` falhava e a recriacao do hub
+# `-f docker-compose.yml`, que nao tem o service `hub` — o `up` falhava e a recriacao do hub
 # nao acontecia (e o erro era engolido, porque o return code nao era checado).
 COMPOSE_F = os.environ.get("COMPOSE_F", "")
 COMPOSE_FILE = os.environ.get("COMPOSE_FILE", "")
@@ -215,8 +215,8 @@ if jf_key:
 else:
     bad(f"API key do Jellyfin nao criada (GET /Auth/Keys -> HTTP {s})")
 
-if BUS_ON:
-    # 3c) BUS=1: o refresh/delete do Jellyfin vira command do hub (o mesmo
+if HUB_ON:
+    # 3c) HUB=1: o refresh/delete do Jellyfin vira command do hub (o mesmo
     #     command jellyfin-refresh assina media.imported, series.removed e
     #     file.removed — topologia em scripts/routes.json, aplicada pelo hub). Nao
     #     instala o script no container do Sonarr nem creates a notification: a
@@ -245,7 +245,7 @@ if BUS_ON:
             # Tira a variavel do ambiente do subprocesso: o compose volta ao default
             # (`http://jellyfin:8096`, alias do servico na rede).
             _env = {k: v for k, v in os.environ.items() if k != "JELLYFIN_URL"}
-            _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "bus"],
+            _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "hub"],
                                 capture_output=True, text=True, timeout=300, env=_env)
             if _r.returncode == 0:
                 ok("hub recriado para pegar a JELLYFIN_API_KEY")
@@ -256,7 +256,7 @@ if BUS_ON:
             bad("sem .env para gravar a JELLYFIN_API_KEY")
     else:
         bad("sem a API key do Jellyfin — o command jellyfin-refresh vai falhar")
-    ok("jellyfin-refresh: path direto disabled (BUS=1 — vira command do hub)")
+    ok("jellyfin-refresh: path direto disabled (HUB=1 — vira command do hub)")
 else:
     if os.path.exists(SCRIPT_SRC):
         content = open(SCRIPT_SRC, encoding="utf-8").read() \

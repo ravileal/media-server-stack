@@ -5,7 +5,7 @@
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 # ============================================================
-# prioritize-episodes.sh — command do bus-executor (topic episode.grabbed)
+# prioritize-episodes.sh — command do hub-executor (topic episode.grabbed)
 #
 # Faz os PRIMEIROS episodes de um anime baixarem primeiro, EM ORDEM:
 # reordena a queue do Transmission DAQUELA series por season/episode
@@ -13,7 +13,7 @@ export PATH
 # torrents que cobrem varios episodes (season pack), liga o download
 # sequencial pra o ep 1 ficar pronto antes.
 #
-# Input: WEBHOOK_BUS_EVENT (JSON) com titulo, series_id, episodes,
+# Input: EVENT_HUB_EVENT (JSON) com titulo, series_id, episodes,
 #          download_id, season.
 # APIs por env (nunca fixas no codigo):
 #   SONARR_URL, SONARR_API_KEY, TRANSMISSION_URL,
@@ -55,9 +55,9 @@ ATTEMPTS="${PRIORIZA_EPS_TENTATIVAS:-20}"
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
 
 # ---------- event ----------
-EVENT_JSON="${WEBHOOK_BUS_EVENT:-}"
+EVENT_JSON="${EVENT_HUB_EVENT:-}"
 if [ -z "$EVENT_JSON" ]; then
-  log "sem WEBHOOK_BUS_EVENT — nada a fazer"
+  log "sem EVENT_HUB_EVENT — nada a fazer"
   exit 2
 fi
 SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)

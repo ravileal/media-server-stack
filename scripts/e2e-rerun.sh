@@ -13,7 +13,7 @@
 #   RUN 6  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha
 #          permanente, stack vivo intacto)
 #
-# Roda a configuracao de casa por default: STACK=jellyfin, BUS=1, SABLIER=1, PTBR_SUBS=1.
+# Roda a configuracao de casa por default: STACK=jellyfin, HUB=1, SABLIER=1, PTBR_SUBS=1.
 # E2E_STACK=plex volta pro flavor Plex (exige E2E_PLEX_CLAIM).
 #
 # Inclui a vpn de verdade (transmission espera vpn healthy via depends_on) —
@@ -21,7 +21,7 @@
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
 #      E2E_KEEP=1 scripts/e2e-rerun.sh   (preserva o stack no fim p/ inspecao)
-# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / BUS / SABLIER / PTBR_SUBS
+# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / HUB / SABLIER / PTBR_SUBS
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,7 +65,7 @@ export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
 export NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
 export COMPOSE_PROJECT_NAME SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:${NGINX_ALT_PORT}}" \
        PLEX_CONTAINER="${NAME_PREFIX}plex" \
-       BUS_EXECUTOR_IMAGE="${BUS_EXECUTOR_IMAGE:-bus-executor:local}" \
+       HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}" \
        MEDIA_DIR="$WORK/animes" DOWNLOAD_DIR="$WORK/dl"
 RUN_TIMEOUT="${E2E_TIMEOUT:-1200}"
 KEEP="${E2E_KEEP:-0}"
@@ -97,12 +97,12 @@ trap cleanup EXIT
 # Isolamento do e2e: nomes e portas vem do repo (antes o compose era reescrito a mao
 # aqui, e qualquer sincronizacao do repo apagava a isolação).
 
-# O harness rodava SEM flavor (default plex) e SEM os opt-ins: bus, sablier e tradutor ficavam
+# O harness rodava SEM flavor (default plex) e SEM os opt-ins: hub, sablier e tradutor ficavam
 # fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
 # command em permanent_failure (ApiKey nao chegava ao executor) e o 502 do seerr passaram.
 # Agora roda a MESMA configuracao que o stack de casa usa. E2E_STACK=plex volta pro flavor Plex.
 export STACK="${E2E_STACK:-jellyfin}"
-export BUS="${BUS:-1}"
+export HUB="${HUB:-1}"
 export SABLIER="${SABLIER:-1}"
 export PTBR_SUBS="${PTBR_SUBS:-1}"
 export JELLYFIN_PORT="${JELLYFIN_PORT:-$(porta_livre 8097)}"
@@ -209,9 +209,9 @@ fi
 # Linha de base das entregas: o RUN 6 so' considera o que nasceu depois daqui, pra uma falha
 # antiga (de antes de um fix) nao derrubar a rodada pra sempre.
 E2E_DELIVERY_MIN_ID="0"
-if [ "$BUS" = "1" ]; then
+if [ "$HUB" = "1" ]; then
   E2E_DELIVERY_MIN_ID="$(docker exec "${NAME_PREFIX}sonarr" curl -s --max-time 15 \
-    http://bus:8095/deliveries 2>/dev/null | python3 -c 'import json,sys
+    http://hub:8095/deliveries 2>/dev/null | python3 -c 'import json,sys
 try:
     d = json.load(sys.stdin); i = d if isinstance(d, list) else d.get("deliveries", [])
     print(max([e.get("id", 0) for e in i] or [0]))
@@ -221,7 +221,7 @@ fi
 export E2E_DELIVERY_MIN_ID
 
 # RUN 4: events (Sonarr -> /ingest -> hub -> consumidores). So' faz sentido com o hub ligado.
-if [ "$BUS" = "1" ]; then
+if [ "$HUB" = "1" ]; then
   echo ""
   echo "########## RUN 4 (events) ##########"
   (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-events.sh > "$WORK/run4.log" 2>&1)
@@ -237,7 +237,7 @@ if [ "$BUS" = "1" ]; then
   fi
 else
   echo ""
-  echo "########## RUN 4 (events): PULADO (BUS=0) ##########"
+  echo "########## RUN 4 (events): PULADO (HUB=0) ##########"
 fi
 
 # RUN 5: Sablier (escala para zero). O ciclo tem cold start + expiracao de session (~2min).

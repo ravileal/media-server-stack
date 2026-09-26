@@ -20,16 +20,16 @@ Keep o formato atual (fire-and-forget com subshell, log, `Test` responde ok), ma
 | SeriesDelete       | series.removed        | source, event, title, series_id              |
 | EpisodeFileDelete  | file.removed      | source, event, title, path, season     |
 | Rename             | file.renamed     | source, event, title, path, season     |
-| Test               | (não publica)         | responde `ok (bus em <url>)`                  |
+| Test               | (não publica)         | responde `ok (hub em <url>)`                  |
 
 - Variáveis do Sonarr sempre com fallback empty (`${sonarr_x:-}`).
 - Log em `/config/scripts/sonarr-bus-notify.log` (o script mudou de name).
-- `BUS_URL` (default `http://bus:8095`).
+- `HUB_URL` (default `http://hub:8095`).
 - Event unknown: loga e sai 0, sem publicar.
 
 ## 2. `scripts/sonarr-customize.py` — uma notification com TODOS os events
 
-- Create/atualizar a notification `Bus: all events` (CustomScript) com onGrab, onDownload,
+- Create/atualizar a notification `Hub: all events` (CustomScript) com onGrab, onDownload,
   onImport, onUpgrade, onRename, onSeriesAdd, onSeriesDelete e onEpisodeFileDelete = true,
   apontando para `/config/scripts/sonarr-bus-notify.sh`.
 - **Desligar o path direto**: remover a notification `PT-BR Subs → Tradução`
@@ -51,7 +51,7 @@ table (documentados, não criados):
 | file.removed     | limpar-residuo    | command | (comentado — a fazer)                           |
 | subtitle.status       | jellyfin-refresh  | webhook | (comentado — a fazer)                           |
 
-- `BUS_URL` por env (default `http://bus:8095`), como nos outros scripts.
+- `HUB_URL` por env (default `http://hub:8095`), como nos outros scripts.
 - Imprime o que criou/pulou, sem quebrar se já existir.
 
 ## 4. `translator/app.py` — publicar `subtitle.status`
@@ -59,7 +59,7 @@ table (documentados, não criados):
 - Depois de cada tradução (success **ou** failure), publicar em `subtitle.status`:
   `{source:"translator", event:"translation", status:"ok"|"failure", file, reason, seconds}`.
 - Fire-and-forget: nunca pode fazer a tradução falhar por causa disso (try/except + log).
-- `BUS_URL` por env (default `http://bus:8095`).
+- `HUB_URL` por env (default `http://hub:8095`).
 - **Sem servidor new** — é um POST de saída, nada de listener.
 
 ## Verificação

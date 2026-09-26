@@ -496,28 +496,28 @@ instalações existentes no re-run.
 - Logs do Transmission: `docker logs transmission`; o cleanup loga em
   `/config/on-seed-done.log`.
 
-## Bus de events — hub de webhooks (validado no e2e)
+## Hub de events — hub de webhooks (validado no e2e)
 
 Serviço próprio (**Rust + SQLite**, sem Postgres/Redis/broker) que **receives events por webhook,
 faz fan-out para N subscribers e delivery por webhook**, com **retry configurável por subscriber**,
 log de tentativas e **retenção de 30 days** com limpeza automática. O código mora em repo separado
-(`~/projects/webhook-bus`, por default) — aqui mora só a integração.
+(`~/projects/event-hub`, por default) — aqui mora só a integração.
 
 | peça | o que é |
 |---|---|
-| `docker-compose.bus.yml` | override **opt-in** com o serviço `bus` (image `webhook-bus:local`, SQLite em `./bus-data`) |
-| route `bus.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $bus_upstream bus:8095`): com `BUS=0` a route devolve 502 em vez de o nginx não subir |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `event-hub:local`, SQLite em `./hub-data`) |
+| route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
 | `scripts/routes.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
 
 ### Como ligar/desligar (opt-in idempotente)
 
-    BUS=1 ./setup.sh     # constrói a image do hub (de $BUS_DIR) e applies o override
-    BUS=0 ./setup.sh     # volta ao stack sem o hub
+    HUB=1 ./setup.sh     # constrói a image do hub (de $HUB_DIR) e applies o override
+    HUB=0 ./setup.sh     # volta ao stack sem o hub
 
-- Ajustes por env: `BUS_DIR` (default `$HOME/projects/webhook-bus`), `BUS_IMAGE`, `BUS_DATA` (default `./bus-data`).
-- **Nenhuma port publicada**: o acesso é pelo nginx (`Host: bus.localhost`) e o consumo entre containers
-  é pelo name `bus:8095`.
+- Ajustes por env: `HUB_DIR` (default `$HOME/projects/event-hub`), `HUB_IMAGE`, `HUB_DATA` (default `./hub-data`).
+- **Nenhuma port publicada**: o acesso é pelo nginx (`Host: hub.localhost`) e o consumo entre containers
+  é pelo name `hub:8095`.
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
   `GET /deliveries?status=`, `POST /deliveries/{id}/reenviar`, `GET /metricas`, `GET /saude`.
 
@@ -540,21 +540,21 @@ container descartável** da image do executor, roda o command com o event no amb
 timeout, **lê stdout+stderr** e **remove o container**. `exit 0` = entregue; senão entra no retry do
 subscriber (mesmo backoff, mesmo `/deliveries`).
 
-    docker build -t bus-executor:local executor/    # python + os teus scripts
+    docker build -t hub-executor:local executor/    # python + os teus scripts
     # subscriber: {"tipo":"command","command":"<name-do-script>","timeout_ms":60000}
 
-- O command receives `WEBHOOK_BUS_EVENT` (JSON), `WEBHOOK_BUS_EVENT_ID` e `WEBHOOK_BUS_ATTEMPT`;
+- O command receives `EVENT_HUB_EVENT` (JSON), `EVENT_HUB_EVENT_ID` e `EVENT_HUB_ATTEMPT`;
   o stdout/stderr vira `tentativas.output` (truncado) e o exit code vira `codigo_output` — os dois no
   `GET /deliveries`.
 - **A allowlist é o diretório** `executor/scripts/`: só roda o que existe ali (name do file, sem
   extensão). Command unknown sai com 64.
 - Medido: **0 MB parado**, **0,42s** de startup e ~16 MB durante a execução (o container morre depois).
-- O hub precisa do `docker.sock` (já no `docker-compose.bus.yml`). Para o command alcançar os
-  serviços do stack, defina `BUS_EXECUTOR_NETWORK` com o name **real** da network (ex.: `e2e_media_net`) —
+- O hub precisa do `docker.sock` (já no `docker-compose.hub.yml`). Para o command alcançar os
+  serviços do stack, defina `HUB_EXECUTOR_NETWORK` com o name **real** da network (ex.: `e2e_media_net`) —
   o name curto do compose não vale na API do Docker (default `media_net`).
 - O command receives o que estiver no **ambiente do hub** (`--executor-env`): `SONARR_URL` e
   `TRANSMISSION_URL` (default `http://sonarr:8989` e `http://transmission:9091/transmission/rpc` no
-  `docker-compose.bus.yml`) e os segredos `SONARR_API_KEY`, `TRANSMISSION_USER`,
+  `docker-compose.hub.yml`) e os segredos `SONARR_API_KEY`, `TRANSMISSION_USER`,
   `TRANSMISSION_PASS`. **A key do Sonarr não entra no repo**: exporte `SONARR_API_KEY=...` no host
   antes de subir (ou ponha no `.env`) — `TRANSMISSION_USER`/`TRANSMISSION_PASS` são opcionais
   (vazios = sem auth). Variável missing no hub vira só um warning no log, sem derrubar a delivery.
@@ -563,7 +563,7 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
 
 ### Arquitetura de events (quem publica / quem consome)
 
-- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Bus: all events`): mapeia
+- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Hub: all events`): mapeia
   `sonarr_eventtype` → tópico e publica. Tópicos: `media.imported` (Download/Upgrade),
   `episode.grabbed` (Grab), `media.added` (SeriesAdd), `series.removed` (SeriesDelete),
   `file.removed` (EpisodeFileDelete), `file.renamed` (Rename) e `subtitle.status`
@@ -574,15 +574,15 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
   o hub **recusa subir**: melhor não subir do que subir cego. O tópico
   precisa existir **antes** — ingest de tópico missing devolve **404** e o
   event se perde (o producer é fire-and-forget).
-- **O path direto sai quando o hub entra:** com `BUS=1` as notifications diretas são removidas e
+- **O path direto sai quando o hub entra:** com `HUB=1` as notifications diretas são removidas e
   os scripts não são mais instalados no container do Sonarr — quem delivery é o hub, com um subscriber
   por ação (`translator` e `progressive-import` em `media.imported`; `license-br` em
-  `media.added`; `prioritize-episodes` em `episode.grabbed`). Com `BUS=0` o direto continua,
+  `media.added`; `prioritize-episodes` em `episode.grabbed`). Com `HUB=0` o direto continua,
   senão o serviço ficaria sem delivery.
 - **E2E:** `scripts/e2e-events.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de event, e confere o tópico
   de cada um, a delivery pelo hub e a ausência do path direto.
 
 **Pegadinhas (reproduzidas):** a delivery é **at-least-once** — o consumidor deve deduplicar por
-`X-Webhook-Bus-Event`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
+`X-Event-Hub-Event`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
 translator); **não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
 e `docker compose up` no e2e exige **`-p e2e`**.

@@ -5,12 +5,12 @@
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 # ============================================================
-# license-br.sh — command do bus-executor (topic media.added)
+# license-br.sh — command do hub-executor (topic media.added)
 #
 # Detecta a license BR do anime recem-adicionado no Sonarr (via JustWatch —
 # ofertas de streaming por pais) e applies o Quality Profile de fonte correto.
 #
-# Input: WEBHOOK_BUS_EVENT (JSON) com titulo, series_id (e tvdb_id).
+# Input: EVENT_HUB_EVENT (JSON) com titulo, series_id (e tvdb_id).
 # APIs por env (nunca fixas no codigo):
 #   SONARR_URL (ex.: http://sonarr:8989), SONARR_API_KEY,
 #   JUSTWATCH_URL (default https://apis.justwatch.com/graphql).
@@ -43,9 +43,9 @@ sonarr_api() {
 }
 
 # ---------- event ----------
-EVENT_JSON="${WEBHOOK_BUS_EVENT:-}"
+EVENT_JSON="${EVENT_HUB_EVENT:-}"
 if [ -z "$EVENT_JSON" ]; then
-    err "sem WEBHOOK_BUS_EVENT — nada a fazer"
+    err "sem EVENT_HUB_EVENT — nada a fazer"
     exit 2
 fi
 SERIES_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)

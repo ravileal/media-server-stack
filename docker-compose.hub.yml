@@ -1,30 +1,30 @@
-# Override OPCIONAL: webhook-bus (hub de events por webhook).
+# Override OPCIONAL: event-hub (hub de events por webhook).
 #
-# Aplicado pelo setup.sh somente com BUS=1 — o $COMPOSE_F passa a incluir este file,
+# Aplicado pelo setup.sh somente com HUB=1 — o $COMPOSE_F passa a incluir este file,
 # entao todo uso do compose abaixo herda o service.
 #
-# A image e construida a partir do projeto do hub (default $HOME/projects/webhook-bus,
-# trocavel com BUS_DIR no .env) porque o codigo do hub nao mora neste repo.
+# A image e construida a partir do projeto do hub (default $HOME/projects/event-hub,
+# trocavel com HUB_DIR no .env) porque o codigo do hub nao mora neste repo.
 #
-# Sem portas publicadas: o acesso na LAN e pelo nginx (Host: bus.localhost, route no
-# nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo name `bus`.
+# Sem portas publicadas: o acesso na LAN e pelo nginx (Host: hub.localhost, route no
+# nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo name `hub`.
 
 services:
-  bus:
-    image: ${BUS_IMAGE:-webhook-bus:local}
-    container_name: ${NAME_PREFIX:-}bus
+  hub:
+    image: ${HUB_IMAGE:-event-hub:local}
+    container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
-    command: ["--db", "/data/bus.db", "--port", "8095", "--retention-days", "30",
+    command: ["--db", "/data/event-hub.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
-              "--executor-image", "${BUS_EXECUTOR_IMAGE:-bus-executor:local}",
+              "--executor-image", "${HUB_EXECUTOR_IMAGE:-hub-executor:local}",
               # config do fluxo de events: routes do `POST /ingest` (o Sonarr manda o payload
               # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
               # reconcilia no boot. Copiada pro directory do stack no deploy.
               "--config", "/data/events.json",
               # network REAL do Docker onde o container disposable do executor nasce: o name
               # curto do compose nao vale na API do Docker (no e2e e e2e_media_net)
-              "--executor-network", "${BUS_EXECUTOR_NETWORK:-media_net}",
+              "--executor-network", "${HUB_EXECUTOR_NETWORK:-media_net}",
               # repassa do ambiente do hub para o executor as variaveis que falam com as
               # APIs do stack (mesmo contrato de `docker run -e NOME`); missing no hub =
               # o hub loga o warning e nao repassa
@@ -51,9 +51,9 @@ services:
       - TRANSMISSION_USER=${TRANSMISSION_USER:-}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
     volumes:
-      - ${BUS_DATA:-./bus-data}:/data
+      - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)
-      - ${BUS_EVENTS:-./events.json}:/data/events.json:ro
+      - ${HUB_EVENTS:-./events.json}:/data/events.json:ro
       # para a delivery por command: o hub creates um container disposable do executor por run
       - /var/run/docker.sock:/var/run/docker.sock
     networks:

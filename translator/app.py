@@ -3,7 +3,7 @@
 
 Uso (o script do Sonarr chama isso no event de import):
     POST /translate?path=/animes/<series>/<episode>.mkv   -> 202 imediato, processa em background
-    POST /events                                        -> 202 imediato, event JSON do webhook-bus
+    POST /events                                        -> 202 imediato, event JSON do event-hub
     GET  /health                                          -> 200 {"status":"ok","queue":N}
 
 O path é o do ARQUIVO DENTRO DO CONTAINER (o Sonarr manda sonarr_episodefile_path,
@@ -29,7 +29,7 @@ SCRIPT = os.environ.get("TRADUZ_EP", "/app/translate-episode.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
 PORT = int(os.environ.get("PORT", "8080"))
 LOG = os.environ.get("TRADUZ_LOG", "/var/log/translator.log")
-BUS = os.environ.get("BUS_URL", "http://bus:8095").rstrip("/")
+HUB = os.environ.get("HUB_URL", "http://hub:8095").rstrip("/")
 # Usados para descobrir o `tvdbId` de um arquivo (o trace correlaciona por tvdb, e o caminho do
 # .mkv nao carrega esse id). Sem eles, a traducao acontece igual — so' o status sai sem ancora.
 SONARR_URL = os.environ.get("SONARR_URL", "http://sonarr:8989")
@@ -155,7 +155,7 @@ _CACHE_LOCK = threading.Lock()
 def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
     """Publica o resultado da traducao no hub, para o trace ancorar.
 
-    Nunca pode derrubar a traducao: qualquer erro (bus fora do ar, topic inexistente) vira so'
+    Nunca pode derrubar a traducao: qualquer erro (hub fora do ar, topic inexistente) vira so'
     uma linha no log.
 
     ## Por que manda `tvdb_id` e usa `/ingest` (e nao `/events/subtitle.status`)
@@ -186,7 +186,7 @@ def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
     }).encode()
     # `/ingest?topic=subtitle.status` aceita o topico explicito; o `/events/<topico>` depende de um
     # producer declarado, que o translator nao tem.
-    url = f"{BUS}/ingest?topic=subtitle.status"
+    url = f"{HUB}/ingest?topic=subtitle.status"
     try:
         with urllib.request.urlopen(urllib.request.Request(
                 url, data=body, method="POST",
@@ -278,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
         return data if isinstance(data, dict) else {}
 
     def _event(self) -> None:
-        """POST /events — receives o event do webhook-bus e enfileira o campo `path`."""
+        """POST /events — receives o event do event-hub e enfileira o campo `path`."""
         path = self._corpo_json().get("path")
         if not isinstance(path, str) or not path.strip():
             return self._resp(400, {"error": "path required"})
@@ -298,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urlparse(self.path)
-        if route.path == "/events":        # subscriber de topic do webhook-bus (body JSON)
+        if route.path == "/events":        # subscriber de topic do event-hub (body JSON)
             return self._event()
         if route.path != "/translate":
             return self._resp(404, {"error": "route desconhecida"})
