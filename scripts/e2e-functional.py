@@ -106,16 +106,33 @@ if isinstance(h, dict) and h.get("authenticationMethod") == "forms":
     ok("auth da UI: forms (LAN sem login)")
 else:
     bad(f"auth da UI: method={h.get('authenticationMethod') if isinstance(h, dict) else s}")
-try:
-    html = urllib.request.urlopen(urllib.request.Request(f"{SONARR}/",
-                                                         headers={"Host": "sonarr.localhost"}),
-                                  timeout=30).read().decode("utf-8", "replace")
-    if "window.Sonarr" in html:
-        ok("UI do Sonarr abre direto (SPA, sem gate/login)")
+# o PUT de /config/host aceita (202) e reinicia o Sonarr; aguarda a SPA subir
+spa_ok = False
+spa_erro = ""
+for tentativa in range(20):
+    try:
+        resp = urllib.request.urlopen(urllib.request.Request(f"{SONARR}/",
+                                                             headers={"Host": "sonarr.localhost"}),
+                                      timeout=30)
+        status = resp.status
+        html = resp.read().decode("utf-8", "replace")
+        if "window.Sonarr" in html:
+            ok("UI do Sonarr abre direto (SPA, sem gate/login)")
+            spa_ok = True
+            break
+        spa_erro = f"HTTP {status}, {SONARR}/, Host sonarr.localhost, {len(html)}b) inicio={html[:160]!r}"
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")
+        spa_erro = f"HTTP {e.code}, {SONARR}/, Host sonarr.localhost, {len(body)}b) inicio={body[:160]!r}"
+    except Exception as e:  # noqa: BLE001
+        spa_erro = f"excecao: {e}"
+    if tentativa < 19:
+        time.sleep(3)
+if not spa_ok:
+    if spa_erro.startswith("HTTP"):
+        bad(f"UI do Sonarr nao e a SPA ({spa_erro}")
     else:
-        bad("UI do Sonarr nao e a SPA")
-except Exception as e:  # noqa: BLE001
-    bad(f"UI do Sonarr: {e}")
+        bad(f"UI do Sonarr: {spa_erro}")
 
 # ---------------------------------------------------------------- 3+4. mock + license + corrida
 # 3a. mock do AniList no proprio nginx do test (location fixa -> Disney+/Star+)
