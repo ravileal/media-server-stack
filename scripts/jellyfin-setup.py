@@ -72,9 +72,9 @@ def bad(msg: str) -> None:
 def api(method: str, path: str, body: Any = None,
         token: str = "", timeout: int = 20) -> tuple[int, Any]:
     data = json.dumps(body).encode() if body is not None else None
-    h = {"Content-Type": "application/json", "X-Emby-Authorization": EMBY}
+    h = {"Content-Type": "application/json", "Authorization": EMBY}
     if token:
-        h["X-Emby-Authorization"] = EMBY + f', Token="{token}"'
+        h["Authorization"] = EMBY + f', Token="{token}"'
     req = urllib.request.Request(f"{BASE}{path}", data=data, method=method, headers=h)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:

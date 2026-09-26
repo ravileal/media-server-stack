@@ -33,7 +33,7 @@ set -u
 JELLYFIN_URL="${JELLYFIN_URL:-http://jellyfin:8096}"
 BASE="${JELLYFIN_URL%/}"
 JELLYFIN_API_KEY="${JELLYFIN_API_KEY:?JELLYFIN_API_KEY nao definido}"
-AUTH="X-Emby-Token: ${JELLYFIN_API_KEY}"
+AUTH="Authorization: MediaBrowser Token=\"${JELLYFIN_API_KEY}\""
 
 # builtin do bash para o timestamp: sem subprocess e sem depender de `date`.
 log() { printf '%(%F %T)T %s\n' -1 "$*"; }

@@ -71,9 +71,9 @@ def bad(msg):
 
 
 def jf(method, path, body=None, token=None, timeout=60):
-    headers = {"Content-Type": "application/json", "X-Emby-Authorization": EMBY}
+    headers = {"Content-Type": "application/json", "Authorization": EMBY}
     if token:
-        headers["X-Emby-Authorization"] += f', Token="{token}"'
+        headers["Authorization"] += f', Token="{token}"'
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(JELLYFIN_URL + path, data=data, method=method, headers=headers)
     try:

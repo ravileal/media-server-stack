@@ -21,7 +21,7 @@ API_KEY="__JELLYFIN_API_KEY__"
 JELLYFIN_HOST="${JELLYFIN_HOST:-jellyfin}"
 JELLYFIN_PORT="${JELLYFIN_PORT:-8096}"
 LOG="/config/scripts/jellyfin-refresh.log"
-AUTH="X-Emby-Token: ${API_KEY}"
+AUTH="Authorization: MediaBrowser Token=\"${API_KEY}\""
 BASE="http://${JELLYFIN_HOST}:${JELLYFIN_PORT}"
 
 jf_get() { # jf_get <path>
