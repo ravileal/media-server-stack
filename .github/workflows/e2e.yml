@@ -19,6 +19,11 @@ jobs:
 
       - name: E2E (RUN 1 + RUN 2 + RUN 3)
         run: scripts/e2e-rerun.sh
+        env:
+          # O runner nao tem o fonte do hub, entao buildar de HUB_DIR nao da. Usa a imagem
+          # publicada (publica no GHCR => pull anonimo), que e' tambem o caminho de producao.
+          # Subir a tag quando o hub publicar release nova.
+          HUB_IMAGE: ghcr.io/ravileal/event-hub:1.0.2
         # O test roda COM warp por default (topologia real: transmission espera o
         # warp registrar na Cloudflare). Se o registro falhar no runner (IP de
         # datacenter), descomente para rodar sem warp:
