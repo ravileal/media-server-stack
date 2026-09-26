@@ -248,7 +248,9 @@ else:
         pass
     else:
         msg = json.dumps(j) if isinstance(j, (dict, list)) else str(j)
-        if "hostname" in msg.lower() or s in (500,):
+        # INVALID_URL (404) = instancia nova, sem media server: e setup pendente
+        if "hostname" in msg.lower() or s in (500,) or \
+                (s == 404 and "invalid_url" in msg.lower()):
             s, j = api("POST", "/auth/jellyfin", setup_body)
             initialized = False
         else:
