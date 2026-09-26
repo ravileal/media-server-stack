@@ -132,6 +132,28 @@ if [ "$E2E_NO_VPN" = "1" ]; then
   sed -i '/proxy_url/d' "$WORK/stack/transmission/settings.template.json"
 fi
 
+# Despeja estado + logs dos servicos do e2e. Sem isso, uma falha no CI mostra apenas QUAL
+# assercao caiu e o motivo fica no runner, perdido. Os nomes vem de NAME_PREFIX (definido acima).
+dump_logs() { # dump_logs <motivo legivel>
+  echo "  --- estado dos containers e logs dos servicos ($1) ---"
+  docker ps -a --filter "name=${NAME_PREFIX}" --format '    {{.Names}} {{.Status}}' 2>&1 | sort
+  for ct in hub sonarr jellyfin nginx; do
+    local name="${NAME_PREFIX}${ct}"
+    if docker inspect "$name" >/dev/null 2>&1; then
+      echo "  ### $name (ultimas 25 linhas):"
+      docker logs --tail 25 "$name" 2>&1 | sed 's/^/     /'
+    fi
+  done
+  # o executor e' descartavel (um container por command): os que sobraram sao justamente os que falharam
+  local ex
+  ex="$(docker ps -a --filter "name=${NAME_PREFIX}exec" --format '{{.Names}}' 2>/dev/null | head -5)"
+  if [ -n "$ex" ]; then
+    echo "  ### containers do executor que sobraram:"
+    echo "$ex" | sed 's/^/     /'
+    for n in $ex; do docker logs --tail 20 "$n" 2>&1 | sed 's/^/       /'; done
+  fi
+}
+
 run_setup() { # run_setup <label>
   local label="$1"
   local log="$WORK/run$label.log"
@@ -143,6 +165,7 @@ run_setup() { # run_setup <label>
   if [ "$code" -ne 0 ]; then
     echo "  RUN $label falhou (exit $code) — ultimas lines:"
     tail -15 "$log"
+    dump_logs "RUN $label"
     return 1
   fi
   local bad
@@ -203,6 +226,7 @@ if [ "$rc" -eq 0 ]; then
 else
   echo "  RUN 3 falhou — log:"
   tail -25 "$WORK/run3.log"
+  dump_logs "RUN 3"
   FAIL=$((FAIL+1))
 fi
 
@@ -233,6 +257,7 @@ if [ "$HUB" = "1" ]; then
   else
     echo "  RUN 4 falhou — log:"
     tail -25 "$WORK/run4.log"
+    dump_logs "RUN 4"
     FAIL=$((FAIL+1))
   fi
 else
@@ -253,6 +278,7 @@ if [ "$SABLIER" = "1" ]; then
   else
     echo "  RUN 5 falhou — log:"
     tail -25 "$WORK/run5.log"
+    dump_logs "RUN 5"
     FAIL=$((FAIL+1))
   fi
 else
@@ -272,6 +298,7 @@ if [ "$rc" -eq 0 ]; then
 else
   echo "  RUN 6 falhou — log:"
   tail -30 "$WORK/run6.log"
+  dump_logs "RUN 6"
   FAIL=$((FAIL+1))
 fi
 

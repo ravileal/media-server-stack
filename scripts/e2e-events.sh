@@ -121,7 +121,14 @@ d=json.load(sys.stdin)
 i=d if isinstance(d,list) else d.get("deliveries",[])
 c=collections.Counter((e["topic"], e["subscriber"], e["status"]) for e in i)
 for (top,ass,st),n in sorted(c.items()):
-    print("    %-22s %-20s %-18s x%d" % (top, ass, st, n))'
+    print("    %-22s %-20s %-18s x%d" % (top, ass, st, n))
+ruins = [e for e in i if e["status"] not in ("delivered", "pending", "delivering")]
+if ruins:
+    print()
+    print("  motivo das entregas que nao assentaram (last_error do hub):")
+    for e in ruins:
+        err = (e.get("last_error") or "-").replace("\n", " ")[:240]
+        print("    !! %-18s %-20s %-16s %s" % (e["topic"], e["subscriber"], e["status"], err))'
 
 echo
 echo "  aguardando as entregas assentarem (executor roda um container por command):"
