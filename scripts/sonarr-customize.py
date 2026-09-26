@@ -332,19 +332,15 @@ def ensure_ui_auth_off() -> None:
     LAN ainda e received pelo login forms (credencial de reserva gerada aqui).
     API (ApiKey) segue intacta. Enums numericos no PUT; GET devolve strings.
 
-    O X-Forwarded-For vindo do nginx (com o IP do cliente) so' conta como local se o
-    proxy estiver em trustedNetworks (advisory de auth do Sonarr); sem isso a rota
-    proxied cai na pagina de login."""
+    O Sonarr (>= 4.0.20, fix do advisory CVE-2026-30975) passa a exigir login em
+    requests com X-Forwarded-For (medido; trustedNetworks nao resolve), por isso
+    a rota do Sonarr no nginx nao repassa XFF."""
     s, h = api("GET", "/config/host")
-    tem_trusted = "trustedNetworks" in h
-    trusted = (os.environ.get("SONARR_TRUSTED_NETWORKS")
-               or "172.16.0.0/12").strip()
     ok = (h.get("authenticationMethod") == "forms"
           and h.get("authenticationRequired") == "disabledForLocalAddresses")
     if ok and h.get("username") and h.get("allowedHosts"):
-        if not tem_trusted or h.get("trustedNetworks"):
-            print("  Auth da UI: LAN sem login (forms + disabledForLocalAddresses)")
-            return
+        print("  Auth da UI: LAN sem login (forms + disabledForLocalAddresses)")
+        return
     if not h.get("username"):
         h["username"] = "admin"
     if not h.get("password"):
@@ -361,14 +357,11 @@ def ensure_ui_auth_off() -> None:
         if _lan and _lan not in _hosts:
             _hosts.append(_lan)
         h["allowedHosts"] = ",".join(_hosts)
-    if tem_trusted:
-        h["trustedNetworks"] = trusted
     h["authenticationMethod"] = 2   # forms
     h["authenticationRequired"] = 1  # disabledForLocalAddresses
     s, j = api("PUT", "/config/host", h)
     new = f" (reserva: admin / {reserve})" if "reserve" in locals() else ""
-    tnet = f" (trustedNetworks={trusted})" if tem_trusted else ""
-    print(f"  Auth da UI: LAN sem login aplicado{new}{tnet}" if s in (200, 202)
+    print(f"  Auth da UI: LAN sem login aplicado{new}" if s in (200, 202)
           else f"  Auth da UI: FALHOU HTTP {s} {j}")
 
 
