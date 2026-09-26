@@ -33,6 +33,31 @@ do problema do item 4c — nao mexer nisso.
 
 ---
 
+### 15. Plex: backup agendado do banco desligado (deadlock do pool SQLite, 26/09/2026)
+
+**Onde**: `scripts/plex-prefs.py` (novo, chamado pelo `setup.sh` pos-up do flavor plex) →
+`ButlerTaskBackupDatabase=0`. `PLEX_DB_BACKUP=1` reativa.
+
+**Sintoma observado (prod, 25/09)**: a thread do job `Database backup` pegou conexão do SQLite
+às **02:03** e nunca devolveu. O log mostra as filas crescendo — `N threads are waiting on db
+connections held by threads: 140604457589560,...` com N = 6 (03:00) → 7 (12:06) → 8 (13:30) →
+9 (19:08) → 10 (21:11) — e **depois das 21:11 o server não logou mais nada**: 19h45 mudo até o
+restart. No SIGTERM ainda veio `Timed out waiting for server to finish`. Não houve OOM nem crash
+(dmesg limpo, container em 207 MB no restart). A porta 32400 aceitava conexão TCP e não devolvia
+HTTP — o sintoma visível é "Plex não abre".
+
+**Evidência dos restos**: `com.plexapp.plugins.library.db-2026-09-25-tmp` (0 byte, criado 02:03) e
+um `-2026-09-13-tmp` igual — o backup cria o `-tmp` e só renomeia no fim; os dois ficaram de 0
+byte. Backups bons param em 19/09. O `quick_check` do DB (com o `Plex SQLite` do container, o
+sqlite do host não tem o tokenizer `collating` do Plex) respondeu `ok`.
+
+**Furo que sobra**: por que o backup travou não foi determinado. Candidatos: bug do butler, ou o
+root btrfs em **95%** (item 11, mesmo filesystem do `/config`) — em 13/09 já havia uma
+tentativa que não terminou. Com o task desligado, o preço é não ter backup do banco do Plex; se
+for reativar (`PLEX_DB_BACKUP=1`), monitore o pool antes.
+
+---
+
 ## P2 — higiene e alcance
 - **transmission nao baixa .torrent por URL na netns** — `torrent-add` com `filename` = URL
   devolve `Couldn't fetch torrent: No Response (0)`, mas HTTPS generico do mesmo container

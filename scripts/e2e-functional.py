@@ -12,8 +12,9 @@ Valida:
      deterministico, sem depender da API real)
   4. regression da corrida do monitor: add monitor=future -> politica applies
      (~90s), SO eps futuros monitorados, queue 0 (nenhum pack antigo)
-  5. Plex: com E2E_PLEX_CLAIM setado, claima e valida scan HTTP 200 via
-     plex-library.py (o path claimado completo)
+  5. Plex: com E2E_PLEX_CLAIM setado, claima, valida scan HTTP 200 via
+     plex-library.py (o path claimado completo) e confere no servidor que
+     plex-prefs.py aplicou ButlerTaskBackupDatabase=0 (backup off)
 
 Env: SONARR_BASE, PLEX_PORT, PLEX_CONTAINER, E2E_PLEX_CLAIM (opcional).
 Exit != 0 se qualquer check falhar.
@@ -281,6 +282,32 @@ if CLAIM:
             ok("plex-library com token real: scan HTTP 200")
         else:
             bad(f"plex-library sem scan 200: {r.stdout[-200:]} {r.stderr[-200:]}")
+
+        # prefs de operacao pelo mesmo caminho do setup: o backup agendado do
+        # banco fica off (travou o pool de conexoes do SQLite em prod, 25/09).
+        # Confere no ESTADO do servidor (GET /:/prefs), nao no stdout do script.
+        r = subprocess.run(["python3", "scripts/plex-prefs.py"], capture_output=True,
+                           text=True, timeout=120,
+                           env={**os.environ, "PLEX_PORT": PLEX_PORT})
+        prefs_xml = ("config/Library/Application Support/Plex Media Server"
+                     "/Preferences.xml")
+        tok = ""
+        if os.path.exists(prefs_xml):
+            m = re.search(r'PlexOnlineToken="([^"]+)"', open(prefs_xml).read())
+            tok = m.group(1) if m else ""
+        body = ""
+        try:
+            body = urllib.request.urlopen(
+                f"http://127.0.0.1:{PLEX_PORT}/:/prefs?X-Plex-Token={tok}",
+                timeout=15).read().decode("utf-8", "ignore")
+        except Exception as e:  # noqa: BLE001 — sem corpo: o check abaixo falha
+            bad(f"prefs do Plex inacessiveis: {e}")
+        if r.returncode == 0 and re.search(
+                r'<Setting id="ButlerTaskBackupDatabase"[^>]*value="0"', body):
+            ok("plex-prefs: ButlerTaskBackupDatabase=0 no servidor")
+        else:
+            bad(f"plex-prefs nao aplicou backup off: rc={r.returncode} "
+                f"{r.stdout[-160:]} {r.stderr[-160:]}")
     else:
         bad("Plex nao claimou (codigo expirado? gere E2E_PLEX_CLAIM perto do run)")
 else:

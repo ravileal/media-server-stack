@@ -686,6 +686,13 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
     || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
 
+  # Prefs de operacao do Plex pelo MESMO caminho dos outros scripts (API HTTP,
+  # idempotente). Desliga o backup agendado do banco: em prod (25/09/2026) o job
+  # travou segurando as conexoes do SQLite ('N threads are waiting on db
+  # connections') e o server ficou mudo ~20h. PLEX_DB_BACKUP=1 reativa o task.
+  python3 scripts/plex-prefs.py \
+    || echo "  plex ainda subindo? rode depois: python3 scripts/plex-prefs.py"
+
   # Seerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
   # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
   # PLEX_TOKEN=... pra forcar outro token). Media server = plex.

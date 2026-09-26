@@ -125,6 +125,10 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 1. **Plex**: se o setup criou a biblioteca, confira em app.plex.tv que a seção
    'Animes' (TV Shows → /animes) apareceu e escaneou. Se não (plex ainda
    subindo durante o setup), rode `python3 scripts/plex-library.py`.
+   O setup também desliga o backup agendado do banco (`ButlerTaskBackupDatabase=0`,
+   via `scripts/plex-prefs.py`): em 25/09/2026 o job travou segurando as conexões
+   do SQLite e o server ficou mudo por ~20h até o restart. `PLEX_DB_BACKUP=1`
+   reativa o task (o risco volta) se quiser os backups do Plex.
 2. **Sonarr**: já vem com download client (Transmission), indexer (Nyaa) e os
    4 profiles por source configurados. Basta adicionar as séries — o profile certo
    é aplicado sozinho pelo script de licença BR (onSeriesAdd → AniList).
