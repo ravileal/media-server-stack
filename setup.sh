@@ -114,7 +114,9 @@ HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
-export HUB HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE
+# image do hub: default e' o build local deste repo; valor com "/" e' registro (ver bloco do build)
+HUB_IMAGE="${HUB_IMAGE:-event-hub:local}"
+export HUB HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
@@ -558,10 +560,23 @@ echo "== Subindo o stack (STACK=$STACK) =="
 # com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
 [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com HUB=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
+# HUB_IMAGE com "/" e' referencia de registro/namespace (ex.: ghcr.io/owner/img:tag):
+# nesse caso a image ja' esta publicada e so' fazemos o pull. Sem "/" (ex.: event-hub:local)
+# mantemos o build local a partir de HUB_DIR.
 # CARGO_BUILD_JOBS limita os jobs paralelos do cargo: sem isso o build do hub
 # dentro do Docker pega todos os nucleos e trava o uso interativo da maquina.
-[ "$HUB" = "1" ] && docker build -q --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
-  -t "${HUB_IMAGE:-event-hub:local}" "$HUB_DIR" >/dev/null
+if [ "$HUB" = "1" ]; then
+  case "$HUB_IMAGE" in
+    */*)
+      docker pull "$HUB_IMAGE" \
+        || { echo "ERRO: pull da image do hub '$HUB_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
+      ;;
+    *)
+      docker build -q --build-arg "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}" \
+        -t "$HUB_IMAGE" "$HUB_DIR" >/dev/null
+      ;;
+  esac
+fi
 # A image do executor (subscribers de `command`) mora NESTE repo, em executor/, e NAO e um
 # service do compose: se faltar, o hub sobe normal e so descobre na hora da entrega — o
 # container nao pode ser criado (404 no pull), o comando vira falha permanente e o evento ja
