@@ -169,7 +169,7 @@ run_setup() { # run_setup <label>
     return 1
   fi
   local bad
-  bad="$(grep -nE "FALHOU|ERRO|Traceback|Error" "$log" | grep -v "PLEX_CLAIM=<oculto>" || true)"
+  bad="$(grep -nE "FALHOU|FAIL:|ERRO|Traceback|Error" "$log" | grep -v "PLEX_CLAIM=<oculto>" || true)"
   if [ -n "$bad" ]; then
     echo "  RUN $label tem falhas:"
     echo "$bad" | head -15

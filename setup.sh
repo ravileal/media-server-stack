@@ -670,7 +670,7 @@ echo "  Sonarr no ar."
 if command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
-  python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
+  LAN_IP="${LAN_IP:-}" python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
 else
   echo ""
   echo "AVISO: python3 nao installed — pulei a customizacao de profiles/formats."
@@ -698,9 +698,28 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
 elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Configurando Jellyfin (wizard automatico: admin + biblioteca) =="
-  JELLYFIN_URL="${JELLYFIN_URL:-$SONARR_BASE}" JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
-    python3 scripts/jellyfin-setup.py \
-    || echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
+  # jellyfin-setup.py cria a JELLYFIN_API_KEY no .env e recria o hub (que a
+  # repassa ao executor). O `|| echo` antigo engolia o exit: o setup fechava 0
+  # com o hub sem a chave e toda entrega do jellyfin-refresh morria em
+  # temporary_failure. Insiste 3x (o runner lento as vezes perde o wait de 120s)
+  # e, com HUB=1, falhar aqui derruba o setup.
+  JA_SETUP_OK=0
+  for i in $(seq 1 3); do
+    JELLYFIN_URL="${JELLYFIN_URL:-$SONARR_BASE}" JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
+      python3 scripts/jellyfin-setup.py && { JA_SETUP_OK=1; break; }
+    if [ "$i" -lt 3 ]; then
+      echo "  jellyfin-setup tentativa $i/3 falhou — nova tentativa em 20s"
+      sleep 20
+    fi
+  done
+  if [ "$JA_SETUP_OK" != "1" ]; then
+    echo "  FALHOU: jellyfin-setup.py nao concluiu (3 tentativas) — a JELLYFIN_API_KEY nao foi gravada no .env"
+    if [ "${HUB:-0}" = "1" ]; then
+      echo "  sem a JELLYFIN_API_KEY o hub deixa toda entrega do jellyfin-refresh em temporary_failure"
+      exit 1
+    fi
+    echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
+  fi
 
   echo ""
   echo "== Configurando Seerr (pedidos de media: Jellyfin + Sonarr) =="

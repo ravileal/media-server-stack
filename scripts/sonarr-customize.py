@@ -334,7 +334,7 @@ def ensure_ui_auth_off() -> None:
     s, h = api("GET", "/config/host")
     ok = (h.get("authenticationMethod") == "forms"
           and h.get("authenticationRequired") == "disabledForLocalAddresses")
-    if ok and h.get("username"):
+    if ok and h.get("username") and h.get("allowedHosts"):
         print("  Auth da UI: LAN sem login (forms + disabledForLocalAddresses)")
         return
     if not h.get("username"):
@@ -342,6 +342,17 @@ def ensure_ui_auth_off() -> None:
     if not h.get("password"):
         reserve = uuid.uuid4().hex[:10]
         h["password"] = h["passwordConfirmation"] = reserve
+    if not (h.get("allowedHosts") or "").strip():
+        # O Sonarr atual recusa o PUT de auth sem AllowedHosts. Sintaxe aceita
+        # (AllowedHostsParser.IsValidHost): hostname/IP ou curinga '*.dominio' — um
+        # '*' sozinho e' REJEITADO (HTTP 400, medido na imagem de 26/set/2026).
+        # 'sonarr.localhost' entra explicito porque o proprio api() deste script manda
+        # esse Host header, e sem ele o script quebra a si mesmo.
+        _hosts = ["localhost", "127.0.0.1", "sonarr", "sonarr.localhost", "*.localhost", "*.local"]
+        _lan = (os.environ.get("LAN_IP") or "").strip()
+        if _lan and _lan not in _hosts:
+            _hosts.append(_lan)
+        h["allowedHosts"] = ",".join(_hosts)
     h["authenticationMethod"] = 2   # forms
     h["authenticationRequired"] = 1  # disabledForLocalAddresses
     s, j = api("PUT", "/config/host", h)
