@@ -67,13 +67,23 @@ echo
 #
 # Espera ate' 60s, e nao falha se nao subir: quem decide isso sao as checagens abaixo (elas
 # reportam o que viram). Esperar aqui e' so' dar tempo de o stack assentar.
+#
+# NAO basta ser != "000": 502/503/504 tambem sao diferentes de 000 e acontecem justamente
+# quando o upstream esta fora (o container fica Up, quem reinicia e' o PROCESSO do Sonarr).
+# Considerar 5xx "pronto" fazia o loop sair cedo e as duas checagens via nginx medirem 502.
+# Pronto = o app RESPONDEU (2xx/3xx/401/403); segue esperando em 000 e em 5xx.
+SONARR_PRONTO=0
 for _ in $(seq 1 60); do
-  if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Host: sonarr.localhost' \
-        "$BASE/api/v3/system/status" 2>/dev/null)" != "000" ]; then
-    break
-  fi
+  CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Host: sonarr.localhost' \
+        "$BASE/api/v3/system/status" 2>/dev/null)
+  case "$CODE" in
+    2*|3*|401|403) SONARR_PRONTO=1; break ;;
+  esac
   sleep 1
 done
+if [ "$SONARR_PRONTO" != "1" ]; then
+  echo "  (o Sonarr nao assentou em ~60s: ultimo HTTP ${CODE:-000} — as checagens abaixo decidem)"
+fi
 
 # Linha de base: entregas sao historicas (ficam no banco pra sempre). Sem isso, falhas de
 # rodadas anteriores — de antes de um fix, por exemplo — seriam contadas como desta rodada e o
@@ -222,13 +232,30 @@ http_code() { # http_code <url> — COM a key, senao o proprio diagnostico mede 
     -H "X-Api-Key: $KEY" "$url" 2>/dev/null
 }
 
-NOTIF=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
+# Um restart do processo do Sonarr pode devolver 502 transitorio nas duas leituras abaixo.
+# O criterio NAO muda: so' a medicao vira resiliente. Se a tentativa devolver `?` (nao veio
+# JSON valido — tipicamente corpo de 5xx), tenta de novo ate' 5x com 3s entre elas e usa o
+# ULTIMO resultado. Se persistir, o FAIL sai como antes, com o HTTP no lugar do `?`.
+tenta_notif(){ # tenta_notif <funcao> — insiste em `?` por ate' 5 tentativas
+  local out=""
+  for tentativa in $(seq 1 5); do
+    out="$("$@" 2>/dev/null)"
+    [ "$out" != "?" ] && break
+    [ "$tentativa" = "5" ] && break
+    sleep 3
+  done
+  printf '%s' "$out"
+}
+notif_hub(){ curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys
 n=[x for x in json.load(sys.stdin) if "Hub" in x["name"] or "/ingest" in str(x.get("fields"))]
 if not n: print("missing")
 else:
     x=n[0]
     url=[f.get("value") for f in (x.get("fields") or []) if f.get("name")=="url"]
-    print("%s -> %s" % (x["implementation"], url[0] if url else "?"))' 2>/dev/null || echo "?")
+    print("%s -> %s" % (x["implementation"], url[0] if url else "?"))' 2>/dev/null || echo "?"; }
+notif_direta(){ curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?"; }
+
+NOTIF=$(tenta_notif notif_hub)
 if [ "$NOTIF" = "?" ]; then
   # o `?` sozinho nao diz nada: registra o que o nginx devolveu para o diagnostico ser possivel
   NOTIF="? (HTTP $(http_code "$BASE/api/v3/notification"))"
@@ -236,7 +263,7 @@ fi
 line "notification do hub" "$NOTIF"
 case "$NOTIF" in Webhook*ingest*) ;; *) failure "a notification do hub nao e Webhook nativa -> /ingest" ;; esac
 
-DIRETA=$(curl -s --max-time 10 -H 'Host: sonarr.localhost' -H "X-Api-Key: $KEY" "$BASE/api/v3/notification" 2>/dev/null | python3 -c 'import json,sys; print(sum(1 for n in json.load(sys.stdin) if ("translator" in n["name"].lower() or "PT-BR" in n["name"])))' 2>/dev/null || echo "?")
+DIRETA=$(tenta_notif notif_direta)
 if [ "$DIRETA" = "?" ]; then
   DIRETA="? (HTTP $(http_code "$BASE/api/v3/notification"))"
 fi
