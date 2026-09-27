@@ -525,7 +525,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 - **Nenhuma port publicada**: o acesso é pelo nginx (`Host: hub.localhost`) e o consumo entre containers
   é pelo name `hub:8095`.
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
-  `GET /deliveries?status=`, `POST /deliveries/{id}/reenviar`, `GET /metricas`, `GET /saude`.
+  `GET /deliveries?status=`, `POST /deliveries/{id}/retry`, `GET /metrics`, `GET /health`.
 
 ### Resultado medido no e2e (Sonarr real → hub → 2 subscribers)
 
@@ -534,8 +534,8 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 | hook do Sonarr (Download, com o env que ele passa) | `http=202`; 1 event → **2 deliveries** |
 | retry por subscriber | `translator` tomou **HTTP 404** (endpoint ainda não existia) e foi retentado → **entregue na 4ª tentativa** |
 | failure permanente | o outro subscriber (consumidor de test) morreu em 3 tentativas → `failure_permanente` |
-| reenvio manual | `POST /deliveries/{id}/reenviar` nas duas mortas → **4/4 entregue** |
-| sobrevive a restart | `/metricas` manteve 2 events / 4 deliveries / 16 tentativas após recriar o container |
+| reenvio manual | `POST /deliveries/{id}/retry` nas duas mortas → **4/4 entregue** |
+| sobrevive a restart | `/metrics` manteve 2 events / 4 deliveries / 16 tentativas após recriar o container |
 | delivery em voo + `kill -9` | boot loga `1 deliveries presas em 'em_delivery' devolvidas para 'pendente'` → a delivery é **refeita e concluída** |
 | RAM do serviço | **~2,2 MB** (1 container, SQLite + cache em memória) |
 
