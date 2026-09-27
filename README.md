@@ -509,17 +509,19 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 
 | peça | o que é |
 |---|---|
-| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `event-hub:local`, SQLite em `./hub-data`) |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/event-hub:${HUB_VERSION}`, SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
 | `scripts/routes.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
 
 ### Como ligar/desligar (opt-in idempotente)
 
-    HUB=1 ./setup.sh     # constrói a image do hub (de $HUB_DIR) e applies o override
+    HUB=1 ./setup.sh     # puxa a image publicada do hub (GHCR) e applies o override
     HUB=0 ./setup.sh     # volta ao stack sem o hub
 
-- Ajustes por env: `HUB_DIR` (default `$HOME/projects/event-hub`), `HUB_IMAGE`, `HUB_DATA` (default `./hub-data`).
+- Ajustes por env: `HUB_VERSION` (tag do hub usada pelo stack, default em `setup.sh`), `HUB_IMAGE`
+  (override completo; `event-hub:local` volta a construir do fonte em `HUB_DIR`), `HUB_DIR`
+  (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`).
 - **Nenhuma port publicada**: o acesso é pelo nginx (`Host: hub.localhost`) e o consumo entre containers
   é pelo name `hub:8095`.
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,

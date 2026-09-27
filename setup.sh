@@ -102,8 +102,8 @@ SABLIER_GRUPO="${SABLIER_GRUPO:-seerr}"
 SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
 export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 
-# HUB=1 applies o override docker-compose.hub.yml (hub de events por webhook) e constroi a
-# image do hub a partir do projeto dele (HUB_DIR) e a do executor a partir de ./executor.
+# HUB=1 applies o override docker-compose.hub.yml (hub de events por webhook): puxa a image
+# publicada do hub (HUB_VERSION) e constroi a do executor a partir de ./executor.
 # Preserva as flags do .env anterior.
 if [ -f .env ]; then
   [ -z "${HUB:-}" ] && HUB="$(sed -n 's/^HUB=//p' .env | head -1)"
@@ -114,9 +114,13 @@ HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
-# image do hub: default e' o build local deste repo; valor com "/" e' registro (ver bloco do build)
-HUB_IMAGE="${HUB_IMAGE:-event-hub:local}"
-export HUB HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
+# Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
+# credencial). Bump aki a cada release do hub. O build a partir do FONTE local segue disponivel
+# com HUB_IMAGE=event-hub:local (o codigo do hub mora em HUB_DIR).
+HUB_VERSION="${HUB_VERSION:-1.1.7}"
+# image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
+HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
+export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
