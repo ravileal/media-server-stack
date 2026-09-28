@@ -1,0 +1,36 @@
+# Override OPCIONAL: proxy transparente do hub (opt-in PROXY=1).
+#
+# Aplicado pelo setup.sh somente com PROXY=1 — o $COMPOSE_F passa a incluir este file,
+# entao todo uso do compose abaixo herda as duas mudancas. Depende do override
+# docker-compose.hub.yml (o proxy roda DENTRO do hub: PROXY=1 implica HUB=1).
+#
+# O que faz, na fase 1 (so' seerr -> sonarr):
+#   - o seerr resolve o name `sonarr` para o IP do hub (extra_hosts), entao o trafego
+#     seerr -> sonarr:8989 passa pelo proxy e vira log em GET /proxied no hub;
+#   - a `proxy_net` dedicada da' ao hub um IP estatico (PROXY_HUB_IP) que o extra_hosts
+#     do seerr usa; o subnet (PROXY_SUBNET) e' declarado porque IP estatico exige subnet
+#     propria — o default 10.42.0.0/24 fica fora do pool automatico do Docker (o
+#     172.31.0.0/24 cai dentro).
+# Nada mais muda: o nginx (ingress), o egress (internet) e o streaming do Plex seguem
+# iguais. Desligar: PROXY=0 + ./setup.sh + up -d (o setup para de passar este file).
+
+services:
+  hub:
+    networks:
+      media_net:
+      proxy_net:
+        ipv4_address: ${PROXY_HUB_IP:-10.42.0.2}
+
+  seerr:
+    extra_hosts:
+      - "sonarr:${PROXY_HUB_IP:-10.42.0.2}"
+    networks:
+      - media_net
+      - proxy_net
+
+networks:
+  proxy_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${PROXY_SUBNET:-10.42.0.0/24}

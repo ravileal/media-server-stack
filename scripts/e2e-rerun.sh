@@ -13,7 +13,7 @@
 #   RUN 6  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha
 #          permanente, stack vivo intacto)
 #
-# Roda a configuracao de casa por default: STACK=jellyfin, HUB=1, SABLIER=1, PTBR_SUBS=1.
+# Roda a configuracao de casa por default: STACK=jellyfin, HUB=1, PROXY=1, SABLIER=1, PTBR_SUBS=1.
 # E2E_STACK=plex volta pro flavor Plex (exige E2E_PLEX_CLAIM).
 #
 # Inclui a vpn de verdade (transmission espera vpn healthy via depends_on) —
@@ -21,7 +21,7 @@
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
 #      E2E_KEEP=1 scripts/e2e-rerun.sh   (preserva o stack no fim p/ inspecao)
-# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / HUB / SABLIER / PTBR_SUBS
+# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / HUB / PROXY / SABLIER / PTBR_SUBS
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -103,6 +103,7 @@ trap cleanup EXIT
 # Agora roda a MESMA configuracao que o stack de casa usa. E2E_STACK=plex volta pro flavor Plex.
 export STACK="${E2E_STACK:-jellyfin}"
 export HUB="${HUB:-1}"
+export PROXY="${PROXY:-1}"
 export SABLIER="${SABLIER:-1}"
 export PTBR_SUBS="${PTBR_SUBS:-1}"
 export JELLYFIN_HTTP_PORT="${JELLYFIN_HTTP_PORT:-$(porta_livre 8097)}"

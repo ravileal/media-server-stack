@@ -504,6 +504,24 @@ omissão. Para interceptar por **nome**, o alvo real tem que **sair do caminho**
 já nasce coberta pelos 30 dias do hub, porque herda o `--retention-days`), e o mesmo esquema no
 **prod** — que depende do redeploy (hoje suspenso).
 
+**FASE 1 NO STACK (27/09/2026): o `seerr -> sonarr` interceptado por opt-in.** Primeiro passo do
+"resto" do mapa, agora cabeado no media-stack. O `seerr` resolve o nome `sonarr` para o **hub** via
+`extra_hosts`, e uma `proxy_net` dedicada dá ao hub um IP estático (`PROXY_HUB_IP`, default
+`10.42.0.2`); a subnet é declarada (`PROXY_SUBNET`, default `10.42.0.0/24`) porque IP estático exige
+subnet própria — `172.31.0.0/24` cai no pool automático do Docker. A flag `PROXY` (default `0`)
+implica `HUB=1` (o proxy roda dentro do hub), copia `scripts/proxy.json` para `./proxy.json` e
+acrescenta `-f docker-compose.proxy.yml`; `HUB_PROXY=/data/proxy.json` é o switch (`${HUB_PROXY:-}`)
+que liga a interceptação no command do hub. O nginx (ingress), o egress e o streaming do Plex
+seguem exatamente iguais.
+
+**Validação (3 comandos):** `getent hosts sonarr` dentro do seerr (deve resolver pro IP do hub);
+uma chamada HTTP de dentro do seerr para `sonarr:8989` (deve responder, passando pelo hub); e
+`GET /proxied` no hub (deve registrar a transação `seerr -> sonarr:8989`).
+
+**Rollback:** `PROXY=0`, rodar `./setup.sh` de novo e `up -d` — o setup para de passar o override e
+de exportar `HUB_PROXY`. **O hub não pode dormir** (nada de Sablier nele): com o proxy ligado ele
+virou parte do **caminho** do seerr para o sonarr, não só um nó de mensageria.
+
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
 **O contrato que já existe (implícito)**: um container em `media_net` que expõe **SOCKS5** e **se

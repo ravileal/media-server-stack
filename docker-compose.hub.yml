@@ -22,6 +22,9 @@ services:
               # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
               # reconcilia no boot. Copiada pro directory do stack no deploy.
               "--config", "/data/events.json",
+              # proxy transparente: `${HUB_PROXY}` VAZIO mantem o proxy OFF; o setup exporta
+              # /data/proxy.json quando PROXY=1 — e' esse switch que liga a interceptacao.
+              "--proxy-config", "${HUB_PROXY:-}",
               # network REAL do Docker onde o container disposable do executor nasce: o name
               # curto do compose nao vale na API do Docker (no e2e e e2e_media_net)
               "--executor-network", "${HUB_EXECUTOR_NETWORK:-media_net}",
@@ -54,6 +57,8 @@ services:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)
       - ${HUB_EVENTS:-./events.json}:/data/events.json:ro
+      # a config do proxy (versionada no repo, copiada pro directory do stack pelo setup)
+      - ${HUB_PROXY_FILE:-./proxy.json}:/data/proxy.json:ro
       # para a delivery por command: o hub creates um container disposable do executor por run
       - /var/run/docker.sock:/var/run/docker.sock
     networks:

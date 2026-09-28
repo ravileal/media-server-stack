@@ -122,6 +122,33 @@ HUB_VERSION="${HUB_VERSION:-1.1.7}"
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
 
+# PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
+# seerr enxergar o name `sonarr` no hub em vez do Sonarr real — fase 1: so' seerr -> sonarr.
+# O proxy roda DENTRO do hub, entao PROXY=1 implica HUB=1 (feito aqui, ANTES do COMPOSE_F ser
+# montado). Preserva a flag do .env anterior, como SABLIER e HUB.
+if [ -z "${PROXY:-}" ] && [ -f .env ]; then
+  PROXY="$(sed -n 's/^PROXY=//p' .env | head -1)"
+fi
+PROXY="${PROXY:-0}"
+# PROXY_SUBNET/PROXY_HUB_IP: rede e IP do hub usados pelo proxy. Preserva o valor do .env anterior
+# como PROXY/HUB, e exporta para que o render do compose (e o `.env` gravado abaixo) vejam os mesmos
+# valores que o setup usou.
+if [ -f .env ]; then
+  [ -z "${PROXY_SUBNET:-}" ] && PROXY_SUBNET="$(sed -n 's/^PROXY_SUBNET=//p' .env | head -1)"
+  [ -z "${PROXY_HUB_IP:-}" ] && PROXY_HUB_IP="$(sed -n 's/^PROXY_HUB_IP=//p' .env | head -1)"
+fi
+PROXY_SUBNET="${PROXY_SUBNET:-10.42.0.0/24}"
+PROXY_HUB_IP="${PROXY_HUB_IP:-10.42.0.2}"
+if [ "$PROXY" = "1" ] && [ "$HUB" != "1" ]; then
+  HUB=1
+  echo "   PROXY=1: HUB=1 implicado (o proxy roda dentro do hub)"
+fi
+# HUB_PROXY e' o path DENTRO do container passado ao `--proxy-config`: VAZIO deixa o proxy OFF e
+# /data/proxy.json (exportado pelo setup com PROXY=1) liga a interceptacao na interpolacao.
+HUB_PROXY=""
+[ "$PROXY" = "1" ] && HUB_PROXY="/data/proxy.json"
+export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP
+
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
 # customizacao do deploy — entao a copia e' responsabilidade do setup. Sem ela o Docker cria um
@@ -131,6 +158,15 @@ if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
   cp scripts/events.json ./events.json
   echo "   events.json: copiado de scripts/ (rotas do POST /ingest)"
+fi
+
+# O proxy le ./proxy.json (destinos/bypass da interceptacao) e o arquivo vive versionado em
+# scripts/. Mesmo padrao do events.json: o rm -rf cobre o DIRETORIO vazio que o Docker cria no
+# lugar do arquivo ausente. So' com PROXY=1 (que ja' implica HUB=1).
+if [ "$PROXY" = "1" ]; then
+  rm -rf ./proxy.json
+  cp scripts/proxy.json ./proxy.json
+  echo "   proxy.json: copiado de scripts/ (destinos do proxy)"
 fi
 
 # VPN provider. There is no VPN service in the base compose: it comes from
@@ -285,6 +321,8 @@ COMPOSE_F="-f docker-compose.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$HUB" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.hub.yml"
+# o proxy vive DENTRO do hub, entao entra depois do -f do hub
+[ "$PROXY" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.proxy.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -449,6 +487,13 @@ JELLYFIN_HTTP_PORT=$JELLYFIN_HTTP_PORT
 JELLYFIN_PORT=$JELLYFIN_PORT
 SABLIER=$SABLIER
 HUB=$HUB
+PROXY=$PROXY
+# HUB_PROXY (e PROXY_SUBNET/PROXY_HUB_IP) ficam no .env DE PROPOSITO: um bare
+# `docker compose up -d` no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
+# elas no .env, HUB_PROXY viraria vazio e o `--proxy-config ""` DESLIGARIA o proxy em silencio.
+HUB_PROXY=$HUB_PROXY
+PROXY_SUBNET=$PROXY_SUBNET
+PROXY_HUB_IP=$PROXY_HUB_IP
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
 VPN=$VPN
 VPN_CONF=$VPN_CONF
@@ -563,6 +608,33 @@ fi
 if ! command -v docker >/dev/null 2>&1; then
   echo "ERRO: docker nao found. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
   exit 1
+fi
+
+# Pre-flight do proxy (opt-in): antes de subir, confere que ./proxy.json e' JSON valido e que
+# TODO destino tem a forma host:porta. Um erro aqui e' barato; um proxy.json malformado vira
+# proxy que recusa conexoes em runtime — e o seerr perde o caminho pro Sonarr.
+if [ "$PROXY" = "1" ]; then
+  if ! python3 - <<'PY'
+import json, re, sys
+try:
+    cfg = json.load(open("proxy.json"))
+except Exception as e:
+    sys.stderr.write(f"proxy.json nao e' JSON valido: {e}\n")
+    sys.exit(1)
+dests = cfg.get("destinations") or {}
+if not isinstance(dests, dict):
+    sys.stderr.write("proxy.json: 'destinations' deve ser um objeto\n")
+    sys.exit(1)
+for nome, alvo in dests.items():
+    m = re.fullmatch(r"([^:\s]+):(\d+)", str(alvo))
+    if not m or not (1 <= int(m.group(2)) <= 65535):
+        sys.stderr.write(f"proxy.json: destino '{nome}' invalido (esperado host:porta): {alvo!r}\n")
+        sys.exit(1)
+PY
+  then
+    echo "ERRO: ./proxy.json invalido — corrija antes de subir (modelo em scripts/proxy.json)." >&2
+    exit 1
+  fi
 fi
 
 echo ""
