@@ -466,6 +466,36 @@ PY
   fi
 }
 
+# ATENCAO: o heredoc abaixo e' EXPANDIDO (<<EOF sem aspas). Tudo que estiver dentro dele roda de
+# verdade — backticks e $( ) viram command substitution. Por isso, comentarios aqui dentro NAO
+# podem conter backticks: use texto puro. (a linha do $(date ...) e' intencional e fica.)
+# O guard a seguir verifica isso antes de escrever o .env.
+if ! python3 - "$0" <<'PY'
+import re, sys
+caminho = sys.argv[1] if len(sys.argv) > 1 else "setup.sh"
+linhas = open(caminho, encoding="utf-8").read().splitlines()
+no_bloco = False
+for linha in linhas:
+    if not no_bloco:
+        if re.match(r"^cat > \.env <<EOF$", linha):
+            no_bloco = True
+        continue
+    if linha == "EOF":
+        break
+    if "`" in linha:
+        sys.stderr.write("ERRO: backtick no corpo do heredoc do .env: %s\n" % linha.strip())
+        sys.stderr.write(
+            "  o heredoc e' EXPANDIDO: backticks EXECUTAM command substitution.\n"
+            "  Isto ja' subiu o stack no meio do setup e quebrou o bind mount do nginx.\n"
+            "  Escreva texto puro nos comentarios (o $( ) intencional do date pode ficar).\n"
+        )
+        sys.exit(1)
+PY
+then
+  echo "ERRO: backtick no heredoc do .env — abortei antes de executar (ver acima)." >&2
+  exit 1
+fi
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -489,8 +519,8 @@ SABLIER=$SABLIER
 HUB=$HUB
 PROXY=$PROXY
 # HUB_PROXY (e PROXY_SUBNET/PROXY_HUB_IP) ficam no .env DE PROPOSITO: um bare
-# `docker compose up -d` no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
-# elas no .env, HUB_PROXY viraria vazio e o `--proxy-config ""` DESLIGARIA o proxy em silencio.
+# docker compose up -d no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
+# elas no .env, HUB_PROXY viraria vazio e o --proxy-config com valor vazio desligaria o proxy em silencio.
 HUB_PROXY=$HUB_PROXY
 PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
