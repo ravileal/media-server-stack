@@ -232,6 +232,17 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
 
 ---
 
+### 16. Proxy do hub grava a `apikey` do Sonarr na query
+- **Onde**: `proxy_server.rs`/`db/proxied.rs` (o `path` gravado) — repo do hub
+- **Sintoma**: com o proxy ligado, 10 de 12 entradas de `proxied_requests` têm `apikey=` no `path`;
+  a chave do Sonarr fica em claro no SQLite e sai em `GET /proxied`.
+- **Por que passou**: o desenho do E4 previu "mascarar headers de auth", mas o Sonarr autentica por
+  **query string** — header não é o canal.
+- **Impacto**: quem lê o DB (ou o endpoint) leva a chave; quebra a promessa de logar só metadados.
+- **Fix proposto**: gravar `path` sem query, ou mascarar `apikey|api_key|token|password` na escrita e
+  na leitura. Teste: entrada com `?apikey=X` não pode aparecer com `X` nem no DB nem em `/proxied`.
+- **Bloqueia**: ligar o proxy em produção (fase 1 do media-stack, `PROXY=1`).
+
 ## Estudos (pesquisa antes de decidir)
 
 ### E1. Tradutor efêmero — **estudado em 17/09/2026, ENCAMINHADO (item 12 / P2)**
@@ -434,6 +445,14 @@ latência ou falha à transação.
 Registra `source`, `destination` (**o alvo real**, resolvido pelo mapa), método, caminho, status,
 bytes de request/response, ms e erro. **Nenhum corpo é persistido** — a decisão "metadados por
 enquanto" está no schema, não só no comentário.
+
+**FALTA — a query string entra no log (medido em 28/09/2026, e2e com `PROXY=1`).** O risco previsto
+no desenho ("mascarar headers de auth") não cobre o canal real: **o Sonarr autentica por
+`?apikey=` na query**, não por header. No e2e, **10 de 12** entradas de `proxied_requests` guardam
+`apikey=` no `path` — a chave fica em claro no DB do hub e é devolvida por `GET /proxied`. Não é furo
+ativo (o proxy ainda não roda em produção), mas é bloqueio para ligar. Fix proposto: gravar o `path`
+**sem query**, ou mascarar parâmetros sensíveis (`apikey`, `api_key`, `token`, `password`) na escrita
+e na leitura. Detalhe no item 16 (P2).
 
 **Dois achados do teste, que valem como correção do mapa:**
 
