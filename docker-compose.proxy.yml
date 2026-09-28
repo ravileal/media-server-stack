@@ -51,4 +51,7 @@ networks:
     driver: bridge
     ipam:
       config:
+        # o IP fixo do hub fica FORA do pool dinâmico (ip_range) — sem isso um container
+        # da proxy_net pode pegar 10.42.0.2 primeiro e o hub não sobe (Address already in use)
         - subnet: ${PROXY_SUBNET:-10.42.0.0/24}
+          ip_range: ${PROXY_IP_RANGE:-10.42.0.128/25}

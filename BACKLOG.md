@@ -560,6 +560,11 @@ nomes nos `extra_hosts` do sonarr: nenhum dos dois cenários escapa por DNS. A p
 único (`vpn`) — o `transmission` fica em `destinations` só para o log registrar o nome certo quando
 o stack não usa netns.
 
+**`ip_range` obrigatório na `proxy_net` (medido).** Com o `sonarr` também na rede, o pool dinâmico
+do Docker começava em `10.42.0.2` e pegava o IP estático do hub: RUN 1 falhou com
+`Address already in use` e o hub ficou `created` — agora o `ip_range` (default `10.42.0.128/25`,
+via `PROXY_IP_RANGE`) mantém o IP do hub fora do pool dinâmico por construção.
+
 **O streaming não passa pelo proxy.** Plex e Jellyfin servem vídeo pelo **nginx** (ingress, que já
 está no `bypass`): o cliente de vídeo fala direto com o servidor de mídia, fora do caminho do hub.
 O que é interceptado são só os pares **Leste-Oeste de controle/pedido** (pedidos, biblioteca, RPC do
