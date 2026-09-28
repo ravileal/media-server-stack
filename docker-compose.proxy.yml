@@ -4,13 +4,22 @@
 # entao todo uso do compose abaixo herda as duas mudancas. Depende do override
 # docker-compose.hub.yml (o proxy roda DENTRO do hub: PROXY=1 implica HUB=1).
 #
-# O que faz, na fase 1 (so' seerr -> sonarr):
-#   - o seerr resolve o name `sonarr` para o IP do hub (extra_hosts), entao o trafego
-#     seerr -> sonarr:8989 passa pelo proxy e vira log em GET /proxied no hub;
-#   - a `proxy_net` dedicada da' ao hub um IP estatico (PROXY_HUB_IP) que o extra_hosts
-#     do seerr usa; o subnet (PROXY_SUBNET) e' declarado porque IP estatico exige subnet
+# O que faz, na fase 2 (os tres pares internos Leste-Oeste):
+#   - seerr -> sonarr: o seerr resolve `sonarr` (extra_hosts) para o IP do hub, e o
+#     trafego seerr -> sonarr:8989 vira log em GET /proxied no hub;
+#   - seerr -> jellyfin: idem, o `jellyfin` (servidor de midia configurado pelo
+#     seerr-setup.py) tambem aponta pro hub;
+#   - sonarr -> download client: o sonarr resolve `vpn` E `transmission` pro hub, entao
+#     o RPC cobre o stack COM netns (nome `vpn`, o que a config de casa usa) e o SEM
+#     netns (nome `transmission`); a porta 9091 tem alvo unico (`vpn`), os dois nomes
+#     entram em extra_hosts pro Sonarr nao escapar por DNS em nenhum dos cenarios;
+#   - a `proxy_net` dedicada da' ao hub um IP estatico (PROXY_HUB_IP) que os extra_hosts
+#     usam; o subnet (PROXY_SUBNET) e' declarado porque IP estatico exige subnet
 #     propria — o default 10.42.0.0/24 fica fora do pool automatico do Docker (o
 #     172.31.0.0/24 cai dentro).
+# O streaming (Plex/Jellyfin) NAO passa pelo proxy: o cliente de video fala direto com
+# o servidor de midia pelo nginx (ingress), que ja' esta' no bypass — so' os pares
+# Leste-Oeste de controle/pedido sao interceptados.
 # Nada mais muda: o nginx (ingress), o egress (internet) e o streaming do Plex seguem
 # iguais. Desligar: PROXY=0 + ./setup.sh + up -d (o setup para de passar este file).
 
@@ -24,6 +33,15 @@ services:
   seerr:
     extra_hosts:
       - "sonarr:${PROXY_HUB_IP:-10.42.0.2}"
+      - "jellyfin:${PROXY_HUB_IP:-10.42.0.2}"
+    networks:
+      - media_net
+      - proxy_net
+
+  sonarr:
+    extra_hosts:
+      - "vpn:${PROXY_HUB_IP:-10.42.0.2}"
+      - "transmission:${PROXY_HUB_IP:-10.42.0.2}"
     networks:
       - media_net
       - proxy_net

@@ -541,6 +541,31 @@ uma chamada HTTP de dentro do seerr para `sonarr:8989` (deve responder, passando
 de exportar `HUB_PROXY`. **O hub não pode dormir** (nada de Sablier nele): com o proxy ligado ele
 virou parte do **caminho** do seerr para o sonarr, não só um nó de mensageria.
 
+**FASE 2 NO STACK (27/09/2026): os três pares internos cobertos.** O mesmo mecanismo da fase 1
+(`extra_hosts` + `proxy_net` + `--proxy-config`) passa a cobrir os dois pares que faltavam, fechando
+o mapa "Leste-Oeste real" do E4:
+
+| par | nomes interceptados | destino real |
+|---|---|---|
+| `seerr -> sonarr` | `sonarr` | `sonarr:8989` |
+| `seerr -> jellyfin` | `jellyfin` (o `JELLYFIN_HOSTNAME`/`JELLYFIN_PORT` do `seerr-setup.py`) | `jellyfin:8096` |
+| `sonarr -> download client` | `vpn` **e** `transmission` | `vpn:9091` (porta 9091) |
+
+**A pegadinha do nome (medida, não suposta).** O cliente de download muda de nome conforme o stack:
+**com netns** (VPN via gluetun) o transmission vive dentro da netns do `vpn`, sem hostname próprio —
+o setup grava `TRANSMISSION_HOST=vpn` / `TRANSMISSION_URL=http://vpn:9091/...`, e é `vpn:9091` que o
+Sonarr chama na configuração de casa. **Sem netns** o transmission tem rede própria e volta a ser
+`transmission:9091` (o default do `sonarr-customize.py`). Por isso o override registra os **dois**
+nomes nos `extra_hosts` do sonarr: nenhum dos dois cenários escapa por DNS. A porta 9091 tem alvo
+único (`vpn`) — o `transmission` fica em `destinations` só para o log registrar o nome certo quando
+o stack não usa netns.
+
+**O streaming não passa pelo proxy.** Plex e Jellyfin servem vídeo pelo **nginx** (ingress, que já
+está no `bypass`): o cliente de vídeo fala direto com o servidor de mídia, fora do caminho do hub.
+O que é interceptado são só os pares **Leste-Oeste de controle/pedido** (pedidos, biblioteca, RPC do
+download client) — que é onde as integrações quebram caladas. Os três pares acima são exatamente
+"tudo que não sai da rede" menos o ingress; egress e host seguem fora por decisão.
+
 ### E5. VPN plugável (WARP padrão, outras opcionais) — **estudado em 17/09/2026**
 
 **O contrato que já existe (implícito)**: um container em `media_net` que expõe **SOCKS5** e **se

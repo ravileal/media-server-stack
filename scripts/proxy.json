@@ -1,6 +1,11 @@
 {
   "listen_port": 15001,
-  "destinations": { "sonarr": "sonarr:8989" },
-  "ports": { "8989": "sonarr" },
+  "destinations": {
+    "sonarr": "sonarr:8989",
+    "jellyfin": "jellyfin:8096",
+    "vpn": "vpn:9091",
+    "transmission": "transmission:9091"
+  },
+  "ports": { "8989": "sonarr", "8096": "jellyfin", "9091": "vpn" },
   "bypass": { "self_names": ["hub", "localhost", "127.0.0.1"], "ingress": ["nginx"], "egress": [], "services": [] }
 }
