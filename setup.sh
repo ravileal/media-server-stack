@@ -130,15 +130,39 @@ if [ -z "${PROXY:-}" ] && [ -f .env ]; then
   PROXY="$(sed -n 's/^PROXY=//p' .env | head -1)"
 fi
 PROXY="${PROXY:-0}"
-# PROXY_SUBNET/PROXY_HUB_IP: rede e IP do hub usados pelo proxy. Preserva o valor do .env anterior
-# como PROXY/HUB, e exporta para que o render do compose (e o `.env` gravado abaixo) vejam os mesmos
-# valores que o setup usou.
+# PROXY_SUBNET/PROXY_HUB_IP/PROXY_IP_RANGE: rede, IP do hub e faixa dinamica usados pelo proxy.
+# Preserva o valor do .env anterior como PROXY/HUB, e exporta para que o render do compose (e o
+# `.env` gravado abaixo) vejam os mesmos valores que o setup usou.
+#
+# Os tres andam JUNTOS: o IP estatico do hub exige um ip_range fora do pool, e o ip_range tem que
+# cair DENTRO do subnet. Trocar so o subnet deixava o ip_range default (10.42.0.128/25) fora da
+# rede e o compose morria com "invalid ip_range". O ip_range e' derivado do subnet quando ninguem
+# define (metade de cima: 10.44.0.0/24 -> 10.44.0.128/25).
 if [ -f .env ]; then
   [ -z "${PROXY_SUBNET:-}" ] && PROXY_SUBNET="$(sed -n 's/^PROXY_SUBNET=//p' .env | head -1)"
   [ -z "${PROXY_HUB_IP:-}" ] && PROXY_HUB_IP="$(sed -n 's/^PROXY_HUB_IP=//p' .env | head -1)"
+  [ -z "${PROXY_IP_RANGE:-}" ] && PROXY_IP_RANGE="$(sed -n 's/^PROXY_IP_RANGE=//p' .env | head -1)"
 fi
 PROXY_SUBNET="${PROXY_SUBNET:-10.42.0.0/24}"
+# O hub tambem e' derivado do subnet quando ninguem define (2o host: 10.44.0.0/24 -> 10.44.0.2).
+# Sem isso, definir so' PROXY_SUBNET (ex.: o e2e, p/ fugir do 10.42.0.0/24 de um stack vivo) deixava
+# o hub com o IP default FORA da rede -> o compose morria com "invalid ipv4_address".
+if [ -z "${PROXY_HUB_IP:-}" ]; then
+  PROXY_HUB_IP="$(python3 - "$PROXY_SUBNET" <<'PY' 2>/dev/null || true
+import ipaddress, sys
+print(list(ipaddress.ip_network(sys.argv[1], strict=False).hosts())[1])
+PY
+)"
+fi
 PROXY_HUB_IP="${PROXY_HUB_IP:-10.42.0.2}"
+if [ -z "${PROXY_IP_RANGE:-}" ]; then
+  PROXY_IP_RANGE="$(python3 - "$PROXY_SUBNET" <<'PY' 2>/dev/null || true
+import ipaddress, sys
+print(list(ipaddress.ip_network(sys.argv[1], strict=False).subnets(1))[1])
+PY
+)"
+fi
+PROXY_IP_RANGE="${PROXY_IP_RANGE:-10.42.0.128/25}"
 if [ "$PROXY" = "1" ] && [ "$HUB" != "1" ]; then
   HUB=1
   echo "   PROXY=1: HUB=1 implicado (o proxy roda dentro do hub)"
@@ -147,7 +171,7 @@ fi
 # /data/proxy.json (exportado pelo setup com PROXY=1) liga a interceptacao na interpolacao.
 HUB_PROXY=""
 [ "$PROXY" = "1" ] && HUB_PROXY="/data/proxy.json"
-export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP
+export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
@@ -537,6 +561,7 @@ PROXY=$PROXY
 HUB_PROXY=$HUB_PROXY
 PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
+PROXY_IP_RANGE=$PROXY_IP_RANGE
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
 VPN=$VPN
 VPN_CONF=$VPN_CONF
