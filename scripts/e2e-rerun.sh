@@ -59,6 +59,38 @@ export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-$(porta_livre 8081)}"
 export NGINX_ALT_PORT="${NGINX_ALT_PORT:-$(porta_livre 32562)}"
 export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
 
+# Subnet LIVRE: o setup cria a proxy_net com subnet FIXA (o IP estatico do hub exige subnet) e o
+# default 10.42.0.0/24 e' exatamente o de um e2e vivo — o RUN 1 morria em "Pool overlaps with other
+# one on this address space" e os RUNs 2-6 falhavam em cascata (nenhum container do clone nascia).
+# Mesmo espirito das portas: o harness deriva a subnet das redes que o docker ja' tem. O setup
+# deriva o IP do hub e o ip_range a partir dela.
+subnet_livre() {
+  python3 - <<'PY'
+import ipaddress, json, subprocess, sys
+used = []
+for nid in subprocess.run(["docker", "network", "ls", "-q"],
+                          capture_output=True, text=True).stdout.split():
+    for net in json.loads(subprocess.run(["docker", "network", "inspect", nid],
+                                         capture_output=True, text=True).stdout):
+        for cfg in (net.get("IPAM") or {}).get("Config") or []:
+            if cfg.get("Subnet"):
+                used.append(ipaddress.ip_network(cfg["Subnet"]))
+for third in range(42, 250):
+    cand = ipaddress.ip_network(f"10.{third}.0.0/24")
+    if not any(cand.overlaps(u) for u in used):
+        print(cand)
+        break
+else:
+    sys.exit(1)
+PY
+}
+PROXY_SUBNET="${PROXY_SUBNET:-$(subnet_livre)}"
+if [ -z "$PROXY_SUBNET" ]; then
+  echo "  AVISO: nenhuma subnet /24 livre entre 10.42-10.249 — usando o default 10.42.0.0/24" >&2
+  PROXY_SUBNET="10.42.0.0/24"
+fi
+export PROXY_SUBNET
+
 # Container names come from the project name: an inherited NAME_PREFIX would leak into the clone
 # and collide with a running e2e (or, if empty, with production). Deriving it makes the harness
 # own its isolation.
@@ -112,6 +144,7 @@ export JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}"
 
 echo "== E2E re-run (vpn inclusa) em $WORK =="
 echo "  portas: nginx=$NGINX_HTTP_PORT/$NGINX_ALT_PORT plex=$PLEX_PORT jellyfin=$JELLYFIN_HTTP_PORT(host)/$JELLYFIN_PORT(interno)"
+echo "  proxy_net: $PROXY_SUBNET (livre — nao colide com um e2e vivo)"
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
