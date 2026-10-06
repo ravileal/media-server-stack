@@ -35,7 +35,6 @@ import json
 import os
 import re
 import shutil
-import sys
 import time
 import urllib.request
 import uuid
@@ -165,18 +164,38 @@ def _post_retry(path: str, body: dict, label: str) -> tuple[int, Any]:
 
 
 def _ensure(kind: str, plural: str, name: str, payload: dict,
-             flags: tuple[str, ...] = ()) -> None:
+             flags: tuple[str, ...] = (), sync_fields: tuple[str, ...] = ()) -> None:
     """Creates se nao existir (por name); repara flags desabilitadas de instalacoes
-    antigas (payload pre-enableRss); 'should be unique' no POST = ja existe."""
+    antigas (payload pre-enableRss) E sincroniza `sync_fields` divergentes (ex.: host/port
+    do download client quando o nome do servico muda — um `bus:9090` velho deixava o
+    client em erro para sempre, porque so' a existencia era checada).
+    'should be unique' no POST = ja existe."""
     items = get(f"/{plural}")
     item = next((c for c in items if c.get("name") == name), None)
     if item:
+        body = dict(item)
+        mudou: list[str] = []
         if flags and any(not item.get(f) for f in flags):
-            body = dict(item)
             for f in flags:
                 body[f] = True
+            mudou += list(flags)
+        if sync_fields:
+            novos = {f["name"]: f.get("value") for f in payload.get("fields", [])
+                     if f.get("name") in sync_fields}
+            atuais = {f.get("name"): f.get("value") for f in item.get("fields", [])
+                      if f.get("name") in sync_fields}
+            dif = {k: v for k, v in novos.items() if k in atuais and atuais[k] != v}
+            if dif:
+                # merge: preserva os outros fields como estao, troca so' os divergentes
+                body["fields"] = [dict(f, value=dif[f["name"]]) if f.get("name") in dif else f
+                                  for f in item.get("fields", [])]
+                mudou += [f"{k}={v}" for k, v in dif.items()]
+        if mudou:
             s, j = api("PUT", f"/{plural}/{item['id']}", body)
-            print(f"  {kind} {name}: corrigido ({', '.join(flags)} ligados) HTTP {s}")
+            if s in (200, 202):
+                print(f"  {kind} {name}: ja existe ({', '.join(mudou)})")
+            else:
+                print(f"  {kind} {name}: FALHOU sync ({', '.join(mudou)}) HTTP {s} {_msg(j)}")
         else:
             print(f"  {kind} {name}: ja existe")
         return
@@ -317,7 +336,11 @@ def _remove_file(name: str, reason: str = "") -> None:
 
 
 def ensure_download_client() -> None:
-    _ensure("Download client", "downloadclient", "Transmission", CLIENT)
+    # sync_fields: um client antigo apontando para um nome de servico que mudou (ex.: `bus:9090`
+    # antes do rename para `hub`/`vpn`) fica em erro permanente no Sonarr — a checagem de
+    # existencia sozinha nunca o corrige.
+    _ensure("Download client", "downloadclient", "Transmission", CLIENT,
+            sync_fields=("host", "port", "urlBase"))
 
 
 def ensure_indexer() -> None:
