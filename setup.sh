@@ -439,6 +439,17 @@ fi
 SONARR_BASE="${SONARR_BASE:-http://127.0.0.1:${NGINX_ALT_PORT:-32560}}"
 export SONARR_BASE
 
+# JELLYFIN_CONFIG: origem do /config do Jellyfin. O compose interpola
+# ${JELLYFIN_CONFIG:-./jellyfin/config}, entao o default e' o bind de sempre (prod intacto) e quem
+# precisa aponta uma alternativa (o e2e usa um VOLUME NOMEADO: SQLite em ntfs3 corrompe — item 4c do
+# BACKLOG). Preservado aqui como SABLIER/HUB/PTBR_SUBS porque o .env e' REESCRITO a cada run: sem
+# isto a escolha desaparece em silencio e o servico volta pro bind — o banco corrompe de novo.
+if [ -z "${JELLYFIN_CONFIG:-}" ] && [ -f .env ]; then
+  JELLYFIN_CONFIG="$(sed -n 's/^JELLYFIN_CONFIG=//p' .env | head -1)"
+fi
+JELLYFIN_CONFIG="${JELLYFIN_CONFIG:-./jellyfin/config}"
+export JELLYFIN_CONFIG
+
 # NAME_PREFIX vazio e' o default do prod (containers chamados nginx/sonarr/plex). Num clone que
 # divide a maquina com ele, prefixo vazio faz o compose tentar os MESMOS nomes: o Docker recusa
 # com conflito no meio do `up` (visto no e2e, que ficou sem subir) ou, pior, adota o container do
@@ -515,6 +526,8 @@ NGINX_ALT_PORT=$NGINX_ALT_PORT
 PLEX_PORT=$PLEX_PORT
 JELLYFIN_HTTP_PORT=$JELLYFIN_HTTP_PORT
 JELLYFIN_PORT=$JELLYFIN_PORT
+# origem do /config do Jellyfin: bind (default, = prod) ou volume nomeado (o e2e tira o SQLite do ntfs3)
+JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 SABLIER=$SABLIER
 HUB=$HUB
 PROXY=$PROXY
