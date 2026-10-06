@@ -1701,3 +1701,188 @@ e soube que o problema era o contexto — não a rede nem o Sonarr).
 4. **Mascaramento de credencial pode corromper o arquivo que você edita.** O `$KEY` virou `***`
    em duas linhas. Vale conferir o arquivo depois de editá-lo com `patch` quando há `$VARIAVEL`
    perto de palavra-chave sensível (`X-Api-Key`, `token`, `password`).
+
+---
+
+### E19. `sallout/laya-multitask-intents` como QA de tradução — **estudado em 04/10/2026, NÃO adotar**
+
+**Pergunta:** outro checkpoint da mesma família resolveria o que o `laya-multilingual` não resolveu
+em setembro (erro sutil de tradução)? **Não. Mesmo resultado ou pior.** O QA do stack continua
+sendo o regex do `translate-episode.sh` — nada muda no repo.
+
+#### O que o checkpoint É (verificado na fonte, antes de baixar)
+
+Fine-tune supervisionado do `convaiinnovations/laya-multilingual` para **classificação de intenção
+de rótulo único**, treinado em Banking77 + ArBanking77 + CLINC150 (EN + árabe), licença Apache-2.0,
+3 downloads. Não é zero-shot e não tem nenhuma tarefa de tradução no `inference.json` (só os três
+conjuntos de intenção bancária). O README declara as métricas dele: 89,94% Banking77 · 73,57%
+ArBanking77 · 86,05% CLINC150, e transferência medida em MInDS-14 (84,89%) e HWU64 (50,79%).
+
+**Ele é autocontido:** `model.safetensors` (643 MB, F16, 321,9 M params) traz o encoder `mmBERT`
+(134 tensores com prefixo `encoder.`) + head + scorer + type_emb + act_head. **Não precisa baixar
+o `jhu-clsp/mmBERT-base`** (economiza 1,2 GB). O `encoder/config.json` no repo é só a config.
+
+#### Controle: o instrumento está vivo? (senão o negativo não vale nada)
+
+| tarefa dele | resultado |
+|---|---|
+| Banking77, 10 casos EN | **9/10** (conf 0,76–1,00) |
+| ArBanking77, 4 casos AR | **4/4** (conf 0,98–1,00) |
+
+O modelo carrega e acerta a própria tarefa → os números abaixo são comportamento, não carga quebrada.
+
+#### Pareado no MESMO material (base × SFT, ambos em CPU, mesmo harness)
+
+| bloco | `laya-multilingual` (base) | `sallout/laya-multitask-intents` |
+|---|---|---|
+| 1 — comparação grosseira (`bench_qa.py`, 9 casos) | **8/9** | **7/9** |
+| inglês cru aprovado como PT válido | 0,6545 | **0,9999** (pior: convicto) |
+| 2 — erro sutil injetado (`noul`, 6 pares) | **1/6**, delta médio +0,1221 | **1/6**, delta médio +0,1198 |
+| 2 — frase curta `"Well..." → "Bem..."` | 0,221 | 0,211 |
+| 3 — discriminação (`choice`, 2 candidatos) | 5/8 | 5/8 |
+| 4 — conhecimento de mundo (7 nomes + 7 controles) | 8/14 (nomes 1/7) | 7/14 (nomes 0/7) |
+
+O base reproduziu o baseline documentado do `bench_qa.py` **8/9** e o **1/6** do teste de erro
+sutil → o harness é o mesmo; os números são comparáveis.
+
+#### O achado novo (e por que ele não se aproveita): o FORMATO pesa, o checkpoint não
+
+Testei o formato em que este SFT foi treinado — `choice` com os **dois candidatos de tradução como
+opções** no estado, nas duas ordens (A/B e B/A) para isolar viés de posição:
+
+```
+                     corretos nas DUAS ordens
+base (laya-multilingual)      5/8
+sallout (SFT)                 5/8     <- mesmo placar, mas em casos DIFERENTES
+noul (1 estado, 6 casos)      1/6     <- nos dois
+```
+
+- **Pedir para escolher entre candidatos separa melhor que pedir para julgar um só** (5/8 vs 1/6).
+  5/8 com as duas ordens certas não sai de viés de posição (viés dá 0/8) nem de sorte pura
+  (p ≈ 0,25 → esperado 2/8). Há sinal real, ~63%.
+- **Mas o SFT não é a causa:** o base dá exatamente o mesmo 5/8. Atribuir o ganho ao fine-tune teria
+  sido erro — só a corrida pareada mostrou que é o formato.
+- **63% não serve.** Quando não tem sinal, o modelo **não abstém: crava A (ou B) sempre** — os 3
+  erros são A/A, A/A, B/B com confiança baixíssima (0,07 / 0,02 / 0,08). O regex do stack tem
+  **zero falso positivo**; um discriminador de 63% que chuta posição é pior que nada.
+
+#### O que fica registrado como lição
+
+1. **Controle primeiro, sempre.** Rodar a tarefa PRÓPRIA do modelo (Banking77/ArBanking77) antes de
+   qualquer veredito é o que torna o negativo legítimo. Sem isso, "não pega erro sutil" seria
+   indistinguível de "não carregou".
+2. **Placar igual não é comportamento igual.** Base e SFT dão 5/8, mas em casos diferentes → é
+   ruído fraco em volta de um prior, não mecanismo. Placar agregado não autoriza atribuição.
+3. **Pré-voo de contrato evita a rodada inteira.** As tags (`intent-classification`, `banking`,
+   `arabic`), o `base_model` e a tabela de avaliação do próprio README já diziam que o modelo é
+   ortogonal a QA de tradução. O teste só **quantificou** o desalinhamento — não era esperança nova.
+4. **Checar o contrato de arquivo antes de baixar dependência:** ler o header do `safetensors` por
+   HTTP Range (8 kB) mostrou que o encoder vinha dentro — evitou 1,2 GB de download.
+
+#### Artefatos
+
+- Checkpoint: `~/laya-cli/test-sallout/`
+- Scripts: `~/laya-cli/teste_sallout.py` (4 blocos), `teste_discriminacao.py` (blocos 2+3 pareado),
+  `teste_blocos14.py` (blocos 1+4 pareado)
+- Saídas cruas: `~/laya-cli/resultado_sallout.txt`, `resultado_base_disc.txt`, `resultado_base_blocos14.txt`
+- Venv: `~/laya-cli/.venv` — **exige `PYTHONNOUSERSITE=1`** (o `torchvision` do user site, do torch
+  2.12, quebra o torch 2.14 do venv: `RuntimeError: operator torchvision::nms does not exist`)
+
+> **Nota (04/10/2026):** `~/laya-cli` foi **apagado a pedido** (6,1 GB: venv + checkpoint + scripts) e
+> as entradas de Laya no cache do HF também. O registro são os números acima e o E20 abaixo.
+
+---
+
+### E20. COMETKiwi reference-free (`Unbabel/wmt22-cometkiwi-da`) medido — **NÃO adotar (21,7% de falso positivo)**
+
+**Pergunta:** a métrica de MT treinada para isso, **sem referência** (o cenário real do pipeline),
+resolve o que o Laya e o regex não resolvem? **Não.**
+
+**Gate:** o modelo é `gated=auto`. Login feito (`Tronirix`), mas sem o *Agree and access repository* →
+`GatedRepoError: 403 ... not in the authorized list` (que o COMET re-embala como
+`KeyError: "Model not supported by COMET."`). Checado com o `hparams.yaml` (716 B), não com os 2,26 GB.
+Medição obtida por **mirror público `ben-xl8` com os pesos bit-idênticos**, provado por hash —
+`size=2260734705` e `sha256 4f357aa3…8e7858`, igual ao LFS OID do repo gated — com autorização do usuário.
+
+**Teste A (6 erros sutis injetados, `src`+`mt`, sem `ref`):** direção **6/6** (a nota do correto é
+sempre maior) e delta médio **+0,1222** — o piso com `ref` (`comet-da`) dava +0,0810, ou seja o Kiwi
+**não perde margem sem gabarito, melhora**. Mas só **3/6** passam do limiar prático de 0,10, e a curta
+`"Well..." → "Bem..."` recebeu **0,8509** (concorda com o `comet-da`, discorda do Laya — a tradução está certa).
+
+**Teste B (60 blocos reais pareados):** agora **válido** — sem `ref`, some a circularidade que anulou a
+rodada anterior. `system_score` 0,8677, faixa real **0,5694–0,9216** (o teste circular dava 0,94–0,99).
+Hipótese "a cauda baixa é frase longa/difícil" foi **medida e refutada**: `r = -0,055` com nº de palavras.
+A cauda baixa são **interjeições, nomes e tradução livre — todas corretas** (`"Help me!" → "Socorro!"` = 0,7688).
+
+**O número que decide:** as versões **erradas** do Teste A pontuam **0,6788–0,8428** e as traduções reais
+**corretas** descem a **0,5694** → um limiar capaz de pegar os erros sutis (`< 0,85`) reprova
+**13 de 60 blocos reais (21,7%)**, todos corretos. O regex do stack tem **zero falso positivo**. Não se paga.
+
+**Onde ainda valeria (outra pergunta, não testado):** comparação **A/B** com o mesmo `src` e dois `mt`
+(as médias separam: certas 0,886 vs erradas 0,747). Serve para *"esta engine é melhor neste episódio"*,
+não para *"esta linha está errada"*.
+
+**Alternativas abertas com gating checado:** `google/metricx-23-qe-xl-v2p0` (QE reference-free, família
+diferente — não testado), `solailabs/wmt22-cometkiwi-da-int8`, `eole-nlp/…-eole`, `Supervache/…-safeformat`.
+`XCOMET-XL` e `*-marian` são gated.
+
+Artefatos: `~/comet-qa/` (venv **python 3.13** + comet 2.2.7, checkpoint + `hparams.yaml` no layout
+oficial, `dados/` com os logs e o JSON por bloco) — **removidos em 04/10/2026 na limpeza pedida por ele;
+o que permanece são os números acima e os 2 scripts versionados no skill**. Pitfalls: comet 2.2.7 **não
+importa em Python 3.14** (`_HashedSeq` saiu do `functools`); `load_from_checkpoint` exige `hparams.yaml`
+na **pasta-mãe**; **login no HF ≠ autorizado**.
+
+### E21. Hy-MT2-1.8B **fazendo a tradução no lugar do Argos** — **estudado em 04/10/2026, NÃO adotar (0,610 x 0,647)**
+
+**Pergunta:** trocar o motor — o `tencent/Hy-MT2-1.8B` (Apache-2.0) traduz no lugar do Argos e melhora?
+**Não: o Hy-MT2 entrega F1 0,610 e é ~13x mais lento.** Mesmo juiz, mesmo E01 (299 linhas comparáveis),
+mesma receita de alinhamento do `analise2/3.py` — que **reproduzi antes de medir** (deu Argos 0,647 /
+50 idênticas / Opus 0,606→0,613 / Marian 0,624, igual à tabela histórica; sem essa reprodução o número novo
+não seria comparável).
+
+| motor (E01, F1 vs CR oficial) | F1 | idênticas | inglês | neg. perdida | cortadas |
+| --- | --- | --- | --- | --- | --- |
+| **Argos pb (atual)** | **0,647** | 50 | 4 | 1 | 1 |
+| Hy-MT2-1.8B `temp 0.7/top_p 0.6` | 0,610 | 33 | 2 | 3 | 0 |
+| Hy-MT2-1.8B greedy (`temp 0`) | 0,613 | 31 | 1 | 3 | 0 |
+| Marian + regras | 0,624 | 42 | 0 | 1 | 0 |
+| IA 3b (pipeline atual) | 0,540 | | | | |
+
+A diferença para o Argos é **0,034 — fora da banda de ruído de 0,02**, e estável nos dois samplings
+(o `temp 0.7` recomendado no card e o greedy dão praticamente o mesmo), logo **não é efeito de amostragem**.
+
+**Config medida:** GGUF oficial Q6_K (**1,47 GB**), `llama.cpp` build 9467 (`hunyuan_v1_dense`), `llama-server`
+em **CPU** (GPU cheia), prompt do model card (*"Translate the following text into Brazilian Portuguese.
+Note that you should only output the translated result without any additional explanation"*), **linha a
+linha, sem contexto e sem glossário** — igual ao Argos bruto. E01 = `[Erai-raws] sutetsuyo - 01`, 318 eventos EN.
+
+**Onde o Hy-MT2 ganha:** literalidade estrutural onde o Argos erra — `"Status."` fica `"Status."` (a CR
+também mantém; o Argos virava `"Situação."`), `"upper floors"` no plural igual à CR, e **0 linhas cortadas**.
+
+**Onde perde (e decide o veredito):** **interjeição curta devolvida no idioma de origem** — `"Die!" → "Die!"`
+e `"Me next! Me!" → "Me next! Me!"`, enquanto o Argos traduz as duas (`Morra!`, `Eu sou o próximo! Eu!`).
+Todos os casos de eco caem em linhas de ≤4 palavras (90 no episódio). Mais 3 negações perdidas contra 1.
+
+**Duas métricas que quase me enganaram (instrumento):**
+1. **"Eco" (saída == entrada) não é defeito por si.** Hy=6 x Argos=4, mas dos 6 do Hy **só 2 são falha**; os
+   outros 4 são nomes próprios e `"Status."` que a **CR também mantém**. O contador "inglês sobrando" (regex
+   de stopwords) não pega interjeição curta — por isso o eco entra na métrica.
+2. **O regex de PT-PT do harness superconta**: ele pega `preciso de` / `o meu`, que são pt-BR legítimos
+   (Hy "6" x Argos "4"); exigindo **forma verbal/gerúndio europeu de fato** (`queres|tens|estás a <verbo>ndo|
+   connosco`), **os dois dão 0**. O "PT-PT" da tabela histórica também estava inflado por esse regex.
+
+**Custo:** **0,63 s/linha em CPU** (202 s o episódio) contra ~20 linhas/s do Argos, mais um `llama-server`
+residente com 1,47 GB — o Argos roda em ~100 MB dentro da imagem do serviço. Trocar um motor que é o melhor
+bruto da tabela por um pior e 13x mais lento não se paga.
+
+**Pontas não testadas (outra pergunta):** o **7B/30B-A3B** (o card posiciona o 7B bem acima) e os modos de
+**glossário/contexto/estilo** do próprio Hy-MT2 — esse é o único caminho que ataca o que o Argos não resolve
+(termos e nomes), mas deixa de ser comparável ao "Argos bruto". Se reabrir, testar **só nas linhas de falha
+conhecidas**, não no episódio inteiro.
+
+**Artefatos:** `Hy-MT2-1.8B-Q6_K.gguf` em `/mnt/hdd_storage/models/`; `draft_hymt2_ptbr.txt` e
+`draft_hymt2_greedy.txt` + trilhas re-extraídas (`e01/en.ass` 318, `e01/cr.ass` 312) em
+`/mnt/hdd_storage/e2e-subtest/`; juiz reutilizável `scripts/juiz-e01.py` no skill `subtitle-translator`
+(+ receita e armadilhas em `references/hy-mt2-engine-test.md`). **Pitfalls:** `-ngl 0` **não** força CPU
+(tentar alocar buffer CUDA com a GPU cheia) — usar `CUDA_VISIBLE_DEVICES=""`; e `pkill -f "llama-server.*8099"`
+**mata o próprio shell** (o padrão casa com a linha de comando do bash).
