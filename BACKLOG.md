@@ -1287,13 +1287,20 @@ limite, não como promessa.
   alto se faltar; o `e2e-estado.sh` (RUN 6) checa a imagem do executor; o `e2e-rerun.sh` roda o
   RUN 2 sem as flags de opt-in no ambiente (elas vêm só do `.env` — o cenário real de quem já
   provisionou) e o RUN 2b roda o customize à mão sem flags (o fallback documentado), com o estado
-  conferido pelo RUN 4.
+  conferido pelo RUN 4. `637d0f9` fecha a mesma família de armadilha: o customize à mão também
+  resolve `SONARR_BASE` do `.env` — medido antes disso, o fallback mandava o `GET /system/status`
+  para o nginx do **prod** (32560) em vez do stack onde o script estava.
   **Medido no e2e vivo**: antes = `notifications: 0` + imagem do executor ausente; `setup.sh --yes`
   (exit 0) = notification `Hub: all events` (Webhook → `/ingest`) + imagem presente + linha
   "hub: gatilho confirmado"; e o ciclo real, disparado pelo próprio Sonarr (add de "Bleach" via
   API, unmonitored): delivery `media.added`/`license-br` **delivered** e a série saindo de
   `CR default` (7) para **`DSNP` (8)** com `seasonFolder=false` — o JustWatch BR devolve
   `Crunchyroll, Crunchyroll Amazon Channel, Disney Plus` e a prioridade é Disney primeiro.
+  **Prova pareada do mecanismo** (mesmo comando, código antes vs depois, no e2e vivo): com o código
+  anterior rodando o customize sem `HUB` no ambiente → `notification legada 'Hub: all events':
+  removida`, `n=0`; com o fix → `notification Hub: all events (Webhook): criada`, `n=1`.
+  **Harness**: `e2e-rerun.sh` **7/7** (RUN 1, 2, 2b, 3, 4, 5, 6 — exit 0), com o RUN 2 vindo só do
+  `.env` e o RUN 4 confirmando `Webhook → /ingest` + entregas por command em `delivered`.
   Série de prova removida depois (só Tokyo Revengers ficou na biblioteca do e2e).
 - **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
   servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
