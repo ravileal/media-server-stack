@@ -141,6 +141,16 @@ fi
 echo
 echo "  4) entregas do hub:"
 if [ "${HUB:-0}" = "1" ]; then
+  # A imagem do executor nao e' service do compose: se ela faltar, o hub sobe normal e
+  # descobre na hora da entrega — todo command vira permanent_failure e o event ja' foi
+  # consumido. Checagem de estado, nao de log.
+  IMG_EXEC="$(sed -n 's/^HUB_EXECUTOR_IMAGE=//p' .env 2>/dev/null | head -1)"
+  IMG_EXEC="${IMG_EXEC:-hub-executor:local}"
+  if docker image inspect "$IMG_EXEC" >/dev/null 2>&1; then
+    line "image do executor" "$IMG_EXEC"
+  else
+    failure "image '$IMG_EXEC' nao existe — nenhum command do hub roda (docker build -t $IMG_EXEC ./executor)"
+  fi
   docker exec "${PRE}sonarr" curl -s --max-time 15 http://hub:8095/deliveries > /tmp/.e2e-deliv.json 2>/dev/null || true
   if [ -s /tmp/.e2e-deliv.json ]; then
     E2E_DELIVERY_MIN_ID="$MIN_ID" python3 - <<'PY' || failure "entregas em falha permanente"

@@ -821,6 +821,27 @@ if command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
   LAN_IP="${LAN_IP:-}" python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
+
+  # --- 10b. o gatilho do hub tem que existir DE VERDADE ---
+  # Sem a notification Webhook -> /ingest o Sonarr nunca publica SeriesAdd: o topico
+  # media.added nao dispara e o command license-br nao roda (a serie fica no profile que
+  # veio do add). O customize a cria; aqui a gente CONFERE pelo estado (API), nao pelo log
+  # dele — foi assim que a webhook sumiu em silencio e o setup fechou 0.
+  if [ "$HUB" = "1" ]; then
+    GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
+      | python3 -c 'import json,sys
+try: ns = json.load(sys.stdin)
+except Exception: print("erro"); raise SystemExit
+print("ok" if any(n.get("implementation") == "Webhook"
+                  and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
+                  for n in ns) else "missing")' 2>/dev/null || echo erro)"
+    if [ "$GATILHO" != "ok" ]; then
+      echo "ERRO: o Sonarr nao tem a notification Webhook -> /ingest (estado: $GATILHO)." >&2
+      echo "      Sem ela o hub nao recebe SeriesAdd e o license-br nao roda." >&2
+      exit 1
+    fi
+    echo "   hub: gatilho confirmado (Sonarr -> Webhook -> /ingest)"
+  fi
 else
   echo ""
   echo "AVISO: python3 nao installed — pulei a customizacao de profiles/formats."

@@ -5,7 +5,8 @@
 # vivo na mesma maquina — e roda:
 #
 #   RUN 1  setup.sh do zero
-#   RUN 2  setup.sh de novo (re-run: o cenario de quem ja' provisionou)
+#   RUN 2  setup.sh de novo (re-run: o cenario de quem ja' provisionou; flags so' do .env)
+#   RUN 2b customize a mao (fallback sem flags: nao pode apagar o gatilho do hub)
 #   RUN 3  funcional (e2e-functional.py: health, auth da UI, license com mock do AniList,
 #          regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
 #   RUN 4  events (e2e-events.sh: Sonarr -> /ingest -> hub -> consumidores)
@@ -189,12 +190,12 @@ dump_logs() { # dump_logs <motivo legivel>
   fi
 }
 
-run_setup() { # run_setup <label>
-  local label="$1"
+run_setup() { # run_setup <label> [env -u ...]
+  local label="$1" envstrip="${2:-}"
   local log="$WORK/run$label.log"
   echo ""
   echo "########## RUN $label ##########"
-  (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" ./setup.sh --yes > "$log" 2>&1)
+  (cd "$WORK/stack" && $envstrip timeout "$RUN_TIMEOUT" ./setup.sh --yes > "$log" 2>&1)
   local code=$?
   echo "RUN${label}_EXIT=$code"
   if [ "$code" -ne 0 ]; then
@@ -224,8 +225,10 @@ else
   FAIL=$((FAIL+1))
 fi
 
-# RUN 2: re-run — espera-se tudo "ja existe", zero falhas (cenario do user)
-if run_setup 2; then
+# RUN 2: re-run — espera-se tudo "ja existe", zero falhas (cenario do user).
+# As flags vem SO' do .env (nao do ambiente): e' o cenario real de quem ja' provisionou.
+# Com as flags exportadas no ambiente o harness mascarava justamente o caminho do .env.
+if run_setup 2 "env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS"; then
   # A prova de idempotencia do media server depende do flavor: no Plex e' a biblioteca criada
   # por plex-library.py; no Jellyfin e' a do wizard (jellyfin-setup.py). O "ja existe (id=1)"
   # era do Plex apenas — com STACK=jellyfin o RUN 2 nunca podia passar, mesmo com o setup
@@ -246,6 +249,28 @@ if run_setup 2; then
   fi
 else
   FAIL=$((FAIL+1))
+fi
+
+# RUN 2b: o fallback que o proprio setup imprime ("rode manualmente:
+# python3 scripts/sonarr-customize.py") NAO pode apagar o gatilho do hub. Antes, rodar o
+# customize sem HUB no ambiente deletava a webhook -> /ingest e nao recriava; agora o
+# script resolve a flag do .env do stack. O estado (notification do hub = Webhook ->
+# /ingest) e' conferido pelo RUN 4.
+if [ "$HUB" = "1" ]; then
+  echo ""
+  echo "########## RUN 2b (customize a mao, sem flags) ##########"
+  (cd "$WORK/stack" && env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS \
+     timeout 300 python3 scripts/sonarr-customize.py > "$WORK/run2b.log" 2>&1)
+  rc=$?
+  echo "RUN2B_EXIT=$rc"
+  if [ "$rc" -eq 0 ]; then
+    echo "  RUN 2b: customize standalone OK ✓"
+    PASS=$((PASS+1))
+  else
+    echo "  RUN 2b falhou — log:"
+    tail -20 "$WORK/run2b.log"
+    FAIL=$((FAIL+1))
+  fi
 fi
 
 # RUN 3: validacoes funcionais (health, auth UI, script de license com mock,

@@ -5,9 +5,9 @@ Garante o download client Transmission + indexer Nyaa (creates se faltar, testa
 na createsção), custom formats, os 4 profiles (CR default/DSNP/AMZ/Generic) com
 os scores da matriz em sonarr/profiles.json, remove profiles padrão não usados,
 creates a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
-Com HUB=1 instala a notification `Hub: all events` (CustomScript, todos os
-events) que aponta pro sonarr-bus-notify.sh — ele publica um tópico por event
-no hub — e DESLIGA o path direto: remove a notification `PT-BR Subs → Tradução`
+Com HUB=1 a notification `Hub: all events` e' uma Webhook NATIVA apontando para
+http://hub:8095/ingest (o hub roteia por eventType; nenhum script mora no container do
+Sonarr) e DESLIGA o path direto: remove a notification `PT-BR Subs → Tradução`
 (quem delivery a tradução passa a ser o hub, com o translator subscriber de
 `media.imported`; a topologia mora em scripts/routes.json e o hub applies no boot), as três
 notifications diretas que viram command do hub (`Licença BR → Profile`,
@@ -42,6 +42,25 @@ from typing import Any
 from urllib.error import HTTPError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _flag_do_env(nome: str) -> str:
+    """Le' uma flag do .env do stack (mesma regra do setup.sh).
+
+    O script pode ser rodado a mao (o setup imprime esse fallback quando o customize
+    falha) e nesse caso o ambiente nao tem as flags — sem esta leitura, HUB=1 no .env
+    virava HUB_ON=False e a secao 8b apagava a webhook -> /ingest do hub sem recriar.
+    """
+    try:
+        with open(os.path.join(ROOT, ".env")) as fh:
+            for linha in fh:
+                if linha.startswith(nome + "="):
+                    return linha.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
 BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
 API = BASE + "/api/v3"
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
@@ -50,17 +69,17 @@ SCRIPT_SRC = os.path.join(ROOT, "scripts", "sonarr-license-br.sh")
 SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-license-br.sh")
 PTBR_SRC = os.path.join(ROOT, "scripts", "translator-notify.sh")
 PTBR_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "translator-notify.sh")
-PTBR_ON = os.environ.get("PTBR_SUBS", "0") == "1"
+PTBR_ON = (os.environ.get("PTBR_SUBS") or _flag_do_env("PTBR_SUBS")) == "1"
 PRIORIZA_SRC = os.path.join(ROOT, "scripts", "sonarr-prioritize-episodes.sh")
 PRIORIZA_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-prioritize-episodes.sh")
-PRIORIZA_ON = os.environ.get("PRIORIZA_EPS", "1") not in ("0", "false", "no")
+PRIORIZA_ON = (os.environ.get("PRIORIZA_EPS") or _flag_do_env("PRIORIZA_EPS") or "1") not in ("0", "false", "no")
 IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-progressive-import.sh")
 IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-progressive-import.sh")
-IMP_ON = os.environ.get("IMPORT_PROGRESSIVO", "1") not in ("0", "false", "no")
+IMP_ON = (os.environ.get("IMPORT_PROGRESSIVO") or _flag_do_env("IMPORT_PROGRESSIVO") or "1") not in ("0", "false", "no")
 # O hook `sonarr-bus-notify.sh` foi APOSENTADO: o Sonarr manda o payload dele por uma
 # notification Webhook nativa direto pro `POST /ingest` do hub, que roteia por
 # `eventType` pela table de routes (scripts/routes.json). Nenhum script mora no container.
-HUB_ON = os.environ.get("HUB", "0") == "1"
+HUB_ON = (os.environ.get("HUB") or _flag_do_env("HUB")) == "1"
 SCRIPTS_DST = os.path.join(ROOT, "sonarr", "config", "scripts")
 # Scripts/logs que o hub aposenta quando HUB=1: sem eles nenhum hook antigo
 # pode rodar a acao de new por fora do hub.
@@ -683,7 +702,12 @@ def main():
         # Idempotencia por URL, nao por nome: qualquer notification apontando pro
         # /ingest e nossa. Casar so por nome deixou uma duplicata pra tras quando o
         # name mudou — e notification duplicada publica o evento em dobro.
-        if "/ingest" in urls or n.get("name") in legadas:
+        # Com HUB=1 o gatilho e' a propria "Hub: all events": duplicata com outro name
+        # publicaria o event duas vezes, entao sai — mas a "Hub: all events" fica (o
+        # _ensure_webhook abaixo repara url/events por name). Com HUB=0 nao ha' hub pra
+        # receber, entao qualquer webhook -> /ingest e' residuo e sai.
+        if (n.get("name") in legadas
+                or ("/ingest" in urls and (not HUB_ON or n.get("name") != "Hub: all events"))):
             s2, _ = api("DELETE", f"/notification/{n['id']}")
             print(f"  notification legada {n.get('name')!r}: "
                   f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
