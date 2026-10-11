@@ -56,10 +56,13 @@ O script:
   indexer Nyaa (categoria anime) — e applies a **arquitetura de profiles por
   source** (scripts/sonarr-customize.py): 9 custom formats, 4 profiles
   (CR padrão / DSNP / AMZ / Genérico), remoção dos profiles padrão não usados,
-  e a notification `Licença BR → Profile` (onSeriesAdd) que roda o script
-  `sonarr-license-br.sh` — ao adicionar uma série, o script consulta o AniList,
-  descobre quem licencia o anime no Brasil (Star+/Disney > Crunchyroll >
-  Amazon > Netflix) e troca a série pro profile da source certa automaticamente.
+  e a **licença BR no add** — com `HUB=1` ela é o command `license-br` do hub
+  (tópico `media.added`, publicado pela notification Webhook `Hub: all events` →
+  `http://hub:8095/ingest`): ao adicionar uma série, ele consulta o JustWatch
+  (ofertas de streaming no BR) e troca a série pro profile da source certa
+  automaticamente (Disney+ > Crunchyroll > Amazon > Netflix → genérico). O
+  `setup.sh` confere por API que essa Webhook existe quando `HUB=1`. Sem hub o
+  caminho direto era o `sonarr-license-br.sh`, que não existe mais neste repo.
   Requer python3 no host.
 - creates a biblioteca **'Animes' (TV Shows → `/animes`) no Plex**
   (scripts/plex-library.py): a API HTTP do Plex recusa create seção (400), então
@@ -434,7 +437,8 @@ mesmo sem alternativa.
 Grupos sem pt-br (Yameii, Tsundere-Raws, BILI/B-Global, English-Sub/Dub) NÃO
 pontuam nos profiles — são banidos globalmente pelo Release Profile (abaixo).
 
-A escolha do profile na adição da série é automática (`sonarr-license-br.sh`):
+A escolha do profile na adição da série é automática (`executor/scripts/license-br.sh` — o
+command `license-br` do hub, entregue no tópico `media.added`):
 consulta o JustWatch (ofertas de streaming no BR — licença real por país, mais
 precisa que o antigo heurístico do AniList) e prioritize Disney+ → Crunchyroll →
 Amazon → Netflix (Netflix cai no genérico). Sem match/oferta = profile mantido.
