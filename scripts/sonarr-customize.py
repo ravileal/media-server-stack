@@ -28,7 +28,8 @@ conforme cada file termina, pra assistir o ep 1 sem esperar o pack inteiro
 (IMPORT_PROGRESSIVO=0 desliga).
 
 Uso (repo root):  python3 scripts/sonarr-customize.py
-Env: SONARR_BASE (default http://127.0.0.1:32560) — via nginx com Host header;
+Env: SONARR_BASE (ambiente -> .env do stack -> default http://127.0.0.1:32560) — via nginx
+     com Host header;
      aponte direto pro container (ex: http://localhost:8989) em tests.
 """
 import json
@@ -61,7 +62,11 @@ def _flag_do_env(nome: str) -> str:
     return ""
 
 
-BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
+# SONARR_BASE: ambiente -> .env do stack -> default do prod. O default sozinho e' uma armadilha
+# quando o script e' rodado a mao num stack que nao e' o de casa (o setup imprime esse fallback):
+# sem a leitura do .env ele falava com o nginx do PROD e aplicava a config no Sonarr errado.
+BASE = (os.environ.get("SONARR_BASE") or _flag_do_env("SONARR_BASE")
+        or "http://127.0.0.1:32560").rstrip("/")
 API = BASE + "/api/v3"
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 TARGETS = {"CR default", "DSNP", "AMZ", "Generic"}

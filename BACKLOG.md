@@ -1269,6 +1269,32 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **o gatilho do hub sumiu em silêncio (11/10/2026)** — o e2e vivo ficou **sem nenhuma
+  notification no Sonarr**: sem a Webhook → `http://hub:8095/ingest` o `SeriesAdd` nunca é
+  publicado, o tópico `media.added` não dispara e o command `license-br` não roda (a série fica
+  no profile que veio do add — Tokyo Revengers em `CR default` em vez de `DSNP`). O único caminho
+  no repo que remove essa webhook é a limpeza da seção 8b do `sonarr-customize.py`, que rodava
+  **incondicionalmente** e resolvia `HUB_ON` só pelo ambiente: rodar o customize fora do
+  `setup.sh` — inclusive o fallback que o próprio setup imprime ("rode manualmente: python3
+  scripts/sonarr-customize.py") — apagava o gatilho e não recriava. Não dá pra datar a remoção
+  (os logs do Sonarr rotacionam a cada ~2h; o mais antigo disponível era 07/out e não há
+  `DELETE /notification` no intervalo). Segundo bloqueio na mesma cadeia: a imagem
+  `hub-executor:local` **não existia mais** no host (o hub só avisava no boot), então mesmo com o
+  evento chegando a entrega por command viraria `permanent_failure`.
+  **Corrigido** (`a8e7363`): as flags de opt-in do `sonarr-customize.py` resolvem ambiente → `.env`
+  do stack (como o setup já fazia) e a limpeza de `/ingest` virou HUB=0-only; o `setup.sh` ganhou a
+  seção 10b, que **confere por estado (API)** que a Webhook → `/ingest` existe com `HUB=1` e falha
+  alto se faltar; o `e2e-estado.sh` (RUN 6) checa a imagem do executor; o `e2e-rerun.sh` roda o
+  RUN 2 sem as flags de opt-in no ambiente (elas vêm só do `.env` — o cenário real de quem já
+  provisionou) e o RUN 2b roda o customize à mão sem flags (o fallback documentado), com o estado
+  conferido pelo RUN 4.
+  **Medido no e2e vivo**: antes = `notifications: 0` + imagem do executor ausente; `setup.sh --yes`
+  (exit 0) = notification `Hub: all events` (Webhook → `/ingest`) + imagem presente + linha
+  "hub: gatilho confirmado"; e o ciclo real, disparado pelo próprio Sonarr (add de "Bleach" via
+  API, unmonitored): delivery `media.added`/`license-br` **delivered** e a série saindo de
+  `CR default` (7) para **`DSNP` (8)** com `seasonFolder=false` — o JustWatch BR devolve
+  `Crunchyroll, Crunchyroll Amazon Channel, Disney Plus` e a prioridade é Disney primeiro.
+  Série de prova removida depois (só Tokyo Revengers ficou na biblioteca do e2e).
 - **conf do nginx presa ao inode (19/09/2026)** — ao renomear a rota do seerr, `seerr.*` caía no
   servidor default (abria o **Jellyfin**) e `jellyseerr.*` dava **502**, com a conf **certa no
   disco**. O compose monta a conf como arquivo único, e bind-mount de arquivo fica preso ao
