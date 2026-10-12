@@ -431,6 +431,7 @@ def main():
     if not m:
         raise SystemExit(f"sem ApiKey em {CONFIG_XML}")
     _key = m.group(1)
+    print(f"  Sonarr base: {BASE}")
 
     # 0) version do Sonarr (warning do bug v4 #8770 — re-grab de hash ja importado)
     try:

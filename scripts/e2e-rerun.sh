@@ -271,7 +271,7 @@ if [ "$HUB" = "1" ]; then
      timeout 300 python3 scripts/sonarr-customize.py > "$WORK/run2b.log" 2>&1)
   rc=$?
   echo "RUN2B_EXIT=$rc"
-  if [ "$rc" -eq 0 ]; then
+  if [ "$rc" -eq 0 ] && grep -q "Sonarr base: http://127.0.0.1:${NGINX_ALT_PORT}" "$WORK/run2b.log"; then
     echo "  RUN 2b: customize standalone OK ✓"
     PASS=$((PASS+1))
   else
