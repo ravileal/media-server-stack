@@ -6,7 +6,8 @@
 #
 #   RUN 1  setup.sh do zero
 #   RUN 2  setup.sh de novo (re-run: o cenario de quem ja' provisionou; flags so' do .env)
-#   RUN 2b customize a mao (fallback sem flags: nao pode apagar o gatilho do hub)
+#   RUN 2b customize a mao (fallback sem flags: nao pode apagar o gatilho do hub, nem
+#          apontar pro nginx do PROD — SONARR_BASE sai do .env do clone)
 #   RUN 3  funcional (e2e-functional.py: health, auth da UI, license com mock do AniList,
 #          regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
 #   RUN 4  events (e2e-events.sh: Sonarr -> /ingest -> hub -> consumidores)
@@ -228,7 +229,9 @@ fi
 # RUN 2: re-run — espera-se tudo "ja existe", zero falhas (cenario do user).
 # As flags vem SO' do .env (nao do ambiente): e' o cenario real de quem ja' provisionou.
 # Com as flags exportadas no ambiente o harness mascarava justamente o caminho do .env.
-if run_setup 2 "env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS"; then
+# SONARR_BASE entra na mesma lista: a linha 99 a exporta pro script inteiro, entao sem tira-la
+# o setup a acha no ambiente e a leitura do .env (o fix 637d0f9) nunca roda nesta rodada.
+if run_setup 2 "env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS -u SONARR_BASE"; then
   # A prova de idempotencia do media server depende do flavor: no Plex e' a biblioteca criada
   # por plex-library.py; no Jellyfin e' a do wizard (jellyfin-setup.py). O "ja existe (id=1)"
   # era do Plex apenas — com STACK=jellyfin o RUN 2 nunca podia passar, mesmo com o setup
@@ -252,14 +255,19 @@ else
 fi
 
 # RUN 2b: o fallback que o proprio setup imprime ("rode manualmente:
-# python3 scripts/sonarr-customize.py") NAO pode apagar o gatilho do hub. Antes, rodar o
-# customize sem HUB no ambiente deletava a webhook -> /ingest e nao recriava; agora o
-# script resolve a flag do .env do stack. O estado (notification do hub = Webhook ->
+# python3 scripts/sonarr-customize.py") NAO pode apagar o gatilho do hub, nem trocar de stack.
+# Antes, rodar o customize sem HUB no ambiente deletava a webhook -> /ingest e nao recriava;
+# agora o script resolve a flag do .env do stack. O estado (notification do hub = Webhook ->
 # /ingest) e' conferido pelo RUN 4.
+# `-u SONARR_BASE` e' o que da' sentido ao teste depois do 637d0f9: a linha 99 exporta
+# SONARR_BASE pro script inteiro, entao com ela no ambiente o customize a acha no ambiente e o
+# caminho novo (le' o .env) fica sem teste — codigo velho e novo davam o mesmo resultado aqui.
+# Fora do ambiente, o script so' tem o .env do clone: e' exatamente a armadilha que o fix fecha
+# (sem o fix o `GET /system/status` ia pro nginx do PROD, 32560, com a ApiKey do clone -> 401).
 if [ "$HUB" = "1" ]; then
   echo ""
   echo "########## RUN 2b (customize a mao, sem flags) ##########"
-  (cd "$WORK/stack" && env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS \
+  (cd "$WORK/stack" && env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS -u SONARR_BASE \
      timeout 300 python3 scripts/sonarr-customize.py > "$WORK/run2b.log" 2>&1)
   rc=$?
   echo "RUN2B_EXIT=$rc"
