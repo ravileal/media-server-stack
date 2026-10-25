@@ -178,10 +178,19 @@ export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 # customizacao do deploy — entao a copia e' responsabilidade do setup. Sem ela o Docker cria um
 # DIRETORIO vazio no lugar do arquivo e o hub morre no boot ("Is a directory (os error 21)"),
 # em crash-loop — visto no build limpo do e2e. O rm -rf cobre justamente esse diretorio.
+# O render (scripts/events-render.py) tira do deploy os subscribers cujo SERVICO nao existe neste
+# flavor: no prod (plex) o `media.imported` levava o webhook do translator (servico ausente) e o
+# command `jellyfin-refresh` (sem JELLYFIN_API_KEY) — delivery impossivel, 4 retries por evento.
 if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
-  cp scripts/events.json ./events.json
-  echo "   events.json: copiado de scripts/ (rotas do POST /ingest)"
+  # PTBR_SUBS resolvido aqui (o bloco dele vem depois): quem tem translator ganha o subscriber
+  _ptbr="${PTBR_SUBS:-}"
+  if [ -z "$_ptbr" ] && [ -f .env ]; then
+    _ptbr="$(sed -n 's/^PTBR_SUBS=//p' .env | head -1)"
+  fi
+  _events_extra=()
+  [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
+  python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
 
 # O proxy le ./proxy.json (destinos/bypass da interceptacao) e o arquivo vive versionado em

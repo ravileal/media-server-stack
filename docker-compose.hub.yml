@@ -22,6 +22,11 @@ services:
               # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
               # reconcilia no boot. Copiada pro directory do stack no deploy.
               "--config", "/data/events.json",
+              # o arquivo e' a verdade da topologia DESTE deploy: o setup o renderiza por flavor
+              # (scripts/events-render.py), entao subscriber que nao esta' mais no arquivo tem que
+              # SAIR do cache — sem isto o banco guarda o subscriber antigo e a entrega
+              # impossivel (translator/jellyfin num flavor sem eles) segue tentando pra sempre.
+              "--config-prune",
               # proxy transparente: `${HUB_PROXY}` VAZIO mantem o proxy OFF; o setup exporta
               # /data/proxy.json quando PROXY=1 — e' esse switch que liga a interceptacao.
               "--proxy-config", "${HUB_PROXY:-}",
