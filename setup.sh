@@ -117,7 +117,7 @@ HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
 # Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
 # credencial). Bump aki a cada release do hub. O build a partir do FONTE local segue disponivel
 # com HUB_IMAGE=event-hub:local (o codigo do hub mora em HUB_DIR).
-HUB_VERSION="${HUB_VERSION:-1.1.7}"
+HUB_VERSION="${HUB_VERSION:-1.2.0}"
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE

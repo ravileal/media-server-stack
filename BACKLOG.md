@@ -696,9 +696,11 @@ confirmou que `EpisodeRequest` não existe, e o E11/`E13` validaram o `POST /api
 `seasons` no e2e. O que sobra como limitação (não como pendência) está registrado no item de
 Jellyseerr: **pedido por episódio não é suportado pelo projeto** — o workaround é pedir a temporada
 e desmarcar no Sonarr.
-**Depende do operador:** o `avahi-publish-subdomains.sh` do host ainda publica
-`jellyseerr.ravipc-cachy.local` (é root, precisa de sudo): trocar por `seerr` na linha 7 do
-`/usr/local/bin/avahi-publish-subdomains.sh` e `systemctl restart avahi-publish-subdomains`.
+**Superfície HOST (fora do repo):** o `avahi-publish-subdomains.sh` do host (root) publicava
+`jellyseerr.ravipc-cachy.local`. A lista já foi reescrita em 25/10/2026 para
+`plex sonarr transmission qbittorrent jellyfin hub` — o nome antigo saiu e `hub` entrou. `seerr`
+**não** entra enquanto o prod não rodar o serviço: nome publicado sem destino é um endereço que
+não abre. Falta só o `systemctl restart avahi-publish-subdomains` (é do operador, precisa de sudo).
 
 ### E10. NATS JetStream como camada de mensageria — **estudado em 19/09/2026, DECIDIDO: fica com o hub**
 **Pedido:** mensageria com retry — publicar para N consumidores, limites de retry configuráveis,
@@ -1919,3 +1921,35 @@ conhecidas**, não no episódio inteiro.
 (+ receita e armadilhas em `references/hy-mt2-engine-test.md`). **Pitfalls:** `-ngl 0` **não** força CPU
 (tentar alocar buffer CUDA com a GPU cheia) — usar `CUDA_VISIBLE_DEVICES=""`; e `pkill -f "llama-server.*8099"`
 **mata o próprio shell** (o padrão casa com a linha de comando do bash).
+
+
+### E22. O hub no PROD e o nome na LAN — **ENTREGUE em 25/10/2026**
+
+**Sintoma:** `hub.ravipc-cachy.local` não abria o hub. Duas causas independentes, medidas separadamente:
+(1) **mDNS** — a lista do script root do host publicava `jellyseerr` e não `hub`, então
+`avahi-resolve -n hub.ravipc-cachy.local` dava `Timeout reached` (o nome não existia na rede);
+(2) **o prod (/opt/stacks/plex) era o deploy legado** — nginx com 4 rotas (sem `hub`/`seerr`), nenhum
+serviço de hub, e as portas 80/32560 **fechadas no ufw** (a única porta de nginx liberada era a 32561,
+do clone e2e — por isso o nome caía no `default_server` do stack errado).
+
+**O que foi feito no prod, sem recriar plex/sonarr/transmission:**
+- conf do nginx do prod = `nginx/nginx.conf` do repo + `scripts/lan-domain-render.py` → 6 rotas, cada
+  uma com o par `.local`. `nginx -t` ok, `nginx -s reload` (bind mount, sem downtime). Backup em
+  `~/backups/plex-nginx.conf.bak-2026-10-25-1405`.
+- hub subiu pelo override do próprio repo, com a **image publicada** `ghcr.io/ravileal/event-hub:1.2.0`:
+  `docker compose -f docker-compose.yml -f docker-compose.hub.yml up -d hub` (override copiado para o
+  diretório do prod), `hub-executor:local` construído do `./executor`, `./events.json` + `./hub-data`
+  criados e um `.env` (600, dono 1000) com `HUB_*` e `SONARR_API_KEY` — sem a key o hub sobe e os
+  comandos que falam com o Sonarr falham.
+- `setup.sh` passou a fixar `HUB_VERSION=1.2.0` (era 1.1.7, anterior ao dashboard).
+
+**Medições (na ordem):** `Host: hub.localhost` → **200** com o HTML do dashboard; `POST /events/file.renamed`
+(tópico sem subscriber) → **202** e `events_total=1` com `last_event_at` no tópico — é o caminho de
+**escrita** funcionando, não só a página; Plex 32400 → **200** e `Host: sonarr.localhost` → **200**
+(nada mais foi tocado); `Host: seerr.localhost` → **502** porque o prod não roda seerr (a rota existe
+por variável e não derruba o nginx na subida).
+
+**Falta (operador, precisa de sudo):** `sudo bash ~/avahi-ufw-fix.sh` — reinicia o
+`avahi-publish-subdomains` com a lista nova (`plex sonarr transmission qbittorrent jellyfin hub`) e
+libera a porta 80 do nginx do prod para `192.168.1.0/24`. Até esse passo o nome ainda não resolve no
+celular e o ufw continua barrando a porta 80 da LAN.

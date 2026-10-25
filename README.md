@@ -531,6 +531,27 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
   `GET /deliveries?status=`, `POST /deliveries/{id}/retry`, `GET /metrics`, `GET /health`.
 
+### Dashboard dos pontos de conexão (`GET /`)
+
+O hub serve uma página única (HTML embutido no binário, sem build de front) com **todos os
+pontos de conexão** — cada tópico e cada subscriber — e o estado de cada destino **medido na hora
+do pedido**, não inferido do histórico:
+
+    http://hub.localhost:32560/        # na máquina (porta publicada do nginx do prod)
+    http://hub.ravipc-cachy.local/     # celular (LAN_DOMAIN): porta 80 do mesmo nginx
+
+- **webhook**: probe HTTP na raiz da origem do `url` (o serviço, não o endpoint), timeout de 3 s,
+  todos em paralelo e sem seguir redirect. Resposta de qualquer status = **online** — 404/405 também
+  provam que tem alguém escutando; erro de conexão/timeout = **offline**. O probe roda **dentro da
+  rede do Docker**: o navegador não resolve `translator`/`sonarr`.
+- **command**: não há destino de rede para sondar; o estado vem da **última delivery**
+  (`delivered` / `queued` / falha) e a linha mostra o erro quando existe.
+- Subscriber aposentado (`active = 0`) aparece esmaecido e **não é sondado**.
+- Cada tópico mostra também **quando entrou o último evento** — se o Sonarr parar de publicar, isso
+  aparece aqui antes de qualquer falha de entrega.
+- O JSON que alimenta a página é `GET /status` (mesma rota, útil para `curl` e monitoração).
+- A página se atualiza a cada 10 s (pausa quando a aba está em segundo plano).
+
 ### Resultado medido no e2e (Sonarr real → hub → 2 subscribers)
 
 | passo | medição |
