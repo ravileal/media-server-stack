@@ -1952,4 +1952,27 @@ por variável e não derruba o nginx na subida).
 **Falta (operador, precisa de sudo):** `sudo bash ~/avahi-ufw-fix.sh` — reinicia o
 `avahi-publish-subdomains` com a lista nova (`plex sonarr transmission qbittorrent jellyfin hub`) e
 libera a porta 80 do nginx do prod para `192.168.1.0/24`. Até esse passo o nome ainda não resolve no
-celular e o ufw continua barrando a porta 80 da LAN.
+celular e o ufw continua barrando a porta 80 da LAN. Daqui o pkexec não abre o diálogo: o agente roda
+em unit de sistema, sem sessão de login, e o polkit cai no agente textual (`Error creating textual
+authentication agent ... /dev/tty`).
+
+**Defeito que só a sonda no prod mostrou — entrega impossível por flavor.** Publicar um evento de
+verdade (`POST /events/series.removed`) devolveu `202` com `deliveries_created=1` e a entrega morreu
+em `temporary_failure: /scripts/jellyfin-refresh.sh: line 35: JELLYFIN_API_KEY nao definido`; o
+`media.imported` tentava o webhook `http://translator:8080/events`. O `scripts/events.json` é a matriz
+completa (flavor jellyfin com translator) e o prod roda só plex/sonarr/transmission: cada evento do
+Sonarr nascia com 2 entregas impossíveis e 4 retries. Correção no repo, no mecanismo que já existia
+(`scripts/lan-domain-render.py` é o precedente):
+- `scripts/events-render.py` — filtra subscriber pelo serviço que o deploy roda (webhook pelo host da
+  URL, command pela tabela `COMMAND_SERVICE`), preservando `producers`/`fields`/`default_topic`.
+- `setup.sh` passa a renderizar o `./events.json` em vez de copiar (`--with translator` só com
+  `PTBR_SUBS=1`), e o override do hub ganhou `--config-prune`: sem ele o banco mantém o subscriber
+  retirado do arquivo (medido — arquivo com 3, cache com os 7 antigos, entregas continuando).
+- `docker-compose.hub.yml` → `--config-prune` comentado com o porquê.
+
+**Medições depois da correção (prod):** boot com `8 topic(s) and 3 subscriber(s), 4 retired`;
+`series.removed` e `media.imported` → `deliveries_created=0` (evento gravado, sem entrega fantasma);
+`episode.grabbed` → 2 entregas **delivered** (o executor rodou de verdade no prod: container
+descartável na `plex_media_net`, `attempts_total=2`, nenhum container órfão); dashboard por
+`Host: hub.localhost` → 200. No fim o banco do hub foi zerado (os eventos acima eram sonda) e o boot
+limpo aplicou `8 topic(s) and 3 subscriber(s)` — `events_total=0`, 3 subscribers ativos.
