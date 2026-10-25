@@ -1976,3 +1976,29 @@ Sonarr nascia com 2 entregas impossíveis e 4 retries. Correção no repo, no me
 descartável na `plex_media_net`, `attempts_total=2`, nenhum container órfão); dashboard por
 `Host: hub.localhost` → 200. No fim o banco do hub foi zerado (os eventos acima eram sonda) e o boot
 limpo aplicou `8 topic(s) and 3 subscriber(s)` — `events_total=0`, 3 subscribers ativos.
+
+### E23. Dashboard do hub: grafo animado no lugar da lista — **ENTREGUE em 25/10/2026**
+
+**Pedido:** a página de conexões (lista de topic → subscribers) virar um grafo animado e interativo.
+Entregue no hub **1.3.1** (`ghcr.io/ravileal/event-hub:1.3.1`), rodando no prod.
+
+- Layout: `hub` no centro, um nó por topic, um nó por subscriber **deduplicado** quando o mesmo
+  destino aparece em vários topics (`jellyfin-refresh` em 3). Cor do nó e da aresta = estado medido
+  (online/offline/idle), aresta tracejada = entrada viva nos últimos 5 min.
+- **Animação é medida, não enfeite:** `/status` passou a publicar `events` por topic; a página
+  compara dois refreshes e emite **uma partícula por event real** recebido. Medido no banco de teste:
+  7 events inseridos entre dois `/status` → 7 partículas.
+- Interativo: arrastar nós, pinch/scroll para zoom, toque abre a ficha (destino, probe em ms, última
+  delivery, contagem). Visões Graph e List na mesma página, sem build de front e sem CDN.
+- Mobile: em retrato o anel fica **elíptico** e o rótulo vai em cima/baixo alternado — o viewBox caiu
+  de **550 para 408** de largura, então o texto aparece ~1,35x maior sem zoom (era o problema real:
+  rótulo radial empurrava a caixa e reduzia a escala do grafo inteiro).
+- `last_event_at` geral do `/status` passou a ser `MAX(received_em)` (mesmo critério do topic) — antes
+  era o último `id`, e num insert fora de ordem o número geral e o do topic discordavam (medido: 18s
+  contra 1s na mesma tela).
+- Defeito pego só na tela: `.empty-graph{display:flex}` vencia o `[hidden]` da UA e o "no topics
+  declared" aparecia por cima do hub — corrigido com `.empty-graph[hidden]{display:none}`.
+
+**Medições no prod (1.3.1):** `/status` → `version=1.3.1`, 8 topics, 0 events; `Host: hub.localhost`
+(32560 e porta 80) → **200**; log do boot sem ERROR/panic; imagem 1.3.1 se auto-reporta 1.3.1
+(nenhum atraso de versão no artefato publicado).
