@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # translate-episode.sh - translate a subtitle embutida de um video e injeta a faixa traduzida NO PROPRIO ARQUIVO.
 #
-#   uso:  translate-episode.sh <file.mkv> [--name "PT-BR"] [--track N] [--backup] [--verify]
+#   uso:  translate-episode.sh <file.mkv> [--name "PT-BR"] [--track N] [--style NOME] [--backup] [--verify]
+#
+#   --style limita a traducao aos eventos Dialogue daquele(s) estilo(s) ASS (lista separada por virgula).
+#   Necessario em releases cuja trilha "Dialogue" tambem carrega letreiro/typeset evento-por-frame:
+#   sem o filtro, cada fragmento de placa vira uma linha de SRT e a tela enche de retalho.
 #
 # Estrategia: Argos Translate (pacote en->pb = portugues do BRASIL) + normalizador de regras PT-PT->PT-BR.
 # Sem LLM, sem GPU, sem dicionario de obra -> generaliza para qualquer episode.
@@ -11,26 +15,27 @@
 set -euo pipefail
 
 VENV="${TRADUZ_VENV:-/mnt/hdd_storage/e2e-subtest/.argos-venv}"
-ARQ=""; NAME="PT-BR"; TRACK=""; BACKUP=0; VERIFY=0
+ARQ=""; NAME="PT-BR"; TRACK=""; STYLE=""; BACKUP=0; VERIFY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2;;
     --track) TRACK="$2"; shift 2;;
+    --style) STYLE="$2"; shift 2;;
     --backup) BACKUP=1; shift;;
     --verify) VERIFY=1; shift;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0;;
     *) ARQ="$1"; shift;;
   esac
 done
-[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--backup] [--verify]" >&2; exit 1; }
+[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--style NOME] [--backup] [--verify]" >&2; exit 1; }
 
 DIR="$(cd "$(dirname "$ARQ")" && pwd)"; BASE="$(basename "$ARQ")"
 TMP="$(mktemp -d)"
 # MV_DONE=1 so depois de o tmp do mux virar o file final: garante que uma saida no meio
 # (ex.: o Sonarr substituiu o file e o ffprobe do DUR_A falhou) nao deixe .translate.tmp.mkv orfao.
 MV_DONE=0
-trap 'rm -rf "$TMP"; [ "$MV_DONE" = "1" ] || rm -f "$DIR/.translate.tmp.mkv"' EXIT
+trap 'rm -rf "$TMP"; rm -f "$DIR/.translate.src.srt"; [ "$MV_DONE" = "1" ] || rm -f "$DIR/.translate.tmp.mkv"' EXIT
 T0=$(date +%s)
 
 # ---------- 1. escolher/extrair a trilha de subtitle (inglesa de preferencia) ----------
@@ -53,12 +58,16 @@ echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
 echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NAME'"
 
 T=$(date +%s)
-ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
+if [ -n "$STYLE" ]; then
+  ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" -f ass "$TMP/en.ass"
+else
+  ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
+fi
 echo "== [1/4] extracao                     : $(($(date +%s)-T))s"
 
 # ---------- 2. traduzir (Argos pb) + normalizar PT-PT->PT-BR, mantendo os tempos ----------
 T=$(date +%s)
-TRADUZ_TMP="$TMP" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
+TRADUZ_TMP="$TMP" TRADUZ_STYLE="$STYLE" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
 import os, re, time, glob, pathlib
 import ctranslate2, sentencepiece as spm, pysubs2
 D = os.environ["TRADUZ_TMP"]; t0 = time.time()
@@ -137,8 +146,20 @@ def limpa_texto(t):
     t = t.replace(chr(92) + "h", " ")                                        # hard space
     return re.sub(r"\s+", " ", t.replace("\n", " ")).strip()
 
-subs = pysubs2.load(f"{D}/en.srt", encoding="utf-8")
-evs = [e for e in subs if e.type == "Dialogue"]
+STYLE_SET = {x.strip().lower() for x in os.environ.get("TRADUZ_STYLE", "").split(",") if x.strip()}
+if STYLE_SET:
+    # trilha extraida como ASS: mantem so os estilos pedidos e regrava um "en.srt" com esses eventos,
+    # que passa a ser a fonte do QA e a base do arquivo de saida (o texto original fica intacto).
+    full = pysubs2.load(f"{D}/en.ass", encoding="utf-8")
+    subs = pysubs2.SSAFile()
+    for e in full:
+        if e.type == "Dialogue" and (e.style or "").strip().lower() in STYLE_SET:
+            subs.append(pysubs2.SSAEvent(start=e.start, end=e.end, text=e.text, style=e.style))
+    subs.save(f"{D}/en.srt", encoding="utf-8", format_="srt")
+    evs = [e for e in subs]
+else:
+    subs = pysubs2.load(f"{D}/en.srt", encoding="utf-8")
+    evs = [e for e in subs if e.type == "Dialogue"]
 en = [limpa_texto(e.text) for e in evs]
 pt, cards, vazias = [], 0, 0
 for txt in en:
@@ -164,7 +185,7 @@ echo "== [2/4] Argos pb + normalizacao        : $(($(date +%s)-T))s ($N_EV bloco
 
 # ---------- 3. checagem line-a-line contra o ingles (porteiro) ----------
 T=$(date +%s)
-TRADUZ_TMP="$TMP" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
+TRADUZ_TMP="$TMP" TRADUZ_STYLE="$STYLE" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
 import os, re, sys
 import pysubs2
 D = os.environ["TRADUZ_TMP"]
@@ -233,13 +254,30 @@ fi
 # 7.0.2 e 9.0; nao e version, e a familia de file). ffmpeg fica como FALLBACK (ex.: MP4, ou host sem
 # mkvtoolnix) — nesse caso a trilha pode nao renderizar em MKV complexo.
 NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
+# mkvmerge: no host se existir; senao via container descartavel (MKVTOOLNIX_IMAGE aponta a imagem que tem
+# o binario — nunca instalar pacote no host). ffmpeg e ULTIMO recurso e NAO presta neste tipo de release:
+# MEDIDO out/2026 no Bloom Into You (trilhas ASS): a trilha injetada fica no arquivo e extrai certa, mas o
+# player desenha SO o primeiro bloco (1,03% de diff no 1o evento, 0,000% do 2o em diante).
+# mkvmerge sai 1 quando so' AVISA (ex.: bloco de legenda fora de ordem), nao quando falha: 0 e 1 = ok, 2 = erro.
+MV_RC=0
 if command -v mkvmerge >/dev/null 2>&1; then
-  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NAME" --default-track 0:no "$TMP/ptbr.srt" >/dev/null
+  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NAME" --default-track 0:no "$TMP/ptbr.srt" > "$TMP/mkvmerge.log" 2>&1 || MV_RC=$?
+elif [ -n "${MKVTOOLNIX_IMAGE:-}" ] && command -v docker >/dev/null 2>&1; then
+  cp "$TMP/ptbr.srt" "$DIR/.translate.src.srt"
+  docker run --rm -u "$(id -u):$(id -g)" -v "$DIR:$DIR" -w "$DIR" --entrypoint mkvmerge "${MKVTOOLNIX_IMAGE}" \
+    -o .translate.tmp.mkv "$BASE" --language 0:por --track-name "0:$NAME" --default-track 0:no .translate.src.srt > "$TMP/mkvmerge.log" 2>&1 || MV_RC=$?
+  rm -f "$DIR/.translate.src.srt"
 else
-  echo "   warning: mkvmerge missing — muxando com ffmpeg (pode nao renderizar em MKV com ASS/PGS)" >&2
+  echo "   warning: sem mkvmerge (host e MKVTOOLNIX_IMAGE) — ffmpeg fallback; em MKV com ASS/PGS a faixa pode desenhar so o 1o bloco" >&2
   ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
     -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NAME" -disposition:s:$NSUB 0 \
     "$DIR/.translate.tmp.mkv"
+fi
+
+if [ "$MV_RC" -gt 1 ]; then
+  echo "error: mkvmerge rc=$MV_RC" >&2; grep -iE "error|warn" "$TMP/mkvmerge.log" >&2 || true; exit 3
+elif [ "$MV_RC" -eq 1 ]; then
+  echo "   aviso: mkvmerge rc=1 (warning, mux concluido): $(grep -icE 'warning' "$TMP/mkvmerge.log" || true) linha(s)"
 fi
 
 # O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
@@ -281,10 +319,22 @@ else
 fi
 
 if [ "$VERIFY" = "1" ]; then
-  DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ARQ")
-  for TS in $(awk -v d="$DUR" 'BEGIN{printf "%.0f %.0f", d*0.3, d*0.9}'); do
+  # sid da faixa nova: mpv numera subtitle 1..N na ORDEM das trilhas de legenda, entao a faixa
+  # recem-acrescentada e SID=NSUB+1 (usar NSUB pegava a penultima e "provava" o render errado).
+  SID=$((NSUB + 1))
+  # instantes tirados dos EVENTOS da faixa nova (meio de cada bloco), nao de fracoes da duracao:
+  # 0,000% de diff em trecho sem legenda nao diz nada sobre o mux.
+  ffmpeg -v error -i "$ARQ" -map "0:s:$NSUB" -f srt - 2>/dev/null | awk '
+    function sec(x,  p){split(x,p,":"); return p[1]*3600 + p[2]*60 + p[3]}
+    function fmt(ms,  h,m,s){h=int(ms/3600000); ms-=h*3600000; m=int(ms/60000); ms-=m*60000
+                             s=int(ms/1000); ms-=s*1000; return sprintf("%02d:%02d:%02d.%03d",h,m,s,ms)}
+    /-->/ {split($1,a,","); split($3,b,","); print fmt((sec(a[1])*1000 + a[2] + sec(b[1])*1000 + b[2])/2)}' \
+    > "$TMP/starts.txt"
+  N_T=$(wc -l < "$TMP/starts.txt")
+  for IDX in 2 $(( N_T * 3 / 5 )); do
+    [ "$IDX" -ge 1 ] && [ "$IDX" -le "$N_T" ] || continue
+    TS=$(sed -n "${IDX}p" "$TMP/starts.txt")
     rm -rf "$TMP/r" "$TMP/n"; mkdir -p "$TMP/r" "$TMP/n"
-    SID=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
     mpv --no-config --no-audio --start="$TS" --frames=1 --vo=image --vo-image-format=png --vo-image-outdir="$TMP/r" --sid="$SID" "$ARQ" >/dev/null 2>&1 || true
     mpv --no-config --no-audio --start="$TS" --frames=1 --vo=image --vo-image-format=png --vo-image-outdir="$TMP/n" --sid=no "$ARQ" >/dev/null 2>&1 || true
     [ -f "$TMP/r/00000001.png" ] && P="$TMP/r/00000001.png" Q="$TMP/n/00000001.png" python3 -c "
