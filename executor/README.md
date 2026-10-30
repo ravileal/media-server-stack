@@ -52,6 +52,7 @@ Variaveis opcionais de cada command:
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
+| `transmission-add` | `TRANSMISSION_ADD_DOWNLOAD_DIR` (`/downloads/anime`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 60`) |
 
 Os commands sao **sincronos** (sem background): quem espera e o `timeout_ms` do
 subscriber. Os tetos de tempo (`LICENCA_BR_ESPERA`, `IMPORT_PROGRESSIVO_TIMEOUT`)
@@ -66,6 +67,31 @@ foi feita, sai 0 com uma line explicando.
 | `license-br` | `media.added` | detecta a license BR no JustWatch e applies o Quality Profile |
 | `progressive-import` | `media.imported` | importa os files de um pack conforme terminam de baixar |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
+| `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar |
+
+### `transmission-add`
+
+Ponta de download do anime-tracker: recebe o event `download.queued`
+(contrato em `anime-tracker/docs/contracts.md`) e entrega o torrent ao Transmission.
+
+| field do event | uso |
+|---|---|
+| `download_id` | so aparece no log (liga o log ao row da queue) |
+| `magnet` / `torrent_url` | uma das duas; `magnet` tem prioridade; nenhuma das duas → **exit 2** |
+| `info_hash` | usado no `torrent-get` de dedupe; ausente → extraido do `xt=urn:btih:` do magnet |
+| `title` / `series_title` | so log |
+
+- **Idempotente**: `torrent-get` by hash antes do add; se o torrent ja existe, loga
+  `already-added` e sai 0. O `duplicate torrent` do proprio Transmission tambem conta como
+  `already-added` (disco nunca recebe duas copias).
+- **Exit codes**: `0` added ou ja presente; `2` event invalido (sem `EVENT_HUB_EVENT`, JSON
+  quebrado, sem magnet e sem url); `1` failure de RPC (rede, HTTP != 200, add recusado) — o caso
+  que o hub deve retentar.
+- **`labels`**: Transmission < 3 nao conhece o argumento. Quando o add e recusado, o command loga
+  e retenta **uma** vez sem `labels`, pra o download comecar mesmo assim.
+- **Tempo**: cada `curl` tem `--max-time 20` e o script roda inteiro sob `timeout 60`. O
+  `timeout_ms` do subscriber em `scripts/events.json` e 120 s (folga de 60 s); mexer no teto do
+  script exige mexer no subscriber.
 
 ## Adicionar um script
 
