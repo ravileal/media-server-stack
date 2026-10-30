@@ -11,12 +11,18 @@ tentava `http://translator:8080/events` e o command `jellyfin-refresh` morria em
 Este render remove o subscriber cujo servico nao existe no deploy e mantem route/topic/fields
 intactos (o evento continua sendo gravado; o que sai e' a entrega que nao tem como funcionar).
 
+O bloco `anime` do arquivo (topicos `download.*` + producer `transmission`) e' OPT-IN: so' entra
+no output com `--anime`. Sem a flag ele e' descartado, entao um deploy que nao roda o
+anime-tracker nao cita `download.*` nem o producer do hook do transmission — o resto do arquivo
+sai byte a byte igual ao de antes do bloco existir.
+
 uso:
-  scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin [--with translator]
+  scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin [--with translator] [--anime]
 
 example:
   scripts/events-render.py scripts/events.json ./events.json --stack plex
   scripts/events-render.py scripts/events.json ./events.json --stack jellyfin --with translator
+  scripts/events-render.py scripts/events.json ./events.json --stack plex --anime
 
 Servico exigido por subscriber:
   - webhook  -> o host da url (http://translator:8080/events -> translator)
@@ -35,6 +41,8 @@ COMMAND_SERVICE = {
     "license-br": "sonarr",
     "prioritize-episodes": "sonarr",
     "progressive-import": "sonarr",
+    # producer do anime (ANIME=1): o command fala com o proprio Transmission
+    "transmission-add": "transmission",
     "echo": "",
 }
 
@@ -58,6 +66,7 @@ def parse_args(argv):
     stack = ""
     extras = []
     positional = []
+    anime = False
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -70,14 +79,32 @@ def parse_args(argv):
                 extras.append(argv[i])
                 i += 1
             continue
+        elif arg == "--anime":
+            anime = True
         else:
             positional.append(arg)
         i += 1
-    return positional, stack, extras
+    return positional, stack, extras, anime
+
+
+def merge_anime(data, anime):
+    """Acrescenta os topicos/producers do bloco `anime` (so' com --anime)."""
+    topics = data.setdefault("topics", {})
+    producers = data.setdefault("producers", {})
+    for name, body in (anime.get("topics") or {}).items():
+        if name in topics:
+            print(f"   AVISO: topico {name} existe nos dois blocos — mantido o do bloco base")
+            continue
+        topics[name] = body
+    for name, body in (anime.get("producers") or {}).items():
+        if name in producers:
+            print(f"   AVISO: producer {name} existe nos dois blocos — mantido o do bloco base")
+            continue
+        producers[name] = body
 
 
 def main(argv):
-    positional, stack, extras = parse_args(argv[1:])
+    positional, stack, extras, anime_flag = parse_args(argv[1:])
     if len(positional) != 2 or stack not in ("plex", "jellyfin"):
         print(__doc__)
         return 2
@@ -85,6 +112,15 @@ def main(argv):
 
     present = set(BASE_SERVICES) | {stack} | set(extras)
     data = json.loads(pathlib.Path(src).read_text())
+
+    # o bloco anime NUNCA vai cru para o output (o hub recusa config com secao unknown):
+    # ele e' descartado e, com --anime, fundido em topics/producers.
+    anime = data.pop("anime", None) or {}
+    if anime_flag:
+        if anime:
+            merge_anime(data, anime)
+        else:
+            print("   AVISO: --anime sem bloco `anime` no arquivo de entrada")
 
     dropped = []
     for topic, body in (data.get("topics") or {}).items():
@@ -102,7 +138,8 @@ def main(argv):
         body["subscribers"] = kept
 
     pathlib.Path(dst).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
-    print(f"== events: {dst} gerado (stack={stack}, servicos={' '.join(sorted(present))})")
+    print(f"== events: {dst} gerado (stack={stack}, servicos={' '.join(sorted(present))}"
+          f"{', anime=1' if anime_flag else ''})")
     if dropped:
         print(f"   {len(dropped)} subscriber(s) fora do flavor: " + ", ".join(dropped))
     else:

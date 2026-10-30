@@ -79,21 +79,6 @@
           "timeout_ms": 300000
         }
       ]
-    },
-    "download.queued": {
-      "description": "Release accepted by anime-tracker and queued for the download client (anime-tracker publishes it; the subscriber adds the torrent)",
-      "subscribers": [
-        {
-          "name": "transmission-add",
-          "kind": "command",
-          "command": "transmission-add",
-          "timeout_ms": 120000
-        }
-      ]
-    },
-    "download.completed": {
-      "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
-      "subscribers": []
     }
   },
   "producers": {
@@ -128,6 +113,42 @@
         "season": "/episodes/0/seasonNumber",
         "episodes": "/episodes/0/episodeNumber",
         "download_id": "/downloadId"
+      }
+    }
+  },
+  "anime": {
+    "topics": {
+      "download.queued": {
+        "description": "Release accepted by anime-tracker and queued for the download client (anime-tracker publishes it; the subscriber adds the torrent)",
+        "subscribers": [
+          {
+            "name": "transmission-add",
+            "kind": "command",
+            "command": "transmission-add",
+            "timeout_ms": 120000
+          }
+        ]
+      },
+      "download.completed": {
+        "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
+        "subscribers": []
+      }
+    },
+    "producers": {
+      "transmission": {
+        "selector": "/event",
+        "routes": {
+          "torrent-done": [
+            "download.completed"
+          ]
+        },
+        "fields": {
+          "event": "/event",
+          "info_hash": "/hash",
+          "name": "/name",
+          "dir": "/dir",
+          "download_id": "/download_id"
+        }
       }
     }
   },

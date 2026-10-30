@@ -122,6 +122,26 @@ HUB_VERSION="${HUB_VERSION:-1.3.1}"
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
 
+# ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
+# como SABLIER/HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
+# renderiza events.json com --anime (topicos download.* + producer `transmission`) e liga o
+# slot `script-torrent-done` do Transmission apontando para /config/on-torrent-done.sh.
+# ANIME=0 (default) nao muda NADA no deploy atual: sem override, sem topicos de anime e o
+# settings.json fica com o false/"" de sempre. NAO implica HUB=1 (o hub e' outro opt-in);
+# sem hub o hook so' falha no log — o setup avisa.
+if [ -z "${ANIME:-}" ] && [ -f .env ]; then
+  ANIME="$(sed -n 's/^ANIME=//p' .env | head -1)"
+fi
+ANIME="${ANIME:-0}"
+case "$ANIME" in
+  0|1) ;;
+  *) echo "!! ANIME must be 0 or 1 (got '$ANIME')" >&2; exit 1 ;;
+esac
+export ANIME
+if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
+  echo "   AVISO: ANIME=1 sem HUB=1 — o hook do transmission vai falhar (nao ha' hub:8095 no stack)"
+fi
+
 # PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
 # seerr enxergar o name `sonarr` no hub em vez do Sonarr real — fase 1: so' seerr -> sonarr.
 # O proxy roda DENTRO do hub, entao PROXY=1 implica HUB=1 (feito aqui, ANTES do COMPOSE_F ser
@@ -190,6 +210,10 @@ if [ "$HUB" = "1" ]; then
   fi
   _events_extra=()
   [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
+  # ANIME=1 acrescenta os topicos e o producer do anime (o render base fica byte a byte
+  # igual ao de antes). Sem a flag o events.json renderizado nao cita download.* — e' o
+  # ANIME=0 que garante o prod intocado.
+  [ "$ANIME" = "1" ] && _events_extra+=(--anime)
   python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
 
@@ -354,6 +378,10 @@ COMPOSE_F="-f docker-compose.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$HUB" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.hub.yml"
+# ANIME=1: o producer do download.completed (hook + HUB_INGEST_URL no transmission). Entra
+# depois do hub (e' o par dele) e antes do proxy. Com ANIME=0 o file nem e' passado, entao o
+# compose renderizado fica identico ao de antes da task.
+[ "$ANIME" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.anime.yml"
 # o proxy vive DENTRO do hub, entao entra depois do -f do hub
 [ "$PROXY" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.proxy.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
@@ -563,6 +591,8 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 SABLIER=$SABLIER
 HUB=$HUB
+# fluxo do anime-tracker (hook download.completed + topicos no events.json); opt-in
+ANIME=$ANIME
 PROXY=$PROXY
 # HUB_PROXY (e PROXY_SUBNET/PROXY_HUB_IP) ficam no .env DE PROPOSITO: um bare
 # docker compose up -d no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
@@ -637,6 +667,31 @@ else
     sed -i "s|\"proxy_url\": *\"[^\"]*\"|\"proxy_url\": \"$VPN_PROXY\"|" transmission/config/settings.json
     echo "  proxy_url ajustado para $VPN_PROXY"
   fi
+fi
+
+# ANIME=1: liga o slot `script-torrent-done` para o producer do download.completed — o MESMO
+# mecanismo do on-seed-done.sh (outro campo do settings.json), sem segundo hook. O patch vem
+# DEPOIS do if/else acima de proposito: vale para o arquivo recem-gerado do template E para o
+# que ja' existia (o setup so' reescreve o settings.json no primeiro run, entao sem isto a flag
+# nao teria efeito numa instalacao existente). Idempotente: o sed troca o VALOR das duas
+# chaves (que o template sempre traz) e nunca duplica a chave.
+if [ "$ANIME" = "1" ]; then
+  _tr_cfg=transmission/config/settings.json
+  sed -i \
+    -e 's|"script-torrent-done-enabled": *[a-z]*|"script-torrent-done-enabled": true|' \
+    -e 's|"script-torrent-done-filename": *"[^"]*"|"script-torrent-done-filename": "/config/on-torrent-done.sh"|' \
+    "$_tr_cfg"
+  if ! grep -q '"script-torrent-done-enabled": *true' "$_tr_cfg" \
+     || ! grep -q '"script-torrent-done-filename": *"/config/on-torrent-done.sh"' "$_tr_cfg"; then
+    echo "ERRO: $_tr_cfg sem as chaves script-torrent-done-* — regenere do template" >&2
+    exit 1
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    jq -e . "$_tr_cfg" >/dev/null
+  else
+    python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$_tr_cfg"
+  fi || { echo "ERRO: $_tr_cfg nao e' JSON valido apos o patch do ANIME=1" >&2; exit 1; }
+  echo "  transmission: script-torrent-done -> /config/on-torrent-done.sh (ANIME=1)"
 fi
 
 # --- 7. Diretorios + permissões ---

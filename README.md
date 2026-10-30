@@ -617,3 +617,66 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
 `X-Event-Hub-Event`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
 translator); **não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
 e `docker compose up` no e2e exige **`-p e2e`**.
+
+## Anime (anime-tracker) — fim do download de volta ao hub (`ANIME=1`)
+
+O stack de anime (repo `anime-tracker`) fecha o ciclo pelo **mesmo hub**: ele publica
+`download.queued`, o command `transmission-add` do executor adiciona o torrent, o Transmission
+avisa quando o torrent termina e a API do anime importa o arquivo. Esta metade (o **producer**
+do fim do download) é opt-in: `ANIME=1`.
+
+| peça | o que é |
+|---|---|
+| `transmission/on-torrent-done.sh` | hook do slot `script-torrent-done`: POST `{"event":"torrent-done","hash","name","dir"}` em `$HUB_INGEST_URL` (default `http://hub:8095/ingest?origem=transmission`) com `curl --max-time 10` e **2 retries de 2 s**; log em `/config/on-torrent-done.log` |
+| `docker-compose.anime.yml` | override que monta o hook `:ro` em `/config/on-torrent-done.sh` e define `HUB_INGEST_URL` no `transmission` — nada além disso |
+| `scripts/events.json` (bloco `anime`) | tópicos `download.queued` (subscriber `transmission-add`) e `download.completed` + producer `transmission` (route `torrent-done` → `download.completed`) |
+| `scripts/events-render.py --anime` | funde o bloco `anime` no `events.json` renderizado; **sem a flag o bloco é descartado** e o render fica byte a byte igual ao de antes |
+| `setup.sh` (`ANIME`) | aplica o override, passa `--anime` ao render e liga o slot no `settings.json` do Transmission |
+
+O fluxo completo, do lado do hub:
+
+```
+anime-tracker --POST /events/download.queued--> hub --command--> transmission-add
+     (torrent entra no Transmission) ... termina ...
+Transmission --/config/on-torrent-done.sh--> POST /ingest?origem=transmission
+     --producer transmission/torrent-done--> tópico download.completed
+     --webhook+HMAC--> api do anime (importa e publica media.imported)
+```
+
+### Como ligar/desligar (opt-in idempotente)
+
+    ANIME=1 HUB=1 ./setup.sh    # liga: override + tópicos/producer no events.json + slot no settings.json
+    ANIME=0 ./setup.sh          # desliga: nada é escrito, o compose volta a ser o de antes
+
+- `ANIME` é lido do ambiente, senão do `.env` anterior, default `0`; fica gravado no `.env` junto de
+  `HUB`/`SABLIER`. **Não implica `HUB=1`** (o hub é outro opt-in) — sem hub o setup avisa, porque o
+  hook não teria para onde publicar.
+- Com `ANIME=1` o setup faz `sed` **idempotente** em `transmission/config/settings.json`, tanto no
+  arquivo recém-gerado do template quanto no que **já existia** (o setup só reescreve esse arquivo no
+  primeiro run): `"script-torrent-done-enabled": true` e
+  `"script-torrent-done-filename": "/config/on-torrent-done.sh"`, e confere `jq -e .` no fim.
+- O slot `script-torrent-done` é o **mesmo mecanismo** do `on-seed-done.sh` (que fica no campo
+  `script-torrent-done-seeding-*`) — não há segundo hook.
+- **Ao desligar**, os dois campos do `settings.json` continuam como o `ANIME=1` deixou (o setup não
+  escreve nada com `ANIME=0`, por contrato): se quiser o slot off, volte os dois para `false`/`""` e
+  reinicie o Transmission. O override (e o mount do script) sai com o `ANIME=0`.
+- `ANIME=1` muda o serviço `transmission` (env + volume), então o `docker compose up` do setup
+  **recria** o container e o Transmission relê o `settings.json`.
+
+### Verificação sem tocar no prod (sandbox)
+
+O hook é testável isolado contra o hub do sandbox — qualquer imagem com bash serve (sem curl ele cai
+num cliente HTTP `/dev/tcp`, mesmo contrato):
+
+    docker run --rm --network anime-sandbox-net \
+      -v "$PWD/transmission/on-torrent-done.sh:/hook.sh:ro" \
+      -e HUB_INGEST_URL='http://anime-sandbox-hub:8095/ingest?origem=transmission' \
+      -e TR_TORRENT_HASH=deadbeef -e TR_TORRENT_NAME=t52probe -e TR_TORRENT_DIR=/downloads \
+      bash:5 bash /hook.sh
+
+Exit `0` e o evento entra no tópico `download.completed` com `info_hash=deadbeef`. Falha de rede
+(porta fechada) sai com **exit 1** depois das 3 tentativas, com o motivo no log.
+
+Pegadinhas: o hub é **at-least-once** e o Transmission pode reexecutar o hook — o script não guarda
+estado, então rodar de novo só republica o mesmo evento (o consumidor deduplica por `hash`); e o log
+é **append**, nunca truncado.

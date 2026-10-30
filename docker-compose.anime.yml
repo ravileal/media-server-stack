@@ -1,0 +1,16 @@
+# Override OPCIONAL: fluxo de anime (anime-tracker) — aplicado pelo setup.sh so' com ANIME=1.
+#
+# O Transmission ganha o producer do topico `download.completed`: no fim do torrent ele
+# roda /config/on-torrent-done.sh (slot `script-torrent-done` do settings.json, que o
+# setup.sh liga junto com esta flag) e o script faz POST em $HUB_INGEST_URL.
+#
+# Nada mais: nenhum servico novo, nenhuma porta nova, nenhum segundo mecanismo de hook —
+# e' o mesmo slot que o on-seed-done.sh ja' usa em outro campo do settings.json.
+
+services:
+  transmission:
+    environment:
+      - HUB_INGEST_URL=${HUB_INGEST_URL:-http://hub:8095/ingest?origem=transmission}
+    volumes:
+      # :ro — o script so' le o ambiente; o log vai para /config/on-torrent-done.log
+      - ./transmission/on-torrent-done.sh:/config/on-torrent-done.sh:ro
