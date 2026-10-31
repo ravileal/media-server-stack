@@ -57,6 +57,21 @@ que ser o destino novo).
 3. Sonarr: System > Status mostra o free space do volume novo (~340 GiB, nao 128).
 4. Transmission: torrent ativo continua no `/downloads` novo (seed idle 60 min limpa).
 
+## Resultado executado (31/10/2026, prod)
+
+| passo | medido |
+|---|---|
+| `--copy` | 197 arquivos / 182.667.903.616 bytes em `/mnt/games/animes` (35 min, ~85 MB/s); downloads 1 arquivo / 514.894.470 bytes em `/mnt/games/downloads` |
+| `--verify` | rsync `-an` sem drift; 197 arquivos e os mesmos bytes dos dois lados |
+| `--apply` | `.env` + `docker-compose.yml` de prod parameterizados (backup `.bak-20261031-182630`); `compose config` resolve `/animes` e `/downloads` para `/mnt/games` |
+| containers | plex, sonarr, transmission, nginx `Up`; `warp` healthy |
+| Plex | seção 3 `Animes` = 11 séries / 161 episódios; `Range: bytes=0-1023` em `/library/parts/1213` devolve **206** lendo `/animes/Azumanga/...` do volume novo |
+| Sonarr | 29 séries, 105 arquivos de episódio; `diskspace` de `/animes` = 170,1 GiB livres de 620,9 |
+| Transmission | `/downloads/tv-sonarr` mostra o torrent migrado |
+
+Séries que o Sonarr lista sem pasta no disco (19 de 29) já estavam assim antes da cópia —
+os dois lados têm exatamente os mesmos 12 diretórios e 197 arquivos (`diff` vazio).
+
 ## Rollback
 
 A HDD fica intacta (montada read-only pelo mapper `hddfix`), então voltar é só config:

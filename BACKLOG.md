@@ -58,7 +58,7 @@ for reativar (`PLEX_DB_BACKUP=1`), monitore o pool antes.
 
 ---
 
-### 17. Biblioteca de prod ainda na HDD, que sobe read-only (migração para a nvme0n1p5)
+### 17. Biblioteca de prod ainda na HDD, que sobe read-only (migração para a nvme0n1p5) — **ENTREGUE em 31/10/2026**
 
 **Onde**: `/opt/stacks/plex` (compose de prod com caminho fixo `/mnt/hdd_storage/...`),
 nova ferramenta `scripts/migrate-media.sh` + `MIGRACAO-HDD-NVME.md` no repo.
@@ -69,11 +69,17 @@ root — um `rsync` distraído "copia" 0 byte e responde ok. A biblioteca (197 a
 esta presa num disco de 5400 rpm read-only. O compose de prod ainda tem o caminho fixo (o repo
 ja usa `${MEDIA_DIR}`), e o `.env` de prod nem tem a variável.
 
-**Fix em preparacao**: `scripts/migrate-media.sh` (`--check|--copy|--verify|--apply`) copia os
-dois trees por rsync, valida contagem/bytes dos dois lados, detecta origem "stale no root" e
-falta de espaço (hoje acusa falta de 46 GiB), e no `--apply` troca os caminhos fixos do compose
-por `${MEDIA_DIR}`/`${DOWNLOAD_DIR}`, grava no `.env` e prova o render com `docker compose
-config`. Falta a expansao da nvme0n1p5 (212 GiB ainda nao alocados) para o preflight passar.
+**Resultado medido (executado no prod, 31/10/2026)**: depois da expansao da p5 para 620 GiB
+(340,7 GiB livres de 620,9) o `--check` passou e a cópia rodou em ~35 min (~85 MB/s):
+**197 arquivos / 182.667.903.616 bytes** em `/mnt/games/animes` e 1 arquivo / 514.894.470 bytes
+em `/mnt/games/downloads`. O `--verify` deu rsync `-an` sem drift e contagem/bytes iguais dos
+dois lados; o `diff` dos 12 diretórios de topo é vazio. O `--apply` parameterizou `.env` e o
+compose de prod (backup `.bak-20261031-182630`) e o render resolveu `/animes`/`/downloads`
+para o volume novo. Prova de leitura: Plex devolve **206** para `Range: bytes=0-1023` em
+`/library/parts/1213` lendo `/animes/Azumanga/...`; seção 3 `Animes` com 11 séries / 161
+episódios; Sonarr com 29 séries / 105 arquivos e `diskspace` de `/animes` = 170,1 GiB livres.
+Plex, Sonarr, Transmission, nginx `Up` e `warp` healthy. A HDD segue intacta e read-only como
+rollback; nada foi apagado dela.
 
 ---
 
