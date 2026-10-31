@@ -79,6 +79,17 @@
           "timeout_ms": 300000
         }
       ]
+    },
+    "download.files-selected": {
+      "description": "Files of a torrent pack selected by the user; the executor applies them in Transmission",
+      "subscribers": [
+        {
+          "name": "transmission-select-files",
+          "kind": "command",
+          "command": "transmission-select-files",
+          "timeout_ms": 120000
+        }
+      ]
     }
   },
   "producers": {
