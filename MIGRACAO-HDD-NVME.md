@@ -1,0 +1,77 @@
+# Migração da biblioteca: HDD -> nvme0n1p5
+
+Runbook de uma vez só (não é passo de setup). O `setup.sh` já pergunta `MEDIA_DIR` e
+`DOWNLOAD_DIR`, entao o destino novo entra nas mesmas variáveis que o resto do repo usa.
+
+## Números medidos (31/10/2026, preflight real)
+
+| item | valor |
+|---|---|
+| biblioteca (HDD `Video/Plex/Anime`) | 197 arquivos, 174 GiB (182.667.903.616 bytes) |
+| torrents (`Downloads/torrents`) | 491 MiB |
+| destino `/mnt/games` (nvme0n1p5, NTFS/ntfs3) | 128 GiB livres **antes** da expansão |
+| livre na nvme0n1 (entre p5 e p8) | 212 GiB ainda nao alocados em p5 |
+| após expansão | p5 = 620 GiB, ~340 GiB livres |
+
+Antes da expansão o preflight **falha** de propósito (falta ~46 GiB). É o gate: só
+prossegue quando o número fechar.
+
+## Por que não mexe em banco
+
+Plex (`section_locations.root_path = /animes`) e Sonarr (`RootFolders.Path = /animes/`)
+guardam o caminho **do container**. Trocando só o bind no host, os apps nao percebem
+nada: mesma biblioteca, mesmo caminho interno.
+
+## Passos
+
+```bash
+cd ~/projects/media-stack
+
+# 1. expansão terminou? (p5 deve ter ~620 GiB e o Free Space entre p5/p8 sumido)
+parted /dev/nvme0n1 unit GiB print free   # precisa de root
+df -h /mnt/games
+
+# 2. preflight (só leitura; não escreve nada no destino além de criar a pasta)
+scripts/migrate-media.sh --check
+
+# 3. copiar (~174 GiB; resumível, rode de novo se cair)
+scripts/migrate-media.sh --copy
+
+# 4. verificar: segunda passada do rsync + contagem/bytes dos dois lados
+scripts/migrate-media.sh --verify
+#    CHECKSUM=1 scripts/migrate-media.sh --verify  -> checksum completo (lê 174 GiB de novo)
+
+# 5. apontar prod para o destino e recriar os containers
+RESTART=1 scripts/migrate-media.sh --apply
+```
+
+O `--apply` faz backup de `.env` e `docker-compose.yml` (sufixo `.bak-<timestamp>`), troca
+os caminhos fixos do compose de prod por `${MEDIA_DIR}` / `${DOWNLOAD_DIR}`, grava as duas
+variáveis no `.env` e prova o render com `docker compose config` (o `source:` do bind tem
+que ser o destino novo).
+
+## Pós-checagem (o que conta como "está funcionando")
+
+1. `docker compose ps` em `/opt/stacks/plex`: plex, sonarr, transmission, nginx `Up`.
+2. Plex: abrir um anime e tocar um ep (toca = o bind resolveu).
+3. Sonarr: System > Status mostra o free space do volume novo (~340 GiB, nao 128).
+4. Transmission: torrent ativo continua no `/downloads` novo (seed idle 60 min limpa).
+
+## Rollback
+
+A HDD fica intacta (montada read-only pelo mapper `hddfix`), então voltar é só config:
+
+```bash
+cd /opt/stacks/plex
+cp .env.bak-<ts> .env
+cp docker-compose.yml.bak-<ts> docker-compose.yml
+docker compose up -d
+```
+
+## Notas
+
+- NTFS nao tem hardlink: `copyusinghardlinks=False` já está no Sonarr (verificado no
+  banco). Não ligar.
+- Não apagar nada da HDD até o Plex tocar um ep do destino novo.
+- `/mnt/hdd_storage` hoje é **pasta vazia no root** (HDD caiu em `/mnt/hdd_ro`): o
+  preflight detecta e troca a origem sozinho, para nao "copiar" 0 byte e dizer ok.

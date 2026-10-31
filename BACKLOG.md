@@ -58,7 +58,27 @@ for reativar (`PLEX_DB_BACKUP=1`), monitore o pool antes.
 
 ---
 
+### 17. Biblioteca de prod ainda na HDD, que sobe read-only (migração para a nvme0n1p5)
+
+**Onde**: `/opt/stacks/plex` (compose de prod com caminho fixo `/mnt/hdd_storage/...`),
+nova ferramenta `scripts/migrate-media.sh` + `MIGRACAO-HDD-NVME.md` no repo.
+
+**Sintoma medido (31/10/2026)**: a HDD nao monta mais em `/mnt/hdd_storage`; cai em
+`/mnt/hdd_ro` via mapper `hddfix`, **read-only**, e o path do fstab fica como pasta vazia no
+root — um `rsync` distraído "copia" 0 byte e responde ok. A biblioteca (197 arquivos, 174 GiB)
+esta presa num disco de 5400 rpm read-only. O compose de prod ainda tem o caminho fixo (o repo
+ja usa `${MEDIA_DIR}`), e o `.env` de prod nem tem a variável.
+
+**Fix em preparacao**: `scripts/migrate-media.sh` (`--check|--copy|--verify|--apply`) copia os
+dois trees por rsync, valida contagem/bytes dos dois lados, detecta origem "stale no root" e
+falta de espaço (hoje acusa falta de 46 GiB), e no `--apply` troca os caminhos fixos do compose
+por `${MEDIA_DIR}`/`${DOWNLOAD_DIR}`, grava no `.env` e prova o render com `docker compose
+config`. Falta a expansao da nvme0n1p5 (212 GiB ainda nao alocados) para o preflight passar.
+
+---
+
 ## P2 — higiene e alcance
+
 - **transmission nao baixa .torrent por URL na netns** — `torrent-add` com `filename` = URL
   devolve `Couldn't fetch torrent: No Response (0)`, mas HTTPS generico do mesmo container
   funciona (wget em api.ipify.org responde). Nao atrapalha o fluxo real (o Sonarr/grab entrega
