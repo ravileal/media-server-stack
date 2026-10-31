@@ -90,3 +90,16 @@ docker compose up -d
 - Não apagar nada da HDD até o Plex tocar um ep do destino novo.
 - `/mnt/hdd_storage` hoje é **pasta vazia no root** (HDD caiu em `/mnt/hdd_ro`): o
   preflight detecta e troca a origem sozinho, para nao "copiar" 0 byte e dizer ok.
+
+## e2e (stack de inspecao) tambem mudou de disco
+
+O e2e vivo (`/mnt/games/e2e-jellyfin`, projeto compose `e2e`, containers `e2e-*`) foi
+refeito em 31/10/2026 com a midia no NVMe: `MEDIA_DIR=/mnt/games/e2e-jellyfin/animes` e
+`DOWNLOAD_DIR=/mnt/games/e2e-jellyfin/downloads` — diretorios proprios do sandbox, **nao** a
+biblioteca de producao (o Sonarr do e2e importa e renomeia arquivo: apontar para
+`/mnt/games/animes` seria escrita dentro do acervo real).
+
+- Sobras do HDD (config do Sonarr + banco do hub) arquivadas em
+  `/mnt/games/e2e-jellyfin.bak-20261031`.
+- `/mnt/hdd_storage` foi esvaziado: era pasta fantasma no root (o disco esta em `/mnt/hdd_ro`).
+- Portas/nomes iguais aos de antes: nginx 8080/32561, jellyfin 8096, `NAME_PREFIX=e2e-`.

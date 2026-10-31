@@ -14,7 +14,7 @@
 # Sem docker, sem mkvmerge (aposentado 13/09/2026).
 set -euo pipefail
 
-VENV="${TRADUZ_VENV:-/mnt/hdd_storage/e2e-subtest/.argos-venv}"
+VENV="${TRADUZ_VENV:-$HOME/.argos-venv}"
 ARQ=""; NAME="PT-BR"; TRACK=""; STYLE=""; BACKUP=0; VERIFY=0
 
 while [ $# -gt 0 ]; do
