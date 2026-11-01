@@ -124,11 +124,12 @@ export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
 
 # ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
 # como SABLIER/HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
-# renderiza events.json com --anime (topicos download.* + producer `transmission`) e liga o
-# slot `script-torrent-done` do Transmission apontando para /config/on-torrent-done.sh.
-# ANIME=0 (default) nao muda NADA no deploy atual: sem override, sem topicos de anime e o
-# settings.json fica com o false/"" de sempre. NAO implica HUB=1 (o hub e' outro opt-in);
-# sem hub o hook so' falha no log — o setup avisa.
+# renderiza events.json com --anime (topicos download.* + producer `transmission` + o subscriber
+# webhook da api do anime), sobe o service `anime-tracker` e liga o slot `script-torrent-done` do
+# Transmission apontando para /config/on-torrent-done.sh.
+# ANIME=0 (default) nao muda NADA no deploy atual: sem override, sem servico novo, sem topicos de
+# anime e o settings.json fica com o false/"" de sempre. NAO implica HUB=1 (o hub e' outro opt-in);
+# sem hub o hook so' falha no log e a api do anime nao publica — o setup avisa.
 if [ -z "${ANIME:-}" ] && [ -f .env ]; then
   ANIME="$(sed -n 's/^ANIME=//p' .env | head -1)"
 fi
@@ -137,7 +138,25 @@ case "$ANIME" in
   0|1) ;;
   *) echo "!! ANIME must be 0 or 1 (got '$ANIME')" >&2; exit 1 ;;
 esac
-export ANIME
+# ANIME_IMAGE/ANIME_DIR/ANIME_DATA: imagem do service `anime-tracker`, checkout de onde ela e'
+# construida (o repo nao mora aqui — mesmo padrao do HUB_DIR/HUB_IMAGE) e o dir do SQLite dentro do
+# stack. Preserva cada um do .env anterior: sem isso, a 2a rodada trocava o path do banco e deixava
+# o anterior inalcancavel (mesmo motivo do STACK/HUB_DIR).
+if [ -f .env ]; then
+  [ -z "${ANIME_IMAGE:-}" ] && ANIME_IMAGE="$(sed -n 's/^ANIME_IMAGE=//p' .env | head -1)"
+  [ -z "${ANIME_DIR:-}" ] && ANIME_DIR="$(sed -n 's/^ANIME_DIR=//p' .env | head -1)"
+  [ -z "${ANIME_DATA:-}" ] && ANIME_DATA="$(sed -n 's/^ANIME_DATA=//p' .env | head -1)"
+  [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
+fi
+ANIME_IMAGE="${ANIME_IMAGE:-anime-tracker-api:local}"
+ANIME_DIR="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+ANIME_DATA="${ANIME_DATA:-./anime-data}"
+ANIME_IMPORT_MODE="${ANIME_IMPORT_MODE:-copy}"
+case "$ANIME_IMPORT_MODE" in
+  copy|hardlink|auto) ;;
+  *) echo "!! ANIME_IMPORT_MODE must be copy, hardlink or auto (got '$ANIME_IMPORT_MODE')" >&2; exit 1 ;;
+esac
+export ANIME ANIME_IMAGE ANIME_DIR ANIME_DATA ANIME_IMPORT_MODE
 if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   echo "   AVISO: ANIME=1 sem HUB=1 — o hook do transmission vai falhar (nao ha' hub:8095 no stack)"
 fi
@@ -210,10 +229,11 @@ if [ "$HUB" = "1" ]; then
   fi
   _events_extra=()
   [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
-  # ANIME=1 acrescenta os topicos e o producer do anime (o render base fica byte a byte
-  # igual ao de antes). Sem a flag o events.json renderizado nao cita download.* — e' o
-  # ANIME=0 que garante o prod intocado.
-  [ "$ANIME" = "1" ] && _events_extra+=(--anime)
+  # ANIME=1 acrescenta os topicos e o producer do anime + o subscriber webhook da api do
+  # anime-tracker (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
+  # renderizado nao cita download.* nem o servico `anime-tracker` — e' o ANIME=0 que garante o
+  # prod intocado.
+  [ "$ANIME" = "1" ] && _events_extra+=(--with anime-tracker --anime)
   python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
 
@@ -568,6 +588,22 @@ then
   exit 1
 fi
 
+# ANIME=1: as variaveis do service `anime-tracker` vao para o .env porque o COMPOSE_FILE gravado
+# ali inclui o override — um `docker compose up -d` sem o setup tem que interpolar os MESMOS
+# valores (imagem, checkout de origem do build e dir do SQLite). Entra na linha do ANIME, sem
+# quebra de linha quando a flag e' 0: com ANIME=0 o .env fica byte a byte igual ao de antes.
+_anime_env=""
+if [ "$ANIME" = "1" ]; then
+  _anime_env="$(
+    printf '%s\n' "" \
+      "# anime-tracker (ANIME=1): imagem, checkout do build e dir do SQLite (bind no stack)" \
+      "ANIME_IMAGE=$ANIME_IMAGE" \
+      "ANIME_DIR=$ANIME_DIR" \
+      "ANIME_DATA=$ANIME_DATA" \
+      "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE"
+  )"
+fi
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -591,8 +627,8 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 SABLIER=$SABLIER
 HUB=$HUB
-# fluxo do anime-tracker (hook download.completed + topicos no events.json); opt-in
-ANIME=$ANIME
+# fluxo do anime-tracker (hook download.completed + topicos no events.json + service api); opt-in
+ANIME=$ANIME$_anime_env
 PROXY=$PROXY
 # HUB_PROXY (e PROXY_SUBNET/PROXY_HUB_IP) ficam no .env DE PROPOSITO: um bare
 # docker compose up -d no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
@@ -704,6 +740,10 @@ fi
 for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" hub-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
+# ANIME=1: dir do SQLite do anime-tracker. Bind (nao volume nomeado) criado AQUI como o usuario do
+# host — a imagem roda como `node`, uid 1000, entao o banco e' gravavel sem chown privilegiado. Um
+# volume nomeado nasceria root-owned e o api nao abriria o arquivo.
+[ "$ANIME" = "1" ] && mkdir -p "$ANIME_DATA"
 # (o antigo chmod do on-seed-done.sh/10-wait-warp.sh saiu: nada no repo cria esses
 # arquivos e o hook do warp ficou redundante com o healthcheck)
 
@@ -800,6 +840,24 @@ if [ "$HUB" = "1" ]; then
     || { echo "ERRO: build da image do executor falhou — os comandos do hub nao vao rodar." >&2; exit 1; }
   docker image inspect "$HUB_EXECUTOR_IMAGE" >/dev/null 2>&1 \
     || { echo "ERRO: image '$HUB_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
+fi
+# ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
+# padrao do hub). ANIME_IMAGE com "/" e' referencia de registro (ex.: ghcr.io/owner/img:tag) e vira
+# pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o service entra em
+# create-failed e o `download.completed` fica em retry contra um container que nao existe.
+if [ "$ANIME" = "1" ]; then
+  case "$ANIME_IMAGE" in
+    */*)
+      docker pull "$ANIME_IMAGE" \
+        || { echo "ERRO: pull da image do anime-tracker '$ANIME_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
+      ;;
+    *)
+      [ -f "$ANIME_DIR/pnpm-workspace.yaml" ] \
+        || { echo "ERRO: ANIME_DIR='$ANIME_DIR' nao parece o checkout do anime-tracker (falta pnpm-workspace.yaml) — aponte ANIME_DIR ou use ANIME_IMAGE de registro." >&2; exit 1; }
+      docker compose $COMPOSE_F build anime-tracker \
+        || { echo "ERRO: build da image do anime-tracker falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
+      ;;
+  esac
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
 

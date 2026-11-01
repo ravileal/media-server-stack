@@ -1,11 +1,22 @@
 # Override OPCIONAL: fluxo de anime (anime-tracker) — aplicado pelo setup.sh so' com ANIME=1.
 #
-# O Transmission ganha o producer do topico `download.completed`: no fim do torrent ele
-# roda /config/on-torrent-done.sh (slot `script-torrent-done` do settings.json, que o
-# setup.sh liga junto com esta flag) e o script faz POST em $HUB_INGEST_URL.
+# Fecha o ciclo do anime no stack, em dois pedacos:
 #
-# Nada mais: nenhum servico novo, nenhuma porta nova, nenhum segundo mecanismo de hook —
-# e' o mesmo slot que o on-seed-done.sh ja' usa em outro campo do settings.json.
+#   1. transmission ganha o producer do topico `download.completed`: no fim do torrent ele roda
+#      /config/on-torrent-done.sh (slot `script-torrent-done` do settings.json, que o setup.sh liga
+#      junto com esta flag) e o script faz POST em $HUB_INGEST_URL. E' o mesmo slot que o
+#      on-seed-done.sh ja' usa em outro campo do settings.json — nenhum segundo mecanismo de hook.
+#   2. anime-tracker entra como SERVICE do stack: e' o subscriber webhook de `download.completed`
+#      (rota POST /api/v1/events/download.completed), roda o importer sobre o torrent terminado e
+#      publica `media.imported` — que o hub entrega ao jellyfin-refresh (e ao translator com
+#      PTBR_SUBS=1), a mesma cadeia que o sandbox do anime-tracker exercita.
+#
+# Sem porta publicada: a UI + a API do tracker sao um single ingress (o bundle web vai dentro da
+# imagem em /web e o proprio node serve `/`), entao a rota entra pelo nginx do stack com
+# `Host: anime.localhost` (ou `anime.<LAN_DOMAIN>`, ver nginx/nginx.conf) — igual sonarr/seerr.
+# Expor uma porta aqui seria uma segunda entrada HTTP pro mesmo servidor, sem ganho.
+#
+# Com ANIME=0 este file nem e' passado ao compose, entao nada daqui existe no deploy.
 
 services:
   transmission:
@@ -14,3 +25,100 @@ services:
     volumes:
       # :ro — o script so' le o ambiente; o log vai para /config/on-torrent-done.log
       - ./transmission/on-torrent-done.sh:/config/on-torrent-done.sh:ro
+
+  # Api do anime-tracker (NestJS): metadata/indexers/queue/importer + a UI no mesmo processo.
+  #
+  # A imagem e' construida do checkout do repo anime-tracker (ANIME_DIR), que nao mora neste repo —
+  # mesmo padrao do hub (HUB_DIR/HUB_IMAGE). ANIME_IMAGE com "/" e' referencia de registro e vira
+  # pull (ver o bloco de build no setup.sh); sem "/" e' tag local e vira build.
+  anime-tracker:
+    image: ${ANIME_IMAGE:-anime-tracker-api:local}
+    build:
+      # o workspace pnpm precisa da raiz do repo, nao de apps/api
+      context: ${ANIME_DIR:-../anime-tracker}
+      # `dockerfile_inline` em vez de `-f apps/api/Dockerfile`: o Dockerfile versionado compila a
+      # api com `rootDir: src`, e a api importa os packages do workspace
+      # (@ravileal/anime-tracker-{domain,indexers,event-hub}) — ele morre em TS6059. A receita
+      # abaixo e' a MESMA do infra/sandbox/docker-compose.yml (packages compilados antes, api
+      # compilada a partir da raiz), que e' o que roda no sandbox. Precisa de Compose >= 2.23.
+      dockerfile_inline: |
+        FROM node:26-slim AS build
+        ENV PNPM_HOME=/pnpm PATH=/pnpm:$$PATH HUSKY=0 NX_NO_CLOUD=true NX_DAEMON=false CI=true
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
+         && rm -rf /var/lib/apt/lists/*
+        RUN npm install --global pnpm@10.33.2
+        WORKDIR /repo
+        COPY . .
+        RUN pnpm install --frozen-lockfile
+        RUN pnpm --filter @ravileal/anime-tracker-domain exec tsc -p tsconfig.json
+        RUN pnpm --filter @ravileal/anime-tracker-indexers exec tsc -p tsconfig.json
+        RUN pnpm --filter @ravileal/anime-tracker-event-hub exec tsc -p tsconfig.json
+        RUN pnpm --filter @ravileal/anime-tracker-api exec tsc -p tsconfig.json --rootDir ../..
+        RUN pnpm --filter @ravileal/anime-tracker-web exec vite build
+        RUN pnpm --filter @ravileal/anime-tracker-api deploy --prod --legacy /deploy
+
+        FROM node:26-slim AS runtime
+        ENV NODE_ENV=production API_PORT=8481 API_HOST=0.0.0.0 DB_PATH=/data/anime-tracker.db \
+            WEB_DIST=/web LIBRARY_PATH=/animes DOWNLOADS_PATH=/downloads
+        WORKDIR /app
+        COPY --from=build /deploy/node_modules ./node_modules
+        COPY --from=build /deploy/package.json ./apps/api/package.json
+        COPY --from=build /repo/apps/api/dist ./apps/api/dist
+        COPY --from=build /repo/apps/web/dist /web
+        RUN mkdir -p /data && chown -R node:node /data
+        USER node
+        EXPOSE 8481
+        CMD ["node", "apps/api/dist/apps/api/src/main.js"]
+    container_name: ${NAME_PREFIX:-}anime-tracker
+    restart: unless-stopped
+    environment:
+      API_PORT: 8481
+      API_HOST: 0.0.0.0
+      # /data e' bind do stack dir (ANIME_DATA), nao volume nomeado: o setup cria o diretorio como
+      # o usuario do host (uid 1000) e a imagem roda como `node` (1000), entao o SQLite e' gravavel
+      # sem chown privilegiado — o mesmo layout do sandbox.
+      DB_PATH: /data/anime-tracker.db
+      # nome do servico do hub na network do stack; a api publica media.imported em
+      # POST /events/<topico> e sonda <HUB_URL>/health
+      HUB_URL: ${ANIME_HUB_URL:-http://hub:8095}
+      # RPC do transmission do stack, com o usuario/senha que o hub tambem usa (vazio = sem auth,
+      # que e' o default do settings.template.json). TRANSMISSION_URL vira http://vpn:9091/... no
+      # modo netns, e nos dois casos o name resolve da media_net.
+      TRANSMISSION_URL: ${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
+      TRANSMISSION_USER: ${TRANSMISSION_USER:-}
+      TRANSMISSION_PASS: ${TRANSMISSION_PASS:-}
+      LIBRARY_PATH: /animes
+      DOWNLOADS_PATH: /downloads
+      WEB_DIST: /web
+      # copy e' o default seguro: /downloads e /animes sao DOIS mounts, entao hardlink cross-device
+      # falha; `auto` cai no copy quando nao da' pra linkar.
+      IMPORT_MODE: ${ANIME_IMPORT_MODE:-copy}
+      LOG_LEVEL: ${ANIME_LOG_LEVEL:-info}
+      # vazio = verificacao HMAC desligada. O hub do stack so' assina a entrega quando o subscriber
+      # declara `secret` no events.json, e o subscriber do anime aqui nao declara (mesmo contrato do
+      # webhook do translator) — preencher isto sem por o secret no events.json so' gera 401.
+      HUB_SUBSCRIBER_SECRET: ${HUB_SUBSCRIBER_SECRET:-}
+    volumes:
+      - ${ANIME_DATA:-./anime-data}:/data
+      # o importer le o torrent terminado em /downloads e escreve na biblioteca em /animes — os
+      # MESMOS dois paths que o transmission e o plex/sonarr montam, senao o path do payload nao
+      # resolve dentro do container
+      - ${DOWNLOAD_DIR}:/downloads
+      - ${MEDIA_DIR}:/animes
+    networks:
+      - media_net
+    healthcheck:
+      # sem curl na node:26-slim; fetch e' built-in. /health responde 200 mesmo com o hub fora,
+      # entao isto atesta "a api atende", nao "o hub esta' de pe" — quem reporta o hub e' o /health.
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8481/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
