@@ -38,6 +38,8 @@ APIs do stack (por env, **nunca fixas no codigo**; vem do hub/`.env`):
 | `SONARR_API_KEY` | sim | key da API do Sonarr (nao entra no repo) |
 | `JELLYFIN_URL` | sim* | ex.: `http://jellyfin:8096` (default `http://jellyfin:8096`) |
 | `JELLYFIN_API_KEY` | sim* | key da API do Jellyfin (nao entra no repo) |
+| `PLEX_URL` | sim* | ex.: `http://plex:32400` (default `http://plex:32400`) |
+| `PLEX_TOKEN` | sim* | token de API do Plex (nao entra no repo; o setup o le do `PlexOnlineToken` do `Preferences.xml`) |
 | `TRANSMISSION_URL` | sim* | ex.: `http://transmission:9091/transmission/rpc` |
 | `TRANSMISSION_USER` | nao | empty = sem auth |
 | `TRANSMISSION_PASS` | nao | empty = sem auth |
@@ -67,6 +69,7 @@ foi feita, sai 0 com uma line explicando.
 | `license-br` | `media.added` | detecta a license BR no JustWatch e applies o Quality Profile |
 | `progressive-import` | `media.imported` | importa os files de um pack conforme terminam de baixar |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
+| `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar |
 
 ### `transmission-add`
