@@ -26,8 +26,8 @@ example:
 
 Servico exigido por subscriber:
   - webhook  -> o host da url (http://translator:8080/events -> translator)
-  - command  -> tabela COMMAND_SERVICE abaixo (jellyfin-refresh -> jellyfin, e os commands que
-                falam com o Sonarr -> sonarr)
+  - command  -> tabela COMMAND_SERVICE abaixo (jellyfin-refresh -> jellyfin, plex-refresh -> plex, e os
+                commands que falam com o Sonarr -> sonarr)
   - sem exigencia conhecida -> mantido, com aviso (nunca dropa em silencio)
 """
 import json
@@ -38,6 +38,9 @@ from urllib.parse import urlsplit
 # command do executor -> servico do stack que ele precisa alcancar.
 COMMAND_SERVICE = {
     "jellyfin-refresh": "jellyfin",
+    # mesmo papel do jellyfin-refresh no flavor plex: o render mantem UM dos
+    # dois por deploy (o outro cai porque o servico nao existe la')
+    "plex-refresh": "plex",
     "license-br": "sonarr",
     "prioritize-episodes": "sonarr",
     "progressive-import": "sonarr",

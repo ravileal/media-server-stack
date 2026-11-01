@@ -84,6 +84,14 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
+# PLEX_URL / PLEX_TOKEN: os dois valores que o command `plex-refresh` precisa no executor do hub
+# (flavor plex). A URL e' a interna do stack (name do service na media_net); o TOKEN nunca esta'
+# no repo: e' o PlexOnlineToken que o Plex grava no Preferences.xml depois do claim — a MESMA
+# fonte que scripts/plex-library.py, plex-prefs.py e seerr-setup.py ja' usam, so' que lida aqui
+# no host, porque o container disposable do executor nao tem mount do /config do Plex.
+# Resolvidos DEPOIS do ask STACK (o flavor decide se valem) e gravados no .env so' no plex.
+PLEX_URL="${PLEX_URL:-}"
+PLEX_TOKEN="${PLEX_TOKEN:-}"
 # STACK: lido do .env ANTES do ask. Em rodada nao interativa o ask devolve o default (plex), e
 # o clone inteiro trocava de flavor — os containers do outro flavor viravam orfaos e eram
 # removidos. E' o unico dos flags sem leitura do .env ate' aqui (SABLIER/HUB/VPN_CONF ja' tinham).
@@ -91,6 +99,19 @@ if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
+# Resolve PLEX_URL/PLEX_TOKEN agora (o flavor decide se valem): preserva o que veio do ambiente
+# ou do .env anterior, e da' o default da URL interna do stack. O TOKEN so' e' lido do
+# Preferences.xml na secao 11 (antes do claim ele ainda nao existe).
+if [ "$STACK" = "plex" ]; then
+  if [ -z "$PLEX_URL" ] && [ -f .env ]; then
+    PLEX_URL="$(sed -n 's/^PLEX_URL=//p' .env | head -1)"
+  fi
+  if [ -z "$PLEX_TOKEN" ] && [ -f .env ]; then
+    PLEX_TOKEN="$(sed -n 's/^PLEX_TOKEN=//p' .env | head -1)"
+  fi
+  PLEX_URL="${PLEX_URL:-http://plex:32400}"
+  export PLEX_URL PLEX_TOKEN
+fi
 # Sablier (opt-in): escala o seerr para zero — acorda no request e para por inatividade.
 # SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
 # override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
@@ -615,7 +636,18 @@ LAN_DOMAIN=$LAN_DOMAIN
 EOF
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' .env | sed 's/^/  /'
+
+# Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
+# --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o
+# .env sai byte a byte como antes. Escrito DEPOIS do print acima (o sed esconde o token) e via
+# set_env (idempotente: atualiza a linha existente em vez de duplicar).
+if [ "$STACK" = "plex" ]; then
+  set_env PLEX_URL "$PLEX_URL"
+  if [ -n "$PLEX_TOKEN" ]; then
+    set_env PLEX_TOKEN "$PLEX_TOKEN"
+  fi
+fi
 
 # --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
 # O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
@@ -928,6 +960,45 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   python3 scripts/plex-prefs.py \
     || echo "  plex ainda subindo? rode depois: python3 scripts/plex-prefs.py"
 
+  # Token do plex-refresh: o Plex deixa o PlexOnlineToken no Preferences.xml quando e' claimado
+  # (a mesma fonte de plex-library.py/plex-prefs.py/seerr-setup.py). O executor do hub NAO monta
+  # o /config do Plex, entao a leitura e' aqui e o valor vai pelo hub (--executor-env). Sem isso o
+  # command plex-refresh nasce sem PLEX_TOKEN e toda entrega de media.imported fica em
+  # temporary_failure. No 1o boot o token so' aparece depois do claim: espera ate ~2min (mesmo
+  # loop da secao 12). So' com HUB=1 — sem hub nao existe command pra consumir o valor.
+  if [ "${HUB:-0}" = "1" ]; then
+    if [ -z "${PLEX_TOKEN:-}" ]; then
+      PLEX_PREFS="${PLEX_CONFIG:-}"
+      if [ -z "$PLEX_PREFS" ]; then
+        for c in "plex/config" "config"; do
+          if [ -f "$c/Library/Application Support/Plex Media Server/Preferences.xml" ]; then
+            PLEX_PREFS="$c/Library/Application Support/Plex Media Server/Preferences.xml"
+            break
+          fi
+        done
+      fi
+      echo ""
+      echo "== Token do Plex (command plex-refresh) =="
+      for i in $(seq 1 40); do  # ate ~2min
+        PLEX_TOKEN="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "${PLEX_PREFS:-/nonexistent}" 2>/dev/null || true)"
+        [ -n "$PLEX_TOKEN" ] && break
+        sleep 3
+      done
+    fi
+    if [ -n "${PLEX_TOKEN:-}" ]; then
+      set_env PLEX_URL "$PLEX_URL"
+      set_env PLEX_TOKEN "$PLEX_TOKEN"
+      export PLEX_URL PLEX_TOKEN
+      echo "   PLEX_TOKEN: gravada no .env (PlexOnlineToken do Preferences.xml) — hub recriado"
+    else
+      echo "   AVISO: sem PlexOnlineToken no Preferences.xml (Plex ainda nao claimado?) —" >&2
+      echo "          o command plex-refresh vai falhar com PLEX_TOKEN nao definido." >&2
+      echo "          Depois do claim: docker compose $COMPOSE_F up -d --force-recreate hub" >&2
+    fi
+    docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
+      || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
+  fi
+
   # Seerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
   # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
   # PLEX_TOKEN=... pra forcar outro token). Media server = plex.
@@ -1044,6 +1115,10 @@ if [ "$STACK" = "plex" ]; then
   fi
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
+  if [ "${HUB:-0}" = "1" ]; then
+    echo "  Plex: refresh automatico quando o Sonarr importar (command plex-refresh, via hub);"
+    echo "        sem PLEX_TOKEN no .env o hub deixa a entrega em temporary_failure"
+  fi
   echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
   echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
   echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"

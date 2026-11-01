@@ -15,6 +15,12 @@
           "kind": "command",
           "command": "jellyfin-refresh",
           "timeout_ms": 120000
+        },
+        {
+          "name": "plex-refresh",
+          "kind": "command",
+          "command": "plex-refresh",
+          "timeout_ms": 120000
         }
       ]
     },
@@ -37,6 +43,12 @@
           "kind": "command",
           "command": "jellyfin-refresh",
           "timeout_ms": 120000
+        },
+        {
+          "name": "plex-refresh",
+          "kind": "command",
+          "command": "plex-refresh",
+          "timeout_ms": 120000
         }
       ]
     },
@@ -47,6 +59,12 @@
           "name": "jellyfin-refresh",
           "kind": "command",
           "command": "jellyfin-refresh",
+          "timeout_ms": 120000
+        },
+        {
+          "name": "plex-refresh",
+          "kind": "command",
+          "command": "plex-refresh",
           "timeout_ms": 120000
         }
       ]

@@ -40,22 +40,29 @@ services:
               "--executor-env", "SONARR_API_KEY",
               "--executor-env", "JELLYFIN_URL",
               "--executor-env", "JELLYFIN_API_KEY",
+              # flavor plex: o command plex-refresh (o render do events.json mantem UM dos dois)
+              "--executor-env", "PLEX_URL",
+              "--executor-env", "PLEX_TOKEN",
               "--executor-env", "TRANSMISSION_URL",
               "--executor-env", "TRANSMISSION_USER",
               "--executor-env", "TRANSMISSION_PASS"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
-      # (usada pelo command jellyfin-refresh) e os usuarios do Transmission sao
-      # SEGREDO e nao tem value no repo: preencha no .env do host
-      # (SONARR_API_KEY=..., JELLYFIN_API_KEY=..., TRANSMISSION_USER=...,
+      # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
+      # do Transmission sao SEGREDO e nao tem value no repo: preencha no .env do host
+      # (SONARR_API_KEY=..., JELLYFIN_API_KEY=..., PLEX_TOKEN=..., TRANSMISSION_USER=...,
       # TRANSMISSION_PASS=...) ou exporte antes de subir
       - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
       - JELLYFIN_URL=${JELLYFIN_URL:-http://jellyfin:8096}
+      # flavor plex: URL interna do Plex; o token e' SEGREDO e o setup.sh o grava no .env
+      # (PlexOnlineToken do Preferences.xml) so' no flavor plex — aqui nao ha' default
+      - PLEX_URL=${PLEX_URL:-}
       - TRANSMISSION_URL=${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
       # interpolacao EXPLICITA: item "seco" (`- VAR`) o Compose resolve do shell do host,
       # nao do .env — e ai a variavel chega vazia no hub (e o guard `:?` do command dispara)
       - SONARR_API_KEY=${SONARR_API_KEY:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
+      - PLEX_TOKEN=${PLEX_TOKEN:-}
       - TRANSMISSION_USER=${TRANSMISSION_USER:-}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
     volumes:
