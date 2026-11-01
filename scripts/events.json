@@ -160,7 +160,16 @@
       },
       "download.completed": {
         "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
-        "subscribers": []
+        "subscribers": [
+          {
+            "name": "anime-tracker-api",
+            "kind": "webhook",
+            "url": "http://anime-tracker:8481/api/v1/events/download.completed",
+            "max_attempts": 5,
+            "backoff_ms": 2000,
+            "timeout_ms": 30000
+          }
+        ]
       }
     },
     "producers": {

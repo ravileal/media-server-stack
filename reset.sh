@@ -69,6 +69,12 @@ RM_DIRS=(
 )
 [ -d "$ROOT/animes" ]    && RM_DIRS+=("$ROOT/animes")
 [ -d "$ROOT/downloads" ] && RM_DIRS+=("$ROOT/downloads")
+# anime-tracker (ANIME=1): SQLite do api. ANIME_DATA vem do .env e e' relativo ao stack por
+# default; um valor absoluto (instalacao que tirou o banco do dir) tambem entra na lista.
+[ -d "$ROOT/anime-data" ] && RM_DIRS+=("$ROOT/anime-data")
+case "${ANIME_DATA:-}" in
+  /*) [ "$ANIME_DATA" != "/" ] && [ -d "$ANIME_DATA" ] && RM_DIRS+=("$ANIME_DATA") ;;
+esac
 for d in "$MEDIA_DIR" "$DOWNLOAD_DIR"; do
   [ -n "$d" ] && [ "$d" != "/" ] && RM_DIRS+=("$d")
 done

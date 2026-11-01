@@ -618,20 +618,22 @@ subscriber (mesmo backoff, mesmo `/deliveries`).
 translator); **não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
 e `docker compose up` no e2e exige **`-p e2e`**.
 
-## Anime (anime-tracker) — fim do download de volta ao hub (`ANIME=1`)
+## Anime (anime-tracker) — o ciclo fechado dentro do stack (`ANIME=1`)
 
 O stack de anime (repo `anime-tracker`) fecha o ciclo pelo **mesmo hub**: ele publica
 `download.queued`, o command `transmission-add` do executor adiciona o torrent, o Transmission
-avisa quando o torrent termina e a API do anime importa o arquivo. Esta metade (o **producer**
-do fim do download) é opt-in: `ANIME=1`.
+avisa quando o torrent termina, a **api do anime (um service deste stack)** importa o arquivo e
+publica `media.imported` — que o hub entrega ao `jellyfin-refresh` (e ao `translator` com
+`PTBR_SUBS=1`). Tudo isso é opt-in: `ANIME=1`.
 
 | peça | o que é |
 |---|---|
 | `transmission/on-torrent-done.sh` | hook do slot `script-torrent-done`: POST `{"event":"torrent-done","hash","name","dir"}` em `$HUB_INGEST_URL` (default `http://hub:8095/ingest?origem=transmission`) com `curl --max-time 10` e **2 retries de 2 s**; log em `/config/on-torrent-done.log` |
-| `docker-compose.anime.yml` | override que monta o hook `:ro` em `/config/on-torrent-done.sh` e define `HUB_INGEST_URL` no `transmission` — nada além disso |
-| `scripts/events.json` (bloco `anime`) | tópicos `download.queued` (subscriber `transmission-add`) e `download.completed` + producer `transmission` (route `torrent-done` → `download.completed`) |
-| `scripts/events-render.py --anime` | funde o bloco `anime` no `events.json` renderizado; **sem a flag o bloco é descartado** e o render fica byte a byte igual ao de antes |
-| `setup.sh` (`ANIME`) | aplica o override, passa `--anime` ao render e liga o slot no `settings.json` do Transmission |
+| `docker-compose.anime.yml` | o hook (`:ro` em `/config/on-torrent-done.sh` + `HUB_INGEST_URL` no `transmission`) **e** o service `anime-tracker`: imagem do checkout do repo, `DB_PATH` em `./anime-data`, `${MEDIA_DIR}:/animes`, `${DOWNLOAD_DIR}:/downloads`, healthcheck por `fetch`. Sem porta publicada |
+| `scripts/events.json` (bloco `anime`) | tópicos `download.queued` (subscriber `transmission-add`) e `download.completed` com o subscriber webhook `anime-tracker-api` → `http://anime-tracker:8481/api/v1/events/download.completed`, + producer `transmission` (route `torrent-done`) |
+| `scripts/events-render.py --anime` | funde o bloco `anime` no `events.json` renderizado; **sem a flag o bloco é descartado** e o render fica byte a byte igual ao de antes. O subscriber da api só sobrevive com `--with anime-tracker` (o render tira subscriber cujo serviço não existe no deploy) |
+| `nginx/nginx.conf[.jellyfin]` | rota `Host: anime.localhost` (e `anime.<LAN_DOMAIN>`) → `anime-tracker:8481`. Sem o container a rota dá 502 e o resto do nginx sobe normal (resolver em runtime) |
+| `setup.sh` (`ANIME`) | aplica o override, passa `--anime --with anime-tracker` ao render, liga o slot no `settings.json`, cria `./anime-data` e builda/puxa a imagem do tracker **antes** do `up` |
 
 O fluxo completo, do lado do hub:
 
@@ -640,28 +642,70 @@ anime-tracker --POST /events/download.queued--> hub --command--> transmission-ad
      (torrent entra no Transmission) ... termina ...
 Transmission --/config/on-torrent-done.sh--> POST /ingest?origem=transmission
      --producer transmission/torrent-done--> tópico download.completed
-     --webhook+HMAC--> api do anime (importa e publica media.imported)
+     --webhook--> api do anime (roda o importer e publica media.imported)
+     --webhook/command--> translator, jellyfin-refresh
 ```
+
+### O serviço `anime-tracker`
+
+Uma imagem, um processo, **um ingress**: o build da api embute o bundle web em `/web` e o próprio
+node serve `/` — não há segundo servidor, e por isso a rota entra pelo nginx em vez de publicar
+porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora).
+
+| variável do container | de onde vem |
+|---|---|
+| `API_PORT` / `API_HOST` / `WEB_DIST` | fixos (8481 / 0.0.0.0 / `/web`) |
+| `DB_PATH` | fixo `/data/anime-tracker.db`; o bind é `ANIME_DATA` (default `./anime-data`) |
+| `LIBRARY_PATH` / `DOWNLOADS_PATH` | `${MEDIA_DIR}` e `${DOWNLOAD_DIR}` (os mesmos dois paths que plex/sonarr/transmission montam — o `dir` do payload tem que resolver dentro do container) |
+| `HUB_URL` | `http://hub:8095` (a api publica em `POST /events/<tópico>` e sonda `/health`) |
+| `TRANSMISSION_URL` | o mesmo `TRANSMISSION_URL` do `.env` (`http://transmission:9091/transmission/rpc`, ou `vpn:9091` no modo netns) |
+| `TRANSMISSION_USER` / `TRANSMISSION_PASS` | as mesmas chaves do hub (vazias = RPC sem auth, o default do `settings.template.json`) |
+| `IMPORT_MODE` | `ANIME_IMPORT_MODE`, default `copy` — `/downloads` e `/animes` são dois mounts, então hardlink cross-device falha |
+| `LOG_LEVEL` | `info` (lit do `ANIME_LOG_LEVEL` no ambiente) |
+| `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**, como o webhook do translator. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
+
+- **Imagem:** `ANIME_IMAGE` (default `anime-tracker-api:local`). Com `/` é referência de registro e
+  o setup faz `pull`; sem `/` é tag local e o setup faz `docker compose build anime-tracker` com o
+  contexto em `ANIME_DIR` (default `$HOME/projects/anime-tracker`) — o código do tracker não mora
+  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. A receita usa `dockerfile_inline` (Compose ≥
+  2.23) porque o `apps/api/Dockerfile` versionado compila a api com `rootDir: src` e a api importa
+  os packages do workspace (TS6059); é a **mesma** receita do `infra/sandbox/docker-compose.yml`.
+- **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
+  pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
+  SQLite. `ANIME_DATA` pode ser absoluto.
+- **Healthcheck:** `node -e "fetch('http://127.0.0.1:8481/health')"` — a imagem slim não tem curl.
+  `/health` responde 200 mesmo com o hub fora (`{"status":"ok","db":"ok","hub":"down"}`), então o
+  check atesta "a api atende"; quem reporta o hub é o próprio JSON.
 
 ### Como ligar/desligar (opt-in idempotente)
 
-    ANIME=1 HUB=1 ./setup.sh    # liga: override + tópicos/producer no events.json + slot no settings.json
-    ANIME=0 ./setup.sh          # desliga: nada é escrito, o compose volta a ser o de antes
+    ANIME=1 HUB=1 ./setup.sh    # liga: override + service + tópicos/subscriber no events.json + slot no settings.json
+    ANIME=0 ./setup.sh          # desliga: sem override, sem service, sem chave nova no .env
 
 - `ANIME` é lido do ambiente, senão do `.env` anterior, default `0`; fica gravado no `.env` junto de
   `HUB`/`SABLIER`. **Não implica `HUB=1`** (o hub é outro opt-in) — sem hub o setup avisa, porque o
-  hook não teria para onde publicar.
+  hook não teria para onde publicar e a api não teria para quem publicar `media.imported`.
 - Com `ANIME=1` o setup faz `sed` **idempotente** em `transmission/config/settings.json`, tanto no
   arquivo recém-gerado do template quanto no que **já existia** (o setup só reescreve esse arquivo no
   primeiro run): `"script-torrent-done-enabled": true` e
   `"script-torrent-done-filename": "/config/on-torrent-done.sh"`, e confere `jq -e .` no fim.
 - O slot `script-torrent-done` é o **mesmo mecanismo** do `on-seed-done.sh` (que fica no campo
   `script-torrent-done-seeding-*`) — não há segundo hook.
+- `ANIME=1` **só** grava as quatro chaves do serviço no `.env` (`ANIME_IMAGE`, `ANIME_DIR`,
+  `ANIME_DATA`, `ANIME_IMPORT_MODE`) quando a flag está ligada — é o que faz um
+  `docker compose up -d` sem o setup continuar sabendo de onde vem a imagem e onde ficam os dados.
+  As quatro são relidas do `.env` na rodada seguinte, então mudar de hexa não é preciso: re-rodar o
+  setup com `ANIME=1` reproduz o mesmo `.env` e o mesmo compose.
 - **Ao desligar**, os dois campos do `settings.json` continuam como o `ANIME=1` deixou (o setup não
   escreve nada com `ANIME=0`, por contrato): se quiser o slot off, volte os dois para `false`/`""` e
-  reinicie o Transmission. O override (e o mount do script) sai com o `ANIME=0`.
-- `ANIME=1` muda o serviço `transmission` (env + volume), então o `docker compose up` do setup
-  **recria** o container e o Transmission relê o `settings.json`.
+  reinicie o Transmission. O override, o service e as quatro chaves do `.env` saem junto com o
+  `ANIME=0`; o diretório `./anime-data` **fica** (é o banco do tracker, como o `./hub-data` e os
+  configs dos apps) e o `docker compose up` do setup remove o container órfão
+  (`--remove-orphans`).
+- `ANIME=1` muda o serviço `transmission` (env + volume) e cria o `anime-tracker`, então o
+  `docker compose up` do setup **recria** o transmission (que relê o `settings.json`) e sobe o
+  tracker; o build da imagem acontece antes, ali mesmo, para falhar cedo se o `ANIME_DIR` estiver
+  errado.
 
 ### Verificação sem tocar no prod (sandbox)
 

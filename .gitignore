@@ -22,5 +22,7 @@
 
 /animes/
 /downloads/
+# SQLite do service anime-tracker (ANIME=1), bind do dir do stack
+/anime-data/
 __pycache__/
 *.pyc
