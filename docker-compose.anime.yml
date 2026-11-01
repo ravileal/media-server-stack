@@ -36,40 +36,12 @@ services:
     build:
       # o workspace pnpm precisa da raiz do repo, nao de apps/api
       context: ${ANIME_DIR:-../anime-tracker}
-      # `dockerfile_inline` em vez de `-f apps/api/Dockerfile`: o Dockerfile versionado compila a
-      # api com `rootDir: src`, e a api importa os packages do workspace
-      # (@ravileal/anime-tracker-{domain,indexers,event-hub}) — ele morre em TS6059. A receita
-      # abaixo e' a MESMA do infra/sandbox/docker-compose.yml (packages compilados antes, api
-      # compilada a partir da raiz), que e' o que roda no sandbox. Precisa de Compose >= 2.23.
-      dockerfile_inline: |
-        FROM node:26-slim AS build
-        ENV PNPM_HOME=/pnpm PATH=/pnpm:$$PATH HUSKY=0 NX_NO_CLOUD=true NX_DAEMON=false CI=true
-        RUN apt-get update \
-         && apt-get install -y --no-install-recommends python3 make g++ ca-certificates \
-         && rm -rf /var/lib/apt/lists/*
-        RUN npm install --global pnpm@10.33.2
-        WORKDIR /repo
-        COPY . .
-        RUN pnpm install --frozen-lockfile
-        RUN pnpm --filter @ravileal/anime-tracker-domain exec tsc -p tsconfig.json
-        RUN pnpm --filter @ravileal/anime-tracker-indexers exec tsc -p tsconfig.json
-        RUN pnpm --filter @ravileal/anime-tracker-event-hub exec tsc -p tsconfig.json
-        RUN pnpm --filter @ravileal/anime-tracker-api exec tsc -p tsconfig.json --rootDir ../..
-        RUN pnpm --filter @ravileal/anime-tracker-web exec vite build
-        RUN pnpm --filter @ravileal/anime-tracker-api deploy --prod --legacy /deploy
-
-        FROM node:26-slim AS runtime
-        ENV NODE_ENV=production API_PORT=8481 API_HOST=0.0.0.0 DB_PATH=/data/anime-tracker.db \
-            WEB_DIST=/web LIBRARY_PATH=/animes DOWNLOADS_PATH=/downloads
-        WORKDIR /app
-        COPY --from=build /deploy/node_modules ./node_modules
-        COPY --from=build /deploy/package.json ./apps/api/package.json
-        COPY --from=build /repo/apps/api/dist ./apps/api/dist
-        COPY --from=build /repo/apps/web/dist /web
-        RUN mkdir -p /data && chown -R node:node /data
-        USER node
-        EXPOSE 8481
-        CMD ["node", "apps/api/dist/apps/api/src/main.js"]
+      # o Dockerfile versionado do repo anime-tracker e' a UNICA receita: ele compila os packages
+      # do workspace e depois a api a partir desta mesma raiz de contexto. E' o mesmo arquivo que o
+      # sandbox usa (`dockerfile: apps/api/Dockerfile` no infra/sandbox/docker-compose.yml), entao a
+      # imagem deste service e a que o E2E do anime exercita nao podem divergir. Precisa de Compose
+      # que aceite `build.dockerfile` com contexto externo (>= 2.x) — nada de `dockerfile_inline`.
+      dockerfile: apps/api/Dockerfile
     container_name: ${NAME_PREFIX:-}anime-tracker
     restart: unless-stopped
     environment:

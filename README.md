@@ -667,9 +667,10 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 - **Imagem:** `ANIME_IMAGE` (default `anime-tracker-api:local`). Com `/` é referência de registro e
   o setup faz `pull`; sem `/` é tag local e o setup faz `docker compose build anime-tracker` com o
   contexto em `ANIME_DIR` (default `$HOME/projects/anime-tracker`) — o código do tracker não mora
-  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. A receita usa `dockerfile_inline` (Compose ≥
-  2.23) porque o `apps/api/Dockerfile` versionado compila a api com `rootDir: src` e a api importa
-  os packages do workspace (TS6059); é a **mesma** receita do `infra/sandbox/docker-compose.yml`.
+  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. A receita é o **`apps/api/Dockerfile` do próprio
+  repo do tracker** (`dockerfile: apps/api/Dockerfile`, compilado a partir da raiz do contexto): o
+  mesmo arquivo que o `infra/sandbox/docker-compose.yml` usa, então a imagem que roda aqui e a que o
+  E2E do anime exercita saem das mesmas instruções.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.
