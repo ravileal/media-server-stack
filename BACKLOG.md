@@ -83,6 +83,34 @@ rollback; nada foi apagado dela.
 
 ---
 
+### 18. Migração de volta: biblioteca + e2e do NVMe para um HDD ext4 — **ENTREGUE em 03/11/2026**
+
+**Onde**: `/opt/stacks/plex` (prod), `/mnt/hdd` (novo), `/mnt/hdd/e2e-jellyfin` (e2e),
+`scripts/migrate-media.sh` + `MIGRACAO-HDD-NVME.md` no repo.
+
+**Motivo**: o NVMe (621 GiB) voltou a ser espaço de trabalho; a biblioteca não precisa morar
+nele. Disco novo `/dev/sdb1` 500 GB ext4 (Toshiba MQ01ACF050, SMART PASSED com extended
+self-test limpo, 53 h de uso, 0 setores realocados).
+
+**Executado e medido**: `/mnt/hdd` no fstab por UUID (`defaults,noatime,nofail`) — antes o
+udisks montava em `/run/media/ravi/HDD`, caminho que muda a cada boot; a entrada morta de
+`/mnt/hdd_storage` saiu do fstab. Prod parado, `migrate-media.sh --all` copiou **197 arquivos /
+182.667.903.616 bytes** + downloads (1 arquivo / 514.894.470 bytes) em ~40 min a 111–120 MiB/s;
+`--verify` sem drift e md5 de 10 arquivos grandes amostrados = 10/10; permissões normalizadas
+(775/664, o ntfs3 entregava 777). O e2e inteiro (414 arquivos / 33,8 MB) foi para
+`/mnt/hdd/e2e-jellyfin` com `.env` repontado e subiu de lá (SQLite agora em ext4).
+Prova de leitura: Sonarr `/api/v3/rootfolder` com `accessible: true` e `freeSpace` do disco novo
+(29 séries / 105 arquivos), Plex seção 3 com 12 shows, `ffprobe` num arquivo do acervo novo
+(matroska, 1449 s), rotas prod e e2e respondendo por Host header. Origem apagada só depois
+disso: `/mnt/games` de 452 para 282 GiB usados (170 GiB liberados).
+
+**Efeito colateral registrado**: `event-hub:local` tinha sido podada do host; o e2e passou a
+usar `HUB_IMAGE=ghcr.io/ravileal/event-hub:1.4.0`. Hardlink no import segue impossível — agora
+porque `/animes` e `/downloads` são dois binds (kernel recusa `link()` entre mount points),
+não mais por causa do NTFS.
+
+---
+
 ## P2 — higiene e alcance
 
 - **transmission nao baixa .torrent por URL na netns** — `torrent-add` com `filename` = URL

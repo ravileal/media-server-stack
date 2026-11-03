@@ -15,38 +15,29 @@
 #   --all     check, copy, verify, apply in one run
 #
 # env:
-#   SRC_MEDIA      default /mnt/hdd_storage/Video/Plex/Anime
-#   DST_MEDIA      default /mnt/games/animes
-#   SRC_DOWNLOADS  default /mnt/hdd_storage/Downloads/torrents
-#   DST_DOWNLOADS  default /mnt/games/downloads
+#   SRC_MEDIA      default /mnt/hdd/animes        (where the library lives now, ext4)
+#   DST_MEDIA      required - the new location
+#   SRC_DOWNLOADS  default /mnt/hdd/downloads
+#   DST_DOWNLOADS  required - the new location
 #   STACK_DIR      default /opt/stacks/plex (prod copy of this repo)
 #   RESTART=1      docker compose recreate after --apply
 #   CHECKSUM=1     verify with --checksum instead of size+mtime (slow: full re-read)
 #   MIN_FREE_PCT   headroom required over the source size (default 2)
 set -uo pipefail
 
-SRC_MEDIA="${SRC_MEDIA:-/mnt/hdd_storage/Video/Plex/Anime}"
-DST_MEDIA="${DST_MEDIA:-/mnt/games/animes}"
-SRC_DOWNLOADS="${SRC_DOWNLOADS:-/mnt/hdd_storage/Downloads/torrents}"
-DST_DOWNLOADS="${DST_DOWNLOADS:-/mnt/games/downloads}"
+SRC_MEDIA="${SRC_MEDIA:-/mnt/hdd/animes}"
+DST_MEDIA="${DST_MEDIA:-}"
+SRC_DOWNLOADS="${SRC_DOWNLOADS:-/mnt/hdd/downloads}"
+DST_DOWNLOADS="${DST_DOWNLOADS:-}"
 STACK_DIR="${STACK_DIR:-/opt/stacks/plex}"
 RESTART="${RESTART:-0}"
 CHECKSUM="${CHECKSUM:-0}"
 MIN_FREE_PCT="${MIN_FREE_PCT:-2}"
 
-# The HDD is normally mounted at /mnt/hdd_storage (fstab). When it comes up read-only
-# under the fuse recovery mapper instead, it lands on /mnt/hdd_ro - and the fstab path
-# survives as an empty leftover directory on /, so a plain -d test is not enough.
-same_fs() { [ "$(df --output=source "$1" 2>/dev/null | tail -1)" = "$(df --output=source / 2>/dev/null | tail -1)" ]; }
-for _var in SRC_MEDIA SRC_DOWNLOADS; do
-  _path="${!_var}"
-  _alt="${_path/\/mnt\/hdd_storage//mnt/hdd_ro}"
-  if { [ ! -d "$_path" ] || same_fs "$_path"; } && [ -d "$_alt" ] && ! same_fs "$_alt"; then
-    printf 'note %s is stale/unmounted, using %s instead\n' "$_path" "$_alt"
-    printf -v "$_var" '%s' "$_alt"
-  fi
-done
-unset _var _path _alt
+if [ -z "$DST_MEDIA" ] || [ -z "$DST_DOWNLOADS" ]; then
+  echo "usage: DST_MEDIA=/new/animes DST_DOWNLOADS=/new/downloads $0 [--check|--copy|--verify|--apply|--all]" >&2
+  exit 2
+fi
 
 FAIL=0
 log()  { printf '%s\n' "$*"; }
@@ -159,10 +150,25 @@ sync_tree() { # sync_tree <src> <dst>
   ok "$(source_files "$dst") files, $(source_bytes "$dst") bytes now in $dst"
 }
 
+# ntfs3 reports every file as 777 (fmask=000), so a copy would land world-writable on
+# ext4. Normalise once, on the destination only.
+normalize_modes() { # normalize_modes <src> <dst>
+  local src="$1" dst="$2" fst
+  fst="$(df --output=fstype "$src" 2>/dev/null | tail -1)"
+  case "$fst" in
+    ntfs*|fuseblk)
+      find "$dst" -type d -exec chmod 775 {} + 2>/dev/null
+      find "$dst" -type f -exec chmod 664 {} + 2>/dev/null
+      ok "modes normalised for the ntfs source (775 dirs / 664 files)" ;;
+  esac
+}
+
 do_copy() {
   log "== copy =="
   sync_tree "$SRC_MEDIA" "$DST_MEDIA" || { bad "rsync failed for $SRC_MEDIA"; return 1; }
   sync_tree "$SRC_DOWNLOADS" "$DST_DOWNLOADS" || { bad "rsync failed for $SRC_DOWNLOADS"; return 1; }
+  normalize_modes "$SRC_MEDIA" "$DST_MEDIA"
+  normalize_modes "$SRC_DOWNLOADS" "$DST_DOWNLOADS"
   ok "copy finished"
 }
 
@@ -218,13 +224,13 @@ do_apply() {
   fi
   ok "rewrote $env (backup: $env.bak-$ts)"
 
-  # compose: replace the hardcoded HDD source paths with the vars, keep everything else
-  sed -i \
-    -e 's#- /mnt/hdd_storage/Video/Plex/Anime:/animes#- ${MEDIA_DIR}:/animes#g' \
-    -e 's#- /mnt/hdd_storage/Video/Plex/Anime:/downloads#- ${MEDIA_DIR}:/downloads#g' \
-    -e 's#- /mnt/hdd_storage/Downloads/torrents:/downloads#- ${DOWNLOAD_DIR}:/downloads#g' \
-    "$cf"
-  ok "parameterised $cf (backup: $cf.bak-$ts)"
+  # compose: the bind sources must come from the vars - a hardcoded path would silently
+  # keep serving the old disk, so fail instead of guessing
+  if grep -qE '\$\{MEDIA_DIR\}' "$cf" && grep -qE '\$\{DOWNLOAD_DIR\}' "$cf"; then
+    ok "$cf binds /animes and /downloads from the .env vars"
+  else
+    bad "$cf does not use \${MEDIA_DIR}/\${DOWNLOAD_DIR} - fix the bind sources before applying"
+  fi
 
   # prove the render: the resolved bind source must be the new target
   local rendered

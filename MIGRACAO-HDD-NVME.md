@@ -103,3 +103,38 @@ biblioteca de producao (o Sonarr do e2e importa e renomeia arquivo: apontar para
   `/mnt/games/e2e-jellyfin.bak-20261031`.
 - `/mnt/hdd_storage` foi esvaziado: era pasta fantasma no root (o disco esta em `/mnt/hdd_ro`).
 - Portas/nomes iguais aos de antes: nginx 8080/32561, jellyfin 8096, `NAME_PREFIX=e2e-`.
+
+## 03/11/2026 — volta para o HDD (agora ext4), saindo do NVMe
+
+Movimento inverso do runbook acima: o NVMe voltou a ser espaco de trabalho e a biblioteca +
+o e2e foram para um HDD de 500 GB (`/dev/sdb1`, ext4, SMART PASSED com extended self-test
+limpo, 53 h de uso). Números medidos:
+
+| item | valor |
+|---|---|
+| biblioteca `/mnt/games/animes` -> `/mnt/hdd/animes` | 197 arquivos / 182.667.903.616 bytes (171 GiB) |
+| downloads `/mnt/games/downloads` -> `/mnt/hdd/downloads` | 1 arquivo / 514.894.470 bytes |
+| duracao do `--copy` | ~40 min, 111–120 MiB/s sustentados |
+| `--verify` | contagem e bytes iguais nos dois trees; md5 de 10 arquivos grandes amostrados = 10/10 |
+| e2e (`/mnt/games/e2e-jellyfin` -> `/mnt/hdd/e2e-jellyfin`) | 414 arquivos / 33.791.189 bytes |
+| espaco liberado no NVMe | `/mnt/games` 452 -> 282 GiB usados |
+
+Pontos que mudaram de estado e valem para o proximo run:
+
+- `/mnt/hdd` entra no fstab por UUID (`defaults,noatime,nofail 0 2`). O disco vinha montado
+  pelo udisks em `/run/media/ravi/HDD`, caminho que muda a cada boot e derruba o stack.
+  A entrada morta de `/mnt/hdd_storage` (UUID de um disco que nao existe mais) saiu do fstab.
+- `scripts/migrate-media.sh` agora: origem default = `/mnt/hdd/animes`, destino **obrigatorio**
+  por env (`DST_MEDIA`/`DST_DOWNLOADS`), normaliza permissoes quando a origem e ntfs
+  (775 dirs / 664 files) e falha se o compose nao usar `${MEDIA_DIR}`/`${DOWNLOAD_DIR}`
+  (antes ele reescrevia caminho fixo do HDD velho).
+- Hardlink no import continua impossivel, mas por outro motivo: `/animes` e `/downloads` sao
+  dois binds distintos e o kernel recusa `link()` entre mount points (provado com alpine
+  descartavel; um bind unico funciona). `copyUsingHardlinks=False` segue correto.
+- O e2e roda de `/mnt/hdd/e2e-jellyfin` (SQLite agora em ext4, sem os locks do ntfs3) e usa
+  `HUB_IMAGE=ghcr.io/ravileal/event-hub:1.4.0`, porque a imagem local `event-hub:local`
+  tinha sido podada do host.
+- Ordem de execucao: `docker compose down` no prod antes da copia (o transmission escreve em
+  `/downloads`), `--apply` com `RESTART=0` e `up -d` depois; e2e derrubado, copiado, `.env`
+  repontado e subido do diretorio novo.
+
