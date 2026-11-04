@@ -8,8 +8,8 @@
 # hands it to the download client.
 #
 # Input: EVENT_HUB_EVENT (JSON) with download_id, magnet or torrent_url,
-#        info_hash, title, series_id, season, episodes (docs/contracts.md:
-#        "download.queued").
+#        info_hash, title, series_id, season, episodes, narrow_to_episodes
+#        (docs/contracts.md: "download.queued").
 # APIs por env (nunca fixas no codigo):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth)
@@ -18,7 +18,8 @@
 #   command substitution, e um log em stdout entraria no JSON.
 #
 # Exit codes (o hub retenta com != 0):
-#   0  torrent added, or already present (no duplicate)
+#   0  torrent added, or already present (no duplicate), narrowing applied or
+#      safely skipped (metadata timeout / no matching file)
 #   2  invalid event (no event JSON, no magnet and no torrent_url)
 #   1  RPC failure (unreachable, HTTP != 200, Transmission refused the add)
 #
@@ -27,10 +28,17 @@
 # answers `duplicate torrent` for a second add of the same hash, which is
 # treated the same way (the disk never gets two copies).
 #
-# Time budget: every curl is capped at TRANSMISSION_ADD_CURL_TIMEOUT (20 s) and
-# the whole script re-execs under `timeout 60`, well inside the subscriber's
-# timeout_ms (120 s) in scripts/events.json. Do not raise the subscriber
-# timeout without raising this cap.
+# Narrowing (narrow_to_episodes: true): add paused, wait for the metadata,
+# select only the files that name the event's episodes, then start. The
+# selection is a UNION with what is already wanted (a second grab of the same
+# pack adds the new episode), except that Transmission's default "all files
+# wanted" after an add is not a selection and is replaced by the matching set.
+#
+# Time budget: every curl is capped at TRANSMISSION_ADD_CURL_TIMEOUT (20 s),
+# metadata waits up to TRANSMISSION_ADD_METADATA_TIMEOUT (40 s) and the whole
+# script re-execs under `timeout 100`, well inside the subscriber's timeout_ms
+# (120 s) in scripts/events.json. Do not raise the subscriber timeout without
+# raising this cap.
 # ============================================================
 set -euo pipefail
 
@@ -41,15 +49,19 @@ export PATH
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | transmission-add | $*" >&2; }
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib/episode-files.sh
+. "$SCRIPT_DIR/lib/episode-files.sh"
+
 # ---------- hard cap around the whole script ----------
 # The guard var keeps the re-exec from looping: only the outer process wraps.
 if [ -z "${TRANSMISSION_ADD_UNDER_TIMEOUT:-}" ]; then
   export TRANSMISSION_ADD_UNDER_TIMEOUT=1
   if command -v timeout >/dev/null 2>&1; then
     rc=0
-    timeout --signal=TERM 60 bash "$0" "$@" || rc=$?
+    timeout --signal=TERM 100 bash "$0" "$@" || rc=$?
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-      log "hard cap of 60s reached — giving up so the hub can retry"
+      log "hard cap of 100s reached — giving up so the hub can retry"
       exit 1
     fi
     exit "$rc"
@@ -58,8 +70,13 @@ fi
 
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 CURL_TIMEOUT="${TRANSMISSION_ADD_CURL_TIMEOUT:-20}"
+METADATA_TIMEOUT="${TRANSMISSION_ADD_METADATA_TIMEOUT:-40}"
+case "$METADATA_TIMEOUT" in
+  ''|*[!0-9]*) METADATA_TIMEOUT=40 ;;
+esac
 DOWNLOAD_DIR="${TRANSMISSION_ADD_DOWNLOAD_DIR:-/downloads/anime}"
 LABEL="anime-tracker"
+TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats"]'
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -80,6 +97,15 @@ TORRENT_URL=$(jval '.torrent_url')
 INFO_HASH=$(jval '.info_hash')
 TITLE=$(jval '.title')
 [ -n "$TITLE" ] || TITLE=$(jval '.series_title')
+SEASON=$(jval '.season')
+EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
+  (.episodes // [])
+  | if type == "array"
+    then map(select(type == "number" and . == floor and . >= 0))
+    else []
+    end
+' 2>/dev/null || echo '[]')
+EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
 
 SOURCE=""
 if [ -n "$MAGNET" ]; then
@@ -96,6 +122,19 @@ if [ -z "$INFO_HASH" ]; then
   INFO_HASH=$(printf '%s' "$MAGNET" | sed -n 's/.*[?&]xt=urn:btih:\([A-Za-z0-9]*\).*/\1/p')
 fi
 INFO_HASH=$(printf '%s' "$INFO_HASH" | tr 'A-Z' 'a-z')
+
+# Narrowing needs an info_hash to identify the torrent and at least one episode
+# to look for; without either, the honest answer is the whole torrent.
+NARROW=false
+if [ "$(jval '.narrow_to_episodes')" = "true" ]; then
+  if [ -z "$INFO_HASH" ]; then
+    log "narrow-skipped: no info_hash — adding the whole torrent (download_id=${DOWNLOAD_ID:-?})"
+  elif [ "$(printf '%s' "$EPISODES_JSON" | jq -r 'length')" -eq 0 ]; then
+    log "narrow-skipped: no episodes — adding the whole torrent (download_id=${DOWNLOAD_ID:-?})"
+  else
+    NARROW=true
+  fi
+fi
 
 # ---------- RPC (session-id handshake) ----------
 TR_AUTH=()
@@ -144,6 +183,123 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
   return 1
 }
 
+# ---------- narrowing helpers ----------
+# Polls torrent-get until the metadata (at least one file) is visible.
+# stdout = response JSON; 0 = metadata, 1 = timeout, 2 = RPC failure.
+fetch_metadata() {
+  local deadline=$((SECONDS + METADATA_TIMEOUT)) resp count nfiles
+  while :; do
+    resp=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":$TORRENT_FIELDS}}") || return 2
+    count=$(printf '%s' "$resp" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
+    if [ "${count:-0}" -gt 0 ]; then
+      nfiles=$(printf '%s' "$resp" | jq -r '.arguments.torrents[0].files | length' 2>/dev/null || echo 0)
+      if [ "${nfiles:-0}" -gt 0 ]; then
+        printf '%s' "$resp"
+        return 0
+      fi
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+SELECT_TOTAL=0
+SELECT_COUNT=0
+
+# Computes the union selection and applies torrent-set.
+# 0 = applied, 3 = no file names the episodes, 1 = RPC failure.
+build_selection() {  # build_selection <torrent-get-json>
+  local torrent_json="$1" names new current wanted unwanted all body resp result
+  SELECT_TOTAL=$(printf '%s' "$torrent_json" | jq -r '.arguments.torrents[0].files | length')
+  [ "${SELECT_TOTAL:-0}" -gt 0 ] || return 3
+
+  current=$(printf '%s' "$torrent_json" | jq -c \
+    '[.arguments.torrents[0].fileStats // [] | to_entries[] | select(.value.wanted == true) | .key]')
+  # Transmission starts every torrent with all files wanted. That default is
+  # not a user selection and must not defeat the narrowing; a proper subset is
+  # a real selection and is unioned with the new episodes (T19.3).
+  if [ "$(printf '%s' "$current" | jq -r 'length')" -ge "$SELECT_TOTAL" ]; then
+    current='[]'
+  fi
+
+  names=$(printf '%s' "$torrent_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
+  new=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
+  SELECT_COUNT=$(printf '%s' "$new" | jq -r 'length')
+  if [ "${SELECT_COUNT:-0}" -eq 0 ]; then
+    return 3
+  fi
+
+  wanted=$(jq -nc --argjson current "$current" --argjson new "$new" \
+    '$current + $new | unique | sort')
+  unwanted=$(jq -nc --argjson wanted "$wanted" --argjson total "$SELECT_TOTAL" \
+    '[range(0; $total)] - $wanted')
+  all=$(jq -nc --argjson total "$SELECT_TOTAL" '[range(0; $total)]')
+  SELECT_COUNT=$(printf '%s' "$wanted" | jq -r 'length')
+
+  body=$(jq -nc --arg hash "$INFO_HASH" \
+    --argjson wanted "$wanted" --argjson unwanted "$unwanted" --argjson all "$all" \
+    '{"method":"torrent-set","arguments":{
+        ids: [$hash],
+        "files-wanted": $wanted,
+        "files-unwanted": $unwanted,
+        "priority-normal": $all
+      }}')
+  resp=$(rpc "$body") || return 1
+  result=$(printf '%s' "$resp" | jq -r '.result // empty' 2>/dev/null || true)
+  if [ "$result" != "success" ]; then
+    log "rpc failed: torrent-set answered result=$result"
+    printf '%s' "$resp" | head -c 400 >&2 || true
+    echo >&2
+    return 1
+  fi
+  return 0
+}
+
+start_torrent() {
+  local resp result
+  resp=$(rpc "{\"method\":\"torrent-start\",\"arguments\":{\"ids\":[\"$INFO_HASH\"]}}") || return 1
+  result=$(printf '%s' "$resp" | jq -r '.result // empty' 2>/dev/null || true)
+  if [ "$result" != "success" ]; then
+    log "rpc failed: torrent-start answered result=$result"
+    return 1
+  fi
+  return 0
+}
+
+# Waits for metadata, applies the selection (or falls back to the whole torrent)
+# and releases the torrent. `mode` only changes the fallback log wording.
+apply_narrow() {  # apply_narrow <add|existing>
+  local mode="$1" resp="" rc=0 sel_rc=0
+  resp=$(fetch_metadata) || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    return 1
+  fi
+  if [ "$rc" -eq 1 ]; then
+    log "metadata-timeout: $INFO_HASH — adding the whole torrent (download_id=${DOWNLOAD_ID:-?})"
+    start_torrent || return 1
+    return 0
+  fi
+
+  build_selection "$resp" || sel_rc=$?
+  if [ "$sel_rc" -eq 0 ]; then
+    log "selected: $SELECT_COUNT of $SELECT_TOTAL files (episodes $EPISODES_LABEL)"
+    start_torrent || return 1
+    return 0
+  fi
+  if [ "$sel_rc" -eq 3 ]; then
+    if [ "$mode" = "existing" ]; then
+      log "no-file: none of $SELECT_TOTAL files names episode(s) $EPISODES_LABEL — leaving the whole torrent as it is"
+    else
+      log "no-file: none of $SELECT_TOTAL files names episode(s) $EPISODES_LABEL — adding the whole torrent"
+    fi
+    start_torrent || return 1
+    return 0
+  fi
+  return 1
+}
+
 # ---------- already there? ----------
 if [ -n "$INFO_HASH" ]; then
   existing=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":[\"id\",\"hashString\",\"name\",\"downloadDir\"]}}") || exit 1
@@ -156,6 +312,9 @@ if [ -n "$INFO_HASH" ]; then
   if [ "${count:-0}" -gt 0 ]; then
     name=$(printf '%s' "$existing" | jq -r '.arguments.torrents[0].name // "?"')
     log "already-added: \"$name\" ($INFO_HASH) is in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
+    if [ "$NARROW" = "true" ]; then
+      apply_narrow existing || exit 1
+    fi
     exit 0
   fi
 else
@@ -163,8 +322,12 @@ else
 fi
 
 # ---------- add ----------
+add_paused=false
+[ "$NARROW" = "true" ] && add_paused=true
+
 add_args=$(jq -nc --arg src "$SOURCE" --arg dir "$DOWNLOAD_DIR" --arg label "$LABEL" \
-  '{filename: $src, "download-dir": $dir, paused: false, labels: [$label]}')
+  --argjson paused "$add_paused" \
+  '{filename: $src, "download-dir": $dir, paused: $paused, labels: [$label]}')
 
 add_once() {  # add_once <arguments-json> -> response body
   local args="$1"
@@ -181,7 +344,8 @@ if [ "$add_result" != "success" ]; then
   # result — drop the label and retry once so the download still starts.
   log "torrent-add rejected labels (result=$add_result) — retrying without labels"
   add_args=$(jq -nc --arg src "$SOURCE" --arg dir "$DOWNLOAD_DIR" \
-    '{filename: $src, "download-dir": $dir, paused: false}')
+    --argjson paused "$add_paused" \
+    '{filename: $src, "download-dir": $dir, paused: $paused}')
   if ! added=$(add_once "$add_args"); then
     exit 1
   fi
@@ -201,6 +365,9 @@ dup_hash=$(printf '%s' "$added" | jq -r '.arguments["torrent-duplicate"].hashStr
 if [ -n "$dup_hash" ]; then
   dup_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-duplicate"].name // "?"')
   log "already-added: \"$dup_name\" ($dup_hash) was already in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
+  if [ "$NARROW" = "true" ]; then
+    apply_narrow existing || exit 1
+  fi
   exit 0
 fi
 if [ -z "$added_hash" ]; then
@@ -212,4 +379,8 @@ fi
 
 added_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-added"].name // "?"')
 log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
+
+if [ "$NARROW" = "true" ]; then
+  apply_narrow add || exit 1
+fi
 exit 0
