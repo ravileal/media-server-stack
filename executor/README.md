@@ -54,7 +54,8 @@ Variaveis opcionais de cada command:
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
-| `transmission-add` | `TRANSMISSION_ADD_DOWNLOAD_DIR` (`/downloads/anime`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 60`) |
+| `transmission-add` | `TRANSMISSION_ADD_DOWNLOAD_DIR` (`/downloads/anime`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
+| `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 
 Os commands sao **sincronos** (sem background): quem espera e o `timeout_ms` do
 subscriber. Os tetos de tempo (`LICENCA_BR_ESPERA`, `IMPORT_PROGRESSIVO_TIMEOUT`)
@@ -70,7 +71,8 @@ foi feita, sai 0 com uma line explicando.
 | `progressive-import` | `media.imported` | importa os files de um pack conforme terminam de baixar |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
-| `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar |
+| `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
+| `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
 
 ### `transmission-add`
 
@@ -81,20 +83,54 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
 |---|---|
 | `download_id` | so aparece no log (liga o log ao row da queue) |
 | `magnet` / `torrent_url` | uma das duas; `magnet` tem prioridade; nenhuma das duas → **exit 2** |
-| `info_hash` | usado no `torrent-get` de dedupe; ausente → extraido do `xt=urn:btih:` do magnet |
+| `info_hash` | usado no `torrent-get` de dedupe; ausente → extraido do `xt=urn:btih:` do magnet; sem hash o narrowing e pulado |
 | `title` / `series_title` | so log |
+| `season` / `episodes` | contexto do narrowing: quais arquivos do pack nomeiam esses episódios |
+| `narrow_to_episodes` | `true` baixa **só** os arquivos de `episodes`; `false`/ausente baixa o torrent inteiro |
 
 - **Idempotente**: `torrent-get` by hash antes do add; se o torrent ja existe, loga
   `already-added` e sai 0. O `duplicate torrent` do proprio Transmission tambem conta como
   `already-added` (disco nunca recebe duas copias).
+- **Narrowing** (`narrow_to_episodes: true`): o add e feito `paused: true`, o command espera os
+  metadados (`torrent-get` a cada 2 s ate `TRANSMISSION_ADD_METADATA_TIMEOUT`, 40 s), calcula os
+  índices com `scripts/lib/episode-files.sh` e aplica `torrent-set` com `files-wanted` = índices
+  atuais ∪ novos, `files-unwanted` = o resto e `priority-normal` = todos; por fim `torrent-start`.
+  A união e proposital: um segundo grab do mesmo pack **soma** o episódio novo ao que ja estava
+  querido, nunca substitui. O default do Transmission depois do add (todos os arquivos `wanted`)
+  nao conta como selecao e e substituido pelo conjunto que casa. Log de sucesso:
+  `selected: <k> of <n> files (episodes 3)`.
+- **Fallbacks do narrowing**: metadados que nao chegam → `metadata-timeout: <hash> — adding the
+  whole torrent`; nenhum arquivo casando → `no-file: none of <n> files names episode(s) 3 —
+  adding the whole torrent`. Nos dois casos o torrent e iniciado e o exit e **0** (ele ja esta
+  adicionado; retentar para sempre nao resolveria). Sem `info_hash`, `narrow-skipped: no
+  info_hash` e o torrent inteiro e adicionado.
 - **Exit codes**: `0` added ou ja presente; `2` event invalido (sem `EVENT_HUB_EVENT`, JSON
   quebrado, sem magnet e sem url); `1` failure de RPC (rede, HTTP != 200, add recusado) — o caso
   que o hub deve retentar.
 - **`labels`**: Transmission < 3 nao conhece o argumento. Quando o add e recusado, o command loga
-  e retenta **uma** vez sem `labels`, pra o download comecar mesmo assim.
-- **Tempo**: cada `curl` tem `--max-time 20` e o script roda inteiro sob `timeout 60`. O
-  `timeout_ms` do subscriber em `scripts/events.json` e 120 s (folga de 60 s); mexer no teto do
+  e retenta **uma** vez sem `labels` (mantendo o `paused` do narrowing), pra o download comecar
+  mesmo assim.
+- **Tempo**: cada `curl` tem `--max-time 20` e o script roda inteiro sob `timeout 100`. O
+  `timeout_ms` do subscriber em `scripts/events.json` e 120 s (folga de 20 s); mexer no teto do
   script exige mexer no subscriber.
+
+### `transmission-select-files`
+
+Aplica a selecao de arquivos de um pack publicada pelo anime-tracker
+(`download.files-selected`). O event traz **uma** das duas formas:
+
+| forma | efeito |
+|---|---|
+| `files: [3,4,5]` | **substitui** a selecao (modal da fila) |
+| `episodes: [4]` | **soma** os arquivos que nomeiam esses episódios a selecao atual |
+
+As duas juntas (ou nenhuma) → **exit 2**. No modo `episodes` o torrent pode ainda nao estar no
+cliente (o add acabou de ser publicado): o command espera ate
+`TRANSMISSION_SELECT_FILES_WAIT` (20 s, poll de 2 s) e, se nao aparecer, loga `not-live: <hash>`
+e sai **0** — retentar nao resolveria. Se nada mudaria, loga `already-selected` e sai 0; se
+nenhum arquivo casa, loga `no-file` e sai 0. O modo `files` continua sendo substituicao e valida
+os índices contra `files | length`.
+
 
 ## Adicionar um script
 

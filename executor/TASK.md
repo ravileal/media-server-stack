@@ -22,3 +22,7 @@ O event-hub creates um **container descartável** desta image por execução. O 
   file** (sem extensão).
 
 Sem network obrigatória, sem estado, sem mounts. O container morre depois de cada execução.
+
+`scripts/lib/` guarda helpers compartilhados (ex.: `episode-files.sh`, sourced pelos commands).
+Não é um command: o runner só resolve arquivos diretamente em `/scripts`, então `lib/` nunca é
+executado pelo nome.
