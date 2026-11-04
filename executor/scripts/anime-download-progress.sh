@@ -68,8 +68,12 @@ TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
 CURL_TIMEOUT="${ANIME_DOWNLOAD_CURL_TIMEOUT:-10}"
 # Label que o transmission-add.sh poe no torrent do anime; o diretorio entra como segundo
 # criterio para o caso de um torrent antigo (sem label) que a fila do tracker ainda mostra.
-LABEL="${ANIME_DOWNLOAD_LABEL:-anime-tracker}"
-ANIME_DIR_PATH="${ANIME_DOWNLOAD_DIR:-/downloads/anime}"
+# Default so' quando a variavel esta AUSENTE (`-`, nao `:-`): vazio e' escolha do operador e
+# significa "este criterio nao filtra" — com `:-` um vazio viraria o default em silencio e o
+# filtro que o operador desligou continuaria ligado.
+LABEL="${ANIME_DOWNLOAD_LABEL-anime-tracker}"
+ANIME_DIR_PATH="${ANIME_DOWNLOAD_DIR-/downloads/anime}"
+ANIME_DIR_PATH="${ANIME_DIR_PATH%/}"   # /downloads/anime/ e /downloads/anime sao o mesmo diretorio
 EVENT_ID="${EVENT_HUB_EVENT_ID:-}"
 
 if [ -z "$HUB_URL" ]; then
@@ -186,36 +190,11 @@ if ! RESP=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"fields\":$TORRENT_
 fi
 
 SAMPLED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+# O filtro (label/diretorio + "so' em andamento") mora em lib/anime-filter.jq para poder ser
+# testado sem hub nem Transmission (tests/anime-filter.test.sh); os argumentos sao os mesmos.
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TORRENTS=$(printf '%s' "$RESP" | jq -c \
-  --arg label "$LABEL" --arg dir "$ANIME_DIR_PATH" '
-  [ .arguments.torrents[]?
-    # somente o torrent do anime: label do transmission-add ou o diretorio de download
-    | select(
-        (($label != "") and ((.labels // []) | index($label) != null))
-        or ((.downloadDir // "") | startswith($dir))
-      )
-    # somente o que esta em andamento: falta de bytes E status 1..4
-    # (1 check-wait, 2 checking, 3 download-wait, 4 downloading). Parado/parado-para-seed
-    # com falta de bytes nao entra: senao um torrent abandonado publicaria a cada tick.
-    | select((.leftUntilDone // 0) > 0)
-    | (.status // 0) as $st
-    | select([1,2,3,4] | index($st) != null)
-    | {
-        info_hash: (.hashString // "" | ascii_downcase),
-        name: (.name // ""),
-        percent: (((.percentDone // 0) * 1000 | round) / 10),
-        rate_download: (.rateDownload // 0),
-        rate_upload: (.rateUpload // 0),
-        eta_seconds: (.eta // -1),
-        status: (.status // 0),
-        left_bytes: (.leftUntilDone // 0),
-        total_bytes: (.totalSize // 0),
-        downloaded_bytes: (.downloadedEver // 0),
-        download_dir: (.downloadDir // ""),
-        error: (.error // 0),
-        error_string: (.errorString // "")
-      }
-  ]' 2>/dev/null) || {
+  --arg label "$LABEL" --arg dir "$ANIME_DIR_PATH" -f "$SCRIPT_DIR/lib/anime-filter.jq" 2>/dev/null) || {
   log "invalid response from $TRANSMISSION_URL: arguments.torrents not parseable"
   exit 1
 }
