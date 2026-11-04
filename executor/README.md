@@ -43,6 +43,7 @@ APIs do stack (por env, **nunca fixas no codigo**; vem do hub/`.env`):
 | `TRANSMISSION_URL` | sim* | ex.: `http://transmission:9091/transmission/rpc` |
 | `TRANSMISSION_USER` | nao | empty = sem auth |
 | `TRANSMISSION_PASS` | nao | empty = sem auth |
+| `HUB_URL` | sim* | endereco do proprio hub na rede do stack (`http://hub:8095`), repassado ao executor por `--executor-env`: e' por ele que um command devolve dado (`POST /events/<topico>`) |
 | `JUSTWATCH_URL` | nao | default `https://apis.justwatch.com/graphql` |
 
 \* usada pelos commands que falam com o Transmission.
@@ -56,6 +57,7 @@ Variaveis opcionais de cada command:
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
 | `transmission-add` | `TRANSMISSION_ADD_DOWNLOAD_DIR` (`/downloads/anime`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
+| `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 
 Os commands sao **sincronos** (sem background): quem espera e o `timeout_ms` do
 subscriber. Os tetos de tempo (`LICENCA_BR_ESPERA`, `IMPORT_PROGRESSIVO_TIMEOUT`)
@@ -73,6 +75,7 @@ foi feita, sai 0 com uma line explicando.
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
+| `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 1 min) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 
 ### `transmission-add`
 
@@ -131,6 +134,44 @@ e sai **0** — retentar nao resolveria. Se nada mudaria, loga `already-selected
 nenhum arquivo casa, loga `no-file` e sai 0. O modo `files` continua sendo substituicao e valida
 os índices contra `files | length`.
 
+
+### `anime-download-progress`
+
+Adaptador do relogio para o progresso do download. O Transmission nao avisa progresso (o unico
+gancho nativo, `script-torrent-done`, so' fala no fim), entao a atividade `download-progress-tick`
+publica um tick por minuto em `download.progress.tick`, este command pergunta o retrato ao cliente
+e **devolve o dado ao hub** pelo caminho de qualquer producer: `POST /events/download.progress`
+(entrega duravel, com retry) e o mesmo JSON no stdout, que o subscriber declara como
+`output_kind: stream` + `output_topic: download.progress` (canal ao vivo).
+
+**Gate — quem decide se a amostragem existe e' o consumidor.** Antes de falar com o Transmission o
+command pergunta duas coisas ao hub: `GET /topics` (existe subscriber `active` em
+`download.progress`?) e `GET /stream/stats` (tem conexao SSE viva nesse topico?). Sem nenhum dos
+dois ele sai **0** sem consultar o cliente e sem publicar — a atividade fica agendada para sempre,
+mas o custo real (RPC + linha no banco + delivery) so' existe enquanto alguem consome. Publicar
+para ninguem nao e' erro; amostrar para ninguem e' desperdicio.
+
+| field do event publicado | origem no Transmission |
+|---|---|
+| `info_hash` | `hashString`, minusculo — **chave do join** com a fila do anime-tracker |
+| `name`, `download_dir` | `name`, `downloadDir` |
+| `percent` | `percentDone` em 0..100 com 1 decimal |
+| `rate_download` / `rate_upload` | `rateDownload` / `rateUpload` (bytes/s) |
+| `eta_seconds` | `eta` (-1/-2 quando o cliente nao sabe) |
+| `status` | `status` do Transmission (1 check-wait, 2 checking, 3 download-wait, 4 downloading, 5/6 seed) |
+| `left_bytes` / `total_bytes` / `downloaded_bytes` | `leftUntilDone` / `totalSize` / `downloadedEver` |
+| `error` / `error_string` | `error` / `errorString` |
+
+So' entra torrent **do anime** (label `anime-tracker` do `transmission-add` ou `downloadDir` sob
+`/downloads/anime`) **em andamento** (falta de bytes e status 1..4). Terminado, parado ou de outro
+diretorio fica fora: o fim quem anuncia e' o `download.completed` do gancho do Transmission, e um
+torrent abandonado nao pode publicar a cada minuto. Sem nenhum torrent em andamento o script nao
+publica nada (sai 0).
+
+Prova medida (`/tmp/e2e-progress/run.sh`, hub + Transmission falso descartaveis, 20/20 PASS): gate
+fechado = 0 consultas ao RPC e 0 events; SSE conectado = event publicado e recebido com o torrent
+certo; subscriber declarado = delivery `delivered`; e o intervalo disparou sozinho, 1 consulta por
+event publicado.
 
 ## Adicionar um script
 

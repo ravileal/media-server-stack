@@ -46,6 +46,8 @@ COMMAND_SERVICE = {
     "progressive-import": "sonarr",
     # producer do anime (ANIME=1): o command fala com o proprio Transmission
     "transmission-add": "transmission",
+    # sampler de progresso: pergunta o retrato ao MESMO Transmission
+    "anime-download-progress": "transmission",
     "echo": "",
 }
 
@@ -91,7 +93,7 @@ def parse_args(argv):
 
 
 def merge_anime(data, anime):
-    """Acrescenta os topicos/producers do bloco `anime` (so' com --anime)."""
+    """Acrescenta os topicos/producers/activities do bloco `anime` (so' com --anime)."""
     topics = data.setdefault("topics", {})
     producers = data.setdefault("producers", {})
     for name, body in (anime.get("topics") or {}).items():
@@ -104,6 +106,17 @@ def merge_anime(data, anime):
             print(f"   AVISO: producer {name} existe nos dois blocos — mantido o do bloco base")
             continue
         producers[name] = body
+    # A agenda do bloco anime (o tick do sampler de progresso) entra como qualquer outra
+    # atividade: o hub reconcilia a chave `activities` no boot, nao no cliente.
+    activities = anime.get("activities") or []
+    if activities:
+        destino = data.setdefault("activities", [])
+        existentes = {a.get("slug") for a in destino}
+        for act in activities:
+            if act.get("slug") in existentes:
+                print(f"   AVISO: atividade {act.get('slug')} existe nos dois blocos — mantida a do bloco base")
+                continue
+            destino.append(act)
 
 
 def main(argv):

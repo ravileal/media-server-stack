@@ -45,7 +45,11 @@ services:
               "--executor-env", "PLEX_TOKEN",
               "--executor-env", "TRANSMISSION_URL",
               "--executor-env", "TRANSMISSION_USER",
-              "--executor-env", "TRANSMISSION_PASS"]
+              "--executor-env", "TRANSMISSION_PASS",
+              # o command que devolve dado ao hub (sampler de progresso do anime) precisa do
+              # endereco do proprio hub dentro da rede do stack: o executor nasce em outro
+              # container, entao 127.0.0.1 no script apontaria para ele mesmo
+              "--executor-env", "HUB_URL"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
@@ -65,6 +69,9 @@ services:
       - PLEX_TOKEN=${PLEX_TOKEN:-}
       - TRANSMISSION_USER=${TRANSMISSION_USER:-}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
+      # endereco do hub na rede do stack, repassado ao executor (--executor-env HUB_URL):
+      # e' por aqui que um command devolve dado ao hub (POST /events/<topico>)
+      - HUB_URL=${HUB_URL:-http://hub:8095}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)
