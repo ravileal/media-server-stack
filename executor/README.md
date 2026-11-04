@@ -55,9 +55,16 @@ Variaveis opcionais de cada command:
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
-| `transmission-add` | `TRANSMISSION_ADD_DOWNLOAD_DIR` (`/downloads/anime`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
+| `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
+
+`ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
+grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
+diretorio; variavel vazia desliga o criterio em vez de casar com tudo). Os dois chegam ao executor
+pelo `--executor-env` do `docker-compose.hub.yml`, que le do `.env` — mudar o destino do download e'
+uma variavel so, nunca um `sed` no script. A regra do filtro mora em `scripts/lib/anime-filter.jq`
+(rodada pelo `jq -f`), entao `tests/anime-filter.test.sh` a exercita sem hub nem Transmission.
 
 Os commands sao **sincronos** (sem background): quem espera e o `timeout_ms` do
 subscriber. Os tetos de tempo (`LICENCA_BR_ESPERA`, `IMPORT_PROGRESSIVO_TIMEOUT`)

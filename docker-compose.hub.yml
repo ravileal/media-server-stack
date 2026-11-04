@@ -49,7 +49,13 @@ services:
               # o command que devolve dado ao hub (sampler de progresso do anime) precisa do
               # endereco do proprio hub dentro da rede do stack: o executor nasce em outro
               # container, entao 127.0.0.1 no script apontaria para ele mesmo
-              "--executor-env", "HUB_URL"]
+              "--executor-env", "HUB_URL",
+              # filtro do fluxo de anime (ANIME=1): o diretorio e o label que identificam o
+              # torrent do anime no Transmission sao lidos pelos DOIS commands do fluxo
+              # (`transmission-add` grava, `anime-download-progress` filtra). Sem repassar,
+              # cada script cairia no proprio default e um override no .env ficaria pela metade.
+              "--executor-env", "ANIME_DOWNLOAD_DIR",
+              "--executor-env", "ANIME_DOWNLOAD_LABEL"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
@@ -72,6 +78,15 @@ services:
       # endereco do hub na rede do stack, repassado ao executor (--executor-env HUB_URL):
       # e' por aqui que um command devolve dado ao hub (POST /events/<topico>)
       - HUB_URL=${HUB_URL:-http://hub:8095}
+      # destino do torrent do anime e o label que o marca (dentro dos containers, onde o
+      # Transmission enxerga o download): o `transmission-add` grava o torrent ali e o
+      # `anime-download-progress` filtra por esses dois. Caminho de HOST nao serve — os dois
+      # commands rodam dentro da rede do stack.
+      # `-` e nao `:-`: vazio e' escolha do operador e chega vazio no executor ("este criterio
+      # nao filtra"); com `:-` o vazio voltaria a ser o default e o filtro desligado continuaria
+      # ligado. Onde a variavel esta ausente, o default abaixo vale.
+      - ANIME_DOWNLOAD_DIR=${ANIME_DOWNLOAD_DIR-/downloads/anime}
+      - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anime-tracker}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)

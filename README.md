@@ -654,6 +654,16 @@ conexão SSE viva ali; sem ninguém ele sai 0 sem consultar o cliente e sem grav
 anime-tracker consumir, declare o webhook dele no `download.progress` (ou abra
 `GET /stream?topic=download.progress`); contrato do payload em `anime-tracker/docs/contracts.md`.
 
+**Filtro do retrato:** o sampler não devolve a fila do Transmission inteira — seleciona o torrent do
+anime pelo **label** que o `transmission-add` escreve *ou* pelo **diretório** de download, e só o que
+está em andamento (falta de bytes com status `1..4`). As duas variáveis são as mesmas dos dois
+commands (`ANIME_DOWNLOAD_LABEL`, `ANIME_DOWNLOAD_DIR`, default `anime-tracker` e
+`/downloads/anime`, caminho **dentro** dos containers) e chegam ao executor pelo `--executor-env` do
+`docker-compose.hub.yml`: override vai no `.env`, nunca no script. Variável vazia desliga o critério
+correspondente — um diretório vazio não vira "casa com tudo". O diretório casa ele mesmo ou um
+caminho **dentro** dele: `/downloads/anime-alt` não é filho de `/downloads/anime` e não entra no
+retrato (regra em `executor/scripts/lib/anime-filter.jq`, coberta por `executor/tests/anime-filter.test.sh`).
+
 ### O serviço `anime-tracker`
 
 Uma imagem, um processo, **um ingress**: o build da api embute o bundle web em `/web` e o próprio

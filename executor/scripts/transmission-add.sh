@@ -74,8 +74,11 @@ METADATA_TIMEOUT="${TRANSMISSION_ADD_METADATA_TIMEOUT:-40}"
 case "$METADATA_TIMEOUT" in
   ''|*[!0-9]*) METADATA_TIMEOUT=40 ;;
 esac
-DOWNLOAD_DIR="${TRANSMISSION_ADD_DOWNLOAD_DIR:-/downloads/anime}"
-LABEL="anime-tracker"
+# Diretorio e label que marcam o torrent do anime. Sao os MESMOS nomes lidos pelo sampler
+# `anime-download-progress` (que filtra a fila por eles): quem muda o destino do download muda
+# aqui e o retrato acompanha, sem os dois scripts divergirem.
+DOWNLOAD_DIR="${ANIME_DOWNLOAD_DIR:-/downloads/anime}"
+LABEL="${ANIME_DOWNLOAD_LABEL:-anime-tracker}"
 TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats"]'
 
 # ---------- event ----------
