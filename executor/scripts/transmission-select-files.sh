@@ -7,8 +7,11 @@
 # o unico lugar que fala com o cliente, entao uma requisicao da web nunca fica
 # presa num Transmission lento.
 #
-# Input: EVENT_HUB_EVENT (JSON) com download_id, info_hash e files (array de
-#        indices 0-based, crescente) — docs/contracts.md: "download.files-selected".
+# Input: EVENT_HUB_EVENT (JSON) com download_id, info_hash e UMA das formas:
+#   files:    [3,4,5]  indices 0-based; SUBSTITUI a selecao (modal da fila)
+#   episodes: [4]      soma os arquivos desses episodios (T19.3)
+#        docs/contracts.md: "download.files-selected". As duas juntas (ou
+#        nenhuma) -> event invalido, exit 2.
 # APIs por env (nunca fixas no codigo):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth)
@@ -17,18 +20,18 @@
 #   command substitution, e um log em stdout entraria no JSON.
 #
 # Exit codes (o hub retenta com != 0):
-#   0  selection applied, or the torrent already had exactly that selection
-#   2  invalid event (no event JSON, no info_hash, empty files)
+#   0  selection applied, already selected, not live yet, or no file matches
+#   2  invalid event (no event JSON, no info_hash, both/neither modes, empty list)
 #   1  RPC failure (unreachable, HTTP != 200, Transmission refused the set)
 #
 # Idempotente: compara o `fileStats` atual com a selecao pedida e sai com 0
 # (`already-selected`) quando nada mudaria. Torrent fora do cliente tambem
-# sai com 0: nao ha o que selecionar e retentar nao resolve.
+# sai com 0 (`not-live`): nao ha o que selecionar e retentar nao resolve.
 #
 # Time budget: cada curl e' capado em TRANSMISSION_SELECT_FILES_CURL_TIMEOUT
-# (20 s) e o script inteiro re-executa sob `timeout 60`, bem dentro do
-# timeout_ms (120 s) do subscriber em scripts/events.json. Nao aumente o
-# timeout do subscriber sem aumentar este cap.
+# (20 s), espera ate TRANSMISSION_SELECT_FILES_WAIT (20 s) o torrent aparecer e
+# o script inteiro re-executa sob `timeout 100`, bem dentro do timeout_ms
+# (120 s) do subscriber em scripts/events.json.
 # ============================================================
 set -euo pipefail
 
@@ -39,15 +42,19 @@ export PATH
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | transmission-select-files | $*" >&2; }
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=lib/episode-files.sh
+. "$SCRIPT_DIR/lib/episode-files.sh"
+
 # ---------- hard cap around the whole script ----------
 # The guard var keeps the re-exec from looping: only the outer process wraps.
 if [ -z "${TRANSMISSION_SELECT_FILES_UNDER_TIMEOUT:-}" ]; then
   export TRANSMISSION_SELECT_FILES_UNDER_TIMEOUT=1
   if command -v timeout >/dev/null 2>&1; then
     rc=0
-    timeout --signal=TERM 60 bash "$0" "$@" || rc=$?
+    timeout --signal=TERM 100 bash "$0" "$@" || rc=$?
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-      log "hard cap of 60s reached — giving up so the hub can retry"
+      log "hard cap of 100s reached — giving up so the hub can retry"
       exit 1
     fi
     exit "$rc"
@@ -56,6 +63,11 @@ fi
 
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 CURL_TIMEOUT="${TRANSMISSION_SELECT_FILES_CURL_TIMEOUT:-20}"
+WAIT="${TRANSMISSION_SELECT_FILES_WAIT:-20}"
+case "$WAIT" in
+  ''|*[!0-9]*) WAIT=20 ;;
+esac
+TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats"]'
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -78,12 +90,43 @@ if [ -z "$INFO_HASH" ]; then
 fi
 INFO_HASH=$(printf '%s' "$INFO_HASH" | tr 'A-Z' 'a-z')
 
-if ! printf '%s' "$EVENT_JSON" | jq -e '
-      .files | type == "array" and length > 0
-      and all(.[]; type == "number" and . == floor and . >= 0)
-    ' >/dev/null 2>&1; then
-  log "invalid event: files must be a non-empty array of file indices (download_id=${DOWNLOAD_ID:-?})"
+HAS_FILES=false
+HAS_EPISODES=false
+if printf '%s' "$EVENT_JSON" | jq -e 'has("files")' >/dev/null 2>&1; then HAS_FILES=true; fi
+if printf '%s' "$EVENT_JSON" | jq -e 'has("episodes")' >/dev/null 2>&1; then HAS_EPISODES=true; fi
+
+if [ "$HAS_FILES" = "$HAS_EPISODES" ]; then
+  log "invalid event: send exactly one of files or episodes (download_id=${DOWNLOAD_ID:-?})"
   exit 2
+fi
+
+MODE=files
+EPISODES_JSON='[]'
+EPISODES_LABEL=''
+SEASON=''
+if [ "$HAS_EPISODES" = true ]; then
+  MODE=episodes
+  EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
+    (.episodes // [])
+    | if type == "array"
+      then map(select(type == "number" and . == floor and . >= 0))
+      else []
+      end
+  ' 2>/dev/null || echo '[]')
+  EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
+  SEASON=$(jval '.season')
+  if [ "$(printf '%s' "$EPISODES_JSON" | jq -r 'length')" -eq 0 ]; then
+    log "invalid event: episodes must be a non-empty array of episode numbers (download_id=${DOWNLOAD_ID:-?})"
+    exit 2
+  fi
+else
+  if ! printf '%s' "$EVENT_JSON" | jq -e '
+        .files | type == "array" and length > 0
+        and all(.[]; type == "number" and . == floor and . >= 0)
+      ' >/dev/null 2>&1; then
+    log "invalid event: files must be a non-empty array of file indices (download_id=${DOWNLOAD_ID:-?})"
+    exit 2
+  fi
 fi
 
 # ---------- RPC (session-id handshake) ----------
@@ -133,45 +176,79 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
   return 1
 }
 
-# ---------- files of the torrent ----------
-files_json=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":[\"id\",\"name\",\"files\",\"fileStats\"]}}") || exit 1
-result=$(printf '%s' "$files_json" | jq -r '.result // empty' 2>/dev/null || true)
-if [ "$result" != "success" ]; then
-  log "rpc failed: torrent-get answered result=$result"
-  exit 1
-fi
-
-count=$(printf '%s' "$files_json" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
-if [ "${count:-0}" -eq 0 ]; then
-  log "torrent not in Transmission ($INFO_HASH) — nothing to select (download_id=${DOWNLOAD_ID:-?})"
-  exit 0
-fi
+# ---------- wait for the torrent to be live ----------
+# The add may have been published seconds ago; a torrent that has not appeared
+# yet is not an error (exit 1 would make the hub retry forever).
+deadline=$((SECONDS + WAIT))
+while :; do
+  files_json=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":$TORRENT_FIELDS}}") || exit 1
+  result=$(printf '%s' "$files_json" | jq -r '.result // empty' 2>/dev/null || true)
+  if [ "$result" != "success" ]; then
+    log "rpc failed: torrent-get answered result=$result"
+    exit 1
+  fi
+  count=$(printf '%s' "$files_json" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
+  if [ "${count:-0}" -gt 0 ]; then
+    break
+  fi
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    log "not-live: $INFO_HASH — torrent is not in Transmission yet (download_id=${DOWNLOAD_ID:-?})"
+    exit 0
+  fi
+  sleep 2
+done
 
 name=$(printf '%s' "$files_json" | jq -r '.arguments.torrents[0].name // "?"')
 total=$(printf '%s' "$files_json" | jq -r '.arguments.torrents[0].files | length')
-
-wanted=$(printf '%s' "$EVENT_JSON" | jq -c --argjson total "$total" \
-  '[.files[] | select(. < $total)] | unique')
-if [ "$(printf '%s' "$wanted" | jq -r 'length')" -eq 0 ]; then
-  log "invalid event: none of the requested indices exist in \"$name\" ($total files, download_id=${DOWNLOAD_ID:-?})"
-  exit 2
+if [ "${total:-0}" -eq 0 ]; then
+  # Metadata still missing: there is nothing to select yet.
+  log "not-live: $INFO_HASH — metadata is not available yet (download_id=${DOWNLOAD_ID:-?})"
+  exit 0
 fi
 
 current=$(printf '%s' "$files_json" | jq -c \
   '[.arguments.torrents[0].fileStats // [] | to_entries[] | select(.value.wanted == true) | .key] | sort | unique')
-wanted_sorted=$(printf '%s' "$wanted" | jq -c 'sort')
+
+if [ "$MODE" = "files" ]; then
+  wanted=$(printf '%s' "$EVENT_JSON" | jq -c --argjson total "$total" \
+    '[.files[] | select(. < $total)] | unique')
+  if [ "$(printf '%s' "$wanted" | jq -r 'length')" -eq 0 ]; then
+    log "invalid event: none of the requested indices exist in \"$name\" ($total files, download_id=${DOWNLOAD_ID:-?})"
+    exit 2
+  fi
+  wanted_sorted=$(printf '%s' "$wanted" | jq -c 'sort')
+  log_suffix=""
+else
+  # Union: a second grab of the same pack adds the new episode to what was
+  # already wanted. Transmission's default "all files wanted" is not a user
+  # selection, so it is replaced by the matching set (T19.3).
+  current_for_union="$current"
+  if [ "$(printf '%s' "$current" | jq -r 'length')" -ge "$total" ]; then
+    current_for_union='[]'
+  fi
+  names=$(printf '%s' "$files_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
+  matched=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
+  if [ "$(printf '%s' "$matched" | jq -r 'length')" -eq 0 ]; then
+    log "no-file: none of $total files names episode(s) $EPISODES_LABEL — nothing to select (download_id=${DOWNLOAD_ID:-?})"
+    exit 0
+  fi
+  wanted=$(jq -nc --argjson current "$current_for_union" --argjson matched "$matched" \
+    '$current + $matched | unique | sort')
+  wanted_sorted=$(printf '%s' "$wanted" | jq -c '.')
+  log_suffix=" (episodes $EPISODES_LABEL)"
+fi
 
 if [ "$wanted_sorted" = "$current" ]; then
   log "already-selected: \"$name\" ($INFO_HASH) already downloads $(printf '%s' "$wanted" | jq -r 'length') of $total files (download_id=${DOWNLOAD_ID:-?})"
   exit 0
 fi
 
-unwanted=$(jq -nc --argjson wanted "$wanted" --argjson total "$total" \
+unwanted=$(jq -nc --argjson wanted "$wanted_sorted" --argjson total "$total" \
   '[range(0; $total)] - $wanted')
 all=$(jq -nc --argjson total "$total" '[range(0; $total)]')
 
 set_body=$(jq -nc --arg hash "$INFO_HASH" \
-  --argjson wanted "$wanted" --argjson unwanted "$unwanted" --argjson all "$all" \
+  --argjson wanted "$wanted_sorted" --argjson unwanted "$unwanted" --argjson all "$all" \
   '{"method":"torrent-set","arguments":{
       ids: [$hash],
       "files-wanted": $wanted,
@@ -188,6 +265,6 @@ if [ "$set_result" != "success" ]; then
   exit 1
 fi
 
-selected=$(printf '%s' "$wanted" | jq -r 'length')
-log "selected: $selected of $total files (download_id=${DOWNLOAD_ID:-?}) name=\"$name\""
+selected=$(printf '%s' "$wanted_sorted" | jq -r 'length')
+log "selected: $selected of $total files$log_suffix (download_id=${DOWNLOAD_ID:-?}) name=\"$name\""
 exit 0
