@@ -2056,3 +2056,48 @@ Entregue no hub **1.3.1** (`ghcr.io/ravileal/event-hub:1.3.1`), rodando no prod.
 **Medições no prod (1.3.1):** `/status` → `version=1.3.1`, 8 topics, 0 events; `Host: hub.localhost`
 (32560 e porta 80) → **200**; log do boot sem ERROR/panic; imagem 1.3.1 se auto-reporta 1.3.1
 (nenhum atraso de versão no artefato publicado).
+
+### E24. Stream ao vivo no hub (SSE) — **ENTREGUE no código em 04/11/2026, falta release**
+
+**Pedido:** o anime-tracker precisa mostrar progresso em tempo real na tela. Decisão do user: o
+stream é **produto separado** das deliveries — fire-and-forget para quem publica, sem retry.
+
+- `GET /stream?topic=a,b` (SSE), `POST /stream/{topic}` (objeto = 1 mensagem, array = lote) e
+  `GET /stream/stats` + `/status.stream` para presença. Nada vai para o SQLite, sem retry, sem
+  replay: quem perdeu ressincroniza por REST.
+- `command` ganhou `output_kind=stream` + `output_topic`: o stdout (objeto ou lote) é publicado
+  depois de a entrega ficar `delivered` — falha de stream nunca muda o resultado da entrega. O
+  stdout bruto é lido separado de `attempts.output` (que concatena stderr e corta em 2 KiB).
+- Prova no binário real: `curl -N` recebeu `ready` + 3 `event: message` (1 publish direto + 2 do
+  batch de um container descartável), `receivers=1` com uma conexão e delivery `delivered`.
+- Pendente: (a) release/tag do hub e bump do `HUB_IMAGE` no compose; (b) seção do stream no
+  dashboard (presença por tópico já sai em `/status.stream`, a página ainda não desenha);
+  (c) métodos de stream nos SDKs npm/python — hoje só REST; (d) `Last-Event-ID`/replay ficou fora
+  por decisão (stream não é fila).
+
+### E25. Progresso do download do anime amostrado pelo hub — **ENTREGUE no código em 04/11/2026, falta deploy e consumidor**
+
+**Pedido:** barra de progresso na tela do anime-tracker sem serviço novo e sem webhook paralelo —
+relógio no hub, dado de volta pelo caminho normal de event.
+
+- Atividade `download-progress-tick` (`interval_minutes: 1`) publica o tick em
+  `download.progress.tick`; o command `anime-download-progress` (novo, no executor) faz
+  `torrent-get` com `hashString/percentDone/rateDownload/rateUpload/eta/status/leftUntilDone` e
+  devolve o retrato em `download.progress` — `POST /events/download.progress` (delivery com retry)
+  **e** stdout, que o subscriber declara como `output_kind: stream` + `output_topic` (canal ao vivo).
+- **Gate por consumo:** antes de falar com o cliente o command lê `/topics` (subscriber `active` no
+  tópico de saída?) e `/stream/stats` (conexão SSE viva?). Sem nenhum dos dois, sai 0 sem RPC e sem
+  event. A atividade fica agendada para sempre; o custo só existe enquanto alguém consome.
+- Só entra torrent do anime (label `anime-tracker` ou `downloadDir` sob `/downloads/anime`) **em
+  andamento** (falta de bytes + status 1..4). Sem torrent em andamento não publica: o fim é o
+  `download.completed`, e torrent abandonado não pode publicar a cada minuto.
+- Prova medida (`/tmp/e2e-progress/run.sh`, hub + Transmission falso descartáveis, **20/20 PASS**):
+  gate fechado = 0 consultas ao RPC e 0 events; SSE conectado = event recebido com o torrent certo
+  (`percent=42.7`, os 3 torrents fora do filtro ausentes); subscriber declarado = delivery
+  `delivered`; intervalo disparou sozinho com 1 consulta por event.
+- Hub: `validate()` agora recusa boot com atividade apontando tópico fora da seção `topics`
+  (antes o slot morria em `topic_not_found` a cada tick, sem erro no boot).
+- Pendente: (a) rebuild de `hub-executor:local` + `docker restart` do hub para a topologia nova
+  entrar (o agendador reconcilia no boot); (b) o anime-tracker declarar o webhook dele em
+  `download.progress` (ou abrir `GET /stream?topic=download.progress`) — enquanto ninguém declarar,
+  a amostragem fica desligada por desenho; (c) barra na UI consumindo o payload.
