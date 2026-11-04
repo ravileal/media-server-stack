@@ -148,3 +148,22 @@ arquivos `S01E01` … `S01E12`, todos `wanted: true`, 100 % baixado.
    único `wanted` (o modo substituição continua funcionando).
 5. Restaurar: `torrent-set files-wanted [0..11]` e registrar no relatório que o fixture voltou ao estado
    inicial.
+
+## Medido (4 Nov 2026, mergeado em `main`)
+
+- `bash executor/tests/episode-files.test.sh` → **9 de 9 casos ok** (S01E03 com season 1 e com season 2,
+  ` - 04`, `S01E07`, `S01E13` contra o episódio 1, `[E2E0001]` contra 1, `1080p` contra 80, dois ` - 05`
+  ambíguos, lista vazia).
+- `docker build -t hub-executor:local executor` a partir de `main` → imagem nova; `__list__` responde
+  `disponiveis: echo, jellyfin-refresh, license-br, plex-refresh, prioritize-episodes, progressive-import,
+  transmission-add, transmission-select-files`.
+- Prova live contra o Transmission do sandbox (`127.0.0.1:8491`), torrent `59788cf2…`
+  (BOCCHI THE ROCK S01, 12 arquivos `S01E01`…`S01E12`, 100 % baixado, todos queridos):
+  - `episodes:[3]` + `narrow_to_episodes:true` → exit 0, log `selected: 1 of 12 files (episodes 3)`,
+    `fileStats` com **um** querido (índice 2, `S01E03`);
+  - `episodes:[4]` → `selected: 2 of 12 files (episodes 4)`, queridos `[2,3]` — união, não substituição;
+  - evento **sem** `narrow_to_episodes` → `already-added` e nenhuma mudança de seleção;
+  - `transmission-select-files` com `episodes:[6]` → 1 de 12 (`S01E06`); com `files:[0]` → 1 de 12
+    (modo substituição intacto); sem `files` nem `episodes` → exit 2
+    `invalid event: send exactly one of files or episodes`.
+  - Fixture restaurado no fim: 12 de 12 arquivos queridos.
