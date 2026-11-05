@@ -2321,7 +2321,7 @@ coisa daquele torrent ainda está na biblioteca:
 
 | `torrent_action` | efeito no executor |
 |---|---|
-| `keep` | ainda há episódio do pack na biblioteca: o torrent **fica** no Transmission e só o arquivo excluído sai do wanted set (`torrent-set` com `files-unwanted: [índice]`), achado pelo basename de `path` contra os `files[].name` do `torrent-get` |
+| `keep` | ainda há episódio do pack na biblioteca: o torrent **fica** no Transmission e só o arquivo excluído sai do wanted set (`torrent-set` com `files-unwanted: [índice]`), achado por `torrent_path` (o nome que o torrent dá ao arquivo, caminho completo) contra os `files[].name` do `torrent-get`; sem o campo, cai no basename de `path` (event antigo) |
 | `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto |
 | ausente | event enfileirado antes do campo existir: vale `remove`, exatamente o comportamento anterior |
 
@@ -2331,9 +2331,11 @@ coisa daquele torrent ainda está na biblioteca:
 - Exit codes: `0` removido, arquivo desmarcado, já ausente, já fora do wanted set ou sem hash
   utilizável; `2` event inválido; `1` failure de RPC (o único que vale retry). O handshake 409 e o
   `--max-time` são os mesmos comandos irmãos.
-- **Prova sem docker:** `executor/tests/transmission-remove.test.sh` (RPC falso em loopback, 71
+- **Prova sem docker:** `executor/tests/transmission-remove.test.sh` (RPC falso em loopback, 83
   casos) e `executor/tests/info-hash.test.sh` (10 casos) passam; a suíte inteira do executor fica
-  verde. O teste cobre `keep` desmarcando exatamente o índice do basename sem `torrent-remove`,
+  verde. O teste cobre `keep` desmarcando exatamente o índice achado por `torrent_path` quando a
+  biblioteca renomeou o arquivo, e por basename quando o event não traz o campo, sempre sem
+  `torrent-remove`,
   `keep` sem match / torrent de um arquivo / sem lista de arquivos / já ausente / já fora do wanted
   set, basename repetido em dois diretórios, `remove` e campo ausente com `delete-local-data: true`,
   e ação desconhecida.

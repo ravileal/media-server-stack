@@ -192,12 +192,16 @@ coisa daquele torrent ainda está na biblioteca:
 | `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto |
 | ausente | event enfileirado antes do campo existir: vale `remove`, exatamente o comportamento anterior |
 
-- **Como o `keep` acha o arquivo**: o event traz `path`, que é o caminho na biblioteca (pós-import),
-  enquanto o torrent nomeia seus arquivos relativo ao `downloadDir`. A comparação é pelo basename:
-  `basename(path)` contra o basename de cada `files[].name` do `torrent-get` (o campo `files` só é
-  pedido nesse modo — a lista de um pack é a maior parte do payload). Se o mesmo basename aparecer
-  em dois diretórios do pack, todos os índices casados entram no `files-unwanted`.
-- **`keep` nunca remove o torrent**: sem arquivo casando (`keep: no file named ...`), torrent com um
+- **Como o `keep` acha o arquivo**: `path` é o caminho na biblioteca (pós-import) e o torrent nomeia
+  seus arquivos relativo ao `downloadDir`, então `basename(path)` quase nunca é um nome que o cliente
+  conhece — o importador renomeia para `<Série> - S01E02 - <Título>.mkv`. A chave exata é
+  `torrent_path`, o nome que o próprio torrent carrega para aquele arquivo e que o api gravou no
+  import: quando o event traz o campo, a comparação é `files[].name == torrent_path` (caminho
+  completo). Sem o campo — event enfileirado antes dele existir — sobra o basename de `path` contra o
+  basename de cada `files[].name`. O campo `files` só é pedido nesse modo, porque a lista de um pack é
+  a maior parte do payload; o mesmo predicado vale para achar o índice e para ler o `wanted` em
+  `fileStats`, então o índice conferido e o índice enviado não podem divergir.
+- **`keep` nunca remove o torrent**: sem arquivo casando (`keep: no file matched (torrent_path|basename) ...`), torrent com um
   único arquivo (desmarcar o único arquivo deixaria o wanted set vazio) ou `path` ausente no event,
   o command loga e sai **0** sem nenhum RPC que muda o cliente.
 - **`delete-local-data: true` é o contrato do `remove`**: o api do anime-tracker só manda `remove`
@@ -220,11 +224,12 @@ coisa daquele torrent ainda está na biblioteca:
   roda inteiro sob `timeout 100`; o `timeout_ms` do subscriber em `scripts/events.json` é 120 s.
 - **Prova sem docker**: `executor/tests/transmission-remove.test.sh` sobe um RPC falso em loopback
   (handshake 409, `torrent-get` com um pack de 4 arquivos, `torrent-remove`/`torrent-set` com
-  resultado configurável) e roda o script real contra ele: 71 asserções cobrem os exits 0/1/2, os
-  skips, o hash normalizado no `ids`, `keep` desmarcando exatamente o índice do basename e sem
-  nenhum `torrent-remove`, `keep` sem match / torrent de um arquivo / sem lista de arquivos / já
-  ausente / já fora do wanted set, basename repetido em dois diretórios, `remove` e campo ausente
-  com `delete-local-data: true`, ação desconhecida e o `Authorization`.
+  resultado configurável) e roda o script real contra ele: 83 asserções cobrem os exits 0/1/2, os
+  skips, o hash normalizado no `ids`, `keep` desmarcando exatamente o índice achado por `torrent_path`
+  (arquivo renomeado na biblioteca) e por basename (event antigo, sem o campo), sem nenhum
+  `torrent-remove`, `keep` sem match / torrent de um arquivo / sem lista de arquivos / já ausente /
+  já fora do wanted set, basename repetido em dois diretórios, `remove` e campo ausente com
+  `delete-local-data: true`, ação desconhecida e o `Authorization`.
 
 
 ### `anime-download-progress`

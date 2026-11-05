@@ -232,18 +232,34 @@ if [ "$ACTION" = keep ]; then
     log "keep: \"$name\" ($INFO_HASH) carries $file_total file(s) — no other episode to preserve, torrent left in place (event=${EVENT_HUB_EVENT_ID:-?})"
     exit 0
   fi
-  # The event path is the library path (post-import rename) while the torrent names
-  # its files relative to downloadDir: only the basename can be compared. A pack can
-  # carry the same basename twice in different directories — every match is taken.
-  matching=$(printf '%s' "$get_json" | jq -c --arg base "$DELETE_BASE" \
-    '[ .arguments.torrents[0].files | to_entries[]
-       | select((.value.name | split("/") | last) == $base) | .key ]')
+  # The client names its files relative to downloadDir, and `path` is the *library* copy, which the
+  # importer renamed (`<Series> - S01E02 - <Title>.mkv`): basename(path) is usually NOT a name
+  # Transmission has. `torrent_path` — the name the api recorded at import — is the exact key, and it
+  # is used whenever the event carries it. Without it (a row imported before T25.3) the basename is
+  # the only guess left, kept for a release whose file names the importer left alone.
+  TORRENT_PATH=$(printf '%s' "$EVENT_JSON" | jq -r '.torrent_path // empty' 2>/dev/null || true)
+  if [ -n "$TORRENT_PATH" ]; then
+    MATCH_KEY=$TORRENT_PATH
+    MATCH_EXACT=1
+    MATCH_LABEL=torrent_path
+  else
+    MATCH_KEY=$DELETE_BASE
+    MATCH_EXACT=0
+    MATCH_LABEL=basename
+  fi
+  # One predicate for both queries below, so the index that is checked and the index that is set
+  # can never drift apart. A pack can carry the same name twice in different directories (only when
+  # matching by basename): every match is taken.
+  MATCH_DEF='def hit: if $exact == "1" then .value.name == $key
+             else (.value.name | split("/") | last) == $key end;'
+  matching=$(printf '%s' "$get_json" | jq -c --arg key "$MATCH_KEY" --arg exact "$MATCH_EXACT" \
+    "$MATCH_DEF"'[ .arguments.torrents[0].files | to_entries[] | select(hit) | .key ]')
   match_count=$(printf '%s' "$matching" | jq -r 'length' 2>/dev/null || echo 0)
   case "$match_count" in
     ''|*[!0-9]*) match_count=0 ;;
   esac
   if [ "$match_count" -eq 0 ]; then
-    log "keep: no file named \"$DELETE_BASE\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
+    log "keep: no file matched ($MATCH_LABEL) \"$MATCH_KEY\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
     exit 0
   fi
   # Already unwanted (a redelivery, or the user unselected it by hand): re-sending
@@ -253,10 +269,11 @@ if [ "$ACTION" = keep ]; then
   # answers without fileStats is treated as "all wanted" and the set is sent again. `//` is
   # NOT a fallback for a missing key here: it also swallows `false` and would read an unwanted
   # file as wanted, so the membership test is explicit.
-  still_wanted=$(printf '%s' "$get_json" | jq -c --arg base "$DELETE_BASE" \
-    '(.arguments.torrents[0].fileStats // []) as $stats
+  still_wanted=$(printf '%s' "$get_json" | jq -c --arg key "$MATCH_KEY" --arg exact "$MATCH_EXACT" \
+    "$MATCH_DEF"'
+     (.arguments.torrents[0].fileStats // []) as $stats
      | [ .arguments.torrents[0].files | to_entries[]
-         | select((.value.name | split("/") | last) == $base)
+         | select(hit)
          | .key as $idx
          | select((($stats[$idx] // {}) | .wanted) != false)
          | $idx ]')
@@ -265,7 +282,7 @@ if [ "$ACTION" = keep ]; then
     ''|*[!0-9]*) wanted_count=0 ;;
   esac
   if [ "$wanted_count" -eq 0 ]; then
-    log "already-unwanted: \"$DELETE_BASE\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
+    log "already-unwanted: ($MATCH_LABEL) \"$MATCH_KEY\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
     exit 0
   fi
   set_body=$(jq -nc --arg hash "$INFO_HASH" --argjson idx "$matching" \
@@ -278,7 +295,7 @@ if [ "$ACTION" = keep ]; then
     echo >&2
     exit 1
   fi
-  log "kept: \"$name\" ($INFO_HASH) unselected index $(printf '%s' "$matching" | jq -r 'join(",")') of $file_total file(s) file=\"$DELETE_BASE\" dir=$dir title=${TITLE:-?} event=${EVENT_HUB_EVENT_ID:-?}"
+  log "kept: \"$name\" ($INFO_HASH) unselected index $(printf '%s' "$matching" | jq -r 'join(",")') of $file_total file(s) file=\"$MATCH_KEY\" match=$MATCH_LABEL dir=$dir title=${TITLE:-?} event=${EVENT_HUB_EVENT_ID:-?}"
   exit 0
 fi
 

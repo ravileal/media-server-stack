@@ -19,8 +19,8 @@
 #   http-500         every call answers HTTP 500
 #
 # Covers: exit codes 0/1/2, the skip paths (no info_hash, null, malformed), hash
-# normalisation, `torrent_action` = keep|remove|absent|unknown, the basename match
-# of the keep mode, `delete-local-data` per action, idempotence (already-absent,
+# normalisation, `torrent_action` = keep|remove|absent|unknown, the keep match by
+# `torrent_path` (exact) and by basename (legacy fallback), `delete-local-data` per action, idempotence (already-absent,
 # already-unwanted) and the Basic auth header. Prints ok/FAIL per case and exits 1
 # when any case fails.
 # ============================================================
@@ -31,6 +31,8 @@ SCRIPT="$HERE/../scripts/transmission-remove.sh"
 HASH=0123456789abcdef0123456789abcdef01234567
 UPPER=0123456789ABCDEF0123456789ABCDEF01234567
 DELETE_PATH="/animes/Yagate Kimi ni Naru (2018)/Season 1/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv"
+# The directory the fake torrent carries its files under — mirrors PACK in the server below.
+PACK_DIR="[BD_Subs] Yagate Kimi ni Naru (S01)"
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/transmission-remove-test.XXXXXX")
 SERVER_PID=""
@@ -276,7 +278,7 @@ expect_log "handshake: got session id on 409" "keep also does the 409 handshake"
 # ---------- 2. keep: no file matches the basename -> touch nothing ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"/animes/yagate/S01E01.mkv\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
 expect_rc 0 "keep without a matching file -> exit 0"
-expect_log "keep: no file named \"S01E01.mkv\" in" "log says which basename did not match"
+expect_log "keep: no file matched (basename) \"S01E01.mkv\" in" "log says which basename did not match"
 expect_calls 1 "no matching file: only the torrent-get runs"
 
 # ---------- 3. keep: torrent already gone -> exit 0 ----------
@@ -307,7 +309,7 @@ expect_method_calls torrent-remove 0 "no fileStats: the torrent is never removed
 # ---------- 5. keep: file already unwanted -> idempotent, no RPC ----------
 run already-unwanted "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
 expect_rc 0 "keep on an already-unwanted file -> exit 0"
-expect_log "already-unwanted: \"[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv\"" "log says already-unwanted"
+expect_log "already-unwanted: (basename) \"[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv\"" "log says already-unwanted"
 expect_calls 1 "already-unwanted: only the torrent-get runs"
 
 # ---------- 6. keep: no path in the event -> touch nothing ----------
@@ -331,6 +333,27 @@ if [ "$(printf '%s' "$DUP" | jq -c '.arguments["files-unwanted"]')" = "[1,3]" ];
 else
   fail "duplicated basename payload wrong: $DUP"
 fi
+
+# ---------- 8b. keep: the library path was renamed, torrent_path is the exact key ----------
+# Measured in the sandbox: the importer writes `<Series> - S01E02 - <Title>.mkv` while the torrent
+# carries `[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv`, so a basename match finds nothing.
+run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"/animes/Yagate Kimi ni Naru (2018)/Season 1/Yagate Kimi ni Naru - S01E02 - Something.mkv\",\"torrent_path\":\"$PACK_DIR/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep with a renamed library file -> exit 0"
+expect_log "kept: " "log says the file was unselected"
+expect_log "match=torrent_path" "log says which key matched"
+SET=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$SET" | jq -c '.arguments["files-unwanted"]')" = "[1]" ]; then
+  pass "torrent_path: exactly the named file is unselected"
+else
+  fail "torrent_path: expected files-unwanted [1], got $SET"
+fi
+expect_method_calls torrent-remove 0 "torrent_path: the torrent is never removed"
+
+# ---------- 8c. keep: a torrent_path the client does not carry touches nothing ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"torrent_path\":\"$PACK_DIR/nope.mkv\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep with an unknown torrent_path -> exit 0"
+expect_log "keep: no file matched (torrent_path)" "log names the torrent_path key"
+expect_calls 1 "unknown torrent_path: only the torrent-get runs"
 
 # ---------- 9. remove: explicit action deletes the payload ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\"}"
