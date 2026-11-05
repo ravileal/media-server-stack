@@ -372,9 +372,8 @@ log_file_list_why_nothing_matched() {  # uses $META_FILE
 # Waits for the metadata, applies the selection and releases the torrent.
 # 0 = selection applied and torrent running; 1 = RPC failure; 3 = narrowing
 # could not be applied (torrent left paused).
-apply_narrow() {  # apply_narrow <add|existing>
-  local mode="$1" rc=0 sel_rc=0
-  : "$mode"
+apply_narrow() {
+  local rc=0 sel_rc=0
 
   ensure_metadata || rc=$?
   if [ "$rc" -eq 2 ]; then
@@ -435,7 +434,7 @@ if [ -n "$INFO_HASH" ]; then
     TORRENT_NAME="$name"
     log "already-added: \"$name\" ($INFO_HASH) is in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
     if [ "$NARROW" = "true" ]; then
-      apply_narrow existing || exit $?
+      apply_narrow || exit $?
     else
       NARROW_STATE=not-requested
     fi
@@ -498,7 +497,7 @@ if [ -n "$dup_hash" ]; then
   TORRENT_NAME="$dup_name"
   log "already-added: \"$dup_name\" ($dup_hash) was already in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
   if [ "$NARROW" = "true" ]; then
-    apply_narrow existing || exit $?
+    apply_narrow || exit $?
   else
     NARROW_STATE=not-requested
   fi
@@ -517,7 +516,7 @@ added_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-added"].name // "
 log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
 
 if [ "$NARROW" = "true" ]; then
-  apply_narrow add || exit $?
+  apply_narrow || exit $?
 else
   NARROW_STATE=not-requested
 fi
