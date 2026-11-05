@@ -872,6 +872,39 @@ if [ "$HUB" = "1" ]; then
     || { echo "ERRO: build da image do executor falhou — os comandos do hub nao vao rodar." >&2; exit 1; }
   docker image inspect "$HUB_EXECUTOR_IMAGE" >/dev/null 2>&1 \
     || { echo "ERRO: image '$HUB_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
+  # Autocheck: todo `command` declarado no ./events.json (o RENDERIZADO, o que o hub vai ler)
+  # precisa existir em /scripts da image. A allowlist do runner e o proprio diretorio: um
+  # subscriber apontando para command ausente responde `command unknown` (exit 64) e a entrega
+  # morre em permanent_failure com o event ja' consumido — o preco de descobrir isso em prod e'
+  # um evento perdido. Um container descartavel da propria image faz a conferencia com o mesmo
+  # criterio do runner.py (arquivo direto em /scripts com .sh/.py), sem rodar nenhum command.
+  _missing_cmds=$(docker run --rm -i --entrypoint python3 "$HUB_EXECUTOR_IMAGE" -c '
+import json, os, sys
+want = set()
+def walk(node):
+    if isinstance(node, dict):
+        if node.get("kind") == "command" and isinstance(node.get("command"), str):
+            want.add(node["command"])
+        for value in node.values():
+            walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            walk(value)
+walk(json.load(sys.stdin))
+have = {os.path.splitext(n)[0] for n in os.listdir("/scripts") if n.endswith((".sh", ".py"))}
+print("\n".join(sorted(want - have)))
+' < ./events.json) \
+    || { echo "ERRO: nao consegui conferir os commands do events.json dentro da image '$HUB_EXECUTOR_IMAGE'." >&2; exit 1; }
+  if [ -n "$_missing_cmds" ]; then
+    _missing_list=""
+    while IFS= read -r _cmd; do
+      [ -n "$_cmd" ] && _missing_list="${_missing_list}${_cmd} "
+    done <<< "$_missing_cmds"
+    echo "ERRO: command(s) do events.json sem script na image do executor: ${_missing_list}— toda entrega desses subscribers falharia com exit 64 (command unknown)." >&2
+    echo "      O command tem que existir em executor/scripts/<nome>.sh (ou .py) e a image ser reconstruida." >&2
+    exit 1
+  fi
+  echo "   executor: todos os commands do events.json existem na image '$HUB_EXECUTOR_IMAGE'"
 fi
 # ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
 # padrao do hub). ANIME_IMAGE com "/" e' referencia de registro (ex.: ghcr.io/owner/img:tag) e vira
