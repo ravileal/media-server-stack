@@ -929,8 +929,15 @@ PY
   # publicada antiga ignora a variavel em silencio e TODO command morreria em exit 64 (o hub
   # ficaria "healthy"). Checa a capacidade na propria image do hub, antes de subir.
   if [ -z "$(docker run --rm --entrypoint python3 "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null)" ]; then
-    docker run --rm "$HUB_IMAGE" --help 2>/dev/null | grep -q -- '--executor-scripts' \
-      || { echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1; }
+    # `docker run ... --help | grep -q`: o grep sai no primeiro match e o docker run leva SIGPIPE
+    # no meio dos ~3,5 kB de help; com `set -o pipefail` o pipeline inteiro falha, de forma
+    # intermitente (medido: 1 falha espuria em 15 execucoes). Le o help inteiro para uma variavel
+    # e decide sem pipe.
+    hub_help="$(docker run --rm "$HUB_IMAGE" --help 2>/dev/null || true)"
+    case "$hub_help" in
+      *--executor-scripts*) ;;
+      *) echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1 ;;
+    esac
   fi
 fi
 # ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
