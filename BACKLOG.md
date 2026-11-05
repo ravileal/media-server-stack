@@ -2154,3 +2154,31 @@ cold start antes e depois.
 - Pendente: o consumidor do `download.progress` (E25 b/c) e a atividade de amostragem de 15 s
   registrada no hub — o sandbox hoje só tem o `airing-scan`, de 30 minutos.
 
+
+### E28. Excluir série/episódio tira o torrent do cliente (lado media-stack) — **ENTREGUE no código em 05/11/2026, falta deploy**
+
+**Pedido:** quando o usuário exclui a série ou o arquivo de um episódio no anime-tracker, o torrent
+que produziu aquele arquivo não pode continuar no Transmission segurando o espaço e impedindo o
+próximo grab da mesma release.
+
+**Onde:** `executor/scripts/transmission-remove.sh` (+ `executor/scripts/lib/info-hash.sh`),
+subscriber `transmission-remove` no `file.removed` de `scripts/events.json`, autocheck de imagem no
+`setup.sh` e `COMMAND_SERVICE` do `scripts/events-render.py`.
+
+**Contrato com o produtor (`anime-tracker/docs/contracts.md`):** o event leva `info_hash`
+lower-case, `null` quando vem do `EpisodeFileDelete` do Sonarr. O api já deslinka o arquivo antes de
+publicar, então o `torrent-remove` vai com `delete-local-data: false` — num pack apagar os dados
+levaria a temporada inteira.
+
+- Exit codes: `0` removido, já ausente ou sem hash utilizável; `2` event inválido; `1` failure de
+  RPC (o único que vale retry). O handshake 409 e o `--max-time` são os mesmos comandos irmãos.
+- **Prova sem docker:** `executor/tests/transmission-remove.test.sh` (RPC falso em loopback, 32
+  casos) e `executor/tests/info-hash.test.sh` (10 casos) passam; a imagem construída contém o
+  script e o runner despacha `transmission-remove` (exit 2 com event vazio, não 64 `command
+  unknown`); o render dos dois flavors mantém o subscriber sem aviso de serviço desconhecido.
+- **Autocheck novo no `setup.sh`:** antes do `up`, um container da própria imagem compara os
+  `command` declarados no `events.json` renderizado com `/scripts` — command sem script falha ali,
+  em vez de virar `permanent_failure` na primeira entrega (caso negativo conferido com um
+  `events.json` com command fantasma: acusou o nome).
+- **Pendente:** entrega real hub -> executor contra um Transmission vivo (só o RPC falso foi
+  exercitado aqui); o deploy exige reconstruir `hub-executor` e re-renderizar o `events.json`.

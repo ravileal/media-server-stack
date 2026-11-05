@@ -57,6 +57,7 @@ Variaveis opcionais de cada command:
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
 | `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
+| `transmission-remove` | `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
@@ -82,6 +83,7 @@ foi feita, sai 0 com uma line explicando.
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
+| `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | tira do Transmission o torrent que produziu o arquivo excluído, sem apagar dados locais; sem `info_hash` no event, não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 
 ### `transmission-add`
@@ -142,6 +144,33 @@ nenhum arquivo casa, loga `no-file` e sai 0. O modo `files` continua sendo subst
 os índices contra `files | length`.
 
 
+### `transmission-remove`
+
+Tira do Transmission o torrent que produziu o arquivo excluído pelo usuário (topic `file.removed`
+do anime-tracker). O event traz `info_hash` (lower-case, 40 hex); o command faz `torrent-get` pelo
+hash e, se o torrent estiver no cliente, chama `torrent-remove`.
+
+- **`delete-local-data: false` é contrato, não descuido**: o api do anime-tracker já deslinka o
+  arquivo do episódio antes de publicar (`DELETE .../file` em `anime-tracker/docs/contracts.md`), e
+  num pack os outros episódios compartilham o torrent — pedir ao cliente para apagar os dados
+  levaria a temporada inteira junto. No `EpisodeFileDelete` do Sonarr o arquivo também já saiu.
+- **Sem hash, sem erro**: o mesmo tópico recebe o `EpisodeFileDelete` do Sonarr, cujo payload não
+  tem `info_hash` (o contrato manda `null`). Hash ausente, `null`, vazio ou fora do formato (40 hex)
+  loga `skip: no usable info_hash` e sai **0**, sem nenhum RPC; retentar para sempre não resolveria.
+- **Idempotente**: torrent já fora do cliente loga `already-absent: <hash>` e sai 0 — payload que já
+  foi embora é o estado esperado na segunda entrega do mesmo event. Sucesso loga
+  `removed: "<nome>" (<hash>) dir=<downloadDir>`.
+- **Exit codes**: `0` removido, já ausente ou sem hash; `2` event inválido (sem
+  `EVENT_HUB_EVENT`, JSON quebrado); `1` failure de RPC (rede, HTTP != 200, remove recusado) — o
+  único caso que vale retry do hub.
+- **Tempo**: cada `curl` tem `--max-time` de `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s) e o script
+  roda inteiro sob `timeout 100`; o `timeout_ms` do subscriber em `scripts/events.json` é 120 s.
+- **Prova sem docker**: `executor/tests/transmission-remove.test.sh` sobe um RPC falso em loopback
+  (handshake 409, `torrent-get`/`torrent-remove` com resultado configurável) e roda o script real
+  contra ele: 32 asserções cobrem os exits 0/1/2, os skips, o hash normalizado no `ids`, o
+  `delete-local-data: false` e o `Authorization: Basic`.
+
+
 ### `anime-download-progress`
 
 Adaptador do relogio para o progresso do download. O Transmission nao avisa progresso (o unico
@@ -187,7 +216,10 @@ event publicado.
 2. Leia o event de `EVENT_HUB_EVENT` e as APIs das variaveis de ambiente;
    escreva tudo em stdout/stderr e termine com 0 (success) ou != 0 (failure).
 3. No subscriber do hub, use `command: <name>` — o name do file **sem extensao**.
-4. Reconstrua a image (`docker build -t hub-executor:local executor/`).
+4. Reconstrua a image (`docker build -t hub-executor:local executor/`). O `setup.sh` (HUB=1) já
+   faz esse build e, antes do `up`, confere que **todo** `command` declarado no `events.json`
+   renderizado existe em `/scripts` da image — comando sem script falha ali (exit 64 em produção
+   seria uma entrega perdida), não na primeira entrega.
 
 ### Example minimo
 
