@@ -46,6 +46,9 @@ COMMAND_SERVICE = {
     "progressive-import": "sonarr",
     # producer do anime (ANIME=1): o command fala com o proprio Transmission
     "transmission-add": "transmission",
+    # mesmo cliente: aplica a selecao do pack e tira o torrent do arquivo excluido
+    "transmission-select-files": "transmission",
+    "transmission-remove": "transmission",
     # sampler de progresso: pergunta o retrato ao MESMO Transmission
     "anime-download-progress": "transmission",
     "echo": "",

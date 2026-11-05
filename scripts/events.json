@@ -66,6 +66,12 @@
           "kind": "command",
           "command": "plex-refresh",
           "timeout_ms": 120000
+        },
+        {
+          "name": "transmission-remove",
+          "kind": "command",
+          "command": "transmission-remove",
+          "timeout_ms": 120000
         }
       ]
     },
