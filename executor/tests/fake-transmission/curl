@@ -1,0 +1,96 @@
+#!/bin/bash
+# ============================================================
+# fake-transmission/curl — curl stand-in for tests/transmission-add.test.sh
+#
+# Speaks just enough of the Transmission RPC over the command line that the
+# real script runs unchanged: it honours -o/-D/--data, answers HTTP 409 (with
+# the X-Transmission-Session-Id header) until the caller sends the expected
+# session id, and then serves a canned response per RPC method.
+#
+# State directory ($FAKE_STATE):
+#   session_id        the id the client must send (any other value -> 409)
+#   torrent.json      the `.arguments.torrents[0]` object for torrent-get
+#   absent_gets N     the first N torrent-get calls answer an empty torrent list
+#                     (the dedupe check of a fresh add); 0 = torrent present
+#   metadata_after N  the first N torrent-get calls answer `files: []`
+#   get_count         counter bumped on every torrent-get
+#   add_response.json optional canned torrent-add response
+#   calls.log         one line per request: "<method> <sid ok|409>"
+#   bodies.log        the request body of every call (one line each)
+#
+# Every knob is a file so a test case is just "write these files, run the
+# script, assert on calls.log/bodies.log and on the script's output".
+# ============================================================
+set -uo pipefail
+
+state="${FAKE_STATE:?FAKE_STATE is required}"
+out="" headers="" data="" sid=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -D) headers="$2"; shift 2 ;;
+    -w) shift 2 ;;
+    --data) data="$2"; shift 2 ;;
+    -H)
+      case "$2" in
+        X-Transmission-Session-Id:*) sid="${2#X-Transmission-Session-Id: }" ;;
+      esac
+      shift 2 ;;
+    --max-time|-u) shift 2 ;;
+    -s|-S|-sS|-sSf|-f) shift ;;
+    *) shift ;;
+  esac
+done
+
+method=$(printf '%s' "$data" | jq -r '.method // "unknown"' 2>/dev/null || echo unknown)
+expected=$(cat "$state/session_id" 2>/dev/null || echo "")
+
+body_file=${out:-/dev/null}
+hdr_file=${headers:-/dev/null}
+
+if [ "$sid" != "$expected" ] || [ -z "$sid" ]; then
+  printf 'HTTP/1.1 409 Conflict\r\nX-Transmission-Session-Id: %s\r\n\r\n' "$expected" > "$hdr_file"
+  printf '{"result":"invalid session id"}' > "$body_file"
+  printf '%s\t409\n' "$method" >> "$state/calls.log"
+  printf '%s\t%s\n' "$method" "$data" >> "$state/bodies.log"
+  printf '409'
+  exit 0
+fi
+
+printf 'HTTP/1.1 200 OK\r\n\r\n' > "$hdr_file"
+printf '%s\tok\n' "$method" >> "$state/calls.log"
+printf '%s\t%s\n' "$method" "$data" >> "$state/bodies.log"
+
+case "$method" in
+  torrent-get)
+    n=$(cat "$state/get_count" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    printf '%s' "$n" > "$state/get_count"
+    after=$(cat "$state/metadata_after" 2>/dev/null || echo 0)
+    absent_gets=$(cat "$state/absent_gets" 2>/dev/null || echo 0)
+    if [ "$n" -le "${absent_gets:-0}" ]; then
+      resp='{"arguments":{"torrents":[]},"result":"success"}'
+    elif [ "$n" -le "${after:-0}" ]; then
+      # Torrent present but metadata still unknown: no files, no fileStats.
+      resp=$(jq -c '{arguments:{torrents:[(. | .files = [] | .fileStats = [])]},result:"success"}' \
+               "$state/torrent.json")
+    else
+      resp=$(jq -c '{arguments:{torrents:[.]},result:"success"}' "$state/torrent.json")
+    fi
+    ;;
+  torrent-add)
+    if [ -f "$state/add_response.json" ]; then
+      resp=$(cat "$state/add_response.json")
+    else
+      resp='{"arguments":{"torrent-added":{"hashString":"aaaa","name":"added fixture"}},"result":"success"}'
+    fi
+    ;;
+  *)
+    resp='{"arguments":{},"result":"success"}'
+    ;;
+esac
+
+printf '%s' "$resp" > "$body_file"
+printf '200'
+exit 0

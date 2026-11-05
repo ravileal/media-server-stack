@@ -63,7 +63,7 @@ Variaveis opcionais de cada command:
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PROGRESSIVO_INTERVALO` (60), `IMPORT_PROGRESSIVO_MAX_CICLOS` (720), `IMPORT_PROGRESSIVO_TIMEOUT` (280) |
-| `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando os metadados de um magnet antes de desistir do narrowing) |
+| `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 
@@ -107,30 +107,58 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
 | `narrow_to_episodes` | `true` baixa **só** os arquivos de `episodes`; `false`/ausente baixa o torrent inteiro |
 
 - **Idempotente**: `torrent-get` by hash antes do add; se o torrent ja existe, loga
-  `already-added` e sai 0. O `duplicate torrent` do proprio Transmission tambem conta como
-  `already-added` (disco nunca recebe duas copias).
-- **Narrowing** (`narrow_to_episodes: true`): o add e feito `paused: true`, o command espera os
-  metadados (`torrent-get` a cada 2 s ate `TRANSMISSION_ADD_METADATA_TIMEOUT`, 40 s), calcula os
-  índices com `scripts/lib/episode-files.sh` e aplica `torrent-set` com `files-wanted` = índices
-  atuais ∪ novos, `files-unwanted` = o resto e `priority-normal` = todos; por fim `torrent-start`.
+  `already-added` e **ainda aplica o narrowing** nesse caminho (um retry do hub nao pode pular a
+  selecao). O `duplicate torrent` do proprio Transmission tambem conta como `already-added`
+  (disco nunca recebe duas copias).
+- **Sessao RPC**: o `X-Transmission-Session-Id` e obtido **uma vez** e guardado em file dentro do
+  `WORK_DIR` do run. A variavel de shell nao servia: o `rpc` e chamado por command substitution
+  (`resp=$(rpc ...)`), entao a atribuicao morria com o subshell e **toda** chamada refazia o
+  handshake 409 — o que enchia o `attempts.output` e gastava o tempo dos metadados em
+  handshakes.
+- **Narrowing** (`narrow_to_episodes: true`): o add e feito `paused: true`; o command **inicia** o
+  torrent so' para receber a lista de arquivos (torrent parado nao anuncia e nunca recebe os
+  metadados de um magnet — medido: parado 36 s = 0 peers/0 files; o mesmo torrent iniciado =
+  metadados em 6 s), espera a lista (`torrent-get` a cada 1 s ate
+  `TRANSMISSION_ADD_METADATA_TIMEOUT`, 40 s), calcula os índices com
+  `scripts/lib/episode-files.sh` e aplica `torrent-set` com `files-wanted` = índices atuais ∪
+  novos, `files-unwanted` = o resto e `priority-normal` = todos. A janela entre o start e o
+  `torrent-set` e' de um poll (~1 s) e e' o unico preco de descobrir a lista sem baixar o pack.
   A união e proposital: um segundo grab do mesmo pack **soma** o episódio novo ao que ja estava
   querido, nunca substitui. O default do Transmission depois do add (todos os arquivos `wanted`)
   nao conta como selecao e e substituido pelo conjunto que casa. Log de sucesso:
-  `selected: <k> of <n> files (episodes 3)`.
-- **Fallbacks do narrowing**: metadados que nao chegam → `metadata-timeout: <hash> — adding the
-  whole torrent`; nenhum arquivo casando → `no-file: none of <n> files names episode(s) 3 —
-  adding the whole torrent`. Nos dois casos o torrent e iniciado e o exit e **0** (ele ja esta
-  adicionado; retentar para sempre nao resolveria). Sem `info_hash`, `narrow-skipped: no
-  info_hash` e o torrent inteiro e adicionado.
-- **Exit codes**: `0` added ou ja presente; `2` event invalido (sem `EVENT_HUB_EVENT`, JSON
-  quebrado, sem magnet e sem url); `1` failure de RPC (rede, HTTP != 200, add recusado) — o caso
-  que o hub deve retentar.
+  `selected: <k> of <n> files (episodes 3) name="<torrent>"`.
+- **Contrato do narrowing: aplica ou falha alto.** Se a selecao nao pode ser aplicada — metadados
+  que nao chegam (`narrow-failed: metadata-unavailable`), nenhum arquivo nomeando o episodio
+  (`narrow-failed: no-file`, seguido da lista de arquivos que ele viu) ou `torrent-set` recusado
+  (`narrow-failed: rpc-error`) — o torrent fica **PAUSADO** (`left-paused: <hash>`) e o exit e' !=
+  0, para o hub retentar. Nunca "exit 0 com o pack inteiro". O unico caminho que adiciona o
+  torrent inteiro e' o evento sem intencao de narrowing (`narrow_to_episodes` false/ausente) ou
+  sem `info_hash`/`episodes` (`narrow-skipped:`).
+- **Exit codes**: `0` added ou ja presente com o narrowing aplicado; `2` event invalido (sem
+  `EVENT_HUB_EVENT`, JSON quebrado, sem magnet e sem url); `1` failure de RPC (rede, HTTP != 200,
+  add/set recusado); `3` narrowing **nao aplicado** (metadados, nenhum arquivo, set recusado) —
+  retentavel, torrent deixado pausado.
+- **Trap de saida**: se o processo morrer (kill do `timeout`, erro de RPC, `set -e`) depois de
+  ter iniciado o torrent para os metadados e antes de aplicar a selecao, o `EXIT` trap para o
+  torrent (`guard: <hash> left paused`) — um kill no meio da espera nao deixa o pack baixando.
+- **`NARROW_DRY_RUN=1`**: modo read-only para diagnostico ao vivo contra um cliente real. Faz os
+  mesmos `torrent-get`, loga `dry-run: would set files-wanted=…` / `would torrent-start/stop` e
+  **nao** envia `torrent-add`, `torrent-set`, `torrent-start` nem `torrent-stop`.
 - **`labels`**: Transmission < 3 nao conhece o argumento. Quando o add e recusado, o command loga
   e retenta **uma** vez sem `labels` (mantendo o `paused` do narrowing), pra o download comecar
   mesmo assim.
 - **Tempo**: cada `curl` tem `--max-time 20` e o script roda inteiro sob `timeout 100`. O
   `timeout_ms` do subscriber em `scripts/events.json` e 120 s (folga de 20 s); mexer no teto do
-  script exige mexer no subscriber.
+  script exige mexer no subscriber. A cadeia e' `METADATA_TIMEOUT (40) < hard cap (100) <
+  timeout_ms (120)`. Com exit 3 o hub retenta pelo backoff do subscriber — o pack que nao casa
+  com nenhum arquivo retenta para sempre (de proposito: o delivery fica **falhando**, nao
+  "sucesso com o pack inteiro"), e cada retry reconcilia a selecao no caminho `already-added`.
+
+*Prova*: `tests/transmission-add.test.sh` (37 checks, curl/RPC falsos) cobre handshake unico,
+selecao no caminho `already-added`, timeout de metadados deixando o torrent pausado com exit 3,
+`no-file` com a lista de arquivos no log, extras nunca casando, uniao do segundo episodio,
+`narrow_to_episodes=false` e o modo dry-run. O mesmo teste rodado contra o script anterior
+**falha em 14 dos 37 checks** — ele fixa exatamente o comportamento que deixou o pack passar.
 
 ### `transmission-select-files`
 
