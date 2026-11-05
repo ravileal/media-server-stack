@@ -1325,6 +1325,34 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **o pack inteiro baixou quando o evento pedia um episódio (05/11/2026)** — `download.queued`
+  com `narrow_to_episodes: true` e `episodes: [1]` adicionou o pack do Bloom Into You **pausado**,
+  esperou 40 s por uma lista de arquivos que não podia chegar e então iniciou o torrent com os 15
+  arquivos queridos, saindo **0**: 46,87 % do pack já no disco quando o usuário cancelou. O
+  matcher não tinha culpa (sobre os nomes reais ele devolve o índice do `S01E01` e nenhum dos
+  extras); as causas foram duas, somadas ao fallback: o `X-Transmission-Session-Id` era atribuído
+  dentro do `rpc`, que roda em subshell de command substitution, então **toda** chamada refazia o
+  handshake 409 (18 linhas no `attempts.output`, nenhuma `selected:`); e torrent parado não
+  anuncia, então um magnet adicionado pausado nunca recebe os metadados de que a seleção depende
+  (medido em cliente descartável: parado 36 s = 0 peers/0 files; o mesmo torrent iniciado =
+  metadados em 6 s).
+  **Corrigido** (`5e63447`): sessão em file (um handshake por run), o torrent é iniciado **só** para
+  receber a lista e o `torrent-set` cai no poll seguinte (~1 s), e uma seleção que não pode ser
+  aplicada deixa o torrent **pausado** e sai **3** para o hub retentar — o caminho `already-added`
+  reaplica a seleção (retry não pula o narrowing) e um `EXIT` trap para o torrent de um run
+  interrompido. `narrow_to_episodes=false` e a união do segundo episódio seguem iguais;
+  `NARROW_DRY_RUN=1` dá um modo read-only para diagnóstico ao vivo.
+  **Medido**: `tests/transmission-add.test.sh` novo (37 checks, curl/RPC falsos) **37/37**, e os
+  mesmos testes contra o script anterior **falham 14 dos 37**; `episode-files.test.sh` 13/13 com os
+  nomes reais do pack; prova ao vivo num Transmission descartável (add → `selected: 1 of 3`,
+  segundo episódio → `[0,1]`, pack sem episódio → pausado + exit 3, magnet sem metadados → pausado
+  + exit 3) e dry-run no torrent do sandbox com o estado do cliente **idêntico** antes/depois
+  (15 wanted, parado, 46,87 %).
+  **Furo que sobra**: o pack em que nenhum arquivo nomeia o episódio retenta para sempre (o
+  subscriber `transmission-add` não declara `max_attempts`) — é o comportamento pedido, mas vira
+  ruído se aparecer release com nome fora do padrão. Evidência completa em
+  `executor/TASK-PACK-NARROW-ROBUST.md`; `transmission-select-files` tem o mesmo handshake a cada
+  chamada (só log/round-trip, não espera metadados) e ficou fora deste fix.
 - **o gatilho do hub sumiu em silêncio (11/10/2026)** — o e2e vivo ficou **sem nenhuma
   notification no Sonarr**: sem a Webhook → `http://hub:8095/ingest` o `SeriesAdd` nunca é
   publicado, o tópico `media.added` não dispara e o command `license-br` não roda (a série fica
