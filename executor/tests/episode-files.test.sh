@@ -80,7 +80,41 @@ check "dois arquivos - 05 em pastas diferentes entram os dois" \
 check "nenhum arquivo -> [] e exit 0" \
   '[]' '[1]' '' '[]'
 
+# Nomes REAIS do pack que baixou inteiro (Vanilla / Bloom Into You, 15 files:
+# 2 extras + S01E01..S01E13). Os extras vem PRIMEIRO no torrent de proposito:
+# se o matcher aceitasse o CRC ou o "OP/ED" como episodio, o indice errado seria
+# justamente o 0/1 e a selecao baixaria extra em vez do episodio.
+BLOOM=$(jq -nc '[
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/Extras/[Vanilla] Bloom Into You (2018) - Creditless ED (BD 1080p HEVC FLAC) [01722B09].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/Extras/[Vanilla] Bloom Into You (2018) - Creditless OP (BD 1080p HEVC FLAC) [7D645D4B].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E01 - (BD 1080p HEVC FLAC) [Dual-Audio] [E767FFBE].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E02 - (BD 1080p HEVC FLAC) [Dual-Audio] [3ECF1EBB].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E03 - (BD 1080p HEVC FLAC) [Dual-Audio] [2AE0D056].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E04 - (BD 1080p HEVC FLAC) [Dual-Audio] [F53BBCE7].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E05 - (BD 1080p HEVC FLAC) [Dual-Audio] [F653F69F].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E06 - (BD 1080p HEVC FLAC) [Dual-Audio] [92557FFD].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E07 - (BD 1080p HEVC FLAC) [Dual-Audio] [D00788C1].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E08 - (BD 1080p HEVC FLAC) [Dual-Audio] [BA1DFC25].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E09 - (BD 1080p HEVC FLAC) [Dual-Audio] [E457BDAB].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E10 - (BD 1080p HEVC FLAC) [Dual-Audio] [563E722B].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E11 - (BD 1080p HEVC FLAC) [Dual-Audio] [3908FA5A].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E12 - (BD 1080p HEVC FLAC) [Dual-Audio] [B03583B3].mkv",
+  "Bloom Into You (2018) (BD 1080p HEVC FLAC) [Dual-Audio] [Vanilla]/[Vanilla] Bloom Into You (2018) - S01E13 - (BD 1080p HEVC FLAC) [Dual-Audio] [45416AD0].mkv"
+]')
+
+check "S01E01 do pack Bloom Into You (15 files, extras na frente) -> so o indice 2" \
+  "$BLOOM" '[1]' '1' '[2]'
+
+check "S01E13 do pack Bloom Into You -> indice 14" \
+  "$BLOOM" '[13]' '1' '[14]'
+
+check "extras do pack (Creditless OP/ED) nunca casam com o episodio 1" \
+  "$(printf '%s' "$BLOOM" | jq -c '.[0:2]')" '[1]' '1' '[]'
+
+check "episodio 1 e 2 do mesmo pack nao casam com o 11 nem com o 12" \
+  "$BLOOM" '[1,2]' '1' '[2,3]'
+
 if [ "$FAILS" -ne 0 ]; then
   exit 1
 fi
-printf 'all %d cases ok\n' 9
+printf 'all %d cases ok\n' 13

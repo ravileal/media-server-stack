@@ -1,6 +1,6 @@
 #!/bin/bash
 # ============================================================
-# transmission-add.sh — command do hub-executor (topic download.queued)
+# transmission-add.sh — hub-executor command (topic download.queued)
 #
 # Adds ONE torrent to Transmission, exactly once. The anime-tracker publishes
 # download.queued when a release is grabbed; this command is the other end of
@@ -10,40 +10,59 @@
 # Input: EVENT_HUB_EVENT (JSON) with download_id, magnet or torrent_url,
 #        info_hash, title, series_id, season, episodes, narrow_to_episodes
 #        (docs/contracts.md: "download.queued").
-# APIs por env (nunca fixas no codigo):
+# APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
-#   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth)
-# Output: stdout/stderr (o hub guarda em attempts.output). Sem log em file.
-#   Os log lines vao para stderr de proposito: o corpo do RPC e lido por
-#   command substitution, e um log em stdout entraria no JSON.
+#   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
+# Output: stdout/stderr (the hub stores them in attempts.output). No log file.
+#   Log lines go to stderr on purpose: the RPC body is read by command
+#   substitution, and a log line on stdout would end up inside the JSON.
 #
-# Exit codes (o hub retenta com != 0):
-#   0  torrent added, or already present (no duplicate), narrowing applied or
-#      safely skipped (metadata timeout / no matching file)
+# Exit codes (the hub retries on != 0):
+#   0  torrent added (or already present) and the narrowing was applied — or no
+#      narrowing was requested
+#   1  RPC failure (unreachable, HTTP != 200, Transmission refused the add/set)
 #   2  invalid event (no event JSON, no magnet and no torrent_url)
-#   1  RPC failure (unreachable, HTTP != 200, Transmission refused the add)
+#   3  narrowing NOT applied: metadata unavailable, no file names the episode,
+#      or the set was refused. The torrent is LEFT PAUSED so the full pack is
+#      not pulled, and the hub retries the delivery.
 #
 # Idempotent by design: `torrent-get` by hash first; when the torrent is
-# already there it logs `already-added` and exits 0. Transmission itself also
-# answers `duplicate torrent` for a second add of the same hash, which is
-# treated the same way (the disk never gets two copies).
+# already there it logs `already-added` and STILL applies the narrowing on
+# that path (a retry must not skip it). Transmission itself also answers
+# `duplicate torrent` for a second add of the same hash, treated the same way
+# (the disk never gets two copies).
 #
-# Narrowing (narrow_to_episodes: true): add paused, wait for the metadata,
-# select only the files that name the event's episodes, then start. The
-# selection is a UNION with what is already wanted (a second grab of the same
-# pack adds the new episode), except that Transmission's default "all files
-# wanted" after an add is not a selection and is replaced by the matching set.
+# Narrowing (narrow_to_episodes: true): add paused, obtain the file list from
+# the client, select only the files that name the event's episodes, then start.
+# The selection is a UNION with what is already wanted (a second grab of the
+# same pack adds the new episode), except that Transmission's default "all
+# files wanted" right after an add is not a selection and is replaced by the
+# matching set.
+#
+# Why the torrent is started before the selection: Transmission does NOT
+# announce or exchange metadata for a stopped torrent, so a magnet added
+# `paused: true` never receives its file list — the old fallback then started
+# the torrent with all files wanted and shipped the whole pack. Measured in a
+# throwaway client (same magnet, same tracker): paused for 36 s = 0 peers /
+# 0 files; the very same torrent started = metadata in 6 s. So the torrent is
+# started only to get the file list, the selection lands within one poll of it,
+# and any failure stops it again (paused = the pack cannot move).
+# NARROW_DRY_RUN=1 makes the whole run read-only (no add/set/start/stop) for
+# live diagnosis against a real client.
 #
 # Time budget: every curl is capped at TRANSMISSION_ADD_CURL_TIMEOUT (20 s),
 # metadata waits up to TRANSMISSION_ADD_METADATA_TIMEOUT (40 s) and the whole
 # script re-execs under `timeout 100`, well inside the subscriber's timeout_ms
 # (120 s) in scripts/events.json. Do not raise the subscriber timeout without
-# raising this cap.
+# raising this cap. The EXIT trap stops a torrent that was started for the
+# metadata but never got a selection, so a kill mid-wait cannot leak a full
+# pack download.
 # ============================================================
 set -euo pipefail
 
-# O hub pode entregar um ambiente com PATH reduzido (o runner herda o env do
-# container) — sem isto, curl/jq/awk somem e o command "passa" fazendo nada.
+# The hub may hand over a reduced PATH (the runner inherits the container
+# env) — without this, curl/jq/awk vanish and the command "succeeds" doing
+# nothing.
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 
@@ -70,16 +89,25 @@ fi
 
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 CURL_TIMEOUT="${TRANSMISSION_ADD_CURL_TIMEOUT:-20}"
+# curl binary: overridable so tests can stub the RPC without touching PATH.
+CURL_BIN="${TRANSMISSION_ADD_CURL:-curl}"
 METADATA_TIMEOUT="${TRANSMISSION_ADD_METADATA_TIMEOUT:-40}"
 case "$METADATA_TIMEOUT" in
   ''|*[!0-9]*) METADATA_TIMEOUT=40 ;;
 esac
-# Diretorio e label que marcam o torrent do anime. Sao os MESMOS nomes lidos pelo sampler
-# `anime-download-progress` (que filtra a fila por eles): quem muda o destino do download muda
-# aqui e o retrato acompanha, sem os dois scripts divergirem.
+# Directory and label that mark the anime torrent. Same names read by the
+# sampler `anime-download-progress`, which filters the queue by them: whoever
+# changes the download destination changes it here and the snapshot follows.
 DOWNLOAD_DIR="${ANIME_DOWNLOAD_DIR:-/downloads/anime}"
 LABEL="${ANIME_DOWNLOAD_LABEL:-anime-tracker}"
-TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats"]'
+TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats","status"]'
+
+# Read-only mode for live diagnosis: no torrent-add/set/start/stop leaves this
+# process. It never downloads anything, so it is safe against a real client.
+DRY_RUN=false
+case "$(printf '%s' "${NARROW_DRY_RUN:-}" | tr 'A-Z' 'a-z')" in
+  1|true|yes) DRY_RUN=true ;;
+esac
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -139,23 +167,38 @@ if [ "$(jval '.narrow_to_episodes')" = "true" ]; then
   fi
 fi
 
-# ---------- RPC (session-id handshake) ----------
+# ---------- RPC (session-id handshake, cached for the whole run) ----------
 TR_AUTH=()
 if [ -n "${TRANSMISSION_USER:-}" ] && [ -n "${TRANSMISSION_PASS:-}" ]; then
   TR_AUTH=(-u "${TRANSMISSION_USER}:${TRANSMISSION_PASS}")
 fi
 
 WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/transmission-add.XXXXXX")
-trap 'rm -rf "$WORK_DIR"' EXIT
+SID_FILE="$WORK_DIR/session-id"
+META_FILE="$WORK_DIR/metadata.json"
 
-TR_SID=""
+# Narrowing bookkeeping read by the EXIT trap. With command substitution the
+# RPC helpers run in a subshell, so anything that must survive the call is
+# written to a file or set in a function that is NOT called via `$(...)`.
+NARROW_STATE=idle      # idle | applied | failed | not-requested
+TORRENT_PRESENT=false
+STARTED_FOR_METADATA=false
+TORRENT_NAME=""
+SELECT_TOTAL=0
+SELECT_COUNT=0
+
 rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
-  local body="$1" attempt code
+  local body="$1" attempt code sid new_sid
   for attempt in 1 2; do
-    code=$(curl -sS --max-time "$CURL_TIMEOUT" \
+    # The session id lives in a file: `rpc` is called via command substitution
+    # (resp=$(rpc ...)), so a shell variable assigned here would die with the
+    # subshell and every single call would redo the 409 handshake — which is
+    # what flooded attempts.output and ate the metadata budget.
+    sid=$(cat "$SID_FILE" 2>/dev/null || true)
+    code=$("$CURL_BIN" -sS --max-time "$CURL_TIMEOUT" \
                -o "$WORK_DIR/body" -D "$WORK_DIR/headers" -w '%{http_code}' \
                ${TR_AUTH[@]+"${TR_AUTH[@]}"} \
-               -H "X-Transmission-Session-Id: $TR_SID" \
+               -H "X-Transmission-Session-Id: $sid" \
                -H 'Content-Type: application/json' \
                --data "$body" "$TRANSMISSION_URL" 2>"$WORK_DIR/err") || {
       log "rpc failed: cannot reach $TRANSMISSION_URL ($(tr -d '\n' < "$WORK_DIR/err"))"
@@ -164,13 +207,14 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
     if [ "$code" = "409" ]; then
       # Debian ships mawk, which has no IGNORECASE: compare the lowercased field.
       # awk exits on the first hit, so nothing downstream sees SIGPIPE.
-      TR_SID=$(awk 'tolower($1) == "x-transmission-session-id:" { print $2; exit }' "$WORK_DIR/headers" \
+      new_sid=$(awk 'tolower($1) == "x-transmission-session-id:" { print $2; exit }' "$WORK_DIR/headers" \
                | tr -d '\r')
-      if [ -z "$TR_SID" ]; then
+      if [ -z "$new_sid" ]; then
         log "rpc failed: HTTP 409 without an X-Transmission-Session-Id header"
         return 1
       fi
-      log "handshake: got session id on 409, retrying (attempt $((attempt + 1)))"
+      printf '%s' "$new_sid" > "$SID_FILE"
+      log "handshake: session id refreshed on 409 — cached for the rest of the run"
       continue
     fi
     if [ "$code" != "200" ]; then
@@ -187,32 +231,83 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
 }
 
 # ---------- narrowing helpers ----------
-# Polls torrent-get until the metadata (at least one file) is visible.
-# stdout = response JSON; 0 = metadata, 1 = timeout, 2 = RPC failure.
-fetch_metadata() {
-  local deadline=$((SECONDS + METADATA_TIMEOUT)) resp count nfiles
+# Waits for the file list and writes the torrent-get response to $META_FILE.
+# 0 = metadata, 1 = timeout, 2 = RPC failure. Sets TORRENT_NAME when known.
+#
+# A stopped torrent does not announce, so it never receives the metadata of a
+# magnet: the torrent is started here (once) and stopped again by the failure
+# paths. It is the only way to know the file list before the first byte.
+ensure_metadata() {
+  local deadline resp count nfiles
+  deadline=$((SECONDS + METADATA_TIMEOUT))
   while :; do
     resp=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":$TORRENT_FIELDS}}") || return 2
     count=$(printf '%s' "$resp" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
     if [ "${count:-0}" -gt 0 ]; then
+      TORRENT_NAME=$(printf '%s' "$resp" | jq -r '.arguments.torrents[0].name // empty' 2>/dev/null || true)
       nfiles=$(printf '%s' "$resp" | jq -r '.arguments.torrents[0].files | length' 2>/dev/null || echo 0)
       if [ "${nfiles:-0}" -gt 0 ]; then
-        printf '%s' "$resp"
+        printf '%s' "$resp" > "$META_FILE"
         return 0
       fi
+    fi
+    if [ "$STARTED_FOR_METADATA" = false ]; then
+      # In dry-run nothing is started, so an unknown file list is final.
+      [ "$DRY_RUN" = true ] && return 1
+      torrent_start "metadata" || return 2
+      STARTED_FOR_METADATA=true
     fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       return 1
     fi
-    sleep 2
+    sleep 1
   done
 }
 
-SELECT_TOTAL=0
-SELECT_COUNT=0
+torrent_start() {  # torrent_start <why>
+  local why="${1:-start}" resp result
+  if [ "$DRY_RUN" = true ]; then
+    log "dry-run: would torrent-start $INFO_HASH ($why)"
+    return 0
+  fi
+  resp=$(rpc "{\"method\":\"torrent-start\",\"arguments\":{\"ids\":[\"$INFO_HASH\"]}}") || return 1
+  result=$(printf '%s' "$resp" | jq -r '.result // empty' 2>/dev/null || true)
+  if [ "$result" != "success" ]; then
+    log "rpc failed: torrent-start answered result=$result"
+    return 1
+  fi
+  log "started: $INFO_HASH ($why)"
+  return 0
+}
+
+torrent_stop() {  # best effort; "leave it paused" must not fail the exit code
+  local resp result
+  if [ "$DRY_RUN" = true ]; then
+    log "dry-run: would torrent-stop $INFO_HASH and leave it paused"
+    return 0
+  fi
+  resp=$(rpc "{\"method\":\"torrent-stop\",\"arguments\":{\"ids\":[\"$INFO_HASH\"]}}") || return 1
+  result=$(printf '%s' "$resp" | jq -r '.result // empty' 2>/dev/null || true)
+  [ "$result" = "success" ]
+}
+
+# The trap path: a kill (TERM of `timeout`), an RPC error or an unexpected
+# `set -e` exit must not leave a torrent running with the whole pack wanted.
+guard_stop() {
+  # Only the "we never got to a decision" state needs the guard: the failure
+  # paths of apply_narrow already stopped the torrent and logged it.
+  [ "$NARROW" = "true" ] || return 0
+  [ "$NARROW_STATE" = "idle" ] || return 0
+  [ "$TORRENT_PRESENT" = "true" ] || return 0
+  [ "$DRY_RUN" = "true" ] && return 0
+  CURL_TIMEOUT=5 torrent_stop
+  log "guard: $INFO_HASH left paused — narrowing never completed"
+}
+trap 'guard_stop || true; rm -rf "$WORK_DIR"' EXIT
 
 # Computes the union selection and applies torrent-set.
-# 0 = applied, 3 = no file names the episodes, 1 = RPC failure.
+# 0 = applied (or, in dry-run, would be), 3 = no file names the episodes,
+# 1 = RPC failure.
 build_selection() {  # build_selection <torrent-get-json>
   local torrent_json="$1" names new current wanted unwanted all body resp result
   SELECT_TOTAL=$(printf '%s' "$torrent_json" | jq -r '.arguments.torrents[0].files | length')
@@ -241,6 +336,11 @@ build_selection() {  # build_selection <torrent-get-json>
   all=$(jq -nc --argjson total "$SELECT_TOTAL" '[range(0; $total)]')
   SELECT_COUNT=$(printf '%s' "$wanted" | jq -r 'length')
 
+  if [ "$DRY_RUN" = true ]; then
+    log "dry-run: would set files-wanted=$wanted files-unwanted=$unwanted"
+    return 0
+  fi
+
   body=$(jq -nc --arg hash "$INFO_HASH" \
     --argjson wanted "$wanted" --argjson unwanted "$unwanted" --argjson all "$all" \
     '{"method":"torrent-set","arguments":{
@@ -260,47 +360,64 @@ build_selection() {  # build_selection <torrent-get-json>
   return 0
 }
 
-start_torrent() {
-  local resp result
-  resp=$(rpc "{\"method\":\"torrent-start\",\"arguments\":{\"ids\":[\"$INFO_HASH\"]}}") || return 1
-  result=$(printf '%s' "$resp" | jq -r '.result // empty' 2>/dev/null || true)
-  if [ "$result" != "success" ]; then
-    log "rpc failed: torrent-start answered result=$result"
-    return 1
+log_file_list_why_nothing_matched() {  # uses $META_FILE
+  local shown
+  jq -r '.arguments.torrents[0].files[:20][] | "  - \(.name)"' "$META_FILE" >&2 2>/dev/null || true
+  shown=20
+  if [ "$SELECT_TOTAL" -gt "$shown" ]; then
+    log "  … $((SELECT_TOTAL - shown)) more files not shown"
   fi
-  return 0
 }
 
-# Waits for metadata, applies the selection (or falls back to the whole torrent)
-# and releases the torrent. `mode` only changes the fallback log wording.
+# Waits for the metadata, applies the selection and releases the torrent.
+# 0 = selection applied and torrent running; 1 = RPC failure; 3 = narrowing
+# could not be applied (torrent left paused).
 apply_narrow() {  # apply_narrow <add|existing>
-  local mode="$1" resp="" rc=0 sel_rc=0
-  resp=$(fetch_metadata) || rc=$?
+  local mode="$1" rc=0 sel_rc=0
+  : "$mode"
+
+  ensure_metadata || rc=$?
   if [ "$rc" -eq 2 ]; then
+    log "narrow-failed: rpc-error — could not read the file list of $INFO_HASH (download_id=${DOWNLOAD_ID:-?})"
+    NARROW_STATE=failed
+    torrent_stop || true
     return 1
   fi
   if [ "$rc" -eq 1 ]; then
-    log "metadata-timeout: $INFO_HASH — adding the whole torrent (download_id=${DOWNLOAD_ID:-?})"
-    start_torrent || return 1
-    return 0
+    log "narrow-failed: metadata-unavailable — \"${TORRENT_NAME:-$INFO_HASH}\" ($INFO_HASH) still has no file list after ${METADATA_TIMEOUT}s (download_id=${DOWNLOAD_ID:-?}); leaving it PAUSED so the pack is not pulled"
+    NARROW_STATE=failed
+    if torrent_stop; then
+      log "left-paused: $INFO_HASH — the hub will retry this delivery"
+    else
+      log "left-paused-failed: could not stop $INFO_HASH — it may still pull the whole pack"
+    fi
+    return 3
   fi
 
-  build_selection "$resp" || sel_rc=$?
-  if [ "$sel_rc" -eq 0 ]; then
-    log "selected: $SELECT_COUNT of $SELECT_TOTAL files (episodes $EPISODES_LABEL)"
-    start_torrent || return 1
-    return 0
+  build_selection "$(cat "$META_FILE")" || sel_rc=$?
+  if [ "$sel_rc" -eq 1 ]; then
+    log "narrow-failed: rpc-error — torrent-set was refused for $INFO_HASH; leaving it PAUSED"
+    NARROW_STATE=failed
+    torrent_stop || true
+    return 1
   fi
   if [ "$sel_rc" -eq 3 ]; then
-    if [ "$mode" = "existing" ]; then
-      log "no-file: none of $SELECT_TOTAL files names episode(s) $EPISODES_LABEL — leaving the whole torrent as it is"
+    log "narrow-failed: no-file — none of $SELECT_TOTAL files of \"${TORRENT_NAME:-$INFO_HASH}\" names episode(s) $EPISODES_LABEL (download_id=${DOWNLOAD_ID:-?}); leaving it PAUSED so the pack is not pulled"
+    log "narrow-failed: file list seen ($SELECT_TOTAL files):"
+    log_file_list_why_nothing_matched
+    NARROW_STATE=failed
+    if torrent_stop; then
+      log "left-paused: $INFO_HASH — the hub will retry this delivery"
     else
-      log "no-file: none of $SELECT_TOTAL files names episode(s) $EPISODES_LABEL — adding the whole torrent"
+      log "left-paused-failed: could not stop $INFO_HASH — it may still pull the whole pack"
     fi
-    start_torrent || return 1
-    return 0
+    return 3
   fi
-  return 1
+
+  log "selected: $SELECT_COUNT of $SELECT_TOTAL files (episodes $EPISODES_LABEL) name=\"${TORRENT_NAME:-?}\""
+  NARROW_STATE=applied
+  torrent_start "narrowing applied" || return 1
+  return 0
 }
 
 # ---------- already there? ----------
@@ -314,9 +431,13 @@ if [ -n "$INFO_HASH" ]; then
   fi
   if [ "${count:-0}" -gt 0 ]; then
     name=$(printf '%s' "$existing" | jq -r '.arguments.torrents[0].name // "?"')
+    TORRENT_PRESENT=true
+    TORRENT_NAME="$name"
     log "already-added: \"$name\" ($INFO_HASH) is in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
     if [ "$NARROW" = "true" ]; then
-      apply_narrow existing || exit 1
+      apply_narrow existing || exit $?
+    else
+      NARROW_STATE=not-requested
     fi
     exit 0
   fi
@@ -336,6 +457,12 @@ add_once() {  # add_once <arguments-json> -> response body
   local args="$1"
   rpc "{\"method\":\"torrent-add\",\"arguments\":$args}"
 }
+
+if [ "$DRY_RUN" = true ]; then
+  log "dry-run: would torrent-add (paused=$add_paused) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
+  log "dry-run: no RPC was sent that changes the client"
+  exit 0
+fi
 
 if ! added=$(add_once "$add_args"); then
   exit 1
@@ -367,9 +494,13 @@ dup_hash=$(printf '%s' "$added" | jq -r '.arguments["torrent-duplicate"].hashStr
 
 if [ -n "$dup_hash" ]; then
   dup_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-duplicate"].name // "?"')
+  TORRENT_PRESENT=true
+  TORRENT_NAME="$dup_name"
   log "already-added: \"$dup_name\" ($dup_hash) was already in Transmission — no duplicate (download_id=${DOWNLOAD_ID:-?})"
   if [ "$NARROW" = "true" ]; then
-    apply_narrow existing || exit 1
+    apply_narrow existing || exit $?
+  else
+    NARROW_STATE=not-requested
   fi
   exit 0
 fi
@@ -380,10 +511,14 @@ if [ -z "$added_hash" ]; then
   exit 1
 fi
 
+# The torrent exists from here on: the EXIT trap must be able to stop it.
+TORRENT_PRESENT=true
 added_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-added"].name // "?"')
 log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
 
 if [ "$NARROW" = "true" ]; then
-  apply_narrow add || exit 1
+  apply_narrow add || exit $?
+else
+  NARROW_STATE=not-requested
 fi
 exit 0
