@@ -2263,3 +2263,15 @@ container do hub com `HUB_EXECUTOR_SCRIPTS` apontando para um diretório de test
 `delivered`, `exit_code 0`, `output: probe ran for...`. Instalação limpa numa cópia do repo: sem
 `HUB_IMAGE`/`HUB_VERSION` no ambiente o setup passa e grava `HUB_IMAGE=...:1.10.0`; com
 `HUB_SCRIPTS_DIR` inexistente aborta em exit 1 antes de escrever o `.env`.
+
+**Prova do caso inverso (tag publicada antiga):** com `HUB_IMAGE=ghcr.io/ravileal/event-hub:1.4.0`
+numa cópia do repo, o setup listou os 7 commands do `events.json` no diretório, perguntou o `--help`
+da imagem antiga, não achou `--executor-scripts` e **abortou em exit 1** com "nenhum command rodaria",
+antes de subir qualquer container — o `docker compose up` foi interceptado por um shim de teste, então
+a falha veio do pre-flight e não do runtime. Ou seja: os dois lados do par são conferidos, não só a
+imagem nova.
+
+**Limite conhecido:** `--no-up` sai antes do pre-flight das imagens (ele mora na seção de subida), então
+nesse caminho um par incompatível passa com exit 0 e o erro só aparece na entrega do primeiro evento.
+Só morde quem sobe à mão depois de `--no-up`; o caminho normal (`--up`) aborta como acima.
+
