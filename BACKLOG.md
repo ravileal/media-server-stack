@@ -2101,3 +2101,28 @@ relógio no hub, dado de volta pelo caminho normal de event.
   entrar (o agendador reconcilia no boot); (b) o anime-tracker declarar o webhook dele em
   `download.progress` (ou abrir `GET /stream?topic=download.progress`) — enquanto ninguém declarar,
   a amostragem fica desligada por desenho; (c) barra na UI consumindo o payload.
+
+### E26. Custo de um tick do sampler e o piso de 5 s do agendador — **estudado em 04/11/2026, DECIDIDO: fica em 1 min**
+
+**Pedido:** baixar o intervalo da atividade `download-progress-tick` para 5 s e comparar o
+cold start antes e depois.
+
+- **O piso não está no loop, está no contrato.** O agendador já varre a cada 5 s; o que trava
+  é `interval_minutes`, inteiro a partir de 1: o menor intervalo declarável é 1 minuto. Um
+  intervalo de 5 s cairia no primeiro tick seguinte ao slot (cadência efetiva 5–10 s), sem
+  sobreposição, porque o slot é reivindicado antes de executar. Para valer 5 s falta campo
+  próprio, migração e cálculo de slot no hub — tarefa do hub, não do sampler.
+- **Medido** (hub descartável + imagem do executor + Transmission falso, `command` real):
+  spawn de container 974 ms na primeira vez e 330–357 ms nas seguintes; script inteiro 356–375
+  ms com o gate fechado e 394–453 ms com o gate aberto; RPC do Transmission 8 ms (handshake
+  409) + 6 ms (`torrent-get`); um `POST /events` 586–677 ms incluindo o spawn do `curl`; 50
+  publicações em sequência 798 ms de parede, isto é 15 ms por evento e 1,5 ms de CPU do hub
+  por evento.
+- **Leitura:** o custo de um tick é o spawn do container, não a publicação. A 1 min é um
+  spawn por minuto; a 5 s seriam doze, ~4 s de container por minuto (aritmética destes
+  números, não medido a 5 s porque o intervalo não é representável).
+- **Decisão:** o sampler fica em 1 min, e a comparação "cold start antes e depois" não existe
+  porque não há "depois" sem o campo novo. Se 5 s virar requisito real, o primeiro passo é
+  `interval_seconds` no hub, não mexer no sampler.
+- Registrado também em `~/projects/event-hub/docs/ACTIVITIES.md` ("Custo de um tick"), onde
+  mora o piso do agendador.
