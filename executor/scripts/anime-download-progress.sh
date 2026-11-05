@@ -4,7 +4,7 @@
 #
 # O Transmission nao tem callback de progresso: o gancho nativo (`script-torrent-done`) so'
 # fala no fim. Este command e' o adaptador do relogio: a atividade `download-progress-tick`
-# publica um tick a cada minuto, este script pergunta o retrato do cliente e DEVOLVE o dado
+# publica um tick a cada 15 s, este script pergunta o retrato do cliente e DEVOLVE o dado
 # pelo caminho normal de producer (/events/<topico>), para o fan-out ser o mesmo de qualquer
 # event — delivery com retry para quem declarou webhook e mensagem ao vivo no stream.
 #

@@ -2080,7 +2080,7 @@ stream é **produto separado** das deliveries — fire-and-forget para quem publ
 **Pedido:** barra de progresso na tela do anime-tracker sem serviço novo e sem webhook paralelo —
 relógio no hub, dado de volta pelo caminho normal de event.
 
-- Atividade `download-progress-tick` (`interval_minutes: 1`) publica o tick em
+- Atividade `download-progress-tick` (`interval_seconds: 15` desde o E27) publica o tick em
   `download.progress.tick`; o command `anime-download-progress` (novo, no executor) faz
   `torrent-get` com `hashString/percentDone/rateDownload/rateUpload/eta/status/leftUntilDone` e
   devolve o retrato em `download.progress` — `POST /events/download.progress` (delivery com retry)
@@ -2102,7 +2102,7 @@ relógio no hub, dado de volta pelo caminho normal de event.
   `download.progress` (ou abrir `GET /stream?topic=download.progress`) — enquanto ninguém declarar,
   a amostragem fica desligada por desenho; (c) barra na UI consumindo o payload.
 
-### E26. Custo de um tick do sampler e o piso de 5 s do agendador — **estudado em 04/11/2026, DECIDIDO: fica em 1 min**
+### E26. Custo de um tick do sampler e o piso de 5 s do agendador — **estudado em 04/11/2026, SUPERADO em 04/11/2026 (E27: 15 s)**
 
 **Pedido:** baixar o intervalo da atividade `download-progress-tick` para 5 s e comparar o
 cold start antes e depois.
@@ -2121,8 +2121,32 @@ cold start antes e depois.
 - **Leitura:** o custo de um tick é o spawn do container, não a publicação. A 1 min é um
   spawn por minuto; a 5 s seriam doze, ~4 s de container por minuto (aritmética destes
   números, não medido a 5 s porque o intervalo não é representável).
-- **Decisão:** o sampler fica em 1 min, e a comparação "cold start antes e depois" não existe
-  porque não há "depois" sem o campo novo. Se 5 s virar requisito real, o primeiro passo é
-  `interval_seconds` no hub, não mexer no sampler.
+- **Decisão (vale só até o E27):** o sampler fica em 1 min, e a comparação "cold start antes e
+  depois" não existe porque não há "depois" sem o campo novo. Se 5 s virar requisito real, o
+  primeiro passo é `interval_seconds` no hub, não mexer no sampler.
+- **Superado:** o requisito virou 15 s e o passo do E27 foi feito — `interval_seconds` existe no
+  hub; o sampler agora roda a cada 15 s.
 - Registrado também em `~/projects/event-hub/docs/ACTIVITIES.md` ("Custo de um tick"), onde
   mora o piso do agendador.
+
+### E27. O piso do agendador caiu para 15 s (`interval_seconds`) — **ENTREGUE no código em 04/11/2026, falta rebuild do hub**
+
+**Pedido:** o sampler de progresso do anime em 15 s, e o menor intervalo declarável do hub em 15 s.
+
+- Hub (`~/projects/event-hub`): `ActivitySchedule.interval_seconds` (`15..=31536000`, um ano),
+  exclusivo com `interval_minutes` — os dois juntos devolvem `conflicting_interval`, nenhum
+  continua `invalid_interval_minutes`; coluna `interval_seconds` em `activities` (schema +
+  migração idempotente); slot calculado em segundos, então o teto de 1 minuto sumiu.
+  `interval_minutes` segue valendo como forma grossa.
+- **Prova unitária:** 214 testes passam (0 falhas), incluindo os novos do piso (14 s recusado,
+  15 s aceito, teto de um ano), do conflito dos dois campos, do próximo slot em 15 s e do
+  roundtrip `interval_seconds` no banco.
+- **Prova medida:** hub local com `interval_seconds: 15` publicou cinco slots com **15,0 s entre
+  eles** (desvio máximo de 8 ms); 15 s é múltiplo do tick de 5 s, então a cadência efetiva sai
+  exata. A config real renderizada do media-stack sobe com `schedule_kind=interval`,
+  `interval_seconds=15` e o primeiro tick 18 ms depois do boot.
+- **Custo esperado:** um spawn do executor a cada 15 s são quatro por minuto; com os 330–357 ms
+  medidos do spawn (E26) isso dá ~1,4 s de container por minuto, contra ~0,35 s a 1 min.
+- Pendente: rebuild da imagem do hub + `docker restart hub` no stack para o agendador reconciliar
+  a topologia nova; segue valendo o pendente de consumidor do `download.progress` (E25 b/c).
+

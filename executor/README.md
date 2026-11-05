@@ -82,7 +82,7 @@ foi feita, sai 0 com uma line explicando.
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
-| `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 1 min) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
+| `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 
 ### `transmission-add`
 
@@ -146,7 +146,7 @@ os índices contra `files | length`.
 
 Adaptador do relogio para o progresso do download. O Transmission nao avisa progresso (o unico
 gancho nativo, `script-torrent-done`, so' fala no fim), entao a atividade `download-progress-tick`
-publica um tick por minuto em `download.progress.tick`, este command pergunta o retrato ao cliente
+publica um tick a cada 15 s em `download.progress.tick`, este command pergunta o retrato ao cliente
 e **devolve o dado ao hub** pelo caminho de qualquer producer: `POST /events/download.progress`
 (entrega duravel, com retry) e o mesmo JSON no stdout, que o subscriber declara como
 `output_kind: stream` + `output_topic: download.progress` (canal ao vivo).
@@ -172,7 +172,7 @@ para ninguem nao e' erro; amostrar para ninguem e' desperdicio.
 So' entra torrent **do anime** (label `anime-tracker` do `transmission-add` ou `downloadDir` sob
 `/downloads/anime`) **em andamento** (falta de bytes e status 1..4). Terminado, parado ou de outro
 diretorio fica fora: o fim quem anuncia e' o `download.completed` do gancho do Transmission, e um
-torrent abandonado nao pode publicar a cada minuto. Sem nenhum torrent em andamento o script nao
+torrent abandonado nao pode publicar a cada 15 s. Sem nenhum torrent em andamento o script nao
 publica nada (sai 0).
 
 Prova medida (`/tmp/e2e-progress/run.sh`, hub + Transmission falso descartaveis, 20/20 PASS): gate

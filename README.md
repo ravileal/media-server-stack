@@ -630,7 +630,7 @@ publica `media.imported` — que o hub entrega ao `jellyfin-refresh` (e ao `tran
 |---|---|
 | `transmission/on-torrent-done.sh` | hook do slot `script-torrent-done`: POST `{"event":"torrent-done","hash","name","dir"}` em `$HUB_INGEST_URL` (default `http://hub:8095/ingest?origem=transmission`) com `curl --max-time 10` e **2 retries de 2 s**; log em `/config/on-torrent-done.log` |
 | `docker-compose.anime.yml` | o hook (`:ro` em `/config/on-torrent-done.sh` + `HUB_INGEST_URL` no `transmission`) **e** o service `anime-tracker`: imagem do checkout do repo, `DB_PATH` em `./anime-data`, `${MEDIA_DIR}:/animes`, `${DOWNLOAD_DIR}:/downloads`, healthcheck por `fetch`. Sem porta publicada |
-| `scripts/events.json` (bloco `anime`) | tópicos `download.queued` (subscriber `transmission-add`), `download.completed` com o subscriber webhook `anime-tracker-api` → `http://anime-tracker:8481/api/v1/events/download.completed`, `download.progress` (retrato de progresso; **sem subscriber no repo** — quem declarar aqui liga a amostragem) e `download.progress.tick` (subscriber `anime-download-progress`), + producer `transmission` (route `torrent-done`) e a atividade `download-progress-tick` (1 min) |
+| `scripts/events.json` (bloco `anime`) | tópicos `download.queued` (subscriber `transmission-add`), `download.completed` com o subscriber webhook `anime-tracker-api` → `http://anime-tracker:8481/api/v1/events/download.completed`, `download.progress` (retrato de progresso; **sem subscriber no repo** — quem declarar aqui liga a amostragem) e `download.progress.tick` (subscriber `anime-download-progress`), + producer `transmission` (route `torrent-done`) e a atividade `download-progress-tick` (15 s) |
 | `scripts/events-render.py --anime` | funde o bloco `anime` no `events.json` renderizado; **sem a flag o bloco é descartado** e o render fica byte a byte igual ao de antes. O subscriber da api só sobrevive com `--with anime-tracker` (o render tira subscriber cujo serviço não existe no deploy) |
 | `nginx/nginx.conf[.jellyfin]` | rota `Host: anime.localhost` (e `anime.<LAN_DOMAIN>`) → `anime-tracker:8481`. Sem o container a rota dá 502 e o resto do nginx sobe normal (resolver em runtime) |
 | `setup.sh` (`ANIME`) | aplica o override, passa `--anime --with anime-tracker` ao render, liga o slot no `settings.json`, cria `./anime-data` e builda/puxa a imagem do tracker **antes** do `up` |
@@ -647,7 +647,7 @@ Transmission --/config/on-torrent-done.sh--> POST /ingest?origem=transmission
 ```
 
 **Progresso enquanto baixa** (opcional, ligado por consumo): a atividade `download-progress-tick`
-publica um tick por minuto em `download.progress.tick`, o command `anime-download-progress` pergunta
+publica um tick a cada 15 s em `download.progress.tick`, o command `anime-download-progress` pergunta
 o retrato ao Transmission e devolve o dado ao hub em `download.progress` (delivery + stream). O
 command **só faz isso se o tópico de saída tiver consumidor** — subscriber `active` declarado ou uma
 conexão SSE viva ali; sem ninguém ele sai 0 sem consultar o cliente e sem gravar event. Para o
