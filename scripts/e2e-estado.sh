@@ -151,6 +151,16 @@ if [ "${HUB:-0}" = "1" ]; then
   else
     failure "image '$IMG_EXEC' nao existe — nenhum command do hub roda (docker build -t $IMG_EXEC ./executor)"
   fi
+  # A imagem nao carrega command nenhum: a allowlist e' o DIRETORIO que o hub monta em /scripts.
+  # Diretorio ausente ou vazio = toda entrega por `command` morre em exit 64 com o hub "healthy".
+  SCRIPTS_DIR="$(sed -n 's/^HUB_SCRIPTS_DIR=//p' .env 2>/dev/null | head -1)"
+  if [ -n "$SCRIPTS_DIR" ]; then
+    if [ -d "$SCRIPTS_DIR" ]; then
+      line "diretorio de commands" "$SCRIPTS_DIR"
+    else
+      failure "HUB_SCRIPTS_DIR='$SCRIPTS_DIR' nao existe — nenhum command do hub roda (rode o setup)"
+    fi
+  fi
   docker exec "${PRE}sonarr" curl -s --max-time 15 http://hub:8095/deliveries > /tmp/.e2e-deliv.json 2>/dev/null || true
   if [ -s /tmp/.e2e-deliv.json ]; then
     E2E_DELIVERY_MIN_ID="$MIN_ID" python3 - <<'PY' || failure "entregas em falha permanente"

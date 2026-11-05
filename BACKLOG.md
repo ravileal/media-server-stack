@@ -2198,11 +2198,68 @@ imagem derivada que tem um `probe.js`, subscriber `probe-js` criado na hora no t
 (`.sh`) entregou com exit 0. Hub devolvido para `hub-executor:local` e o subscriber temporário
 ficou `active=0` pela poda da config.
 
-**Decisão aberta:** para uma imagem literalmente única entre repos, o hub precisaria de um
-`--executor-scripts <host-path>` (mount read-only em `/scripts`) — é a única forma de o script
-não morar na imagem, e o preço é caminho do host no compose e a allowlist virando o diretório
-montado. Não foi feito porque os quatro comandos que o anime-tracker usa **são** os do stack
+**Decisão aberta (FECHADA em E28, logo abaixo):** para uma imagem literalmente única entre
+repos, o hub precisaria de um `--executor-scripts <host-path>` (mount read-only em `/scripts`) —
+é a única forma de o script não morar na imagem, e o preço é caminho do host no compose e a
+allowlist virando o diretório montado. Não foi feito porque os quatro comandos que o anime-tracker usa **são** os do stack
 (compartilhados por desenho): separar por repo duplicaria os mesmos arquivos. Se node deixar de
 valer os 43 MB, apagar o `COPY` do Dockerfile e as entradas `.js`/`.cjs`/`.mjs` do runner
 devolve a imagem ao tamanho anterior.
 
+
+## E28 — o executor deixa de carregar os scripts: a imagem vira só motor, os commands vêm do disco
+
+**Pedido:** o executor tem de ser independente dos scripts — plugar um command novo não pode
+significar construir imagem nova. O diretório de commands é mapeado por padrão e o executor
+captura o script dali, pelo nome que o subscriber chama.
+
+**Feito** (`event-hub` + este repo + sandbox do anime-tracker):
+
+- `event-hub`: `--executor-scripts <host-dir>` (ou a var `HUB_EXECUTOR_SCRIPTS`, que a flag
+  sobrepõe) vira um bind mount **read-only** em `/scripts` no container descartável
+  (`src/destinations/command.rs`: `MountTypeEnum::BIND`, `read_only: true`). Vazio = sem mount.
+  O hub só valida a FORMA do caminho (absoluto), porque o path é do host e o processo do hub não
+  o enxerga; existência e conteúdo quem valida é o deploy.
+- `media-stack`: o `COPY scripts/ /scripts/` saiu do `executor/Dockerfile`; `setup.sh` calcula
+  `HUB_SCRIPTS_DIR` (default `./executor/scripts`, gravado no `.env`) e passa ao hub pelo env do
+  `docker-compose.hub.yml`. `--list` numa imagem sem mount agora responde vazio.
+- `anime-tracker`: `sandbox-up.sh` resolve `HUB_SCRIPTS_DIR` (env do shell > `.env` > checkout do
+  media-stack), grava no `.env` para `docker compose` avulso e o pre-flight passou a perguntar ao
+  runner **o que ele despacha naquele diretório**, não o que há na imagem.
+
+**Por que var de ambiente e não flag no compose:** uma tag publicada antiga do hub não conhece a
+flag e recusaria o boot; variável desconhecida ela ignora. Como a imagem nova do executor não tem
+command nenhum, o setup casa os dois lados: se a imagem do hub não listar `--executor-scripts` no
+`--help` e o executor não tiver script embutido, o deploy morre no setup com a explicação, em vez
+de subir "healthy" com toda entrega em exit 64.
+
+**Prova medida** (sandbox do anime-tracker, hub real em `127.0.0.1:8495`):
+
+- `runner.py --list` na imagem sozinha: **vazio**; com o diretório montado: os 10 commands do
+  repo. Mesma imagem, mesmo container — só o mount muda.
+- Script `probe-mount.sh` criado **depois** do hub no ar, sem rebuild e sem restart: tópico e
+  subscriber criados por API, um evento publicado → entrega **delivered**, `exit=0`, output com o
+  `event_id` (4328) e o payload. `docker run hub-executor:local probe-mount` sem mount continua
+  saindo **64** com `available: (none in /scripts)`.
+- Custo do mount: 5 execuções com e sem o bind, mediana igual dentro do ruído (425–488 ms com,
+  423–761 ms sem, mesma imagem; a diferença não passa de ruído de spawn).
+- Pre-flight do `sandbox-up.sh` passou a validar estado: "commands dir carries all 4 command(s)
+  the topology declares" — e os ticks reais do `anime-download-progress` seguem `delivered`,
+  exit 0, montados do repo.
+
+**DECIDIDO: o script mora no diretório montado (`HUB_SCRIPTS_DIR` → `/scripts`), a imagem do
+executor só leva runner + interpretadores.** Consequência aceita: o caminho no compose é do
+HOST (o daemon resolve o bind, não o container do hub) e a allowlist do deploy passa a ser o
+diretório, não a imagem.
+
+**Publicado:** o hub foi para **1.10.0** (`ghcr.io/ravileal/event-hub:1.10.0`, primeiro release
+com `--executor-scripts`) e o default de `HUB_VERSION` no `setup.sh` acompanhou — a tag 1.3.1 que
+estava lá não conhece a flag. O `.env` passou a gravar `HUB_IMAGE` resolvido, senão um
+`docker compose up -d` avulso cairia no default `event-hub:local` do compose e subiria um hub
+antigo sem mount (toda entrega em 64). Medido com a **tag publicada**, não com o build local:
+container do hub com `HUB_EXECUTOR_SCRIPTS` apontando para um diretório de teste logou
+`executor: scripts dir '/tmp/pub-probe' (path do host) montado em /scripts`, `/status` respondeu
+`version 1.10.0`, e um `probe.sh` criado só no disco foi despachado por um subscriber novo —
+`delivered`, `exit_code 0`, `output: probe ran for...`. Instalação limpa numa cópia do repo: sem
+`HUB_IMAGE`/`HUB_VERSION` no ambiente o setup passa e grava `HUB_IMAGE=...:1.10.0`; com
+`HUB_SCRIPTS_DIR` inexistente aborta em exit 1 antes de escrever o `.env`.

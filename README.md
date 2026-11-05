@@ -571,14 +571,20 @@ container descartável** da image do executor, roda o command com o event no amb
 timeout, **lê stdout+stderr** e **remove o container**. `exit 0` = entregue; senão entra no retry do
 subscriber (mesmo backoff, mesmo `/deliveries`).
 
-    docker build -t hub-executor:local executor/    # python + os teus scripts
+    docker build -t hub-executor:local executor/    # python + node: a image NAO carrega script
     # subscriber: {"tipo":"command","command":"<name-do-script>","timeout_ms":60000}
+
+A image do executor **não leva command nenhum**: o hub monta `$HUB_SCRIPTS_DIR` (default
+`./executor/scripts`, gravado no `.env` pelo setup) read-only em `/scripts` no container
+descartável. Plugar um command é escrever um arquivo nesse diretório — sem rebuild, sem restart;
+o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não existir ou estiver vazio.
 
 - O command receives `EVENT_HUB_EVENT` (JSON), `EVENT_HUB_EVENT_ID` e `EVENT_HUB_ATTEMPT`;
   o stdout/stderr vira `tentativas.output` (truncado) e o exit code vira `codigo_output` — os dois no
   `GET /deliveries`.
-- **A allowlist é o diretório** `executor/scripts/`: só roda o que existe ali (name do file, sem
-  extensão). Command unknown sai com 64.
+- **A allowlist é o diretório montado** (`HUB_SCRIPTS_DIR` → `/scripts`): só roda o que existe ali
+  (name do file, sem extensão). Command unknown sai com 64. Um script novo entra na entrega
+  seguinte, sem imagem nova.
 - Medido: **0 MB parado**, **0,42s** de startup e ~16 MB durante a execução (o container morre depois).
 - O hub precisa do `docker.sock` (já no `docker-compose.hub.yml`). Para o command alcançar os
   serviços do stack, defina `HUB_EXECUTOR_NETWORK` com o name **real** da network (ex.: `e2e_media_net`) —

@@ -135,13 +135,24 @@ HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
+# Diretorio do HOST com os commands do executor. A image do executor NAO carrega script nenhum:
+# o hub monta este diretorio (read-only) em /scripts no container descartavel, entao plugar um
+# script novo e' escrever um arquivo aqui — sem rebuild, sem restart. Tem de ser caminho
+# ABSOLUTO, porque quem resolve o bind mount e' o daemon do Docker, nao o container do hub.
+HUB_SCRIPTS_DIR="${HUB_SCRIPTS_DIR:-./executor/scripts}"
+case "$HUB_SCRIPTS_DIR" in
+  /*) ;;
+  *) HUB_SCRIPTS_DIR="$(pwd)/${HUB_SCRIPTS_DIR#./}" ;;
+esac
 # Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
 # credencial). Bump aki a cada release do hub. O build a partir do FONTE local segue disponivel
 # com HUB_IMAGE=event-hub:local (o codigo do hub mora em HUB_DIR).
-HUB_VERSION="${HUB_VERSION:-1.3.1}"
+# 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
+# sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
+HUB_VERSION="${HUB_VERSION:-1.10.0}"
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
-export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE
+export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
 
 # ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
 # como SABLIER/HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
@@ -226,6 +237,15 @@ PROXY_IP_RANGE="${PROXY_IP_RANGE:-10.42.0.128/25}"
 if [ "$PROXY" = "1" ] && [ "$HUB" != "1" ]; then
   HUB=1
   echo "   PROXY=1: HUB=1 implicado (o proxy roda dentro do hub)"
+fi
+# HUB=1: o diretorio de commands do executor e' do HOST (quem resolve o bind mount e' o daemon) e
+# o hub o monta em /scripts. Conferir AQUI — antes de gravar .env e antes do --no-up: o caminho e'
+# escrito por este script, e um diretorio inexistente so' apareceria na primeira entrega, como
+# exit 64 (unknown command) com o evento ja consumido e o hub reportando "healthy". O CONTEUDO do
+# diretorio e a combinacao com a image do hub exigem docker e ficam no pre-flight, antes do up.
+if [ "$HUB" = "1" ] && [ ! -d "$HUB_SCRIPTS_DIR" ]; then
+  echo "ERRO: HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR nao existe — o hub subiria sem nenhum command." >&2
+  exit 1
 fi
 # HUB_PROXY e' o path DENTRO do container passado ao `--proxy-config`: VAZIO deixa o proxy OFF e
 # /data/proxy.json (exportado pelo setup com PROXY=1) liga a interceptacao na interpolacao.
@@ -659,6 +679,14 @@ PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
 PROXY_IP_RANGE=$PROXY_IP_RANGE
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
+# image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default event-hub:local
+# para quando roda avulso, e sem esta linha um docker compose up -d depois do setup subiria por
+# engano uma image local antiga — hub sem --executor-scripts, entrega em 64. O setup reescreve
+# esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta.
+HUB_IMAGE=$HUB_IMAGE
+# diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
+# .env um docker compose avulso subiria o hub sem nenhum command disponivel
+HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
@@ -872,6 +900,38 @@ if [ "$HUB" = "1" ]; then
     || { echo "ERRO: build da image do executor falhou — os comandos do hub nao vao rodar." >&2; exit 1; }
   docker image inspect "$HUB_EXECUTOR_IMAGE" >/dev/null 2>&1 \
     || { echo "ERRO: image '$HUB_EXECUTOR_IMAGE' nao encontrada depois do build." >&2; exit 1; }
+  # A image nao carrega command nenhum: quem manda e' o DIRETORIO montado em /scripts. Sem esta
+  # conferencia o deploy sobe "healthy" e cada entrega por `command` morre depois com exit 64
+  # (unknown command), com o evento ja consumido. Compara o que o events.json declara com o que
+  # o runner da image consegue resolver naquele diretorio.
+  if declaration=$(python3 - ./events.json <<'PY'
+import json, sys
+try:
+    topology = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(0)
+for topic in (topology.get("topics") or {}).values():
+    for subscriber in topic.get("subscribers") or []:
+        if subscriber.get("kind") == "command" and subscriber.get("command"):
+            print(subscriber["command"])
+PY
+  ) && [ -n "$declaration" ]; then
+    available=$(docker run --rm --entrypoint python3 -v "$HUB_SCRIPTS_DIR:/scripts:ro" \
+      "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null)
+    for command in $declaration; do
+      printf '%s\n' "$available" | grep -qxF "$command" \
+        || { echo "ERRO: command '$command' esta no events.json e nao em $HUB_SCRIPTS_DIR (o runner da image nao o resolve)." >&2; exit 1; }
+    done
+    echo "== executor: $(printf '%s\n' "$declaration" | wc -l) command(s) do events.json presentes em $HUB_SCRIPTS_DIR"
+  fi
+  # O par (hub, executor) tem de combinar: como a image do executor nao carrega command, quem
+  # monta o diretorio e' o hub — e so' um hub que conhece HUB_EXECUTOR_SCRIPTS faz isso. Uma tag
+  # publicada antiga ignora a variavel em silencio e TODO command morreria em exit 64 (o hub
+  # ficaria "healthy"). Checa a capacidade na propria image do hub, antes de subir.
+  if [ -z "$(docker run --rm --entrypoint python3 "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null)" ]; then
+    docker run --rm "$HUB_IMAGE" --help 2>/dev/null | grep -q -- '--executor-scripts' \
+      || { echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1; }
+  fi
 fi
 # ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
 # padrao do hub). ANIME_IMAGE com "/" e' referencia de registro (ex.: ghcr.io/owner/img:tag) e vira

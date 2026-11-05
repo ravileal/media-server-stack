@@ -4,11 +4,15 @@
 # extension (bash: .sh/.bash, python: .py, node: .js/.cjs/.mjs) and executes anything else
 # directly through its shebang. Adding a command never means a new image or a new base.
 #
+# It carries NO command. The hub mounts the host directory named by HUB_EXECUTOR_SCRIPTS
+# (flag `--executor-scripts`) read-only at /scripts, so a new script is a new FILE there: the
+# next delivery dispatches it, no rebuild and no restart. Baked commands are the exception.
+#
 # argv[1] = the command name (a file in /scripts, without the extension) and the event
-# arrives as EVENT_HUB_EVENT / EVENT_HUB_EVENT_ID / EVENT_HUB_ATTEMPT. No state, no mounts:
-# the container dies after each run. The network is defined by the hub
-# (--executor-network). The commands talk to the Sonarr/Transmission APIs with curl + jq,
-# hence those two packages here.
+# arrives as EVENT_HUB_EVENT / EVENT_HUB_EVENT_ID / EVENT_HUB_ATTEMPT. No state, no mounts
+# besides the commands directory: the container dies after each run. The network is defined by
+# the hub (--executor-network). The commands talk to the Sonarr/Transmission APIs with curl +
+# jq, hence those two packages here.
 #
 # node comes as the official binary copied from node:24-slim (same Debian bookworm base,
 # compatible glibc) instead of the Debian package: no npm, no corepack, one ~150 MB binary.
@@ -24,6 +28,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py
-COPY scripts/ /scripts/
+
+# Empty on purpose: it is the mount point of the commands directory. Created here so the image
+# alone still answers `--list` with "nothing" instead of a missing-directory error.
+RUN mkdir -p /scripts
 
 ENTRYPOINT ["python3", "/runner.py"]

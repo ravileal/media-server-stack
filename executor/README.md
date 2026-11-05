@@ -1,9 +1,11 @@
 # hub-executor
 
 Image disposable que o [event-hub] usa para run **um** script por event.
-O container nasce, roda e morre — sem estado e sem mounts. A network e definida pelo
-hub (`--executor-network`); a image traz `bash`, `python3`, `node`, `curl` e `jq` para os
-commands falarem com as APIs do stack.
+O container nasce, roda e morre — sem estado e com **um** mount: o directory de commands, que
+o hub monta read-only em `/scripts`. A network e definida pelo hub (`--executor-network`); a
+image traz `bash`, `python3`, `node`, `curl` e `jq` para os commands falarem com as APIs do
+stack — e **nenhum script**: escrever um command e' escrever um file no directory montado, nao
+reconstruir a image.
 
 ## Como o hub chama
 
@@ -194,7 +196,10 @@ event publicado.
 2. Leia o event de `EVENT_HUB_EVENT` e as APIs das variaveis de ambiente;
    escreva tudo em stdout/stderr e termine com 0 (success) ou != 0 (failure).
 3. No subscriber do hub, use `command: <name>` — o name do file **sem extensao**.
-4. Reconstrua a image (`docker build -t hub-executor:local executor/`).
+4. Deploy com hub: **acabou**. O file esta no directory que o hub monta em `/scripts` e a
+   proxima entrega ja o despacha (o hub loga o directory no boot). Sem rebuild, sem restart.
+   Rebuild (`docker build -t hub-executor:local executor/`) so' serve pra *assar* um command na
+   image — o caso de quem roda o executor sem mount (`HUB_EXECUTOR_SCRIPTS` vazio).
 
 ### Example minimo
 
@@ -228,13 +233,19 @@ EVENT_HUB_EVENT='{"title":"Anime X","series_id":1}' \
   python3 executor/runner.py license-br
 ```
 
-Em produção `EVENT_HUB_SCRIPTS_DIR` não é definida e o `runner.py` usa `/scripts`.
+Em produção `EVENT_HUB_SCRIPTS_DIR` não é definida e o `runner.py` usa `/scripts` — que é
+exatamente o mount que o hub cria. O hub recebe o directory de origem por
+`HUB_EXECUTOR_SCRIPTS` (env do `docker-compose.hub.yml`, vindo de `HUB_SCRIPTS_DIR` no `.env`)
+ou pela flag `--executor-scripts`; vazio = sem mount e so' roda o que estiver assado na image.
+O caminho tem de ser **do HOST**: quem resolve o bind mount e' o daemon do Docker, nao o
+container do hub.
 
 ## Testar a image
 
 `executor/tests/runner.test.sh` roda a imagem de verdade com um directory temporário montado
-em `/scripts` e cobre o dispatch (bash, python, node), o shebang de extensão desconhecida, a
-recusa de symlink que sai do directory, a propagação do exit code e o `--list`:
+em `/scripts` — o mesmo caminho do hub — e cobre o dispatch (bash, python, node), o shebang de
+extensão desconhecida, a recusa de symlink que sai do directory, a propagação do exit code e o
+`--list` (que lista o **mount**, nao a image):
 
 ```sh
 bash executor/tests/runner.test.sh     # 11 de 11 casos ok

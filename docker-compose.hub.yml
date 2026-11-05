@@ -87,6 +87,11 @@ services:
       # ligado. Onde a variavel esta ausente, o default abaixo vale.
       - ANIME_DOWNLOAD_DIR=${ANIME_DOWNLOAD_DIR-/downloads/anime}
       - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anime-tracker}
+      # Diretorio do HOST com os commands do executor, montado READ-ONLY em /scripts no
+      # container descartavel: script novo = arquivo novo, sem rebuild da image do executor.
+      # Vai por VARIAVEL e nao por flag de proposito — uma image antiga do hub ignora o que nao
+      # conhece e continua subindo; uma flag desconhecida a derrubaria no boot.
+      - HUB_EXECUTOR_SCRIPTS=${HUB_SCRIPTS_DIR:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)
