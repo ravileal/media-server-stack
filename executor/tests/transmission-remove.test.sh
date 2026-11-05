@@ -11,7 +11,8 @@
 #   absent           torrent-get returns no torrent
 #   single-file      torrent-get returns a torrent carrying one file
 #   no-files         torrent-get returns a torrent with no file list at all
-#   already-unwanted the pack with the matched file already `wanted: false`
+#   no-file-stats    the same pack without `fileStats` (no way to tell wanted from unwanted)
+#   already-unwanted the pack with the matched file already `wanted: false` in `fileStats`
 #   duplicate        the pack with the same basename in two directories
 #   set-fail         torrent-set answers result "invalid files"
 #   remove-fail      torrent-remove answers result "torrent not found" (HTTP 200)
@@ -65,20 +66,28 @@ def mode():
 
 def pack_files():
     return [
-        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 01 [1080p].mkv", "wanted": True},
-        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv", "wanted": True},
-        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 03 [1080p].mkv", "wanted": True},
-        {"name": PACK + "/Creditless OP.mkv", "wanted": True},
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 01 [1080p].mkv", "length": 100},
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv", "length": 100},
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 03 [1080p].mkv", "length": 100},
+        {"name": PACK + "/Creditless OP.mkv", "length": 100},
     ]
 
 
-def torrent(files):
+def torrent(files, wanted=None):
+    # Real shape (measured on Transmission 4): `files` has no `wanted`; `fileStats` is the
+    # index-aligned list that carries it. The newest client is what the command must read.
+    stats = [
+        {"wanted": True if wanted is None else wanted.get(index, True), "priority": 0,
+         "bytesCompleted": 100}
+        for index in range(len(files))
+    ]
     return {
         "id": 7,
         "name": NAME,
         "hashString": HASH,
         "downloadDir": "/downloads/anime/yagate",
         "files": files,
+        "fileStats": stats,
     }
 
 
@@ -125,15 +134,17 @@ class Handler(BaseHTTPRequestHandler):
                 torrents = []
             elif current == "single-file":
                 torrents = [torrent([{"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv",
-                                      "wanted": True}])]
+                                      "length": 100}])]
             elif current == "no-files":
                 entry = torrent([])
                 del entry["files"]
                 torrents = [entry]
+            elif current == "no-file-stats":
+                entry = torrent(pack_files())
+                del entry["fileStats"]
+                torrents = [entry]
             elif current == "already-unwanted":
-                files = pack_files()
-                files[1]["wanted"] = False
-                torrents = [torrent(files)]
+                torrents = [torrent(pack_files(), {1: False})]
             elif current == "duplicate":
                 files = pack_files()
                 files[3]["name"] = PACK + "/Extras/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv"
@@ -285,6 +296,13 @@ run no-files "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_
 expect_rc 0 "keep without a file list -> exit 0"
 expect_log "keep: torrent-get returned no file list" "log says the file list was missing"
 expect_calls 1 "no file list: no RPC that changes the client"
+
+# ---------- 4c. keep: no fileStats -> treated as wanted and the set is sent ----------
+run no-file-stats "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep without fileStats -> exit 0"
+expect_log "kept: " "log says the file was unselected"
+expect_method_calls torrent-set 1 "no fileStats: the set is still sent"
+expect_method_calls torrent-remove 0 "no fileStats: the torrent is never removed"
 
 # ---------- 5. keep: file already unwanted -> idempotent, no RPC ----------
 run already-unwanted "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"

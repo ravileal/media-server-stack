@@ -93,7 +93,9 @@ esac
 TORRENT_FIELDS_REMOVE='["id","name","hashString","downloadDir"]'
 # `files` is only pulled in keep mode: it is the list the basename match needs, and
 # a pack's list is the biggest part of a torrent-get payload.
-TORRENT_FIELDS_KEEP='["id","name","hashString","downloadDir","files"]'
+# `fileStats` is where Transmission reports `wanted`/`priority` (the `files` entries carry
+# only name/length/bytesCompleted), so the keep path needs both lists, index-aligned.
+TORRENT_FIELDS_KEEP='["id","name","hashString","downloadDir","files","fileStats"]'
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -246,10 +248,18 @@ if [ "$ACTION" = keep ]; then
   fi
   # Already unwanted (a redelivery, or the user unselected it by hand): re-sending
   # the same set would be harmless but pointless, so log the state and stop.
+  # `wanted` lives in `fileStats`, not in `files` (measured on Transmission 4): the two lists
+  # are index-aligned, so the file index found above is the fileStats index. A client that
+  # answers without fileStats is treated as "all wanted" and the set is sent again. `//` is
+  # NOT a fallback for a missing key here: it also swallows `false` and would read an unwanted
+  # file as wanted, so the membership test is explicit.
   still_wanted=$(printf '%s' "$get_json" | jq -c --arg base "$DELETE_BASE" \
-    '[ .arguments.torrents[0].files | to_entries[]
-       | select((.value.name | split("/") | last) == $base)
-       | select(.value.wanted != false) | .key ]')
+    '(.arguments.torrents[0].fileStats // []) as $stats
+     | [ .arguments.torrents[0].files | to_entries[]
+         | select((.value.name | split("/") | last) == $base)
+         | .key as $idx
+         | select((($stats[$idx] // {}) | .wanted) != false)
+         | $idx ]')
   wanted_count=$(printf '%s' "$still_wanted" | jq -r 'length' 2>/dev/null || echo 0)
   case "$wanted_count" in
     ''|*[!0-9]*) wanted_count=0 ;;
