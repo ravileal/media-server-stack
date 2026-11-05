@@ -10,8 +10,9 @@ Valida:
   2. auth da UI: forms + SPA abre sem login
   3. script de license (mock do AniList no proprio nginx e2e -> flip DSNP
      deterministico, sem depender da API real)
-  4. regression da corrida do monitor: add monitor=future -> politica applies
-     (~90s), SO eps futuros monitorados, queue 0 (nenhum pack antigo)
+  4. regression da corrida do monitor: add monitor=future -> politica assenta
+     (espera o conjunto estabilizar, ~50-90s), nenhum ep ja' exibido monitorado,
+     queue 0 (nenhum pack antigo)
   5. Plex: com E2E_PLEX_CLAIM setado, claima, valida scan HTTP 200 via
      plex-library.py (o path claimado completo) e confere no servidor que
      plex-prefs.py aplicou ButlerTaskBackupDatabase=0 (backup off)
@@ -227,23 +228,57 @@ if isinstance(ser, dict):
 else:
     bad(f"GET series: {s}")
 
-# regression da corrida: politica future precisa desmonitorar o passado e a queue ficar 0
-time.sleep(40)  # politica normalmente applies ~60-90s
-mon = []
-for _ in range(8):
-    eps = api("GET", f"/episode?seriesId={SID}", timeout=120)[1]
-    mon = sorted(e["episodeNumber"] for e in eps
-                 if e["monitored"] and e["seasonNumber"] == 17)
-    s, q = api("GET", "/queue?pageSize=20")
-    nq = q.get("totalRecords") if isinstance(q, dict) else -1
-    if len(mon) <= 6 and nq == 0:
+# regression da corrida: politica future precisa desmonitorar o passado e a queue ficar 0.
+#
+# Duas licoes medidas num clone local (Bleach, 423 eps):
+#  1. o Sonarr desmonitora season a season — 416 -> 380 -> 227 -> 22 -> 0 ao longo de ~50 s.
+#     Esperar "poucos eps monitorados" aceitava um meio da descida: era corrida, nao estado.
+#     Agora o laco espera o conjunto ESTABILIZAR (duas leituras iguais).
+#  2. a expectativa tem de sair dos DADOS, nao de um numero fixo. monitor=future monitora o
+#     que ainda nao foi ao ar; depois de 2026-10-26 (S17E50) o Bleach nao tem mais ep futuro
+#     e "1 a 6 eps da S17 monitorados" virou impossivel por calendario — falhava com o
+#     produto intacto. O invariante que nao expira: nenhum ep JA' exibido fica monitorado, e
+#     todo ep futuro (quando existe) fica. A contagem de futuros e' medida, nao presumida.
+def _now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _snap():
+    eps = api("GET", f"/episode?seriesId={SID}", timeout=120)[1] or []
+    mon = [e for e in eps if e.get("monitored")]
+    past = [e for e in eps if e.get("airDateUtc") and e["airDateUtc"] <= _now()]
+    fut = [e for e in eps if e.get("airDateUtc") and e["airDateUtc"] > _now()]
+    return len(eps), mon, past, fut
+
+
+prev, settled = None, False
+eps_total, mon, past, fut = 0, [], [], []
+for _ in range(12):  # janela de ~180 s
+    eps_total, mon, past, fut = _snap()
+    key = (eps_total, len(mon), len(past), len(fut))
+    if key == prev:
+        settled = True
         break
+    prev = key
     time.sleep(15)
-if 1 <= len(mon) <= 6:
-    ok(f"monitor=future aplicou: so {len(mon)} eps futuros monitorados {mon} "
-       f"(nao a S17 inteira)")
+
+mon_past = [e for e in mon if e.get("airDateUtc") and e["airDateUtc"] <= _now()]
+fut_ids = {e["id"] for e in fut}
+mon_fut = {e["id"] for e in mon if e["id"] in fut_ids}
+if not settled:
+    bad("politica de monitor nao estabilizou em 180 s "
+        f"({len(mon)} eps monitorados de {eps_total})")
+elif mon_past:
+    bad(f"monitor=future nao aplicou: {len(mon_past)} ep(s) ja' exibido(s) ainda monitorado(s) "
+        f"(ex: S{mon_past[0].get('seasonNumber')}E{mon_past[0].get('episodeNumber')})")
+elif fut and mon_fut != fut_ids:
+    bad(f"monitor=future nao cobriu os eps futuros: {len(mon_fut)}/{len(fut_ids)} monitorados")
+elif fut:
+    ok(f"monitor=future aplicou: {len(fut)} ep(s) futuro(s) monitorado(s), "
+       f"0 ep(s) ja' exibido(s) monitorado(s) de {eps_total}")
 else:
-    bad(f"monitor=future nao aplicou: {len(mon)} eps monitorados")
+    ok(f"monitor=future aplicou: nenhum ep futuro no TVDB hoje (ultimo ja' exibido), "
+       f"0 ep(s) ja' exibido(s) monitorado(s) de {eps_total} — nada a monitorar")
 s, q = api("GET", "/queue?pageSize=20")
 nq = q.get("totalRecords") if isinstance(q, dict) else -1
 if nq == 0:
