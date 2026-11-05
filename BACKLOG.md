@@ -2154,3 +2154,55 @@ cold start antes e depois.
 - Pendente: o consumidor do `download.progress` (E25 b/c) e a atividade de amostragem de 15 s
   registrada no hub — o sandbox hoje só tem o `airing-scan`, de 30 minutos.
 
+### E28. Uma imagem de execução só, para bash, python e node — **estudado e ENTREGUE em 05/11/2026**
+
+**Pedido:** verificar se é possível ter uma imagem de execução única que apenas roda o script
+configurado no comando, seja ele bash, node, python etc.
+
+**Veredito: sim para as linguagens, não para tirar o script de dentro da imagem.** O que a
+imagem faz já era isso (um runner que resolve `argv[1]` num arquivo); o que faltava era não
+precisar de base nova por linguagem. O que continua impossível sem mexer no hub: o container
+do executor é criado com `Config{image, cmd:[command], env}` e um `HostConfig` que só define
+`network_mode` — **nenhum bind, nenhum mount**. Sem mount, o script tem que estar na imagem.
+
+**Medições** (spawn = `docker run --rm` no-op, 6 execuções):
+
+| candidato | transferência (`save\|gzip`) | camadas em disco | spawn |
+|---|---|---|---|
+| atual: `python:3.12-slim` + bash/curl/jq | 46 MB | 196 MB | 405–410 ms |
+| + node do `node:24-slim` (**escolhido**) | 89 MB (+43 MB, +93%) | 369 MB | 340–408 ms |
+| `node:24-slim` + `python3` do Debian | 94 MB | 403 MB | 405 ms |
+| `debian:bookworm-slim` + node + `python3` full | 87 MB | 360 MB | 408 ms (python) / 351 ms (node) |
+
+- Node entra como binário oficial copiado (`COPY --from=node:24-slim`), sem npm e sem corepack:
+  2 MB a menos que trocar a base inteira, e o python continua 3.12.
+- `python3-minimal` foi descartado por medição: `import json` falha (stdlib fatiada no Debian).
+
+**Entregue** (`~/projects/media-stack/executor`):
+- `runner.py` reescrito: `.sh`/`.bash` → `bash`, `.py` → `python3`, `.js`/`.cjs`/`.mjs` → `node`;
+  arquivo com outra extensão roda direto (vale o shebang — linguagem nova não pede mudança no
+  runner); `argv[2:]` agora chega ao script; a allowlist segue sendo o diretório (symlink que
+  aponta para fora é recusado) e `--list` imprime o que a imagem despacha.
+- `Dockerfile`: uma linha de `COPY --from=node:24-slim` e o custo medido documentado nele.
+- `tests/runner.test.sh` (novo): roda a imagem de verdade com um diretório montado em
+  `/scripts` — dispatch das três linguagens, shebang de extensão desconhecida, symlink para
+  fora, exit code propagado, argumentos, `--list` → **11 de 11 casos ok**.
+- `~/projects/anime-tracker/scripts`: o pre-flight do `sandbox-up.sh` e o `sandbox-executor.sh
+  ls` passaram a perguntar `--list` à imagem em vez de casar `\.(sh|py)` — a regex antiga
+  recusaria um comando `.js` que a imagem roda.
+
+**Prova E2E** (sandbox do anime-tracker, hub real em `127.0.0.1:8495`): hub recriado com uma
+imagem derivada que tem um `probe.js`, subscriber `probe-js` criado na hora no tópico
+`download.progress.tick`, um evento publicado → entrega **delivered**, exit 0, output
+`probe: node v24.22.2` com o `event_id` correto; no mesmo lote o `anime-download-progress`
+(`.sh`) entregou com exit 0. Hub devolvido para `hub-executor:local` e o subscriber temporário
+ficou `active=0` pela poda da config.
+
+**Decisão aberta:** para uma imagem literalmente única entre repos, o hub precisaria de um
+`--executor-scripts <host-path>` (mount read-only em `/scripts`) — é a única forma de o script
+não morar na imagem, e o preço é caminho do host no compose e a allowlist virando o diretório
+montado. Não foi feito porque os quatro comandos que o anime-tracker usa **são** os do stack
+(compartilhados por desenho): separar por repo duplicaria os mesmos arquivos. Se node deixar de
+valer os 43 MB, apagar o `COPY` do Dockerfile e as entradas `.js`/`.cjs`/`.mjs` do runner
+devolve a imagem ao tamanho anterior.
+

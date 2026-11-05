@@ -1,11 +1,23 @@
-# hub-executor — image disposable que o event-hub runs por event.
+# hub-executor — disposable image the event-hub runs once per event.
 #
-# Receives o name do command em argv[1] (ENTRYPOINT) e o event pelas variaveis
-# EVENT_HUB_EVENT / EVENT_HUB_EVENT_ID / EVENT_HUB_ATTEMPT. Sem estado
-# e sem mounts: o container morre depois de cada run. A network e definida
-# pelo hub (--executor-network). O runtime e python:3.12-slim; os commands
-# .sh usam bash, e as APIs do Sonarr/Transmission falam curl + jq.
+# It is ONE image for every language a command may be written in: the runner dispatches by
+# extension (bash: .sh/.bash, python: .py, node: .js/.cjs/.mjs) and executes anything else
+# directly through its shebang. Adding a command never means a new image or a new base.
+#
+# argv[1] = the command name (a file in /scripts, without the extension) and the event
+# arrives as EVENT_HUB_EVENT / EVENT_HUB_EVENT_ID / EVENT_HUB_ATTEMPT. No state, no mounts:
+# the container dies after each run. The network is defined by the hub
+# (--executor-network). The commands talk to the Sonarr/Transmission APIs with curl + jq,
+# hence those two packages here.
+#
+# node comes as the official binary copied from node:24-slim (same Debian bookworm base,
+# compatible glibc) instead of the Debian package: no npm, no corepack, one ~150 MB binary.
+# Measured cost of having node here — transfer (save|gzip) 46 MB -> 89 MB, on-disk layers
+# 196 MB -> 369 MB, container boot unchanged (350-410 ms, no-op run). Drop the COPY line and
+# the .js/.cjs/.mjs entries of runner.py if node ever stops being worth that.
 FROM python:3.12-slim
+
+COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash curl jq ca-certificates \

@@ -2,20 +2,26 @@
 
 Image disposable que o [event-hub] usa para run **um** script por event.
 O container nasce, roda e morre — sem estado e sem mounts. A network e definida pelo
-hub (`--executor-network`); a image traz `bash`, `curl` e `jq` para os commands
-falarem com as APIs do stack.
+hub (`--executor-network`); a image traz `bash`, `python3`, `node`, `curl` e `jq` para os
+commands falarem com as APIs do stack.
 
 ## Como o hub chama
 
 - `argv[1]` (input do `ENTRYPOINT`) = **name do command**, que e o **name do file**
-  em `/scripts` **sem a extensao**. O runner resolve `.py` (python3) ou `.sh` (bash).
+  em `/scripts` **sem a extensao**. `argv[2:]` vai como argumentos do script.
+- O interpretador vem da extensao: `.sh`/`.bash` → `bash`, `.py` → `python3`,
+  `.js`/`.cjs`/`.mjs` → `node`. Um file com outra extensao roda direto (vale o shebang
+  dele); se nao for executavel, e' recusado. Uma so' image para as tres linguagens: o
+  command novo nao pede image nova.
 - O event chega por variavel de ambiente:
   - `EVENT_HUB_EVENT` — event em JSON
   - `EVENT_HUB_EVENT_ID` — id do event
   - `EVENT_HUB_ATTEMPT` — numero da tentativa
 - `stdout`/`stderr` passam direto (o hub guarda em `tentativas.output`).
 - **exit code 0 = success**; diferente de 0 = failure e o hub retenta pelo backoff do
-  subscriber. Name missing imprime `command unknown: <name>` e sai com **64**.
+  subscriber. Name missing imprime `unknown command: <name>` + a lista e sai com **64**.
+- `runner.py --list` imprime, um por linha, os commands que a image despacha: e' o que o
+  pre-flight do sandbox consulta em vez de adivinhar extensao.
 
 ## Variaveis de ambiente esperadas
 
@@ -182,8 +188,9 @@ event publicado.
 
 ## Adicionar um script
 
-1. Crie `executor/scripts/<name>.py` (roda com `python3`) ou `executor/scripts/<name>.sh`
-   (roda com `bash`). A allowlist e o proprio directory: **so o que existe ali roda**.
+1. Crie `executor/scripts/<name>.py` (roda com `python3`), `<name>.sh` (roda com `bash`)
+   ou `<name>.js` (roda com `node`). A allowlist e o proprio directory: **so o que existe
+   ali roda**.
 2. Leia o event de `EVENT_HUB_EVENT` e as APIs das variaveis de ambiente;
    escreva tudo em stdout/stderr e termine com 0 (success) ou != 0 (failure).
 3. No subscriber do hub, use `command: <name>` — o name do file **sem extensao**.
@@ -222,5 +229,15 @@ EVENT_HUB_EVENT='{"title":"Anime X","series_id":1}' \
 ```
 
 Em produção `EVENT_HUB_SCRIPTS_DIR` não é definida e o `runner.py` usa `/scripts`.
+
+## Testar a image
+
+`executor/tests/runner.test.sh` roda a imagem de verdade com um directory temporário montado
+em `/scripts` e cobre o dispatch (bash, python, node), o shebang de extensão desconhecida, a
+recusa de symlink que sai do directory, a propagação do exit code e o `--list`:
+
+```sh
+bash executor/tests/runner.test.sh     # 11 de 11 casos ok
+```
 
 [event-hub]: ../README.md
