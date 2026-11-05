@@ -6,14 +6,22 @@
 # real script against it. The fake enforces the session-id handshake (409 +
 # X-Transmission-Session-Id), records every accepted request and answers per the
 # current `mode` file:
-#   present      torrent-get returns the torrent, torrent-remove succeeds
-#   absent       torrent-get returns no torrent
-#   remove-fail  torrent-remove answers result "torrent not found" (HTTP 200)
-#   http-500     every call answers HTTP 500
+#   present          torrent-get returns a 4-file pack, every file wanted;
+#                    torrent-remove and torrent-set succeed
+#   absent           torrent-get returns no torrent
+#   single-file      torrent-get returns a torrent carrying one file
+#   no-files         torrent-get returns a torrent with no file list at all
+#   already-unwanted the pack with the matched file already `wanted: false`
+#   duplicate        the pack with the same basename in two directories
+#   set-fail         torrent-set answers result "invalid files"
+#   remove-fail      torrent-remove answers result "torrent not found" (HTTP 200)
+#   http-500         every call answers HTTP 500
 #
 # Covers: exit codes 0/1/2, the skip paths (no info_hash, null, malformed), hash
-# normalisation, the delete-local-data flag, idempotence (already-absent) and the
-# Basic auth header. Prints ok/FAIL per case and exits 1 when any case fails.
+# normalisation, `torrent_action` = keep|remove|absent|unknown, the basename match
+# of the keep mode, `delete-local-data` per action, idempotence (already-absent,
+# already-unwanted) and the Basic auth header. Prints ok/FAIL per case and exits 1
+# when any case fails.
 # ============================================================
 set -euo pipefail
 
@@ -21,6 +29,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$HERE/../scripts/transmission-remove.sh"
 HASH=0123456789abcdef0123456789abcdef01234567
 UPPER=0123456789ABCDEF0123456789ABCDEF01234567
+DELETE_PATH="/animes/Yagate Kimi ni Naru (2018)/Season 1/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv"
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/transmission-remove-test.XXXXXX")
 SERVER_PID=""
@@ -42,6 +51,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATE = sys.argv[1]
 SESSION = "test-session-1"
 HASH = "0123456789abcdef0123456789abcdef01234567"
+PACK = "[BD_Subs] Yagate Kimi ni Naru (S01)"
+NAME = "[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]"
 
 
 def mode():
@@ -50,6 +61,25 @@ def mode():
             return fh.read().strip()
     except OSError:
         return "present"
+
+
+def pack_files():
+    return [
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 01 [1080p].mkv", "wanted": True},
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv", "wanted": True},
+        {"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 03 [1080p].mkv", "wanted": True},
+        {"name": PACK + "/Creditless OP.mkv", "wanted": True},
+    ]
+
+
+def torrent(files):
+    return {
+        "id": 7,
+        "name": NAME,
+        "hashString": HASH,
+        "downloadDir": "/downloads/anime/yagate",
+        "files": files,
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,16 +121,34 @@ class Handler(BaseHTTPRequestHandler):
             }) + "\n")
         method = request.get("method")
         if method == "torrent-get":
-            torrents = [] if current == "absent" else [{
-                "id": 7,
-                "name": "[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]",
-                "hashString": HASH,
-                "downloadDir": "/downloads/anime/yagate",
-            }]
+            if current == "absent":
+                torrents = []
+            elif current == "single-file":
+                torrents = [torrent([{"name": PACK + "/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv",
+                                      "wanted": True}])]
+            elif current == "no-files":
+                entry = torrent([])
+                del entry["files"]
+                torrents = [entry]
+            elif current == "already-unwanted":
+                files = pack_files()
+                files[1]["wanted"] = False
+                torrents = [torrent(files)]
+            elif current == "duplicate":
+                files = pack_files()
+                files[3]["name"] = PACK + "/Extras/[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv"
+                torrents = [torrent(files)]
+            else:
+                torrents = [torrent(pack_files())]
             self.reply(200, {"result": "success", "arguments": {"torrents": torrents}})
         elif method == "torrent-remove":
             if current == "remove-fail":
                 self.reply(200, {"result": "torrent not found"})
+            else:
+                self.reply(200, {"result": "success"})
+        elif method == "torrent-set":
+            if current == "set-fail":
+                self.reply(200, {"result": "invalid files"})
             else:
                 self.reply(200, {"result": "success"})
         else:
@@ -178,32 +226,138 @@ expect_calls() {  # expect_calls <expected> <description>
   if [ "$actual" -eq "$1" ]; then pass "$2"; else fail "$2 (expected $1 RPC calls, got $actual)"; fi
 }
 
-# ---------- 1. torrent present: removed, handshake retried, data kept ----------
-run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"season\":1,\"episodes\":[3],\"path\":\"/animes/x.mkv\",\"info_hash\":\"$HASH\"}"
-expect_rc 0 "present torrent -> exit 0"
-expect_log "handshake: got session id on 409" "409 handshake retried once"
+calls_of() {  # calls_of <method> -> accepted requests of that method
+  if [ -s "$STATE/requests.jsonl" ]; then
+    jq -r --arg m "$1" 'select(.method == $m) | .method' "$STATE/requests.jsonl" | wc -l | tr -d ' '
+  else
+    echo 0
+  fi
+}
+
+expect_method_calls() {  # expect_method_calls <method> <expected> <description>
+  local actual
+  actual=$(calls_of "$1")
+  if [ "$actual" -eq "$2" ]; then pass "$3"; else fail "$3 (expected $2 '$1', got $actual)"; fi
+}
+
+# ---------- 1. keep: unselect the deleted file, leave the torrent alone ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"season\":1,\"episodes\":[2],\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep with a matching file -> exit 0"
+expect_log "kept: \"[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]\" ($HASH) unselected index 1 of 4" "log names the torrent, the index and the file count"
+expect_method_calls torrent-get 1 "keep does one torrent-get"
+expect_method_calls torrent-set 1 "keep sends exactly one torrent-set"
+expect_method_calls torrent-remove 0 "keep never sends torrent-remove"
+SET=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$SET" | jq -c '.arguments["files-unwanted"]')" = "[1]" ] \
+   && [ "$(printf '%s' "$SET" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
+  pass "torrent-set unselects exactly index 1 for the event hash"
+else
+  fail "torrent-set payload wrong: $SET"
+fi
+FIELDS=$(head -1 "$STATE/requests.jsonl" | jq -c '.arguments.fields')
+if printf '%s' "$FIELDS" | grep -Fq '"files"'; then
+  pass "keep asks torrent-get for the file list"
+else
+  fail "keep torrent-get did not request 'files' (fields=$FIELDS)"
+fi
+expect_log "handshake: got session id on 409" "keep also does the 409 handshake"
+
+# ---------- 2. keep: no file matches the basename -> touch nothing ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"/animes/yagate/S01E01.mkv\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep without a matching file -> exit 0"
+expect_log "keep: no file named \"S01E01.mkv\" in" "log says which basename did not match"
+expect_calls 1 "no matching file: only the torrent-get runs"
+
+# ---------- 3. keep: torrent already gone -> exit 0 ----------
+run absent "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep on an already-absent torrent -> exit 0"
+expect_log "already-absent: $HASH" "log says already-absent in keep mode"
+expect_method_calls torrent-set 0 "keep on an absent torrent sends no torrent-set"
+
+# ---------- 4. keep: single-file torrent is never removed ----------
+run single-file "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep on a single-file torrent -> exit 0"
+expect_log "carries 1 file(s) — no other episode to preserve" "log explains the single-file case"
+expect_calls 1 "single-file torrent: no RPC that changes the client"
+
+# ---------- 4b. keep: torrent-get without a file list -> leave the torrent ----------
+run no-files "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep without a file list -> exit 0"
+expect_log "keep: torrent-get returned no file list" "log says the file list was missing"
+expect_calls 1 "no file list: no RPC that changes the client"
+
+# ---------- 5. keep: file already unwanted -> idempotent, no RPC ----------
+run already-unwanted "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep on an already-unwanted file -> exit 0"
+expect_log "already-unwanted: \"[BD_Subs] Yagate Kimi ni Naru - 02 [1080p].mkv\"" "log says already-unwanted"
+expect_calls 1 "already-unwanted: only the torrent-get runs"
+
+# ---------- 6. keep: no path in the event -> touch nothing ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep without a path -> exit 0"
+expect_log "keep: no path in the event" "log says the path is missing"
+expect_calls 1 "no path: only the torrent-get runs"
+
+# ---------- 7. keep: torrent-set refused -> retryable ----------
+run set-fail "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 1 "refused torrent-set -> exit 1 (hub retries)"
+expect_log "torrent-set answered result=invalid files" "log carries the refusal"
+expect_method_calls torrent-remove 0 "a refused set still never removes the torrent"
+
+# ---------- 8. keep: the same basename in two directories is fully unselected ----------
+run duplicate "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\"}"
+expect_rc 0 "keep with a duplicated basename -> exit 0"
+DUP=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$DUP" | jq -c '.arguments["files-unwanted"]')" = "[1,3]" ]; then
+  pass "every file sharing the basename is unselected ([1,3])"
+else
+  fail "duplicated basename payload wrong: $DUP"
+fi
+
+# ---------- 9. remove: explicit action deletes the payload ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\"}"
+expect_rc 0 "explicit remove -> exit 0"
 expect_log "removed: \"[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]\" ($HASH)" "log names the removed torrent and hash"
-expect_calls 2 "one accepted torrent-get and one accepted torrent-remove"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "true" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
+  pass "remove sends the hash and delete-local-data=true"
+else
+  fail "remove payload wrong: $LAST"
+fi
+expect_method_calls torrent-set 0 "remove sends no torrent-set"
+
+# ---------- 10. field absent = remove (old queued events) ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"season\":1,\"episodes\":[3],\"path\":\"/animes/x.mkv\",\"info_hash\":\"$HASH\"}"
+expect_rc 0 "absent torrent_action -> exit 0"
+expect_log "removed: \"[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]\" ($HASH)" "absent action removes like before"
+expect_method_calls torrent-remove 1 "absent action sends exactly one torrent-remove"
+LEGACY=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LEGACY" | jq -r '.arguments["delete-local-data"]')" = "true" ]; then
+  pass "absent action also sends delete-local-data=true"
+else
+  fail "absent action payload wrong: $LEGACY"
+fi
+expect_method_calls torrent-set 0 "absent action sends no torrent-set"
+expect_calls 2 "absent action: one torrent-get and one torrent-remove"
 # `TR_SID` lives inside the `rpc` function, which command substitution runs in a
-# subshell: each of the two calls starts without a session and pays one 409. That
-# is the same handshake the sibling commands do; only the 200s reach the fake's log.
+# subshell: each call starts without a session and pays one 409. That is the same
+# handshake the sibling commands do; only the 200s reach the fake's log.
 HANDSHAKES=$(printf '%s' "$OUT" | grep -cF 'handshake: got session id on 409')
 if [ "$HANDSHAKES" -eq 2 ]; then
   pass "both RPC calls completed the session handshake"
 else
   fail "expected 2 handshakes, got $HANDSHAKES"
 fi
-# The remove is the last accepted request: ids = the normalised hash, data kept.
-LAST=$(tail -1 "$STATE/requests.jsonl")
-if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
-   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "false" ] \
-   && [ "$(printf '%s' "$LAST" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
-  pass "torrent-remove sends the hash and delete-local-data=false"
-else
-  fail "torrent-remove payload wrong: $LAST"
-fi
 
-# ---------- 2. upper-case hash is normalised before the RPC ----------
+# ---------- 11. unknown torrent_action -> leave the client alone ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"delete\"}"
+expect_rc 0 "unknown torrent_action -> exit 0 (no retry loop)"
+expect_log "skip: unknown torrent_action \"delete\"" "log names the unknown action"
+expect_calls 0 "no RPC for an unknown action"
+
+# ---------- 12. upper-case hash is normalised before the RPC ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$UPPER\"}"
 expect_rc 0 "upper-case hash -> exit 0"
 GET_IDS=$(head -1 "$STATE/requests.jsonl" | jq -r '.arguments.ids[0]')
@@ -213,7 +367,7 @@ else
   fail "torrent-get asked for '$GET_IDS' (expected '$HASH')"
 fi
 
-# ---------- 3. already gone: exit 0, no remove call ----------
+# ---------- 13. already gone: exit 0, no remove call ----------
 run absent "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\"}"
 expect_rc 0 "torrent already absent -> exit 0"
 expect_log "already-absent: $HASH" "log says already-absent"
@@ -223,17 +377,17 @@ else
   pass "no torrent-remove for an absent torrent"
 fi
 
-# ---------- 4. Transmission answers a non-success result -> retryable ----------
+# ---------- 14. Transmission answers a non-success result -> retryable ----------
 run remove-fail "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\"}"
 expect_rc 1 "refused remove -> exit 1 (hub retries)"
 expect_log "torrent-remove answered result=torrent not found" "log carries the refusal"
 
-# ---------- 5. HTTP != 200 -> retryable ----------
+# ---------- 15. HTTP != 200 -> retryable ----------
 run http-500 "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\"}"
 expect_rc 1 "HTTP 500 -> exit 1 (hub retries)"
 expect_log "rpc failed: HTTP 500" "log says HTTP 500"
 
-# ---------- 6. invalid events -> exit 2, no RPC at all ----------
+# ---------- 16. invalid events -> exit 2, no RPC at all ----------
 run present 'not json'
 expect_rc 2 "broken JSON -> exit 2"
 expect_log "invalid event: EVENT_HUB_EVENT is not valid JSON" "log says the event is invalid"
@@ -244,7 +398,7 @@ expect_rc 2 "empty event -> exit 2"
 expect_log "invalid event: EVENT_HUB_EVENT is empty" "log says the event is empty"
 expect_calls 0 "no RPC for an empty event"
 
-# ---------- 7. no usable hash -> skip, exit 0, no RPC ----------
+# ---------- 17. no usable hash -> skip, exit 0, no RPC ----------
 run present '{"event":"EpisodeFileDelete","title":"X","path":"/animes/x.mkv"}'
 expect_rc 0 "Sonarr payload without info_hash -> exit 0"
 expect_log "skip: no usable info_hash" "log says skip: no usable info_hash"
@@ -260,12 +414,12 @@ expect_rc 0 "malformed info_hash -> exit 0"
 expect_log "skip: no usable info_hash" "malformed hash is skipped"
 expect_calls 0 "no RPC for a malformed hash"
 
-# ---------- 8. credentials go out as Basic auth ----------
+# ---------- 18. credentials go out as Basic auth ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\"}" "user" "pass"
 expect_rc 0 "authenticated run -> exit 0"
 AUTH=$(head -1 "$STATE/requests.jsonl" | jq -r '.authorization')
 case "$AUTH" in
-  "Basic "*) pass "Authorization: Basic header sent" ;;
+  "Basic "*) pass "Authorization: Basic *** sent" ;;
   *) fail "no Basic auth header (got '$AUTH')" ;;
 esac
 

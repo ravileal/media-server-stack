@@ -4,12 +4,28 @@
 #
 # When the user deletes an episode file in the anime-tracker, the api unlinks the
 # file and publishes `file.removed` carrying the `info_hash` of the torrent that
-# produced it. This command drops that torrent from Transmission so the next grab
-# of the same release downloads again instead of finding a "complete" torrent
-# holding the space (and so a pack does not stay seeded after the user deleted it).
+# produced it plus `torrent_action`, which says how much of that torrent is still
+# in the library:
+#
+#   keep   — other episodes of the same torrent still have library files, so the
+#            torrent MUST stay in Transmission. Only the deleted file leaves the
+#            torrent's wanted set (`torrent-set` with `files-unwanted: [index]`),
+#            so the client neither re-downloads it nor reports missing data. The
+#            event `path` is the library path while the torrent names its files
+#            relative to its downloadDir, so the file is matched by basename
+#            (`basename(path)` against the basename of each `files[].name`).
+#            No match — or a torrent that carries a single file — is a log line
+#            and exit 0: this mode never removes the torrent.
+#   remove — no library file of that torrent remains: `torrent-remove` with
+#            `delete-local-data: true`, so the payload directory goes too. The
+#            api only sends this when the last episode of the pack is gone.
+#
+# Field absent (events queued before the change) means `remove`, which is exactly
+# the behaviour before this contract existed.
 #
 # Input: EVENT_HUB_EVENT (JSON) with `info_hash` (lower-case 40 hex, `null` when
-#        the event came from Sonarr's EpisodeFileDelete — that payload has no hash).
+#        the event came from Sonarr's EpisodeFileDelete — that payload has no hash),
+#        `torrent_action` (`keep`|`remove`) and, for `keep`, `path` (library path).
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
@@ -18,17 +34,14 @@
 #   substitution, and a log line on stdout would end up inside the JSON.
 #
 # Exit codes (the hub retries on != 0):
-#   0  torrent removed, already absent, or no usable info_hash in the event
+#   0  torrent removed, file unselected, already absent/unwanted, or no usable
+#      info_hash in the event
 #   2  invalid event (no event JSON, not valid JSON)
-#   1  RPC failure (unreachable, HTTP != 200, Transmission refused the remove)
+#   1  RPC failure (unreachable, HTTP != 200, Transmission refused the remove/set)
 #
-# Idempotent: `torrent-get` runs before the remove; zero torrents logs
-# `already-absent` and exits 0, so a redelivery of the same event is harmless.
-#
-# `delete-local-data: false` is part of the contract, not an oversight: the api
-# already unlinked the episode file before publishing (anime-tracker
-# docs/contracts.md, DELETE .../file), and in a season pack the other episodes
-# share the torrent — asking Transmission to delete the data would wipe them.
+# Idempotent: `torrent-get` runs before any change. Zero torrents logs
+# `already-absent` and exits 0; a file that is already unwanted logs
+# `already-unwanted` and exits 0, so a redelivery of the same event is harmless.
 #
 # Time budget: every curl is capped at TRANSMISSION_REMOVE_CURL_TIMEOUT (20 s) and
 # the whole script re-execs under `timeout 100`, well inside the subscriber's
@@ -77,7 +90,10 @@ CURL_TIMEOUT="${TRANSMISSION_REMOVE_CURL_TIMEOUT:-20}"
 case "$CURL_TIMEOUT" in
   ''|*[!0-9]*) CURL_TIMEOUT=20 ;;
 esac
-TORRENT_FIELDS='["id","name","hashString","downloadDir"]'
+TORRENT_FIELDS_REMOVE='["id","name","hashString","downloadDir"]'
+# `files` is only pulled in keep mode: it is the list the basename match needs, and
+# a pack's list is the biggest part of a torrent-get payload.
+TORRENT_FIELDS_KEEP='["id","name","hashString","downloadDir","files"]'
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -98,6 +114,26 @@ if ! INFO_HASH=$(normalise_info_hash "$RAW_HASH"); then
   exit 0
 fi
 TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // empty' 2>/dev/null || true)
+
+# ---------- which action? ----------
+# Absent (or JSON null) means `remove`: that is what every event queued before the
+# field existed asked for, and it keeps old deliveries behaving as they did.
+ACTION=$(printf '%s' "$EVENT_JSON" | jq -r '.torrent_action // empty' 2>/dev/null || true)
+case "$ACTION" in
+  ''|remove) ACTION=remove ;;
+  keep) ;;
+  *)
+    # An unknown value is a producer bug, not a reason to delete data or to retry
+    # forever: leave the torrent alone and exit 0 with the reason in the log.
+    log "skip: unknown torrent_action \"$ACTION\" (expected keep|remove) — leaving $INFO_HASH untouched (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+    ;;
+esac
+if [ "$ACTION" = keep ]; then
+  TORRENT_FIELDS=$TORRENT_FIELDS_KEEP
+else
+  TORRENT_FIELDS=$TORRENT_FIELDS_REMOVE
+fi
 
 # ---------- RPC (session-id handshake) ----------
 TR_AUTH=()
@@ -161,16 +197,85 @@ case "$count" in
 esac
 if [ "$count" -eq 0 ]; then
   # Payload already gone is the expected state after a first delivery: not an error.
-  log "already-absent: $INFO_HASH — nothing to remove (event=${EVENT_HUB_EVENT_ID:-?})"
+  log "already-absent: $INFO_HASH — nothing to remove (action=$ACTION event=${EVENT_HUB_EVENT_ID:-?})"
   exit 0
 fi
 name=$(printf '%s' "$get_json" | jq -r '.arguments.torrents[0].name // "?"')
 dir=$(printf '%s' "$get_json" | jq -r '.arguments.torrents[0].downloadDir // "?"')
 
+# ---------- keep: unselect the deleted file, never the torrent ----------
+if [ "$ACTION" = keep ]; then
+  DELETE_PATH=$(printf '%s' "$EVENT_JSON" | jq -r '.path // empty' 2>/dev/null || true)
+  if [ -z "$DELETE_PATH" ]; then
+    log "keep: no path in the event — leaving \"$name\" ($INFO_HASH) untouched (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+  fi
+  # Trailing slashes are common in library paths; basename ignores them anyway.
+  DELETE_BASE=$(basename -- "${DELETE_PATH%/}")
+  # A torrent-get that answers without `files` (older Transmission, partial answer)
+  # cannot be matched: leaving the torrent alone is the safe direction for keep.
+  files_type=$(printf '%s' "$get_json" | jq -r '.arguments.torrents[0].files | type' 2>/dev/null || echo null)
+  if [ "$files_type" != "array" ]; then
+    log "keep: torrent-get returned no file list for \"$name\" ($INFO_HASH) — leaving it untouched (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+  fi
+  file_total=$(printf '%s' "$get_json" | jq -r '.arguments.torrents[0].files | length' 2>/dev/null || echo 0)
+  case "$file_total" in
+    ''|*[!0-9]*) file_total=0 ;;
+  esac
+  if [ "$file_total" -le 1 ]; then
+    # Nothing else shares the torrent: unselecting its only file would leave a
+    # torrent with an empty wanted set. `keep` still forbids removing it, so the
+    # honest outcome is a log line and no RPC that changes the client.
+    log "keep: \"$name\" ($INFO_HASH) carries $file_total file(s) — no other episode to preserve, torrent left in place (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+  fi
+  # The event path is the library path (post-import rename) while the torrent names
+  # its files relative to downloadDir: only the basename can be compared. A pack can
+  # carry the same basename twice in different directories — every match is taken.
+  matching=$(printf '%s' "$get_json" | jq -c --arg base "$DELETE_BASE" \
+    '[ .arguments.torrents[0].files | to_entries[]
+       | select((.value.name | split("/") | last) == $base) | .key ]')
+  match_count=$(printf '%s' "$matching" | jq -r 'length' 2>/dev/null || echo 0)
+  case "$match_count" in
+    ''|*[!0-9]*) match_count=0 ;;
+  esac
+  if [ "$match_count" -eq 0 ]; then
+    log "keep: no file named \"$DELETE_BASE\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+  fi
+  # Already unwanted (a redelivery, or the user unselected it by hand): re-sending
+  # the same set would be harmless but pointless, so log the state and stop.
+  still_wanted=$(printf '%s' "$get_json" | jq -c --arg base "$DELETE_BASE" \
+    '[ .arguments.torrents[0].files | to_entries[]
+       | select((.value.name | split("/") | last) == $base)
+       | select(.value.wanted != false) | .key ]')
+  wanted_count=$(printf '%s' "$still_wanted" | jq -r 'length' 2>/dev/null || echo 0)
+  case "$wanted_count" in
+    ''|*[!0-9]*) wanted_count=0 ;;
+  esac
+  if [ "$wanted_count" -eq 0 ]; then
+    log "already-unwanted: \"$DELETE_BASE\" in \"$name\" ($INFO_HASH) — nothing to unselect (event=${EVENT_HUB_EVENT_ID:-?})"
+    exit 0
+  fi
+  set_body=$(jq -nc --arg hash "$INFO_HASH" --argjson idx "$matching" \
+    '{method:"torrent-set",arguments:{ids:[$hash],"files-unwanted":$idx}}')
+  set_json=$(rpc "$set_body") || exit 1
+  set_result=$(printf '%s' "$set_json" | jq -r '.result // empty' 2>/dev/null || true)
+  if [ "$set_result" != "success" ]; then
+    log "rpc failed: torrent-set answered result=$set_result"
+    printf '%s' "$set_json" | head -c 400 >&2 || true
+    echo >&2
+    exit 1
+  fi
+  log "kept: \"$name\" ($INFO_HASH) unselected index $(printf '%s' "$matching" | jq -r 'join(",")') of $file_total file(s) file=\"$DELETE_BASE\" dir=$dir title=${TITLE:-?} event=${EVENT_HUB_EVENT_ID:-?}"
+  exit 0
+fi
+
 # ---------- remove ----------
-# delete-local-data=false: the api already unlinked the file, and a pack must keep
-# the data of its other episodes (see the header of this script).
-remove_json=$(rpc "{\"method\":\"torrent-remove\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"delete-local-data\":false}}") || exit 1
+# delete-local-data=true: the api only sends `remove` when no library file of this
+# torrent is left, so the payload directory goes with it (see the header).
+remove_json=$(rpc "{\"method\":\"torrent-remove\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"delete-local-data\":true}}") || exit 1
 remove_result=$(printf '%s' "$remove_json" | jq -r '.result // empty' 2>/dev/null || true)
 if [ "$remove_result" != "success" ]; then
   log "rpc failed: torrent-remove answered result=$remove_result"

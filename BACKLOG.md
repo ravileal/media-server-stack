@@ -2304,30 +2304,47 @@ nesse caminho um par incompatível passa com exit 0 e o erro só aparece na entr
 Só morde quem sobe à mão depois de `--no-up`; o caminho normal (`--up`) aborta como acima.
 
 
-### E29. Excluir série/episódio tira o torrent do cliente (lado media-stack) — **ENTREGUE no código em 05/11/2026, falta deploy**
+### E29. Excluir série/episódio tira o torrent do cliente (lado media-stack) — **ENTREGUE no código em 05/11/2026 (ciente do pack), falta deploy**
 
 **Pedido:** quando o usuário exclui a série ou o arquivo de um episódio no anime-tracker, o torrent
 que produziu aquele arquivo não pode continuar no Transmission segurando o espaço e impedindo o
-próximo grab da mesma release.
+próximo grab da mesma release — mas num pack ele também não pode sumir enquanto houver episódio na
+biblioteca.
 
 **Onde:** `executor/scripts/transmission-remove.sh` (+ `executor/scripts/lib/info-hash.sh`),
 subscriber `transmission-remove` no `file.removed` de `scripts/events.json`, autocheck de imagem no
 `setup.sh` e `COMMAND_SERVICE` do `scripts/events-render.py`.
 
 **Contrato com o produtor (`anime-tracker/docs/contracts.md`):** o event leva `info_hash`
-lower-case, `null` quando vem do `EpisodeFileDelete` do Sonarr. O api já deslinka o arquivo antes de
-publicar, então o `torrent-remove` vai com `delete-local-data: false` — num pack apagar os dados
-levaria a temporada inteira.
+lower-case (`null` quando vem do `EpisodeFileDelete` do Sonarr) e `torrent_action`, que diz quanta
+coisa daquele torrent ainda está na biblioteca:
 
-- Exit codes: `0` removido, já ausente ou sem hash utilizável; `2` event inválido; `1` failure de
-  RPC (o único que vale retry). O handshake 409 e o `--max-time` são os mesmos comandos irmãos.
-- **Prova sem docker:** `executor/tests/transmission-remove.test.sh` (RPC falso em loopback, 32
-  casos) e `executor/tests/info-hash.test.sh` (10 casos) passam; a imagem construída contém o
-  script e o runner despacha `transmission-remove` (exit 2 com event vazio, não 64 `command
-  unknown`); o render dos dois flavors mantém o subscriber sem aviso de serviço desconhecido.
+| `torrent_action` | efeito no executor |
+|---|---|
+| `keep` | ainda há episódio do pack na biblioteca: o torrent **fica** no Transmission e só o arquivo excluído sai do wanted set (`torrent-set` com `files-unwanted: [índice]`), achado pelo basename de `path` contra os `files[].name` do `torrent-get` |
+| `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto |
+| ausente | event enfileirado antes do campo existir: vale `remove`, exatamente o comportamento anterior |
+
+- `keep` **nunca** remove o torrent: sem arquivo casando, torrent de um arquivo só ou `path` ausente
+  no event é log + exit `0`, sem nenhum RPC que mude o cliente. `torrent_action` desconhecido também
+  sai `0` sem tocar no cliente — um typo não pode apagar dado nem virar retry infinito.
+- Exit codes: `0` removido, arquivo desmarcado, já ausente, já fora do wanted set ou sem hash
+  utilizável; `2` event inválido; `1` failure de RPC (o único que vale retry). O handshake 409 e o
+  `--max-time` são os mesmos comandos irmãos.
+- **Prova sem docker:** `executor/tests/transmission-remove.test.sh` (RPC falso em loopback, 71
+  casos) e `executor/tests/info-hash.test.sh` (10 casos) passam; a suíte inteira do executor fica
+  verde. O teste cobre `keep` desmarcando exatamente o índice do basename sem `torrent-remove`,
+  `keep` sem match / torrent de um arquivo / sem lista de arquivos / já ausente / já fora do wanted
+  set, basename repetido em dois diretórios, `remove` e campo ausente com `delete-local-data: true`,
+  e ação desconhecida.
+  A imagem construída contém o script e o runner despacha `transmission-remove` (exit 2 com event
+  vazio, não 64 `command unknown`); o render dos dois flavors mantém o subscriber sem aviso de
+  serviço desconhecido.
 - **Autocheck novo no `setup.sh`:** antes do `up`, um container da própria imagem compara os
   `command` declarados no `events.json` renderizado com `/scripts` — command sem script falha ali,
   em vez de virar `permanent_failure` na primeira entrega (caso negativo conferido com um
   `events.json` com command fantasma: acusou o nome).
-- **Pendente:** entrega real hub -> executor contra um Transmission vivo (só o RPC falso foi
-  exercitado aqui); o deploy exige reconstruir `hub-executor` e re-renderizar o `events.json`.
+- **Pendente:** deploy dos dois lados (o api do anime-tracker precisa publicar `torrent_action`; só
+  depois disso o `keep` acontece de fato) e a entrega real hub -> executor contra um Transmission
+  vivo — só o RPC falso foi exercitado aqui. O deploy exige reconstruir `hub-executor` e
+  re-renderizar o `events.json`; o script em si chega pelo mount, sem rebuild.

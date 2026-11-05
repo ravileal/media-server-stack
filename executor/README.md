@@ -91,7 +91,7 @@ foi feita, sai 0 com uma line explicando.
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
-| `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | tira do Transmission o torrent que produziu o arquivo excluído, sem apagar dados locais; sem `info_hash` no event, não faz nada |
+| `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados; campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 
 ### `transmission-add`
@@ -183,28 +183,48 @@ os índices contra `files | length`.
 ### `transmission-remove`
 
 Tira do Transmission o torrent que produziu o arquivo excluído pelo usuário (topic `file.removed`
-do anime-tracker). O event traz `info_hash` (lower-case, 40 hex); o command faz `torrent-get` pelo
-hash e, se o torrent estiver no cliente, chama `torrent-remove`.
+do anime-tracker). O event traz `info_hash` (lower-case, 40 hex) e `torrent_action`, que diz quanta
+coisa daquele torrent ainda está na biblioteca:
 
-- **`delete-local-data: false` é contrato, não descuido**: o api do anime-tracker já deslinka o
-  arquivo do episódio antes de publicar (`DELETE .../file` em `anime-tracker/docs/contracts.md`), e
-  num pack os outros episódios compartilham o torrent — pedir ao cliente para apagar os dados
-  levaria a temporada inteira junto. No `EpisodeFileDelete` do Sonarr o arquivo também já saiu.
+| `torrent_action` | o que o command faz |
+|---|---|
+| `keep` | ainda sobrou episódio do pack na biblioteca: o torrent **fica** no cliente e só o arquivo excluído sai do wanted set (`torrent-set` com `files-unwanted: [índice]`), então o Transmission não baixa de novo nem reporta dado faltando |
+| `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto |
+| ausente | event enfileirado antes do campo existir: vale `remove`, exatamente o comportamento anterior |
+
+- **Como o `keep` acha o arquivo**: o event traz `path`, que é o caminho na biblioteca (pós-import),
+  enquanto o torrent nomeia seus arquivos relativo ao `downloadDir`. A comparação é pelo basename:
+  `basename(path)` contra o basename de cada `files[].name` do `torrent-get` (o campo `files` só é
+  pedido nesse modo — a lista de um pack é a maior parte do payload). Se o mesmo basename aparecer
+  em dois diretórios do pack, todos os índices casados entram no `files-unwanted`.
+- **`keep` nunca remove o torrent**: sem arquivo casando (`keep: no file named ...`), torrent com um
+  único arquivo (desmarcar o único arquivo deixaria o wanted set vazio) ou `path` ausente no event,
+  o command loga e sai **0** sem nenhum RPC que muda o cliente.
+- **`delete-local-data: true` é o contrato do `remove`**: o api do anime-tracker só manda `remove`
+  quando o último episódio do pack saiu da biblioteca, então não há mais arquivo daquele torrent a
+  preservar. O `keep` existe justamente para o caso em que ainda há.
 - **Sem hash, sem erro**: o mesmo tópico recebe o `EpisodeFileDelete` do Sonarr, cujo payload não
   tem `info_hash` (o contrato manda `null`). Hash ausente, `null`, vazio ou fora do formato (40 hex)
   loga `skip: no usable info_hash` e sai **0**, sem nenhum RPC; retentar para sempre não resolveria.
-- **Idempotente**: torrent já fora do cliente loga `already-absent: <hash>` e sai 0 — payload que já
-  foi embora é o estado esperado na segunda entrega do mesmo event. Sucesso loga
-  `removed: "<nome>" (<hash>) dir=<downloadDir>`.
-- **Exit codes**: `0` removido, já ausente ou sem hash; `2` event inválido (sem
-  `EVENT_HUB_EVENT`, JSON quebrado); `1` failure de RPC (rede, HTTP != 200, remove recusado) — o
-  único caso que vale retry do hub.
+- **`torrent_action` desconhecido**: valor fora de `keep`/`remove` é bug do produtor; o command loga
+  `skip: unknown torrent_action` e sai **0** sem tocar no cliente — um typo não pode apagar dados nem
+  virar retry infinito.
+- **Idempotente**: torrent já fora do cliente loga `already-absent: <hash>` e sai 0; arquivo que já
+  está fora do wanted set loga `already-unwanted: ...` e sai 0, sem `torrent-set`. Sucesso loga
+  `removed: "<nome>" (<hash>) dir=<downloadDir>` ou
+  `kept: "<nome>" (<hash>) unselected index <i> of <n> file(s) file="<basename>"`.
+- **Exit codes**: `0` removido, arquivo desmarcado, já ausente, já fora do wanted set ou sem hash;
+  `2` event inválido (sem `EVENT_HUB_EVENT`, JSON quebrado); `1` failure de RPC (rede, HTTP != 200,
+  remove ou set recusado) — o único caso que vale retry do hub.
 - **Tempo**: cada `curl` tem `--max-time` de `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s) e o script
   roda inteiro sob `timeout 100`; o `timeout_ms` do subscriber em `scripts/events.json` é 120 s.
 - **Prova sem docker**: `executor/tests/transmission-remove.test.sh` sobe um RPC falso em loopback
-  (handshake 409, `torrent-get`/`torrent-remove` com resultado configurável) e roda o script real
-  contra ele: 32 asserções cobrem os exits 0/1/2, os skips, o hash normalizado no `ids`, o
-  `delete-local-data: false` e o `Authorization: Basic`.
+  (handshake 409, `torrent-get` com um pack de 4 arquivos, `torrent-remove`/`torrent-set` com
+  resultado configurável) e roda o script real contra ele: 71 asserções cobrem os exits 0/1/2, os
+  skips, o hash normalizado no `ids`, `keep` desmarcando exatamente o índice do basename e sem
+  nenhum `torrent-remove`, `keep` sem match / torrent de um arquivo / sem lista de arquivos / já
+  ausente / já fora do wanted set, basename repetido em dois diretórios, `remove` e campo ausente
+  com `delete-local-data: true`, ação desconhecida e o `Authorization`.
 
 
 ### `anime-download-progress`
