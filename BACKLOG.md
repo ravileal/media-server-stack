@@ -2129,7 +2129,7 @@ cold start antes e depois.
 - Registrado também em `~/projects/event-hub/docs/ACTIVITIES.md` ("Custo de um tick"), onde
   mora o piso do agendador.
 
-### E27. O piso do agendador caiu para 15 s (`interval_seconds`) — **ENTREGUE no código em 04/11/2026, falta rebuild do hub**
+### E27. O piso do agendador caiu para 15 s (`interval_seconds`) — **ENTREGUE e no ar no sandbox em 04/11/2026**
 
 **Pedido:** o sampler de progresso do anime em 15 s, e o menor intervalo declarável do hub em 15 s.
 
@@ -2147,6 +2147,10 @@ cold start antes e depois.
   `interval_seconds=15` e o primeiro tick 18 ms depois do boot.
 - **Custo esperado:** um spawn do executor a cada 15 s são quatro por minuto; com os 330–357 ms
   medidos do spawn (E26) isso dá ~1,4 s de container por minuto, contra ~0,35 s a 1 min.
-- Pendente: rebuild da imagem do hub + `docker restart hub` no stack para o agendador reconciliar
-  a topologia nova; segue valendo o pendente de consumidor do `download.progress` (E25 b/c).
+- **No ar:** a imagem local do hub foi reconstruída a partir do commit do piso e o hub do stack de
+  sandbox do anime-tracker subiu com ela e ficou saudável, respondendo versão 1.1.0; o digest do
+  container em execução é o mesmo que saiu do build. O stack de produção do Plex não roda hub no
+  momento, então lá não havia o que reiniciar.
+- Pendente: o consumidor do `download.progress` (E25 b/c) e a atividade de amostragem de 15 s
+  registrada no hub — o sandbox hoje só tem o `airing-scan`, de 30 minutos.
 
