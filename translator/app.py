@@ -23,13 +23,19 @@ import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import quote, urlparse, parse_qs
 
 SCRIPT = os.environ.get("TRADUZ_EP", "/app/translate-episode.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
 PORT = int(os.environ.get("PORT", "8080"))
 LOG = os.environ.get("TRADUZ_LOG", "/var/log/translator.log")
 HUB = os.environ.get("HUB_URL", "http://hub:8095").rstrip("/")
+# Nome de produtor com que o translator assina o que publica. O hub exige `?origem=` sempre que a
+# tabela de rotas declara mais de um produtor (o sandbox declara dois), e e' por esse nome que a
+# topologia sabe que `event=translation` vai para `subtitle.status`.
+PRODUCER = os.environ.get("HUB_PRODUCER", "translator")
+# Linha que o translate-episode.sh imprime a cada 5% dos blocos: `PROGRESSO 42/130`.
+_PROGRESSO = re.compile(r"^PROGRESSO (\d+)/(\d+)$")
 # Usados para descobrir o `tvdbId` de um arquivo (o trace correlaciona por tvdb, e o caminho do
 # .mkv nao carrega esse id). Sem eles, a traducao acontece igual — so' o status sai sem ancora.
 SONARR_URL = os.environ.get("SONARR_URL", "http://sonarr:8989")
@@ -80,19 +86,45 @@ def langs_subtitle(arq: str) -> list[str]:
 
 
 def traduzir(arq: str) -> str:
-    """Roda o translate-episode.sh. Devolve 'ok', 'pulado:...' ou 'failure:...'."""
+    """Roda o translate-episode.sh publicando o avanco dos blocos.
+
+    O script imprime `PROGRESSO <feitos>/<total>` a cada 5% dos blocos. Cada linha vira um
+    `subtitle.status` com `status='translating'` e `progress`, que e' o percentual que a fila
+    mostra no hover enquanto a traducao roda (T27); o desfecho continua sendo um evento separado,
+    `ok`/`skipped`/`failure`. Sem isso a traducao e' uma caixa-preta de minutos.
+    """
     try:
-        r = subprocess.run(["/bin/bash", SCRIPT, arq, "--name", NOME],
-                           capture_output=True, text=True, timeout=1800)
+        p = subprocess.Popen(["/bin/bash", SCRIPT, arq, "--name", NOME],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, bufsize=1)
+    except OSError as exc:
+        return f"failure:spawn: {exc}"[:500]
+    linhas: list[str] = []
+    ultimo_pct = -5
+    try:
+        for linha in p.stdout:  # type: ignore[union-attr]
+            linha = linha.rstrip()
+            linhas.append(linha)
+            achado = _PROGRESSO.match(linha.strip())
+            if achado:
+                feitos, total = int(achado.group(1)), max(1, int(achado.group(2)))
+                pct = min(100, int(feitos * 100 / total))
+                if pct - ultimo_pct >= 5 or pct >= 100:
+                    ultimo_pct = pct
+                    publica_status(arq, "translating", "", 0.0, progress=pct)
+            elif len(linhas) > 400:      # so' a cauda interessa no motivo de falha
+                del linhas[:200]
+        rc = p.wait(timeout=1800)
     except subprocess.TimeoutExpired:
+        p.kill()
         return "failure:timeout"
-    output = (r.stdout or "") + (r.stderr or "")
-    if r.returncode == 0:
+    output = "\n".join(linhas)
+    if rc == 0:
         return "ok"
     cauda = " | ".join((output.strip().splitlines() or [""])[-2:])
-    if r.returncode == 2:
+    if rc == 2:
         return f"pulado:{cauda or 'ja existe faixa'}"
-    return f"failure:rc={r.returncode} :: {cauda}"[:500]
+    return f"failure:rc={rc} :: {cauda}"[:500]
 
 
 def tvdb_do_caminho(caminho: str) -> int | None:
@@ -152,21 +184,26 @@ _SERIES_CACHE: dict = {"dados": None, "em": 0.0}
 _CACHE_LOCK = threading.Lock()
 
 
-def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
+def publica_status(file: str, status: str, reason: str, seconds: float,
+                   progress: "int | None" = None) -> None:
     """Publica o resultado da traducao no hub, para o trace ancorar.
 
     Nunca pode derrubar a traducao: qualquer erro (hub fora do ar, topic inexistente) vira so'
     uma linha no log.
 
-    ## Por que manda `tvdb_id` e usa `/ingest` (e nao `/events/subtitle.status`)
+    ## Por que manda `tvdb_id`, e por que `?origem=`
 
     O trace correlaciona por `tvdb_id` — e' o unico identificador que cruza Seerr, Sonarr e o hub.
     O payload antigo so' tinha o `file`, entao o evento chegava e **nao ancorava em titulo
     nenhum**: o trace mostrava tudo do anime e nada da traducao.
 
-    O `/events/subtitle.status` existe, mas nao tem producer declarado no `events.json` — cai em
-    `unclassified`. O `/ingest` e' o caminho que aceita o topico explicito e o `fields` do produtor
-    para extrair o `tvdb_id`. Ver `PRODUCERS` no events.json.
+    O `/ingest` resolve o topico e os campos pelo produtor declarado em `events.json`. Ate' a T27 o
+    translator chamava `/ingest?topic=subtitle.status` sem `?origem=` — o hub ignora `topic` nessa
+    rota e, com mais de um produtor na tabela, recusa a entrega com 400 `table with varios
+    producers: informe ?origem=<name>` — 100% das publicacoes morriam, e o trace nunca via a
+    traducao. Agora o nome vem de `HUB_PRODUCER` (default `translator`) e o produtor `translator`
+    existe nos dois events.json (media-stack e anime-tracker), roteando `event=translation` para
+    `subtitle.status` e mapeando `file`, `path`, `status`, `reason`, `seconds` e `tvdb_id`.
 
     O `tvdb_id` sai do proprio caminho do arquivo, via `tvdb_do_caminho` (consulta o Sonarr, que e'
     quem sabe a serie de cada arquivo).
@@ -181,12 +218,14 @@ def publica_status(file: str, status: str, reason: str, seconds: float) -> None:
         "path": file,
         "reason": reason,
         "seconds": round(seconds, 1),
+        # 0–100 enquanto `status='translating'`; nulo quando o evento nao mede avanco.
+        "progress": progress,
         # a ancora do trace: sem isto o evento chega mas nao entra no trace de nenhum titulo
         "tvdb_id": tvdb,
     }).encode()
-    # `/ingest?topic=subtitle.status` aceita o topico explicito; o `/events/<topico>` depende de um
-    # producer declarado, que o translator nao tem.
-    url = f"{HUB}/ingest?topic=subtitle.status"
+    # O topico sai do produtor `translator` na tabela de rotas (`event=translation`); sem `origem`
+    # o hub nao sabe qual produtor esta' falando e recusa a entrega com 400.
+    url = f"{HUB}/ingest?origem={quote(PRODUCER, safe='')}"
     try:
         with urllib.request.urlopen(urllib.request.Request(
                 url, data=body, method="POST",
@@ -231,7 +270,7 @@ def processo_worker() -> None:
                 stats[key] += 1
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
             if res == "ok":
-                publica_status(arq, "ok", "", dt)
+                publica_status(arq, "ok", "", dt, progress=100)
             elif res.startswith("pulado"):
                 # `traduzir` tambem pode pular (ex.: sem faixa EN no nivel do mkvmerge)
                 publica_status(arq, "skipped", res, dt)

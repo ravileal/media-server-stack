@@ -149,6 +149,21 @@
         "episodes": "/episodes/0/episodeNumber",
         "download_id": "/downloadId"
       }
+    },
+    "translator": {
+      "selector": "/event",
+      "routes": {
+        "translation": ["subtitle.status"]
+      },
+      "fields": {
+        "event": "/event",
+        "status": "/status",
+        "file": "/file",
+        "path": "/path",
+        "reason": "/reason",
+        "seconds": "/seconds",
+        "tvdb_id": "/tvdb_id"
+      }
     }
   },
   "anime": {

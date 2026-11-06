@@ -162,17 +162,25 @@ else:
     evs = [e for e in subs if e.type == "Dialogue"]
 en = [limpa_texto(e.text) for e in evs]
 pt, cards, vazias = [], 0, 0
-for txt in en:
+# `PROGRESSO <feitos>/<total>` a cada 5% dos blocos: o app.py le' esta linha e publica o avanco
+# (`subtitle.status` com status `translating`), que e' o percentual que a fila mostra no hover.
+# Sem isto a traducao e' uma caixa-preta de minutos e o usuario nao tem como saber se travou.
+_total = max(1, len(en))
+_passo = max(1, _total // 20)
+for _i, txt in enumerate(en, 1):
     if not txt:
-        pt.append(""); continue
-    caps = caixa_alta(txt)
-    src = " ".join(w.capitalize() if (len(w) > 3 and w.isupper()) else w for w in txt.split()) if caps else txt
-    out = normaliza(translate_trecho(src))
-    if caps:
-        out, cards = out.upper(), cards + 1
-    if not out:
-        vazias += 1
-    pt.append(out)
+        pt.append("")
+    else:
+        caps = caixa_alta(txt)
+        src = " ".join(w.capitalize() if (len(w) > 3 and w.isupper()) else w for w in txt.split()) if caps else txt
+        out = normaliza(translate_trecho(src))
+        if caps:
+            out, cards = out.upper(), cards + 1
+        if not out:
+            vazias += 1
+        pt.append(out)
+    if _i % _passo == 0 or _i == _total:
+        print(f"PROGRESSO {_i}/{_total}", flush=True)
 for e, t in zip(evs, pt):
     if t:
         e.text = t
