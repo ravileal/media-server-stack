@@ -206,8 +206,10 @@
             "max_attempts": 3,
             "backoff_ms": 5000,
             "timeout_ms": 30000,
-            "output_kind": "stream",
-            "output_topic": "download.progress"
+            "outputs": [
+              { "kind": "event", "topic": "download.progress" },
+              { "kind": "stream", "topic": "download.progress" }
+            ]
           }
         ]
       }

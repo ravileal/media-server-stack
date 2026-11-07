@@ -5,8 +5,9 @@
 # O Transmission nao tem callback de progresso: o gancho nativo (`script-torrent-done`) so'
 # fala no fim. Este command e' o adaptador do relogio: a atividade `download-progress-tick`
 # publica um tick a cada 15 s, este script pergunta o retrato do cliente e DEVOLVE o dado
-# pelo caminho normal de producer (/events/<topico>), para o fan-out ser o mesmo de qualquer
-# event — delivery com retry para quem declarou webhook e mensagem ao vivo no stream.
+# no stdout. Quem publica e' o hub, nos destinos que o subscriber declara em `outputs`: isto
+# e' o mesmo fan-out de qualquer event — delivery com retry para quem declarou webhook e
+# mensagem ao vivo no stream — sem o script conhecer o caminho HTTP de escrita.
 #
 # GATE ("so' roda se alguem escuta"): a amostragem inteira e' condicional ao topico de saida
 # `download.progress` ter consumidor AGORA — um subscriber `active` declarado no hub OU uma
@@ -18,9 +19,10 @@
 # Input: EVENT_HUB_EVENT (o tick, `{"reason":"schedule"}` — o conteudo nao e' usado),
 #        EVENT_HUB_EVENT_ID (vira a idempotency key do event publicado),
 #        HUB_URL, TRANSMISSION_URL / TRANSMISSION_USER / TRANSMISSION_PASS.
-# Output: o retrato em JSON no stdout (o subscriber declara output_kind=stream +
-#         output_topic, entao ele tambem vira mensagem no canal ao vivo) e o MESMO JSON
-#         postado em POST /events/download.progress (entrega duravel).
+# Output: o retrato em JSON no stdout. O subscriber declara dois outputs em `download.progress`
+#         — `{"kind":"event"}` (entrega duravel, fan-out normal) e `{"kind":"stream"}` (canal
+#         ao vivo) — e o hub publica o mesmo JSON nos dois. O script nao faz POST: escrever no
+#         hub e' contrato declarado no events.json, nao codigo espalhado por command.
 #
 # So' publica enquanto ha' trabalho em andamento (torrent incompleto em status
 # 1..4 = check-wait/checking/download-wait/downloading). Terminado ou parado o ultimo
@@ -28,9 +30,9 @@
 # `download.completed` do gancho do Transmission, nao uma barra em 100%.
 #
 # Exit codes (o hub retenta com != 0):
-#   0  gate fechado, nada em andamento, ou retrato publicado
-#   1  falha de RPC / hub inalcancavel / publish recusado (retry do tick e' inofensivo:
-#      a idempotency key e' o id do tick, entao o mesmo slot nao duplica event)
+#   0  gate fechado, nada em andamento, ou retrato devolvido no stdout
+#   1  falha de RPC / hub inalcancavel no gate (retry do tick e' inofensivo: a idempotency key
+#      do output e' (subscriber, event do tick, topico, indice), entao o mesmo slot nao duplica)
 #   2  configuracao invalida (sem HUB_URL)
 #
 # Time budget: cada curl e' capado em ANIME_DOWNLOAD_CURL_TIMEOUT (10 s), o script inteiro
@@ -208,24 +210,12 @@ fi
 PAYLOAD=$(jq -c -n --argjson torrents "$TORRENTS" --arg ts "$SAMPLED_AT" --argjson n "$COUNT" \
   '{event: "download.progress", source: "transmission", sampled_at: $ts, count: $n, torrents: $torrents}')
 
-# 1) entrega duravel: o event entra no topico e o hub faz o fan-out normal (webhook com
-#    retry, dashboard, rastro). A key e' o id do tick: retry do command nao duplica o event.
-code=$(curl -sS --max-time "$CURL_TIMEOUT" \
-            -o "$WORK_DIR/publish" -w '%{http_code}' \
-            -H 'Content-Type: application/json' \
-            -H "X-Idempotency-Key: ${OUTPUT_TOPIC}:${EVENT_ID:-$(date +%s)}" \
-            --data "$PAYLOAD" "$HUB_URL/events/$OUTPUT_TOPIC" 2>"$WORK_DIR/err") || {
-  log "publish failed: hub unreachable on POST /events/$OUTPUT_TOPIC ($(tr -d '\n' < "$WORK_DIR/err"))"
-  exit 1
-}
-case "$code" in
-  200|202) ;;
-  *) log "publish rejected: HTTP $code on POST /events/$OUTPUT_TOPIC ($(head -c 300 "$WORK_DIR/publish"))"
-     exit 1 ;;
-esac
-
-# 2) canal ao vivo: o stdout vira mensagem no stream (output_kind=stream no subscriber).
-#    Publicar nos dois planos e' de proposito: quem consome por delivery (a api do tracker)
-#    e quem consome por SSE veem o mesmo retrato, e nenhum dos dois depende do outro.
+# O stdout e' o unico canal de saida. O subscriber declara
+#   outputs = [{kind: event, topic: download.progress}, {kind: stream, topic: download.progress}]
+# e o hub publica este MESMO retrato nos dois planos: entrega duravel (fan-out com retry) e
+# mensagem no canal ao vivo (SSE). Nenhum POST daqui: a escolha de onde escrever mora no
+# events.json, declarada uma vez, em vez de repetida em cada command. A idempotency key e' do
+# hub (`cmd:<subscriber>:<event do tick>:<topico>:<indice>`), entao retry/replay nao duplica.
 printf '%s\n' "$PAYLOAD"
-log "published $COUNT torrent(s) to $OUTPUT_TOPIC (event ${EVENT_ID:-?})"
+log "sampled $COUNT torrent(s) for $OUTPUT_TOPIC (tick ${EVENT_ID:-?})"
+exit 0

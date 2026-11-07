@@ -149,7 +149,9 @@ esac
 # com HUB_IMAGE=event-hub:local (o codigo do hub mora em HUB_DIR).
 # 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
-HUB_VERSION="${HUB_VERSION:-1.10.0}"
+# 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
+# command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
+HUB_VERSION="${HUB_VERSION:-1.12.0}"
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR

@@ -1325,6 +1325,26 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **o `outputs` declarativo chegou ao stack: o sampler de progresso parou de fazer POST (07/11/2026)**
+  — o event-hub ganhou `outputs`, uma lista de destinos por command (`event` durável e/ou `stream` ao
+  vivo, ver `docs/OUTPUTS.md` do hub), e o único command do stack que publicava por conta própria
+  (`anime-download-progress`, que fazia `POST /events/download.progress` **e** devolvia o mesmo JSON no
+  stdout) passou a só devolver o retrato no stdout: o subscriber declara os dois destinos em
+  `download.progress` e o hub publica nos dois planos. O caminho HTTP de escrita sai do script — onde
+  escrever vira contrato no `events.json`, não código repetido em cada command.
+  **Por que só ele**: `progressive-import` também publica `media.imported`, mas publica **durante** a
+  execução (a cada pack que termina, num loop de até 280 s); o output declarativo é do stdout no fim do
+  command, então migrar aquele script trocaria "importa e avisa já" por "avisa tudo no fim", o oposto do
+  que o progressive import existe para fazer. Ele fica como está.
+  **Medido no sandbox** (hub reconstruído do HEAD, topologia migrada, executor com os scripts do repo):
+  `cargo test` do hub **114/114**; no boot o reconcile gravou a coluna `outputs` do subscriber; torrent
+  de fixture em andamento + SSE aberto em `download.progress` → tick → `delivered` em 540 ms → o event
+  nasceu com `headers.origin=command` e chave `cmd:4:9128:download.progress:0`, e a mesma mensagem
+  chegou a 3 conexões SSE; `POST /deliveries/8489/retry` republicou com `duplicado=true` e a contagem
+  por chave continuou **1**; sem torrent em andamento o stdout sai vazio e nada é publicado.
+  **Pendente**: o prod (`/opt/stacks/plex`) está em `HUB_VERSION=1.3.1`, que ignora `outputs` — o
+  redeploy de lá tem que subir a versão do hub junto com o `events.json` novo, senão o retrato de
+  progresso some em silêncio (o script não posta mais e a 1.3.1 não sabe ler o campo).
 - **o pack inteiro baixou quando o evento pedia um episódio (05/11/2026)** — `download.queued`
   com `narrow_to_episodes: true` e `episodes: [1]` adicionou o pack do Bloom Into You **pausado**,
   esperou 40 s por uma lista de arquivos que não podia chegar e então iniciou o torrent com os 15

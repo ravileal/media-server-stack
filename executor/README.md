@@ -239,9 +239,11 @@ coisa daquele torrent ainda está na biblioteca:
 Adaptador do relogio para o progresso do download. O Transmission nao avisa progresso (o unico
 gancho nativo, `script-torrent-done`, so' fala no fim), entao a atividade `download-progress-tick`
 publica um tick a cada 15 s em `download.progress.tick`, este command pergunta o retrato ao cliente
-e **devolve o dado ao hub** pelo caminho de qualquer producer: `POST /events/download.progress`
-(entrega duravel, com retry) e o mesmo JSON no stdout, que o subscriber declara como
-`output_kind: stream` + `output_topic: download.progress` (canal ao vivo).
+e **devolve o dado no stdout**. Quem publica e' o hub, nos destinos que o subscriber declara em
+`outputs` (no `events.json`): `{"kind":"event","topic":"download.progress"}` — entrega duravel, com
+retry, o mesmo fan-out de qualquer event — e `{"kind":"stream","topic":"download.progress"}` — o
+canal ao vivo (SSE). Um retrato, dois planos, e o script nao tem caminho HTTP de escrita: onde
+escrever e' contrato declarado no hub, nao codigo repetido em cada command.
 
 **Gate — quem decide se a amostragem existe e' o consumidor.** Antes de falar com o Transmission o
 command pergunta duas coisas ao hub: `GET /topics` (existe subscriber `active` em
