@@ -1325,6 +1325,17 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **o Sonarr voltou a publicar no hub: `/ingest` precisa de `?origem=sonarr` (07/11/2026)** — com a
+  topologia declarando mais de um producer (`sonarr` + `translator`, e `transmission` no flavor com
+  ANIME=1), o `/ingest` recusa POST ambíguo com **400 `table with varios producers: informe
+  ?origem=<name>`**. O Sonarr valida uma notification mandando uma mensagem de teste, então o 400
+  significava que a notification **nunca existia** (`notification do hub: missing`): sem `SeriesAdd`,
+  sem `license-br`, e o e2e morria com **8 falhas** — o mesmo 8 já no commit anterior, antes da
+  migração do `outputs`, ou seja, não era regressão da migração. O `?origem=` entrou na URL da
+  notification (e no `dispara` do próprio e2e, que agora mede a rota que o Sonarr usa). **Medido**
+  contra a imagem publicada 1.12.0 com a topologia jellyfin: sem origem → 400 `varios producers`;
+  `?origem=sonarr` → `{"topics":["media.added"]}`; `?origem=plex` → 400 `producer unknown`. E2E
+  completo depois do fix: **7/7 (RUN1, RUN2, RUN2b, RUN3, RUN4, RUN5, RUN6)**.
 - **o relógio do vigia de torrent passou a ser do hub (07/11/2026)** — o vigia que sonda peers e troca
   torrent morria de inanição de contexto: ele tinha o próprio `setInterval` na api, batendo a cada 60 s
   mesmo com a fila parada, e cada batida virava um container descartável (`run command=torrent-health`,
