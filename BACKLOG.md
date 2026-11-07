@@ -1344,18 +1344,35 @@ limite, não como promessa.
   série com `autoDownload=false`. CI: job `e2e-anime` só roda com a variable `ANIME_IMAGE`
   (imagem publicada do tracker); sem ela fica skipped, porque o checkout do `anime-tracker` não tem
   remote para o runner buildar.
-- **`jellyfin-setup.py` lê o estado do wizard na fonte certa (07/11/2026)** — o probe era
-  `GET /Startup/User != 200 ⇒ wizard completo`; durante o boot esse endpoint responde 5xx, o script
-  concluía "já completado" num Jellyfin recém-criado e gastava 30 s de login contra um admin
-  inexistente: **`FAIL: login admin falhou — password diferente da configurada?`** num deploy
-  correto (visto no RUN 1 do `e2e-anime`; a 2ª tentativa do setup mascarava). Agora a fonte é
-  `StartupWizardCompleted` de `/System/Info/Public`, o `POST /Startup/User` espera o endpoint
-  responder 200 e o login ganhou 60 s de tolerância.
-- **o gate do gatilho do hub não morre de um 5xx do Sonarr (07/11/2026)** — depois do customize o
-  Sonarr aplica as notifications em runtime e uma leitura no meio da recarga volta sem JSON; o gate
-  era um curl único e o `e2e-rerun` local falhou o RUN 1 inteiro em **`ERRO: o Sonarr nao tem a
-  notification Webhook -> /ingest (estado: erro)`** com o deploy correto. Agora `missing` (estado
-  real) falha na hora e erro de transporte tem 6 tentativas de 5 s.
+- **`jellyfin-setup.py`: o wizard espera o `/System/Info/Public` trazer o campo (07/11/2026)** — o
+  probe era `GET /Startup/User != 200 ⇒ wizard completo`. A 1ª tentativa de fix olhou
+  `StartupWizardCompleted` no `/System/Info/Public`, mas o boot FRIO tem uma janela em que esse
+  endpoint responde **200 sem o campo** — medido em container recém-criado:
+  `t+4s public=200 field=<ausente>, startup_user=503` e só em `t+8s` vem
+  `StartupWizardCompleted:false` com `startup_user=200`. Nessa janela o fallback antigo lia o 503
+  como "já completado" e o script gastava os 60 s de retry de login contra um admin inexistente:
+  **`FAIL: login admin falhou — password diferente da configurada?`** num deploy correto (RUN 1 do
+  `e2e-anime`; a 2ª tentativa do setup mascarava). Agora o campo presente decide, `/Startup/User`
+  200 = pendente, 401/403 = feito, 5xx/ausente = boot (espera até 120 s) — e a decisão nunca é
+  "completado" por ausência de resposta. **Medido**: mesmo boot frio, script antigo → "wizard já
+  completado" + `FAIL` em 60 s; script novo → "wizard pendente" + `PASS: admin autenticado`.
+- **o gate do gatilho do hub lê a ApiKey do `config.xml` a cada tentativa (07/11/2026)** — depois do
+  customize o Sonarr aplica as notifications em runtime, e o gate (curl único, depois 6×5 s) falhou
+  o RUN 1 do `e2e-rerun` **duas vezes seguidas** com `ERRO: o Sonarr nao tem a notification Webhook
+  -> /ingest (estado: erro)` num deploy correto — e o retry sozinho não resolveu, porque a falha
+  não era transitória: a `ApiKey` era lida **uma vez** (antes do customize) e o gate reusava essa
+  variável; vazia/velha, a resposta é 401, cujo corpo JSON faz o parse cair no `except` e imprimir
+  `erro`. Agora a key é relida do `config.xml` (fonte do servidor) dentro de cada volta e cada
+  tentativa sem resposta útil loga **HTTP code + tamanho da key**, o que separa 401 (key) de
+  5xx/reload (transporte). **Medido**: RUN 1 verde nas 3 rodadas seguintes (e2e-rerun 7/7 duas
+  vezes, com as duas keys hoje idênticas — a prova do 401 aparece no log se voltar).
+- **`set -o pipefail` + `grep -q` num pipe = falso negativo (07/11/2026)** — o `grep -q` sai no
+  primeiro match, o produtor leva SIGPIPE e o pipeline volta != 0 mesmo achando o padrão. Dois casos
+  reais no mesmo dia: o `e2e-anime` reprovou **"torrent nao chegou a 100% em 120s"** com o torrent a
+  100% (hook, `download.completed` e import aconteceram na mesma rodada) e o `--profile series`
+  reprovou um `compose config` que listava `sonarr`/`seerr`. Regra do repo: nada de
+  `comando | grep -q` em script com pipefail — captura a saída e decide por `case`, ou usa
+  here-string (`grep -qxF "$x" <<< "$saida"`).
 - **o Sonarr voltou a publicar no hub: `/ingest` precisa de `?origem=sonarr` (07/11/2026)** — com a
   topologia declarando mais de um producer (`sonarr` + `translator`, e `transmission` no flavor com
   ANIME=1), o `/ingest` recusa POST ambíguo com **400 `table with varios producers: informe
