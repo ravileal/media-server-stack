@@ -192,6 +192,19 @@
           }
         ]
       },
+      "torrent.watchdog.tick": {
+        "description": "Relogio do vigia de torrent: a atividade `torrent-watchdog-tick` publica aqui a cada 60 s enquanto ha download em voo; com a fila vazia a api pausa a atividade e o hub para de bater",
+        "subscribers": [
+          {
+            "name": "anime-tracker-watchdog",
+            "kind": "webhook",
+            "url": "http://anime-tracker:8481/api/v1/events/torrent.watchdog.tick",
+            "max_attempts": 3,
+            "backoff_ms": 5000,
+            "timeout_ms": 120000
+          }
+        ]
+      },
       "download.progress": {
         "description": "Progress snapshot of the torrents in flight, sampled by the command `anime-download-progress` while this topic has a consumer (declared subscriber or live SSE). Nobody here = nobody sampling: the tick exits without asking the client.",
         "subscribers": []
@@ -215,6 +228,24 @@
       }
     },
     "activities": [
+      {
+        "slug": "torrent-watchdog-tick",
+        "name": "Anime torrent watchdog tick",
+        "topic": "torrent.watchdog.tick",
+        "description": "A cada 60 s, enquanto ha download em voo, a api do anime sonda os peers de cada torrent e troca o que ninguem semeia; a propria api pausa esta atividade com a fila vazia e o grab a retoma",
+        "action": "publish_event",
+        "payload": {
+          "reason": "schedule"
+        },
+        "tags": [
+          "anime",
+          "download"
+        ],
+        "schedule": {
+          "kind": "interval",
+          "interval_seconds": 60
+        }
+      },
       {
         "slug": "download-progress-tick",
         "name": "Anime download progress tick",

@@ -1325,6 +1325,23 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **o relógio do vigia de torrent passou a ser do hub (07/11/2026)** — o vigia que sonda peers e troca
+  torrent morria de inanição de contexto: ele tinha o próprio `setInterval` na api, batendo a cada 60 s
+  mesmo com a fila parada, e cada batida virava um container descartável (`run command=torrent-health`,
+  466–469 ms medidos no log do hub) para responder que um torrent parado continuava parado. Agora o
+  relógio é uma linha no `events.json`: a atividade `torrent-watchdog-tick` publica
+  `torrent.watchdog.tick` a cada 60 s, o subscriber `anime-tracker-watchdog` entrega na api, e é a
+  própria api que **pausa** a atividade quando não há linha sondável em voo e a **retoma** no grab e no
+  retry. O boot reconcilia o estado a partir do banco, porque pausa manual sobrevive a restart do hub e
+  nada mais a desfaria.
+  **Medido no sandbox** (imagem da api reconstruída, hub reiniciado com a topologia nova): a atividade
+  nasceu `active` com intervalo de 60 s; o boot com uma linha em voo registrou
+  `watchdog clock reconciled: 1 row(s) in flight, activity awake`; as duas primeiras entregas saíram
+  `delivered` na primeira tentativa; a sonda da linha devida rodou em 469 ms e gravou `healthy`; com a
+  linha cancelada o tick seguinte pausou a atividade (`next_run_at` nulo e nenhuma entrega depois); e um
+  grab novo a retomou **no mesmo segundo**, sem esperar tick. Gate da api: `PASS`, 892 testes.
+  **Pendente**: o prod (`/opt/stacks/plex`) só vê isso no próximo redeploy — o `events.json` é
+  declarativo, mas a atividade só existe depois que o hub de lá reiniciar com o arquivo novo.
 - **o `outputs` declarativo chegou ao stack: o sampler de progresso parou de fazer POST (07/11/2026)**
   — o event-hub ganhou `outputs`, uma lista de destinos por command (`event` durável e/ou `stream` ao
   vivo, ver `docs/OUTPUTS.md` do hub), e o único command do stack que publicava por conta própria
