@@ -122,19 +122,31 @@ if not wait_api():
     sys.exit(1)
 
 # 1) wizard pendente?
-# A fonte e' o StartupWizardCompleted de /System/Info/Public. O probe antigo (GET /Startup/User
-# != 200 => "ja completado") mentia durante o boot: num Jellyfin recem-criado esse endpoint pode
-# responder 500 enquanto o DB sobe, o script concluia que o wizard ja' tinha sido feito e gastava
-# os 10 retries de login contra um admin que ainda nao existia — terminava em
-# "FAIL: login admin falhou — password diferente da configurada?" num deploy correto (visto no
-# e2e-anime RUN 1; o setup se recuperava na 2a tentativa e mascarava a causa).
-def wizard_completo() -> bool:
-    s, j = api("GET", "/System/Info/Public")
-    if s == 200 and isinstance(j, dict) and "StartupWizardCompleted" in j:
-        return bool(j["StartupWizardCompleted"])
-    # sem o campo (versao antiga): cai no probe de sempre
-    s2, _ = api("GET", "/Startup/User")
-    return s2 != 200
+# A fonte e' o StartupWizardCompleted de /System/Info/Public, mas ela SO' vale quando o campo
+# esta' na resposta: boot FRIO medido (container recem-criado) devolve
+#   t+4s  GET /System/Info/Public -> 200 SEM o StartupWizardCompleted   &&  /Startup/User -> 503
+#   t+8s  GET /System/Info/Public -> 200 StartupWizardCompleted:false  &&  /Startup/User -> 200
+# O probe antigo (GET /Startup/User != 200 => "ja completado") lia o 503 como "wizard feito",
+# gastava os 60s de retry de login contra um admin que ainda nao existia e terminava em
+# "FAIL: login admin falhou — password diferente da configurada?" num deploy correto (medido no
+# e2e-anime RUN 1; o setup se recuperava na 2a tentativa e mascarava a causa). Agora: campo
+# presente decide; /Startup/User 200 = pendente, 401/403 = feito; 5xx/ausente = boot, espera.
+def wizard_completo(max_s: int = 120) -> bool:
+    limite = time.monotonic() + max_s
+    while True:
+        s, j = api("GET", "/System/Info/Public")
+        if s == 200 and isinstance(j, dict) and "StartupWizardCompleted" in j:
+            return bool(j["StartupWizardCompleted"])
+        s2, _ = api("GET", "/Startup/User")
+        if s2 == 200:
+            return False   # wizard exposto como recurso -> pendente
+        if s2 in (401, 403):
+            return True    # admin ja existe (versao antiga, sem o campo no Public)
+        if time.monotonic() >= limite:
+            # nao deu pra decidir (servidor lento): segue o caminho do wizard, que falha com
+            # mensagem explicita em vez de mentir "ja completado"
+            return False
+        time.sleep(3)
 
 
 def esperar_startup_user(max_s: int = 60) -> bool:
