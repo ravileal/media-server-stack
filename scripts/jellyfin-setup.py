@@ -129,19 +129,34 @@ if not wait_api():
 # O probe antigo (GET /Startup/User != 200 => "ja completado") lia o 503 como "wizard feito",
 # gastava os 60s de retry de login contra um admin que ainda nao existia e terminava em
 # "FAIL: login admin falhou — password diferente da configurada?" num deploy correto (medido no
-# e2e-anime RUN 1; o setup se recuperava na 2a tentativa e mascarava a causa). Agora: campo
-# presente decide; /Startup/User 200 = pendente, 401/403 = feito; 5xx/ausente = boot, espera.
+# e2e-anime RUN 1; o setup se recuperava na 2a tentativa e mascarava a causa).
+# Duas armadilhas medidas no 12.1 (lscr.io/linuxserver/jellyfin:latest, nov/2026):
+#   - o MESMO campo sai como `startupWizardCompleted` (camel) enquanto o server sobe e vira
+#     `StartupWizardCompleted` (Pascal) depois de pronto -> comparar a chave exata lia "ausente"
+#     e caia no chute do /Startup/User;
+#   - /Startup/User responde 401 tanto no boot (DB subindo) quanto DEPOIS do wizard feito, e
+#     /Users/Public devolve [] mesmo com admin criado -> nem 401 nem a lista de users decidem.
+# Regra: so' o campo do Public decide (comparando sem casing); /Startup/User 200 = pendente;
+# 401/403/5xx = ainda nao da' pra saber, espera.
+def _public_flag(j: Any, name: str) -> Any:
+    """Valor de um campo do /System/Info/Public sem depender do casing da chave."""
+    if isinstance(j, dict):
+        for k, v in j.items():
+            if k.lower() == name.lower():
+                return v
+    return None
+
+
 def wizard_completo(max_s: int = 120) -> bool:
     limite = time.monotonic() + max_s
     while True:
         s, j = api("GET", "/System/Info/Public")
-        if s == 200 and isinstance(j, dict) and "StartupWizardCompleted" in j:
-            return bool(j["StartupWizardCompleted"])
-        s2, _ = api("GET", "/Startup/User")
-        if s2 == 200:
-            return False   # wizard exposto como recurso -> pendente
-        if s2 in (401, 403):
-            return True    # admin ja existe (versao antiga, sem o campo no Public)
+        if s == 200:
+            v = _public_flag(j, "startupwizardcompleted")
+            if isinstance(v, bool):
+                return v
+        if api("GET", "/Startup/User")[0] == 200:
+            return False   # wizard exposto sem auth -> pendente
         if time.monotonic() >= limite:
             # nao deu pra decidir (servidor lento): segue o caminho do wizard, que falha com
             # mensagem explicita em vez de mentir "ja completado"
