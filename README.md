@@ -58,7 +58,7 @@ O script:
   (CR padrão / DSNP / AMZ / Genérico), remoção dos profiles padrão não usados,
   e a **licença BR no add** — com `HUB=1` ela é o command `license-br` do hub
   (tópico `media.added`, publicado pela notification Webhook `Hub: all events` →
-  `http://hub:8095/ingest`): ao adicionar uma série, ele consulta o JustWatch
+  `http://hub:8095/ingest?origem=sonarr`): ao adicionar uma série, ele consulta o JustWatch
   (ofertas de streaming no BR) e troca a série pro profile da source certa
   automaticamente (Disney+ > Crunchyroll > Amazon > Netflix → genérico). O
   `setup.sh` confere por API que essa Webhook existe quando `HUB=1`. Sem hub o

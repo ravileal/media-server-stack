@@ -6,10 +6,13 @@ na createsção), custom formats, os 4 profiles (CR default/DSNP/AMZ/Generic) co
 os scores da matriz em sonarr/profiles.json, remove profiles padrão não usados,
 creates a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
 Com HUB=1 a notification `Hub: all events` e' uma Webhook NATIVA apontando para
-http://hub:8095/ingest (o hub roteia por eventType; nenhum script mora no container do
-Sonarr) e DESLIGA o path direto: remove a notification `PT-BR Subs → Tradução`
+http://hub:8095/ingest?origem=sonarr (o hub roteia por eventType; nenhum script mora no container do
+Sonarr). O `?origem=` nao e' decorativo: com mais de um producer na topologia (sonarr + translator,
+e transmission no flavor com ANIME=1) o `/ingest` recusa o POST ambíguo com 400 e o Sonarr marca a
+notification como invalida — ela some da API e nenhum event do Sonarr nasce. E DESLIGA o path
+direto: remove a notification `PT-BR Subs → Tradução`
 (quem delivery a tradução passa a ser o hub, com o translator subscriber de
-`media.imported`; a topologia mora em scripts/routes.json e o hub applies no boot), as três
+`media.imported`; a topologia mora em scripts/events.json e o hub applies no boot), as três
 notifications diretas que viram command do hub (`Licença BR → Profile`,
 `Prioritize Episodes (queue)`, `Import Progressive (pack)`) e a `Jellyfin Refresh`
 (que vira o command jellyfin-refresh), sem install os scripts correspondentes no
@@ -82,8 +85,10 @@ IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-progressive-import.sh")
 IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-progressive-import.sh")
 IMP_ON = (os.environ.get("IMPORT_PROGRESSIVO") or _flag_do_env("IMPORT_PROGRESSIVO") or "1") not in ("0", "false", "no")
 # O hook `sonarr-bus-notify.sh` foi APOSENTADO: o Sonarr manda o payload dele por uma
-# notification Webhook nativa direto pro `POST /ingest` do hub, que roteia por
-# `eventType` pela table de routes (scripts/routes.json). Nenhum script mora no container.
+# notification Webhook nativa direto pro `POST /ingest?origem=sonarr` do hub, que roteia por
+# `eventType` pela table de routes (scripts/events.json). Nenhum script mora no container.
+# O `origem` e' obrigatorio: a topologia declara mais de um producer (sonarr + translator),
+# e sem ele o hub responde 400 `ProdutorAmbiguo` em vez de adivinhar de quem e' o payload.
 HUB_ON = (os.environ.get("HUB") or _flag_do_env("HUB")) == "1"
 SCRIPTS_DST = os.path.join(ROOT, "sonarr", "config", "scripts")
 # Scripts/logs que o hub aposenta quando HUB=1: sem eles nenhum hook antigo
@@ -719,7 +724,10 @@ def main():
                   f"{'removida' if s2 == 200 else f'HTTP {s2}'}")
 
     if HUB_ON:
-        _ensure_webhook("Hub: all events", "http://hub:8095/ingest",
+        # `?origem=sonarr` e' obrigatorio: a topologia declara sonarr + translator (e transmission
+        # com ANIME=1), entao um POST sem origem e' ambiguo e o hub responde 400 — o Sonarr
+        # reprova a notification no teste e ela nem chega a existir (o setup aborta depois).
+        _ensure_webhook("Hub: all events", "http://hub:8095/ingest?origem=sonarr",
                         EVENTS_CUSTOM)
         _remove_file("sonarr-bus-notify.sh",
                      "substituido pela Webhook nativa -> POST /ingest no hub")

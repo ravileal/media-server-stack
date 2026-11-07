@@ -43,7 +43,7 @@ dispara(){
   local event="$1" esperado="$2" json="$3" output topics
   output=$(printf '%s' "$json" | docker exec -i "$SONARR_CT" \
     curl -s -X POST -H 'Content-Type: application/json' --data-binary @- \
-    http://hub:8095/ingest 2>/dev/null)
+    'http://hub:8095/ingest?origem=sonarr' 2>/dev/null)
   topics=$(printf '%s' "$output" | python3 -c 'import json,sys
 try: print(",".join(json.load(sys.stdin).get("topics") or []))
 except Exception: print("")' 2>/dev/null)
