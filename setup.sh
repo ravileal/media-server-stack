@@ -1097,13 +1097,25 @@ else
     # veio do add). O customize a cria; aqui a gente CONFERE pelo estado (API), nao pelo log
     # dele — foi assim que a webhook sumiu em silencio e o setup fechou 0.
     if [ "$HUB" = "1" ]; then
-      GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
-        | python3 -c 'import json,sys
+      # O customize acabou de reescrever as notifications e o Sonarr aplica isso em runtime: uma
+      # leitura que caia no meio da recarga volta sem JSON. Era um curl UNICO, e um 5xx transitorio
+      # derrubava o setup com "o Sonarr nao tem a notification" num deploy correto — medido no e2e
+      # local (RUN 1 exit 1). Agora: "missing" (estado de verdade) falha na hora; erro de
+      # transporte/5xx tem 6 tentativas de 5s antes de virar falha.
+      GATILHO=""
+      for i in $(seq 1 6); do
+        GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
+          | python3 -c 'import json,sys
   try: ns = json.load(sys.stdin)
   except Exception: print("erro"); raise SystemExit
   print("ok" if any(n.get("implementation") == "Webhook"
                     and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
                     for n in ns) else "missing")' 2>/dev/null || echo erro)"
+        case "$GATILHO" in
+          ok|missing) break ;;
+        esac
+        sleep 5
+      done
       if [ "$GATILHO" != "ok" ]; then
         echo "ERRO: o Sonarr nao tem a notification Webhook -> /ingest (estado: $GATILHO)." >&2
         echo "      Sem ela o hub nao recebe SeriesAdd e o license-br nao roda." >&2

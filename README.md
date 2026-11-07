@@ -708,8 +708,19 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
     ANIME=0 ./setup.sh          # desliga: sem override, sem service, sem chave nova no .env
 
 - `ANIME` é lido do ambiente, senão do `.env` anterior, default `0`; fica gravado no `.env` junto de
-  `HUB`/`SABLIER`. **Não implica `HUB=1`** (o hub é outro opt-in) — sem hub o setup avisa, porque o
-  hook não teria para onde publicar e a api não teria para quem publicar `media.imported`.
+  `HUB`/`SABLIER`. **Exige `HUB=1`**: o hook publica `download.completed` no hub e o importer do
+  tracker é o subscriber — sem hub não existe fluxo, só containers de pé. O setup **falha** (exit 1)
+  se `ANIME=1` vier sem `HUB=1`, em vez de subir com a fiação morta.
+- `ANIME=1` é um **flavor**, não um enfeite: o tracker faz busca, fila e import por conta própria, e
+  os dois serviços que vivem do fluxo de série saem do projeto — `sonarr` e `seerr` ficam com
+  `profiles: ["series"]` no próprio override, então nem são listados pelo `compose config`/`ps`.
+  Configs e dados dos dois **não são tocados**. Para rodar os dois junto do tracker:
+  `docker compose --profile series up -d` (escape hatch explícito, sem mexer no base).
+- Com `ANIME=1` o `events.json` renderizado sai com `--without sonarr`: `license-br`,
+  `prioritize-episodes` e `progressive-import` **não** entram (o serviço não existe no deploy), e o
+  setup pula a espera/customize do Sonarr e a leitura da `SONARR_API_KEY`.
+- `ANIME=1` + `SABLIER=1` é **contradição** (o Sablier escala justamente o `seerr`, que a flag
+  estaciona): o setup falha com a saída na mão em vez de subir um Sablier com grupo vazio.
 - Com `ANIME=1` o setup faz `sed` **idempotente** em `transmission/config/settings.json`, tanto no
   arquivo recém-gerado do template quanto no que **já existia** (o setup só reescreve esse arquivo no
   primeiro run): `"script-torrent-done-enabled": true` e
@@ -749,3 +760,33 @@ Exit `0` e o evento entra no tópico `download.completed` com `info_hash=deadbee
 Pegadinhas: o hub é **at-least-once** e o Transmission pode reexecutar o hook — o script não guarda
 estado, então rodar de novo só republica o mesmo evento (o consumidor deduplica por `hash`); e o log
 é **append**, nunca truncado.
+
+### E2E do flavor (`scripts/e2e-anime.sh`)
+
+O caminho `ANIME=1` tem lane própria, isolada como o `e2e-rerun.sh` (clone temporário, projeto,
+portas e subnet próprios — nada toca o stack vivo):
+
+    scripts/e2e-anime.sh            # RUN 1 deploy do zero, RUN 2 re-run, RUN 3 estado, RUN 4 fluxo
+    E2E_KEEP=1 scripts/e2e-anime.sh # preserva o stack para inspeção
+
+- **RUN 3 (estado):** `sonarr`/`seerr` ausentes do modelo do compose **e** sem container; o mesmo par
+  volta com `--profile series`; `anime-tracker`/`hub`/`transmission`/`nginx`/media server de pé;
+  `anime.localhost` → 200 e `sonarr.localhost`/`seerr.localhost` → 502; `events.json` com os tópicos
+  `download.*` e sem os commands do Sonarr; slot `script-torrent-done` no `settings.json`; hub com
+  `download.completed`; `./anime-data/anime-tracker.db` criado.
+- **RUN 4 (fluxo real):** um MKV de 2 s (vídeo + áudio + legenda EN) é construído com `ffmpeg` e
+  vira torrent com infohash estável; a série entra com `autoDownload=false` (com o default o POST
+  dispara busca no indexer e o stack **baixa um release real** — medido: 582 MB no meio de uma
+  rodada); a release é seedada no SQLite do tracker (não há endpoint de criação); então
+  `POST /api/v1/queue` → `download.queued` → command `transmission-add` (delivery `delivered`,
+  exit 0) → re-add do `.torrent` sobre os bytes já em `/downloads` faz o Transmission verificar a
+  100% e disparar o hook → `download.completed` no hub → importer → arquivo na biblioteca (sha
+  igual ao da fixture) → `media.imported` **daquele path** → delivery `delivered` ao refresh do
+  media server.
+- **Não cobre** os internos do tracker (busca no indexer, parsing de release, matching contra o
+  AniList): isso é o E2E do próprio repo `anime-tracker` (`scripts/e2e-sandbox.sh`), que roda a
+  mesma imagem. Aqui o objeto é a fiação do stack — o que o sandbox não tem.
+- **CI:** o job `e2e-anime` do workflow só roda com a repository variable `ANIME_IMAGE` apontando
+  para uma imagem publicada do tracker (`ghcr.io/<owner>/anime-tracker:<tag>`); sem ela o job fica
+  **skipped** e visível como tal — o checkout do tracker não tem remote, então não há como buildar
+  a imagem no runner.
