@@ -71,6 +71,15 @@ services:
       # declara `secret` no events.json, e o subscriber do anime aqui nao declara (mesmo contrato do
       # webhook do translator) — preencher isto sem por o secret no events.json so' gera 401.
       HUB_SUBSCRIBER_SECRET: ${HUB_SUBSCRIBER_SECRET:-}
+      # Vigia de torrent (T28.3): a api sonda a saude de peers de cada download em andamento pelo
+      # `POST /run` sincrono do hub e troca o torrent que ninguem semeia. Prefixo ANIME_ porque sao
+      # ajustes DESTE service (os defaults sao os da api); o hub nao ve nenhum deles.
+      TORRENT_WATCHDOG: ${ANIME_TORRENT_WATCHDOG:-1}
+      TORRENT_WATCHDOG_INTERVAL_MS: ${ANIME_TORRENT_WATCHDOG_INTERVAL_MS:-60000}
+      TORRENT_WATCHDOG_MIN_AGE_SECONDS: ${ANIME_TORRENT_WATCHDOG_MIN_AGE_SECONDS:-180}
+      TORRENT_WATCHDOG_STRIKES: ${ANIME_TORRENT_WATCHDOG_STRIKES:-2}
+      TORRENT_WATCHDOG_MAX_SWAPS: ${ANIME_TORRENT_WATCHDOG_MAX_SWAPS:-2}
+      TORRENT_WATCHDOG_PROBE_TIMEOUT_MS: ${ANIME_TORRENT_WATCHDOG_PROBE_TIMEOUT_MS:-20000}
     volumes:
       - ${ANIME_DATA:-./anime-data}:/data
       # o importer le o torrent terminado em /downloads e escreve na biblioteca em /animes — os
