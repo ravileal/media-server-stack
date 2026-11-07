@@ -202,11 +202,16 @@ for ct in sonarr seerr; do
   fi
 done
 # O escape hatch tem de continuar funcionando: o mesmo par volta com --profile series.
+# Comparacao por `case` e nao `printf | grep -q`: o script roda com pipefail e o grep -q fecha o
+# pipe antes do printf terminar (SIGPIPE = 141), o que fazia a checagem reprovar um config correto.
 SERIES="$(docker compose --profile series config --services 2>/dev/null | sort | tr '\n' ' ')"
-if printf '%s' " $SERIES " | grep -q " sonarr " && printf '%s' " $SERIES " | grep -q " seerr "; then
+falta_series=""
+case " $SERIES " in *" sonarr "*) ;; *) falta_series="sonarr" ;; esac
+case " $SERIES " in *" seerr "*) ;; *) falta_series="$falta_series seerr" ;; esac
+if [ -z "$falta_series" ]; then
   ok "--profile series devolve sonarr + seerr"
 else
-  failure "--profile series nao devolve sonarr/seerr ($SERIES)"
+  failure "--profile series nao devolve:$falta_series ($SERIES)"
 fi
 
 # 3b. Containers do flavor de pe.
