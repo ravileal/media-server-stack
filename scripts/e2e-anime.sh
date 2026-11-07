@@ -203,10 +203,11 @@ for ct in sonarr seerr; do
 done
 # O escape hatch tem de continuar funcionando: o mesmo par volta com --profile series.
 SERIES="$(docker compose --profile series config --services 2>/dev/null | sort | tr '\n' ' ')"
-case " $SERIES " in
-  *" sonarr "*" seerr "*) ok "--profile series devolve sonarr + seerr" ;;
-  *) failure "--profile series nao devolve sonarr/seerr ($SERIES)" ;;
-esac
+if printf '%s' " $SERIES " | grep -q " sonarr " && printf '%s' " $SERIES " | grep -q " seerr "; then
+  ok "--profile series devolve sonarr + seerr"
+else
+  failure "--profile series nao devolve sonarr/seerr ($SERIES)"
+fi
 
 # 3b. Containers do flavor de pe.
 for ct in anime-tracker hub transmission nginx "$STACK"; do
@@ -272,7 +273,221 @@ else
 fi
 
 # --- RUN 4: fluxo real -------------------------------------------------------------
-# (preenchido abaixo)
+# Um release de verdade atravessa o stack inteiro:
+#   serie+release -> POST /api/v1/queue -> download.queued -> command transmission-add ->
+#   torrent 100% -> script-torrent-done -> hub download.completed -> importer do tracker ->
+#   arquivo na biblioteca -> media.imported -> command do refresh do media server
+#
+# O fixture e' um MKV de 2s (video + audio + legenda EN), construido com ffmpeg e conferido a
+# 100% pelo proprio Transmission: nenhum peer, nenhum tracker externo, bytes estaveis. A serie
+# entra com autoDownload=false de proposito — com o default o POST dispara busca no indexer e o
+# stack comeca a baixar um release real (medido: 582 MB no meio de uma rodada).
+echo ""
+echo "########## RUN 4 (fluxo: release -> import -> refresh) ##########"
+STACK_DIR="$WORK/stack"
+HUB_DB="$STACK_DIR/hub-data/event-hub.db"
+ANIME_DB="$STACK_DIR/anime-data/anime-tracker.db"
+TR="${PRE}transmission"
+DL="$DOWNLOAD_DIR/anime"
+LIB="$MEDIA_DIR"
+FIXTURE_NAME='[E2E] Yagate Kimi ni Naru - S01E01 (1080p) [E2E0001].mkv'
+RELEASE_GUID='e2e:stack:fixture'
+ANILIST_ID=101573
+hub_get() { docker exec "$TR" curl -s --max-time 15 "http://hub:8095$1"; }
+tracker_get() { curl -s -H 'Host: anime.localhost' "$BASE$1"; }
+
+# 4a. fixture (MKV de 2s) + torrent com infohash estavel
+mkdir -p "$DL" "$LIB"
+if [ ! -s "$DL/$FIXTURE_NAME" ]; then
+  cat > "$WORK/fixture-en.srt" <<'EOF'
+1
+00:00:00,000 --> 00:00:00,500
+Where are you going now?
+
+2
+00:00:00,500 --> 00:00:01,000
+I am not ready yet.
+EOF
+  ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i 'testsrc=size=320x240:rate=10:duration=2' \
+    -f lavfi -i 'anullsrc=channel_layout=mono:sample_rate=48000' \
+    -i "$WORK/fixture-en.srt" \
+    -map 0:v:0 -map 1:a:0 -map 2:s:0 -t 2 \
+    -c:v libx264 -preset veryfast -crf 30 -pix_fmt yuv420p -threads 1 \
+    -c:a aac -b:a 32k -ac 1 -ar 48000 -c:s srt \
+    -metadata:s:v:0 language=und -metadata:s:a:0 language=und \
+    -metadata:s:s:0 language=eng -metadata:s:s:0 title='English' \
+    -map_metadata -1 -fflags +bitexact -flags +bitexact -f matroska "$DL/$FIXTURE_NAME"
+fi
+FIXTURE_BYTES="$(stat -c %s "$DL/$FIXTURE_NAME" 2>/dev/null || echo 0)"
+FIXTURE_SHA="$(sha256sum "$DL/$FIXTURE_NAME" | cut -d' ' -f1)"
+if [ "$FIXTURE_BYTES" -gt 1000 ] && [ "$FIXTURE_BYTES" -lt 409600 ]; then
+  ok "fixture ($FIXTURE_BYTES bytes, sha ${FIXTURE_SHA:0:12}…)"
+else
+  failure "fixture invalida ($FIXTURE_BYTES bytes, cap 409600)"
+fi
+docker exec "$TR" transmission-create -o /tmp/anime-fixture.torrent \
+  -t "http://127.0.0.1:9091/announce" "/downloads/anime/$FIXTURE_NAME" >/dev/null 2>&1 || true
+INFO_HASH="$(docker exec "$TR" transmission-show /tmp/anime-fixture.torrent 2>/dev/null \
+  | sed -n 's/^ *Hash v1: *//p' | tr -d '\r' | head -1)"
+case "$INFO_HASH" in
+  [0-9a-fA-F][0-9a-fA-F]*) ok "torrent criado (hash ${INFO_HASH:0:12}…)" ;;
+  *) failure "transmission-create nao produziu infohash ('$INFO_HASH')" ;;
+esac
+
+# 4b. serie + release (a release nao tem endpoint de criacao: vem da busca no indexer; aqui a
+# linha entra no SQLite do tracker como o proprio sandbox do anime-tracker faz)
+SC="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Host: anime.localhost' \
+  -H 'content-type: application/json' \
+  -d "{\"anilistId\":$ANILIST_ID,\"autoDownload\":false}" "$BASE/api/v1/series")"
+case "$SC" in
+  201|409) ok "serie seedada via API (POST /api/v1/series -> $SC)" ;;
+  *) failure "POST /api/v1/series -> $SC" ;;
+esac
+SERIES_ID="$(tracker_get /api/v1/series | python3 -c "
+import json,sys
+try: rows = json.load(sys.stdin)
+except Exception: rows = []
+print(next((r['id'] for r in rows if int(r.get('anilistId', 0)) == $ANILIST_ID), ''))" 2>/dev/null)"
+if [ -n "$SERIES_ID" ]; then
+  ok "serie $SERIES_ID (anilist $ANILIST_ID)"
+  curl -sS -o /dev/null -X PATCH -H 'Host: anime.localhost' -H 'content-type: application/json' \
+    -d '{"autoDownload":false}' "$BASE/api/v1/series/$SERIES_ID" || true
+else
+  failure "serie nao apareceu em /api/v1/series"
+fi
+sqlite3 "$ANIME_DB" <<SQL >/dev/null 2>&1 || true
+.bail on
+.timeout 5000
+INSERT INTO releases (series_id, indexer, title, guid, info_hash, size, seeders, category, parsed, score, verdict, rejected_reason, reasons, fetched_at)
+SELECT $SERIES_ID, 'nyaa', '$FIXTURE_NAME', '$RELEASE_GUID', lower('$INFO_HASH'), $FIXTURE_BYTES, 5, '1_2',
+       '{"season":1,"episodes":[1],"resolution":"1080p","group":"E2E"}', 90, 'accepted', NULL, '[]',
+       strftime('%Y-%m-%dT%H:%M:%fZ','now')
+WHERE NOT EXISTS (SELECT 1 FROM releases WHERE guid = '$RELEASE_GUID');
+UPDATE releases SET series_id = $SERIES_ID, title = '$FIXTURE_NAME', info_hash = lower('$INFO_HASH'),
+       size = $FIXTURE_BYTES, verdict = 'accepted', rejected_reason = NULL WHERE guid = '$RELEASE_GUID';
+DELETE FROM blocklist WHERE info_hash = lower('$INFO_HASH');
+SQL
+RELEASE_ID="$(sqlite3 "$ANIME_DB" "SELECT id FROM releases WHERE guid = '$RELEASE_GUID';" 2>/dev/null)"
+[ -n "$RELEASE_ID" ] && ok "release $RELEASE_ID seedada no SQLite do tracker" \
+  || failure "release sem id (seed SQL falhou)"
+
+# 4c. queue -> download.queued -> transmission-add (o estado da delivery e' a prova de que o
+# command rodou; o torrent em si entra como magnet e pode demorar a aparecer na lista)
+BASELINE="$(sqlite3 "file:$HUB_DB?mode=ro" "SELECT coalesce(max(id),0) FROM events;" 2>/dev/null || echo 0)"
+QC="$(curl -sS -o "$WORK/queue.json" -w '%{http_code}' -X POST -H 'Host: anime.localhost' \
+  -H 'content-type: application/json' -d "{\"releaseId\":$RELEASE_ID}" "$BASE/api/v1/queue")"
+QUEUE_ID="$(python3 -c "import json;print(json.load(open('$WORK/queue.json')).get('id',''))" 2>/dev/null)"
+case "$QC" in
+  202|200) ok "queue item $QUEUE_ID (POST /api/v1/queue -> $QC)" ;;
+  *) failure "POST /api/v1/queue -> $QC: $(head -c 200 "$WORK/queue.json")" ;;
+esac
+deadline=$((SECONDS+90)); add_deliv=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  add_deliv="$(hub_get "/deliveries?topic=download.queued" | python3 -c "
+import json,sys
+try: rows = json.load(sys.stdin)
+except Exception: rows = []
+print('yes' if any(r.get('subscriber') == 'transmission-add' and r.get('status') == 'delivered'
+                  and r.get('exit_code') == 0 and not r.get('last_error') for r in rows) else '')" 2>/dev/null)"
+  [ -n "$add_deliv" ] && break
+  sleep 2
+done
+[ -n "$add_deliv" ] && ok "download.queued entregue ao transmission-add (exit 0)" \
+  || failure "download.queued nao foi entregue ao transmission-add"
+
+# 4d. torrent 100% -> hook -> download.completed
+# O magnet que o transmission-add cria nao tem metainfo (nenhum peer). Re-adicionar o MESMO
+# infohash como .torrent sobre os bytes que ja' estao em /downloads/anime faz o proprio
+# Transmission verificar a 100% e disparar script-torrent-done de verdade.
+docker exec "$TR" transmission-remote 127.0.0.1:9091 -t "$INFO_HASH" -r >/dev/null 2>&1 || true
+sleep 1
+docker exec "$TR" transmission-remote 127.0.0.1:9091 -a /tmp/anime-fixture.torrent \
+  -w /downloads/anime >/dev/null 2>&1 || true
+deadline=$((SECONDS+120)); done100=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  docker exec "$TR" transmission-remote 127.0.0.1:9091 -t "$INFO_HASH" -i 2>/dev/null \
+    | grep -q 'Percent Done: 100%' && { done100=yes; break; }
+  sleep 2
+done
+[ -n "$done100" ] && ok "torrent 100% (hook script-torrent-done disparado)" \
+  || failure "torrent nao chegou a 100% em 120s"
+
+deadline=$((SECONDS+90)); COMPLETED=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  COMPLETED="$(python3 - "$HUB_DB" "$BASELINE" "$INFO_HASH" <<'PY' 2>/dev/null || true
+import json, sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+rows = c.execute("SELECT e.id, e.payload FROM events e JOIN topics t ON t.id = e.topic_id "
+                 "WHERE t.name = 'download.completed' AND e.id > ? ORDER BY e.id", (int(sys.argv[2]),)).fetchall()
+for eid, payload in rows:
+    try: data = json.loads(payload)
+    except Exception: continue
+    if str(data.get("info_hash", "")).lower() == sys.argv[3].lower():
+        print(eid); break
+PY
+)"
+  [ -n "$COMPLETED" ] && break
+  sleep 2
+done
+[ -n "$COMPLETED" ] && ok "hub: download.completed evento $COMPLETED (hook do transmission)" \
+  || failure "hub nao recebeu download.completed (o hook nao disparou)"
+
+# 4e. importer: fila -> imported -> arquivo na biblioteca
+deadline=$((SECONDS+120)); state=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  state="$(tracker_get "/api/v1/queue/$QUEUE_ID" | python3 -c "
+import json,sys
+try: print(json.load(sys.stdin).get('state',''))
+except Exception: print('')" 2>/dev/null)"
+  [ "$state" = imported ] && break
+  [ "$state" = failed ] && {
+    failure "queue item $QUEUE_ID failed: $(tracker_get "/api/v1/queue/$QUEUE_ID" | head -c 220)"
+    break
+  }
+  sleep 2
+done
+[ "$state" = imported ] && ok "queue item -> imported" || [ "$state" = failed ] \
+  || failure "queue item parou em '$state' (esperado imported)"
+
+IMPORTED="$(find "$LIB" -type f -name '*.mkv' 2>/dev/null | while read -r f; do
+  [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$FIXTURE_SHA" ] && { echo "$f"; break; }
+done)"
+[ -n "$IMPORTED" ] && ok "arquivo na biblioteca: ${IMPORTED#$LIB/}" \
+  || failure "nenhum .mkv com o sha da fixture em $LIB"
+
+# 4f. media.imported do NOSSO arquivo (o payload traz o path: pegar "o ultimo media.imported"
+# dava falso positivo com import de outra release) e a entrega ao refresh do media server
+IMPORTED_REL="${IMPORTED#$LIB/}"
+deadline=$((SECONDS+60)); DYN=""; IDELIV=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  DYN="$(python3 - "$HUB_DB" "$BASELINE" "/animes/$IMPORTED_REL" <<'PY' 2>/dev/null || true
+import json, sqlite3, sys
+c = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+rows = c.execute("SELECT e.id, e.payload FROM events e JOIN topics t ON t.id = e.topic_id "
+                 "WHERE t.name = 'media.imported' AND e.id > ? ORDER BY e.id", (int(sys.argv[2]),)).fetchall()
+for eid, payload in rows:
+    try: data = json.loads(payload)
+    except Exception: continue
+    if data.get("path") == sys.argv[3]:
+        print(eid); break
+PY
+)"
+  [ -n "$DYN" ] || { sleep 2; continue; }
+  IDELIV="$(hub_get "/deliveries?topic=media.imported" | python3 -c "
+import json,sys
+try: rows = json.load(sys.stdin)
+except Exception: rows = []
+print('yes' if any(r.get('event_id') == $DYN and r.get('status') == 'delivered'
+                  and not r.get('last_error') for r in rows) else '')" 2>/dev/null)"
+  [ -n "$IDELIV" ] && break
+  sleep 2
+done
+[ -n "$DYN" ] && ok "hub: media.imported evento $DYN (path da fixture)" \
+  || failure "hub sem media.imported para /animes/$IMPORTED_REL"
+[ -n "$IDELIV" ] && ok "media.imported entregue ao refresh do media server" \
+  || failure "media.imported sem delivery 'delivered'"
+
 echo ""
 echo "== RESULTADO E2E ANIME: $PASS passaram, $FAIL falharam =="
 [ "$FAIL" -eq 0 ]

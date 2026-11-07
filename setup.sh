@@ -196,7 +196,13 @@ case "$ANIME_IMPORT_MODE" in
 esac
 export ANIME ANIME_IMAGE ANIME_DIR ANIME_DATA ANIME_IMPORT_MODE
 if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
-  echo "   AVISO: ANIME=1 sem HUB=1 — o hook do transmission vai falhar (nao ha' hub:8095 no stack)"
+  # Sem hub o fluxo inteiro fica mudo: o hook do transmission POSTa em hub:8095, o
+  # download.completed nunca existe e o importer do tracker nunca roda. Antes isso era so' um
+  # aviso e o deploy "passava" com a fiacao morta — o tipo de falha silenciosa que este flavor
+  # existe para nao ter. As duas flags andam juntas.
+  echo "!! ANIME=1 exige HUB=1: o hook do transmission publica download.completed no hub e o" >&2
+  echo "   importer do anime-tracker e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
+  exit 1
 fi
 # ANIME=1 estaciona o seerr (o tracker faz a busca/fila dele) e o Sablier existe para escalar
 # justamente esse servico para zero: as duas flags se contradizem. Falha aqui, com a saida na mao,

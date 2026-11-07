@@ -122,9 +122,35 @@ if not wait_api():
     sys.exit(1)
 
 # 1) wizard pendente?
-s, _ = api("GET", "/Startup/User")
-if s == 200:
+# A fonte e' o StartupWizardCompleted de /System/Info/Public. O probe antigo (GET /Startup/User
+# != 200 => "ja completado") mentia durante o boot: num Jellyfin recem-criado esse endpoint pode
+# responder 500 enquanto o DB sobe, o script concluia que o wizard ja' tinha sido feito e gastava
+# os 10 retries de login contra um admin que ainda nao existia — terminava em
+# "FAIL: login admin falhou — password diferente da configurada?" num deploy correto (visto no
+# e2e-anime RUN 1; o setup se recuperava na 2a tentativa e mascarava a causa).
+def wizard_completo() -> bool:
+    s, j = api("GET", "/System/Info/Public")
+    if s == 200 and isinstance(j, dict) and "StartupWizardCompleted" in j:
+        return bool(j["StartupWizardCompleted"])
+    # sem o campo (versao antiga): cai no probe de sempre
+    s2, _ = api("GET", "/Startup/User")
+    return s2 != 200
+
+
+def esperar_startup_user(max_s: int = 60) -> bool:
+    """O POST /Startup/User so' vale depois que o endpoint responde 200 (DB pronto)."""
+    for _ in range(max_s // 3):
+        if api("GET", "/Startup/User")[0] == 200:
+            return True
+        time.sleep(3)
+    return False
+
+
+if not wizard_completo():
     print("  wizard pendente — configurando via API...")
+    if not esperar_startup_user():
+        bad("POST /Startup/User nunca ficou disponivel (60s) — o wizard nao pode ser feito")
+        sys.exit(1)
     s, _ = api("POST", "/Startup/Configuration",
                {"UICulture": "pt-BR", "MetadataCountryCode": "BR",
                 "PreferredMetadataLanguage": "pt"})
@@ -133,13 +159,13 @@ if s == 200:
         bad(f"create admin: HTTP {s2} {j2}")
         sys.exit(1)
     s3, _ = api("POST", "/Startup/Complete")
-    print(f"  wizard completado (locale pt-BR, admin criado)")
+    print("  wizard completado (locale pt-BR, admin criado)")
 else:
     print("  wizard ja completado (admin existe)")
 
 # 2) login (com retry — o user pode levar seconds pra ficar disponivel)
 tok = ""
-for _ in range(10):
+for _ in range(20):  # ate 60s
     s, j = api("POST", "/Users/AuthenticateByName",
                {"Username": "admin", "Pw": PASSWORD})
     if s in (200, 201) and isinstance(j, dict) and j.get("AccessToken"):
@@ -154,7 +180,7 @@ ok("admin autenticado")
 
 # 3) biblioteca 'Animes' (TV Shows -> /animes)
 s, libs = api("GET", "/Library/VirtualFolders", token=tok)
-if isinstance(libs, list) and any(l.get("Name") == "Animes" for l in libs):
+if isinstance(libs, list) and any(lib.get("Name") == "Animes" for lib in libs):
     ok("biblioteca 'Animes' ja existe")
 else:
     s, j = api("POST",
@@ -162,7 +188,7 @@ else:
                "&refreshLibrary=true&paths=/animes",
                {"LibraryOptions": {}}, token=tok)
     if s in (200, 204):
-        ok(f"biblioteca 'Animes' criada (TV Shows, /animes)")
+        ok("biblioteca 'Animes' criada (TV Shows, /animes)")
     else:
         bad(f"create biblioteca: HTTP {s} {j}")
 
@@ -230,9 +256,9 @@ if HUB_ON:
     if jf_key:
         env = pathlib.Path(".env")
         if env.exists():
-            linhas = [f"JELLYFIN_API_KEY={jf_key}\n" if l.startswith("JELLYFIN_API_KEY=") else l
-                      for l in env.read_text().splitlines(True)]
-            if not any(l.startswith("JELLYFIN_API_KEY=") for l in linhas):
+            linhas = [f"JELLYFIN_API_KEY={jf_key}\n" if linha.startswith("JELLYFIN_API_KEY=") else linha
+                      for linha in env.read_text().splitlines(True)]
+            if not any(linha.startswith("JELLYFIN_API_KEY=") for linha in linhas):
                 linhas.append(f"JELLYFIN_API_KEY={jf_key}\n")
             env.write_text("".join(linhas))
             ok("JELLYFIN_API_KEY gravada no .env (o hub a repassa ao executor)")
@@ -386,6 +412,6 @@ print("")
 print(f"== Jellyfin: {PASS} passaram, {FAIL} falharam ==")
 if FAIL == 0:
     print(f"Acesso: http://localhost:32560 — 1 clique no tile '{PASSWORDLESS}'")
-    print(f"  (SEM password; se nao aparecer, o browser pode estar com cache — hard refresh)")
+    print("  (SEM password; se nao aparecer, o browser pode estar com cache — hard refresh)")
     print(f"  admin p/ configurar: admin / {PASSWORD}")
 sys.exit(0 if FAIL == 0 else 1)
