@@ -2,17 +2,23 @@
 # ============================================================
 # torrent-health.sh — command do hub-executor (probe SINCRONO, sem topico)
 #
-# Responde, em UM documento JSON no stdout, POR QUE um torrent esta parado:
-# quantos peers estao conectados de fato, se o tracker ainda anuncia seeds, ha'
-# quanto tempo o torrent esta ocioso e um veredito grosseiro. O anime-tracker
-# publica download.progress com a porcentagem, mas nao o motivo; este command e'
-# o motivo. Ele nao publica nada, nao agenda nada e nao cria topico: o hub roda
-# num container descartavel (POST /run) e devolve o JSON para quem perguntou.
+# Responde, em UM documento JSON no stdout, POR QUE os torrents pedidos estao
+# parados: quantos peers estao conectados de fato, se o tracker ainda anuncia
+# seeds, ha' quanto tempo cada um esta ocioso e um veredito grosseiro. O
+# anime-tracker publica download.progress com a porcentagem, mas nao o motivo;
+# este command e' o motivo. Ele nao publica nada, nao agenda nada e nao cria
+# topico: o hub roda num container descartavel (POST /run) e devolve o JSON
+# para quem perguntou.
+#
+# O command e' de LOTE: um evento carrega todos os hashes da passada e o script
+# faz UM torrent-get com todos os ids. O custo dominante da sonda e' o spawn do
+# container, entao N torrents no mesmo run custam o mesmo que um.
 #
 # Input: EVENT_HUB_EVENT (JSON):
-#   { "info_hash": "0123...40 hex...", "download_id": "uuid" }
-# `download_id` e' informativo (ecoado quando presente, nunca confiado);
-# `info_hash` e' obrigatorio e normalizado por lib/info-hash.sh.
+#   { "info_hashes": ["0123...40 hex...", "4567...40 hex..."] }
+# `info_hashes` e' obrigatorio (array, 1..TORRENT_HEALTH_MAX_HASHES); cada item
+# normalizado por lib/info-hash.sh (trim + lower-case, so' 40 hex) e os
+# duplicados sao colapsados preservando a ordem do pedido.
 #
 # APIs por env (nunca fixas no codigo):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
@@ -20,13 +26,18 @@
 #
 # Output: exatamente UM objeto JSON no stdout, nada mais. Os log lines vao para
 # stderr de proposito: o stdout e' a resposta lida verbatim pelo hub/tracker.
+#   { "event": "torrent.health.batch", "checked_at": "...", "count": N,
+#     "torrents": [ { "info_hash": "...", "verdict": "...", ... } ] }
+# Um item por hash PEDIDO, na ordem do pedido; hash que o cliente nao tem vira
+# `verdict: "missing"`. Um veredito por torrent, nunca um veredito para o lote.
 #
 # Exit codes (o hub reporta exit_code e ok = exit_code == 0):
-#   0  um veredito foi produzido — INCLUSIVE "missing". O veredito fala do
-#      torrent; o exit code fala da sonda.
+#   0  os vereditos foram produzidos — INCLUSIVE quando todos sao "missing". O
+#      veredito fala do torrent; o exit code fala da sonda.
 #   1  falha de RPC (inalcancavel, HTTP != 200, torrent-get recusado/resposta
 #      ilegivel) — o hub pode retentar.
-#   2  input invalido (sem EVENT_HUB_EVENT, JSON quebrado, sem info_hash usavel).
+#   2  input invalido (sem EVENT_HUB_EVENT, JSON quebrado, info_hashes ausente/
+#      vazio/acima do teto, hash inutilizavel).
 #
 # Read-only e idempotente: UM unico RPC (torrent-get), nunca recently-active,
 # nunca um segundo call, e nada e' adicionado/iniciado/parado/removido.
@@ -67,9 +78,11 @@ TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
 CURL_TIMEOUT="${TORRENT_HEALTH_CURL_TIMEOUT:-10}"
 MIN_AGE="${TORRENT_HEALTH_MIN_AGE:-120}"
 IDLE_SECONDS="${TORRENT_HEALTH_IDLE_SECONDS:-600}"
+MAX_HASHES="${TORRENT_HEALTH_MAX_HASHES:-100}"
 case "$CURL_TIMEOUT" in ''|*[!0-9]*) CURL_TIMEOUT=10 ;; esac
 case "$MIN_AGE" in ''|*[!0-9]*) MIN_AGE=120 ;; esac
 case "$IDLE_SECONDS" in ''|*[!0-9]*) IDLE_SECONDS=600 ;; esac
+case "$MAX_HASHES" in ''|*[!0-9]*) MAX_HASHES=100 ;; esac
 
 # ---------- event ----------
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
@@ -82,13 +95,48 @@ if ! printf '%s' "$EVENT_JSON" | jq -e . >/dev/null 2>&1; then
   exit 2
 fi
 
-jval() { printf '%s' "$EVENT_JSON" | jq -r "$1 // empty" 2>/dev/null; }
-
-DOWNLOAD_ID=$(jval '.download_id')
-if ! INFO_HASH=$(normalise_info_hash "$(jval '.info_hash')"); then
-  log "invalid event: no usable info_hash (download_id=${DOWNLOAD_ID:-?})"
+RAW_HASHES=$(printf '%s' "$EVENT_JSON" | jq -c '.info_hashes // empty' 2>/dev/null || true)
+if [ -z "$RAW_HASHES" ]; then
+  log "invalid event: no info_hashes array — nothing to probe"
   exit 2
 fi
+if ! printf '%s' "$RAW_HASHES" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  log "invalid event: info_hashes is not an array — nothing to probe"
+  exit 2
+fi
+
+REQUESTED_COUNT=$(printf '%s' "$RAW_HASHES" | jq 'length')
+if [ "$REQUESTED_COUNT" -lt 1 ]; then
+  log "invalid event: info_hashes is empty — nothing to probe"
+  exit 2
+fi
+if [ "$REQUESTED_COUNT" -gt "$MAX_HASHES" ]; then
+  log "invalid event: $REQUESTED_COUNT hashes exceed TORRENT_HEALTH_MAX_HASHES=$MAX_HASHES"
+  exit 2
+fi
+
+# Normaliza e colapsa duplicados preservando a ordem: dois rows com o mesmo
+# hash sao um torrent so' no cliente, e o evento nao vira dois ids.
+HASHES=()
+while IFS= read -r raw; do
+  if ! normalised=$(normalise_info_hash "$raw"); then
+    log "invalid event: unusable info_hash '$raw'"
+    exit 2
+  fi
+  seen=0
+  for existing in ${HASHES[@]+"${HASHES[@]}"}; do
+    if [ "$existing" = "$normalised" ]; then seen=1; break; fi
+  done
+  if [ "$seen" -eq 0 ]; then HASHES+=("$normalised"); fi
+done < <(printf '%s' "$RAW_HASHES" | jq -r '.[] | if type == "string" then . else "" end')
+
+if [ "${#HASHES[@]}" -lt 1 ]; then
+  log "invalid event: no usable info_hash in info_hashes"
+  exit 2
+fi
+
+HASHES_JSON=$(printf '%s\n' "${HASHES[@]}" | jq -R . | jq -sc .)
+log "probing ${#HASHES[@]} torrent(s) in one RPC"
 
 # ---------- RPC (session-id handshake) ----------
 TR_AUTH=()
@@ -141,8 +189,11 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
 # progresso, peers, datas de idade/ociosidade e o que cada tracker respondeu.
 TORRENT_FIELDS='["id","name","hashString","status","percentDone","rateDownload","rateUpload","eta","addedDate","activityDate","peersConnected","peersSendingToUs","peersGettingFromUs","trackers","trackerStats","error","errorString","downloadDir","labels"]'
 
+BODY=$(jq -nc --argjson ids "$HASHES_JSON" --argjson fields "$TORRENT_FIELDS" \
+  '{method: "torrent-get", arguments: {ids: $ids, fields: $fields}}')
+
 # ---------- the one and only RPC ----------
-if ! RESP=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":$TORRENT_FIELDS}}"); then
+if ! RESP=$(rpc "$BODY"); then
   exit 1
 fi
 
@@ -158,9 +209,10 @@ if ! printf '%s' "$RESP" | jq -e '.arguments.torrents | type == "array"' >/dev/n
   exit 1
 fi
 
-# ---------- verdict ----------
+# ---------- verdicts ----------
 # Toda a aritmetica e a decisao ficam no jq (legivel e testavel); o bash so'
-# entrega o relogio e os limites. Regras, na ordem — a primeira que casa vence:
+# entrega o relogio e os limites. Regras POR TORRENT, na ordem — a primeira que
+# casa vence:
 #   missing   o cliente nao tem o hash
 #   complete  percentDone >= 1
 #   stopped   stopped/seeding/seed-wait/checking/check-wait
@@ -171,9 +223,8 @@ CHECKED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 NOW=$(date +%s)
 
 OUT=$(printf '%s' "$RESP" | jq -c \
-  --arg hash "$INFO_HASH" \
   --arg checked_at "$CHECKED_AT" \
-  --arg download_id "$DOWNLOAD_ID" \
+  --argjson hashes "$HASHES_JSON" \
   --argjson now "$NOW" \
   --argjson min_age "$MIN_AGE" \
   --argjson idle_threshold "$IDLE_SECONDS" '
@@ -221,72 +272,83 @@ OUT=$(printf '%s' "$RESP" | jq -c \
   def peers_text:
     if . == 1 then "1 peer connected" else "\(.) peers connected" end;
 
+  # Um item do lote. $found separa "hash ausente no cliente" de "campos zero":
+  # os defaults de missing sao os mesmos de antes, agora por torrent.
+  def entry($hash; $tor; $found):
+    (if $found then (($tor.percentDone // 0) * 1000 | round) / 10 else 0 end) as $percent
+    | (if $found then ($tor.status // 0) else 0 end) as $status
+    | (if $found then (($tor.status // 0) | status_name) else "missing" end) as $status_name
+    | (if $found and (($tor.addedDate // 0) > 0)
+       then (($now - $tor.addedDate) | if . < 0 then 0 else . end)
+       else 0 end) as $age
+    # activityDate 0 no Transmission significa "nunca ativo": nesse caso a
+    # ociosidade eh medida desde addedDate, senao a UI mostraria meio seculo.
+    | (if ($found | not) then 0
+       elif (($tor.activityDate // 0) > 0)
+       then (($now - $tor.activityDate) | if . < 0 then 0 else . end)
+       else $age end) as $idle
+    | (if $found then ($tor.rateDownload // 0) else 0 end) as $rate
+    | (if $found then ($tor.peersConnected // 0) else 0 end) as $peers
+    | (if $found then ($tor.peersSendingToUs // 0) else 0 end) as $sending
+    | (if $found then [($tor.trackerStats // [])[] | tracker_entry] else [] end) as $trackers
+    | ($trackers | length) as $tracker_count
+    | ([$trackers[].seeds | select(. >= 0)] | length) as $answered
+    | ([$trackers[].seeds | select(. >= 0)] | add // 0) as $seeds_total
+    | (if $tracker_count == 0 then "no tracker configured"
+       elif $answered == 0 then "trackers never answered"
+       elif $seeds_total == 1 then "tracker announced 1 seed"
+       else "tracker announced \($seeds_total) seeds"
+       end) as $tracker_phrase
+    | (if ($found | not) then "missing"
+       elif ($found and (($tor.percentDone // 0) >= 1)) then "complete"
+       elif ($status_name | IN("stopped", "seeding", "seed-wait", "checking", "check-wait")) then "stopped"
+       elif ($peers == 0 and $age >= $min_age) then "no_peers"
+       elif ($peers > 0 and $rate == 0 and $idle >= $idle_threshold) then "idle"
+       else "healthy"
+       end) as $verdict
+    | (if $verdict == "missing" then "hash not found in the download client"
+       elif $verdict == "complete" then "download complete at \($percent)%"
+       elif $verdict == "stopped" then "status \($status_name), not downloading"
+       elif $verdict == "no_peers" then "0 peers connected, incomplete, idle \($idle)s, \($tracker_phrase)"
+       elif $verdict == "idle" then "\($peers | peers_text), incomplete, no data for \($idle)s, \($tracker_phrase)"
+       elif $rate > 0 then "\($peers | peers_text), downloading at \($rate | rate_text)"
+       else "\($peers | peers_text), waiting for data"
+       end) as $reason
+    | {
+        info_hash: $hash,
+        found: $found,
+        name: (if $found then ($tor.name // "") else "" end),
+        status: $status,
+        status_name: $status_name,
+        percent: $percent,
+        rate_download: $rate,
+        eta_seconds: (if $found and (($tor.eta // -1) >= 0) then $tor.eta else null end),
+        peers_connected: $peers,
+        peers_sending: $sending,
+        trackers: $trackers,
+        age_seconds: $age,
+        idle_seconds: $idle,
+        error: (if $found then ($tor.error // 0) else 0 end),
+        error_string: (if $found then ($tor.errorString // "") else "" end),
+        verdict: $verdict,
+        reason: $reason
+      };
+
+  # Transmission devolve hashString em UPPER case; o pedido chega lower-case,
+  # entao o indice eh por hash normalizado. Um item por hash PEDIDO, na ordem.
   (.arguments.torrents // []) as $list
-  | ($list | length > 0) as $found
-  | (if $found then $list[0] else {} end) as $tor
-  | (if $found then (($tor.percentDone // 0) * 1000 | round) / 10 else 0 end) as $percent
-  | (if $found then ($tor.status // 0) else 0 end) as $status
-  | (if $found then (($tor.status // 0) | status_name) else "missing" end) as $status_name
-  | (if $found and (($tor.addedDate // 0) > 0)
-     then (($now - $tor.addedDate) | if . < 0 then 0 else . end)
-     else 0 end) as $age
-  # activityDate 0 no Transmission significa "nunca ativo": nesse caso a
-  # ociosidade eh medida desde addedDate, senao a UI mostraria meio seculo.
-  | (if ($found | not) then 0
-     elif (($tor.activityDate // 0) > 0)
-     then (($now - $tor.activityDate) | if . < 0 then 0 else . end)
-     else $age end) as $idle
-  | (if $found then ($tor.rateDownload // 0) else 0 end) as $rate
-  | (if $found then ($tor.peersConnected // 0) else 0 end) as $peers
-  | (if $found then ($tor.peersSendingToUs // 0) else 0 end) as $sending
-  | (if $found then [($tor.trackerStats // [])[] | tracker_entry] else [] end) as $trackers
-  | ($trackers | length) as $tracker_count
-  | ([$trackers[].seeds | select(. >= 0)] | length) as $answered
-  | ([$trackers[].seeds | select(. >= 0)] | add // 0) as $seeds_total
-  | (if $tracker_count == 0 then "no tracker configured"
-     elif $answered == 0 then "trackers never answered"
-     elif $seeds_total == 1 then "tracker announced 1 seed"
-     else "tracker announced \($seeds_total) seeds"
-     end) as $tracker_phrase
-  | (if ($found | not) then "missing"
-     elif ($found and (($tor.percentDone // 0) >= 1)) then "complete"
-     elif ($status_name | IN("stopped", "seeding", "seed-wait", "checking", "check-wait")) then "stopped"
-     elif ($peers == 0 and $age >= $min_age) then "no_peers"
-     elif ($peers > 0 and $rate == 0 and $idle >= $idle_threshold) then "idle"
-     else "healthy"
-     end) as $verdict
-  | (if $verdict == "missing" then "hash not found in the download client"
-     elif $verdict == "complete" then "download complete at \($percent)%"
-     elif $verdict == "stopped" then "status \($status_name), not downloading"
-     elif $verdict == "no_peers" then "0 peers connected, incomplete, idle \($idle)s, \($tracker_phrase)"
-     elif $verdict == "idle" then "\($peers | peers_text), incomplete, no data for \($idle)s, \($tracker_phrase)"
-     elif $rate > 0 then "\($peers | peers_text), downloading at \($rate | rate_text)"
-     else "\($peers | peers_text), waiting for data"
-     end) as $reason
+  | ($list
+     | map(select((.hashString // "") != "") | {key: (.hashString | ascii_downcase), value: .})
+     | from_entries) as $by_hash
+  | [ $hashes[] as $h | entry($h; ($by_hash[$h] // {}); ($by_hash | has($h))) ] as $entries
   | {
-      event: "torrent.health",
-      info_hash: $hash,
+      event: "torrent.health.batch",
       checked_at: $checked_at,
-      found: $found,
-      name: (if $found then ($tor.name // "") else "" end),
-      status: $status,
-      status_name: $status_name,
-      percent: $percent,
-      rate_download: $rate,
-      eta_seconds: (if $found and (($tor.eta // -1) >= 0) then $tor.eta else null end),
-      peers_connected: $peers,
-      peers_sending: $sending,
-      trackers: $trackers,
-      age_seconds: $age,
-      idle_seconds: $idle,
-      error: (if $found then ($tor.error // 0) else 0 end),
-      error_string: (if $found then ($tor.errorString // "") else "" end),
-      verdict: $verdict,
-      reason: $reason
+      count: ($entries | length),
+      torrents: $entries
     }
-    + (if $download_id != "" then {download_id: $download_id} else {} end)
 ' 2>"$WORK_DIR/jqerr") || {
-  log "failed to build the verdict: $(tr -d '\n' < "$WORK_DIR/jqerr")"
+  log "failed to build the verdicts: $(tr -d '\n' < "$WORK_DIR/jqerr")"
   exit 1
 }
 

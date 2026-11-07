@@ -14,16 +14,19 @@
 #   young           0 peers but added 50 s ago (below the min age)
 #   never-active    activityDate 0 (never active): idle is measured from addedDate
 #   unknown-tracker 0 peers, tracker has never answered (seeds/leechers -1)
+#   pair            two torrents: HASH healthy, OTHER 0 peers (batch, in one RPC)
+#   upper           the torrent's hashString comes back UPPER case
 #   absent          torrent-get returns no torrent (unknown hash)
 #   http-500        every call answers HTTP 500
 #   refused         torrent-get answers result "invalid ids" (HTTP 200)
 #   no-torrents     torrent-get answers success without arguments.torrents
 #
-# Covers: the six verdicts, the rule order (complete before stopped), both
-# thresholds (TORRENT_HEALTH_MIN_AGE / TORRENT_HEALTH_IDLE_SECONDS), the tracker
-# -1 passthrough, exit codes 0/1/2, hash normalisation, ONE and only one RPC,
-# the requested fields/ids, stdout purity, the echoed download_id and Basic auth.
-# Prints ok/FAIL per case and exits 1 when any case fails.
+# Covers: the six verdicts per torrent, the rule order (complete before stopped),
+# both thresholds (TORRENT_HEALTH_MIN_AGE / TORRENT_HEALTH_IDLE_SECONDS), the
+# tracker -1 passthrough, exit codes 0/1/2, hash normalisation, ONE and only one
+# RPC for N hashes, the requested fields/ids, one entry per requested hash in
+# order (absent hash -> missing), duplicate collapsing, stdout purity and Basic
+# auth. Prints ok/FAIL per case and exits 1 when any case fails.
 # ============================================================
 set -euo pipefail
 
@@ -31,6 +34,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$HERE/../scripts/torrent-health.sh"
 HASH=0123456789abcdef0123456789abcdef01234567
 UPPER=0123456789ABCDEF0123456789ABCDEF01234567
+OTHER=89abcdef0123456789abcdef0123456789abcdef
+THIRD=fedcba9876543210fedcba9876543210fedcba98
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/torrent-health-test.XXXXXX")
 SERVER_PID=""
@@ -53,6 +58,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 STATE = sys.argv[1]
 SESSION = "test-session-health"
 HASH = "0123456789abcdef0123456789abcdef01234567"
+OTHER = "89abcdef0123456789abcdef0123456789abcdef"
 
 
 def mode():
@@ -113,6 +119,32 @@ def body_for(current):
     now = int(time.time())
     if current == "absent":
         return {"result": "success", "arguments": {"torrents": []}}
+    if current == "pair":
+        return {"result": "success", "arguments": {"torrents": [
+            torrent(
+                percentDone=0.4379,
+                rateDownload=1048576,
+                eta=42,
+                addedDate=now - 3600,
+                activityDate=now - 2,
+                peersConnected=2,
+                peersSendingToUs=1,
+                trackerStats=[tracker(5, 7)],
+            ),
+            torrent(
+                hashString=OTHER,
+                name="Show S01E02 1080p",
+                percentDone=0.01,
+                addedDate=now - 900,
+                activityDate=now - 800,
+                peersConnected=0,
+                trackerStats=[tracker(0, 0)],
+            ),
+        ]}}
+    if current == "upper":
+        return {"result": "success", "arguments": {"torrents": [torrent(
+            hashString=HASH.upper(),
+        )]}}
     if current == "healthy":
         return {"result": "success", "arguments": {"torrents": [torrent(
             percentDone=0.4379,
@@ -294,12 +326,16 @@ expect_rc() {  # expect_rc <expected> <description>
   if [ "$RC" -eq "$1" ]; then pass "$2"; else fail "$2 (expected rc=$1, got rc=$RC)"; fi
 }
 
-expect_json() {  # expect_json <jq-expression> <description>
+expect_json() {  # expect_json <jq-expression over the document> <description>
   if printf '%s' "$OUT" | jq -e "$1" >/dev/null 2>&1; then
     pass "$2"
   else
     fail "$2 (jq did not match '$1')"
   fi
+}
+
+expect_entry() {  # expect_entry <jq-expression over torrents[0]> <description>
+  expect_json ".torrents[0] | ($1)" "$2"
 }
 
 expect_log() {  # expect_log <substring> <description>
@@ -330,25 +366,27 @@ expect_stdout_json() {  # one JSON object, nothing else
 }
 
 # ---------- 1. incomplete + 0 peers past the min age -> no_peers ----------
-run no-peers "{\"info_hash\":\"$HASH\",\"download_id\":\"uuid-1\"}"
+run no-peers "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "0 peers past the min age -> exit 0"
 expect_stdout_json "stdout is exactly one JSON object (logs go to stderr)"
-expect_json '.event == "torrent.health" and .info_hash == "'"$HASH"'"' "event and hash echoed"
-expect_json '.found == true and .name == "Show S01 1080p"' "found and name come from the client"
-expect_json '.status == 4 and .status_name == "downloading"' "status is translated to downloading"
-expect_json '.percent == 3.2' "percentDone becomes 3.2 % with one decimal"
-expect_json '.rate_download == 0 and .eta_seconds == null' "zero rate and eta -1 becomes null"
-expect_json '.peers_connected == 0 and .peers_sending == 0' "peer counters are read"
-expect_json '.age_seconds >= 600 and .age_seconds <= 620' "age comes from addedDate"
-expect_json '.idle_seconds >= 515 and .idle_seconds <= 535' "idle seconds come from activityDate"
-expect_json '.trackers | length == 1' "one tracker is reported"
-expect_json '.trackers[0].host == "tracker.example" and .trackers[0].announce == "success"' "tracker host and announce outcome"
-expect_json '.trackers[0].seeds == 3 and .trackers[0].leechers == 12' "tracker seeds/leechers are read"
-expect_json '.trackers[0].last_announce_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "last announce is ISO-8601 UTC"
-expect_json '.verdict == "no_peers"' "verdict is no_peers"
-expect_json '.reason | contains("0 peers connected") and contains("incomplete") and contains("tracker announced 3 seeds")' "reason states peers, incompleteness and the tracker's seeds"
-expect_json '.error == 0 and .error_string == ""' "client error fields default to 0/empty"
-expect_json '.download_id == "uuid-1"' "download_id is echoed when present"
+expect_json '.event == "torrent.health.batch" and .count == 1' "the envelope names the batch and its size"
+expect_json '.checked_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "the envelope carries one check timestamp"
+expect_json '.torrents | length == 1' "one entry for the one requested hash"
+expect_entry ".info_hash == \"$HASH\"" "the entry echoes its hash"
+expect_entry '.found == true and .name == "Show S01 1080p"' "found and name come from the client"
+expect_entry '.status == 4 and .status_name == "downloading"' "status is translated to downloading"
+expect_entry '.percent == 3.2' "percentDone becomes 3.2 % with one decimal"
+expect_entry '.rate_download == 0 and .eta_seconds == null' "zero rate and eta -1 becomes null"
+expect_entry '.peers_connected == 0 and .peers_sending == 0' "peer counters are read"
+expect_entry '.age_seconds >= 600 and .age_seconds <= 620' "age comes from addedDate"
+expect_entry '.idle_seconds >= 515 and .idle_seconds <= 535' "idle seconds come from activityDate"
+expect_entry '.trackers | length == 1' "one tracker is reported"
+expect_entry '.trackers[0].host == "tracker.example" and .trackers[0].announce == "success"' "tracker host and announce outcome"
+expect_entry '.trackers[0].seeds == 3 and .trackers[0].leechers == 12' "tracker seeds/leechers are read"
+expect_entry '.trackers[0].last_announce_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")' "last announce is ISO-8601 UTC"
+expect_entry '.verdict == "no_peers"' "verdict is no_peers"
+expect_entry '.reason | contains("0 peers connected") and contains("incomplete") and contains("tracker announced 3 seeds")' "reason states peers, incompleteness and the tracker's seeds"
+expect_entry '.error == 0 and .error_string == ""' "client error fields default to 0/empty"
 expect_calls 1 "the probe sends exactly one RPC"
 FIRST=$(head -1 "$STATE/requests.jsonl")
 if [ "$(printf '%s' "$FIRST" | jq -r '.method')" = "torrent-get" ] \
@@ -372,93 +410,131 @@ else
 fi
 expect_log "handshake: got session id on 409" "the 409 session-id handshake is done"
 
+# ---------- 1b. two hashes, one container, one RPC, one entry each in order ----------
+run pair "{\"info_hashes\":[\"$HASH\",\"$OTHER\"]}"
+expect_rc 0 "two hashes -> exit 0"
+expect_calls 1 "two hashes cost ONE RPC, not two"
+IDS=$(head -1 "$STATE/requests.jsonl" | jq -c '.arguments.ids')
+if [ "$IDS" = "[\"$HASH\",\"$OTHER\"]" ]; then
+  pass "torrent-get asks for both ids in the requested order"
+else
+  fail "torrent-get asked for $IDS"
+fi
+expect_json '.count == 2 and (.torrents | length) == 2' "two entries for two hashes"
+expect_entry '.info_hash == '"\"$HASH\""' and .verdict == "healthy"' "the first entry is judged on its own torrent"
+expect_json ".torrents[1] | (.info_hash == \"$OTHER\") and (.verdict == \"no_peers\") and (.peers_connected == 0)" "the second entry is judged separately"
+
+# ---------- 1c. upper-case hashString from the client matches the lower-case request ----------
+run upper "{\"info_hashes\":[\"$HASH\"]}"
+expect_rc 0 "upper-case hashString -> exit 0"
+expect_entry '.found == true and .verdict == "no_peers"' "the client's UPPER hashString matches the lower-case request"
+expect_json '.count == 1' "matching by hash keeps one entry"
+
+# ---------- 1d. duplicates and upper-case input collapse to one id ----------
+run no-peers "{\"info_hashes\":[\"$UPPER\",\"$HASH\"]}"
+expect_rc 0 "upper-case + duplicate input -> exit 0"
+IDS=$(head -1 "$STATE/requests.jsonl" | jq -c '.arguments.ids')
+if [ "$IDS" = "[\"$HASH\"]" ]; then
+  pass "duplicates collapse to one lower-case id"
+else
+  fail "duplicates were not collapsed: $IDS"
+fi
+expect_json '.count == 1' "one entry for the collapsed hash"
+
+# ---------- 1e. a hash the client does not have -> missing in its slot ----------
+run pair "{\"info_hashes\":[\"$HASH\",\"$THIRD\"]}"
+expect_rc 0 "one absent hash -> exit 0"
+expect_json '.count == 2' "the absent hash still gets an entry"
+expect_json ".torrents[1] | (.info_hash == \"$THIRD\") and (.found == false) and (.verdict == \"missing\")" "the absent hash is missing in its own slot"
+expect_entry '.found == true and .verdict == "healthy"' "the present hash is still judged"
+
 # ---------- 2. peers + rate -> healthy ----------
-run healthy "{\"info_hash\":\"$HASH\"}"
+run healthy "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "2 peers + rate -> exit 0"
-expect_json '.verdict == "healthy" and .status_name == "downloading"' "verdict is healthy"
-expect_json '.percent == 43.8 and .peers_connected == 2 and .peers_sending == 1' "percent and peers are reported"
-expect_json '.eta_seconds == 42' "a positive eta is passed through"
-expect_json '.reason | contains("2 peers connected") and contains("downloading at 1 MiB/s")' "reason states peers and human rate"
-expect_json 'has("download_id") | not' "download_id is absent when the event does not carry it"
+expect_entry '.verdict == "healthy" and .status_name == "downloading"' "verdict is healthy"
+expect_entry '.percent == 43.8 and .peers_connected == 2 and .peers_sending == 1' "percent and peers are reported"
+expect_entry '.eta_seconds == 42' "a positive eta is passed through"
+expect_entry '.reason | contains("2 peers connected") and contains("downloading at 1 MiB/s")' "reason states peers and human rate"
 expect_calls 1 "healthy also does a single RPC"
 
 # ---------- 2b. one peer is singular in the sentence ----------
-run one-peer "{\"info_hash\":\"$HASH\"}"
+run one-peer "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "one peer -> exit 0"
-expect_json '.verdict == "healthy" and .peers_connected == 1' "single-peer verdict is healthy"
-expect_json '.reason | startswith("1 peer connected, downloading at 2 KiB/s")' "one peer is not spelled '1 peers'"
+expect_entry '.verdict == "healthy" and .peers_connected == 1' "single-peer verdict is healthy"
+expect_entry '.reason | startswith("1 peer connected, downloading at 2 KiB/s")' "one peer is not spelled '1 peers'"
 
 # ---------- 3. percent >= 100 -> complete (before stopped) ----------
-run complete "{\"info_hash\":\"$HASH\"}"
+run complete "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "complete -> exit 0"
-expect_json '.verdict == "complete" and .percent == 100 and .status_name == "seeding"' "100 % wins over the stopped rule"
-expect_json '.reason | contains("complete")' "reason says the download is complete"
+expect_entry '.verdict == "complete" and .percent == 100 and .status_name == "seeding"' "100 % wins over the stopped rule"
+expect_entry '.reason | contains("complete")' "reason says the download is complete"
 
 # ---------- 4. stopped is not the probe's business ----------
-run stopped "{\"info_hash\":\"$HASH\"}"
+run stopped "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "stopped -> exit 0"
-expect_json '.verdict == "stopped" and .status_name == "stopped"' "verdict is stopped"
-expect_json '.reason | contains("not downloading")' "reason says it is not downloading"
+expect_entry '.verdict == "stopped" and .status_name == "stopped"' "verdict is stopped"
+expect_entry '.reason | contains("not downloading")' "reason says it is not downloading"
 
 # ---------- 5. peers but no bytes for longer than the idle threshold -> idle ----------
-run idle "{\"info_hash\":\"$HASH\"}"
+run idle "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "idle -> exit 0"
-expect_json '.verdict == "idle" and .peers_connected == 2 and .rate_download == 0' "verdict is idle"
-expect_json '.idle_seconds >= 800 and .age_seconds >= 900' "idle and age are both reported"
-expect_json '.reason | contains("no data for") and contains("2 peers connected")' "reason states peers and idle time"
+expect_entry '.verdict == "idle" and .peers_connected == 2 and .rate_download == 0' "verdict is idle"
+expect_entry '.idle_seconds >= 800 and .age_seconds >= 900' "idle and age are both reported"
+expect_entry '.reason | contains("no data for") and contains("2 peers connected")' "reason states peers and idle time"
 
 # ---------- 6. 0 peers but younger than the min age -> healthy (no verdict yet) ----------
-run young "{\"info_hash\":\"$HASH\"}"
+run young "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "young torrent -> exit 0"
-expect_json '.verdict == "healthy" and .peers_connected == 0 and .age_seconds < 120' "min age keeps a fresh torrent out of no_peers"
-expect_json '.reason | contains("waiting for data")' "a healthy torrent without throughput says it is waiting for data"
+expect_entry '.verdict == "healthy" and .peers_connected == 0 and .age_seconds < 120' "min age keeps a fresh torrent out of no_peers"
+expect_entry '.reason | contains("waiting for data")' "a healthy torrent without throughput says it is waiting for data"
 
 # ---------- 6b. activityDate 0 = never active -> idle since added ----------
-run never-active "{\"info_hash\":\"$HASH\"}"
+run never-active "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "never-active torrent -> exit 0"
-expect_json '.verdict == "no_peers" and .age_seconds >= 300 and .idle_seconds == .age_seconds' "activityDate 0 falls back to addedDate"
-expect_json '.reason | contains("idle 3")' "reason shows the real idle time, not half a century"
+expect_entry '.verdict == "no_peers" and .age_seconds >= 300 and .idle_seconds == .age_seconds' "activityDate 0 falls back to addedDate"
+expect_entry '.reason | contains("idle 3")' "reason shows the real idle time, not half a century"
 
 # ---------- 7. tracker never answered keeps seeds/leechers -1 ----------
-run unknown-tracker "{\"info_hash\":\"$HASH\"}"
+run unknown-tracker "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 0 "unknown tracker -> exit 0"
-expect_json '.verdict == "no_peers"' "verdict is still no_peers"
-expect_json '.trackers[0].seeds == -1 and .trackers[0].leechers == -1' "-1 is kept as unknown, never clamped to 0"
-expect_json '.trackers[0].announce == "pending" and .trackers[0].last_announce_at == null' "never-announced tracker is pending with no timestamp"
-expect_json '.reason | contains("trackers never answered")' "reason says the tracker never answered"
+expect_entry '.verdict == "no_peers"' "verdict is still no_peers"
+expect_entry '.trackers[0].seeds == -1 and .trackers[0].leechers == -1' "-1 is kept as unknown, never clamped to 0"
+expect_entry '.trackers[0].announce == "pending" and .trackers[0].last_announce_at == null' "never-announced tracker is pending with no timestamp"
+expect_entry '.reason | contains("trackers never answered")' "reason says the tracker never answered"
 
 # ---------- 8. unknown hash -> missing with every field at its default ----------
-run absent "{\"info_hash\":\"0000000000000000000000000000000000000000\"}"
+run absent "{\"info_hashes\":[\"$THIRD\"]}"
 expect_rc 0 "missing hash -> exit 0 (the verdict speaks about the torrent)"
-expect_json '.verdict == "missing" and .found == false and .status_name == "missing"' "verdict is missing"
-expect_json '.name == "" and .status == 0 and .percent == 0 and .rate_download == 0' "missing carries default scalars"
-expect_json '.peers_connected == 0 and .peers_sending == 0 and .trackers == []' "missing carries default peers and trackers"
-expect_json '.age_seconds == 0 and .idle_seconds == 0 and .eta_seconds == null' "missing carries default age/idle/eta"
-expect_json '.error == 0 and .error_string == ""' "missing carries default error fields"
-expect_json '.reason | contains("not found")' "reason says the hash is not in the client"
+expect_json '.count == 1' "a missing torrent is still one entry"
+expect_entry '.verdict == "missing" and .found == false and .status_name == "missing"' "verdict is missing"
+expect_entry '.name == "" and .status == 0 and .percent == 0 and .rate_download == 0' "missing carries default scalars"
+expect_entry '.peers_connected == 0 and .peers_sending == 0 and .trackers == []' "missing carries default peers and trackers"
+expect_entry '.age_seconds == 0 and .idle_seconds == 0 and .eta_seconds == null' "missing carries default age/idle/eta"
+expect_entry '.error == 0 and .error_string == ""' "missing carries default error fields"
+expect_entry '.reason | contains("not found")' "reason says the hash is not in the client"
 expect_calls 1 "missing still does a single RPC"
 
 # ---------- 9. thresholds are configurable ----------
-run young "{\"info_hash\":\"$HASH\"}" "" "" TORRENT_HEALTH_MIN_AGE=10
+run young "{\"info_hashes\":[\"$HASH\"]}" "" "" TORRENT_HEALTH_MIN_AGE=10
 expect_rc 0 "lower min age -> exit 0"
-expect_json '.verdict == "no_peers"' "TORRENT_HEALTH_MIN_AGE=10 turns a 50 s torrent into no_peers"
+expect_entry '.verdict == "no_peers"' "TORRENT_HEALTH_MIN_AGE=10 turns a 50 s torrent into no_peers"
 
-run idle "{\"info_hash\":\"$HASH\"}" "" "" TORRENT_HEALTH_IDLE_SECONDS=1000
+run idle "{\"info_hashes\":[\"$HASH\"]}" "" "" TORRENT_HEALTH_IDLE_SECONDS=1000
 expect_rc 0 "higher idle threshold -> exit 0"
-expect_json '.verdict == "healthy"' "TORRENT_HEALTH_IDLE_SECONDS=1000 keeps an 800 s stall healthy"
+expect_entry '.verdict == "healthy"' "TORRENT_HEALTH_IDLE_SECONDS=1000 keeps an 800 s stall healthy"
 
 # ---------- 10. RPC failures are retryable, never a verdict ----------
-run http-500 "{\"info_hash\":\"$HASH\"}"
+run http-500 "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 1 "HTTP 500 -> exit 1"
 expect_log "rpc failed: HTTP 500" "log says HTTP 500"
 if [ -z "$OUT" ]; then pass "an RPC failure prints no JSON on stdout"; else fail "an RPC failure printed '$OUT'"; fi
 
-run refused "{\"info_hash\":\"$HASH\"}"
+run refused "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 1 "refused torrent-get -> exit 1"
 expect_log "torrent-get answered result=invalid ids" "log carries the refusal"
 if [ -z "$OUT" ]; then pass "a refused RPC prints no JSON on stdout"; else fail "a refused RPC printed '$OUT'"; fi
 
-run no-torrents "{\"info_hash\":\"$HASH\"}"
+run no-torrents "{\"info_hashes\":[\"$HASH\"]}"
 expect_rc 1 "response without arguments.torrents -> exit 1"
 expect_log "no arguments.torrents array" "log says the response is unreadable"
 
@@ -474,20 +550,44 @@ expect_log "not valid JSON" "log says the JSON is broken"
 expect_calls 0 "no RPC for broken JSON"
 
 run no-peers '{}'
-expect_rc 2 "event without info_hash -> exit 2"
-expect_log "no usable info_hash" "log says there is no usable hash"
-expect_calls 0 "no RPC without a hash"
+expect_rc 2 "event without info_hashes -> exit 2"
+expect_log "no info_hashes array" "log says there is no hash array"
+expect_calls 0 "no RPC without a hash array"
 
-run no-peers '{"info_hash":null}'
-expect_rc 2 "null info_hash -> exit 2"
-expect_calls 0 "no RPC for a null hash"
+run no-peers '{"info_hash":"0123456789abcdef0123456789abcdef01234567"}'
+expect_rc 2 "single info_hash (the old contract) -> exit 2"
+expect_calls 0 "the old single-hash event is refused, not half-read"
 
-run no-peers '{"info_hash":"abc123"}'
-expect_rc 2 "malformed info_hash -> exit 2"
+run no-peers '{"info_hashes":null}'
+expect_rc 2 "null info_hashes -> exit 2"
+expect_calls 0 "no RPC for a null hash array"
+
+run no-peers '{"info_hashes":"abc123"}'
+expect_rc 2 "info_hashes that is not an array -> exit 2"
+expect_log "is not an array" "log says info_hashes is not an array"
+expect_calls 0 "no RPC for a non-array info_hashes"
+
+run no-peers '{"info_hashes":[]}'
+expect_rc 2 "empty info_hashes -> exit 2"
+expect_log "info_hashes is empty" "log says the hash array is empty"
+expect_calls 0 "no RPC for an empty array"
+
+run no-peers '{"info_hashes":["abc123"]}'
+expect_rc 2 "malformed hash -> exit 2"
+expect_log "unusable info_hash" "log names the unusable hash"
 expect_calls 0 "no RPC for a malformed hash"
 
+run no-peers "{\"info_hashes\":[\"$HASH\",42]}"
+expect_rc 2 "non-string item in info_hashes -> exit 2"
+expect_calls 0 "no RPC when one item is not a hash"
+
+run pair "{\"info_hashes\":[\"$HASH\",\"$OTHER\"]}" "" "" TORRENT_HEALTH_MAX_HASHES=1
+expect_rc 2 "above TORRENT_HEALTH_MAX_HASHES -> exit 2"
+expect_log "exceed TORRENT_HEALTH_MAX_HASHES=1" "log says the batch is over the cap"
+expect_calls 0 "no RPC above the cap"
+
 # ---------- 12. upper-case hash is normalised before the RPC ----------
-run no-peers "{\"info_hash\":\"$UPPER\"}"
+run no-peers "{\"info_hashes\":[\"$UPPER\"]}"
 expect_rc 0 "upper-case hash -> exit 0"
 GET_IDS=$(head -1 "$STATE/requests.jsonl" | jq -r '.arguments.ids[0]')
 if [ "$GET_IDS" = "$HASH" ]; then
@@ -497,7 +597,7 @@ else
 fi
 
 # ---------- 13. credentials go out as Basic auth ----------
-run no-peers "{\"info_hash\":\"$HASH\"}" "user" "pass"
+run no-peers "{\"info_hashes\":[\"$HASH\"]}" "user" "pass"
 expect_rc 0 "authenticated run -> exit 0"
 AUTH=$(head -1 "$STATE/requests.jsonl" | jq -r '.authorization')
 case "$AUTH" in

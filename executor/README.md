@@ -67,7 +67,7 @@ Variaveis opcionais de cada command:
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `transmission-remove` | `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
-| `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
+| `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
 grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
@@ -94,7 +94,7 @@ foi feita, sai 0 com uma line explicando.
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
 | `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados; campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
-| `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON, por que um torrent esta parado: peers conectados, trackers, ociosidade e veredito |
+| `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
 
 ### `transmission-add`
 
@@ -276,48 +276,62 @@ event publicado.
 
 ### `torrent-health`
 
-Sonda **síncrona** de um torrent: o tracker aprende a porcentagem (`download.progress`) mas não
+Sonda **síncrona** e **em lote**: o tracker aprende a porcentagem (`download.progress`) mas não
 **por quê** o torrent parou; este command é o porquê. O hub o roda num container descartável
 (`POST /run`) e devolve o JSON para o anime-tracker decidir a troca do torrent. Nada é publicado,
 nada é agendado e nenhum tópico é criado.
 
+O lote é o ponto: um evento carrega todos os hashes da passada e o script faz **um** `torrent-get`
+com todos os ids. O custo dominante é o spawn do container, então N torrents custam o mesmo que um —
+a passada inteira do vigia cabe em um container.
+
 **Input** (`EVENT_HUB_EVENT`):
 
 ```json
-{ "info_hash": "0123456789abcdef0123456789abcdef01234567", "download_id": "uuid" }
+{ "info_hashes": ["0123456789abcdef0123456789abcdef01234567", "456789abcdef0123456789abcdef0123456789ab"] }
 ```
 
-`download_id` é informativo (ecoado quando presente, nunca confiado); `info_hash` é obrigatório e
-normalizado por `scripts/lib/info-hash.sh` (trim + lower-case, só 40 hex).
+`info_hashes` é obrigatório (array, 1..`TORRENT_HEALTH_MAX_HASHES` = 100); cada item é normalizado
+por `scripts/lib/info-hash.sh` (trim + lower-case, só 40 hex) e os duplicados são colapsados
+preservando a ordem. Um hash inutilizável, um array vazio ou um lote acima do teto → **exit 2**.
 
-**Output** — exatamente um objeto JSON no stdout, nada mais (os logs vão para stderr):
+**Output** — exatamente um objeto JSON no stdout, nada mais (os logs vão para stderr), com **uma
+entrada por hash pedido, na ordem pedida**:
 
 ```json
 {
-  "event": "torrent.health",
-  "info_hash": "0123...",
+  "event": "torrent.health.batch",
   "checked_at": "2026-10-31T18:04:22Z",
-  "found": true,
-  "name": "Show S01 1080p",
-  "status": 4,
-  "status_name": "downloading",
-  "percent": 3.2,
-  "rate_download": 0,
-  "eta_seconds": null,
-  "peers_connected": 0,
-  "peers_sending": 0,
-  "trackers": [
-    { "host": "tracker.example", "announce": "success", "seeds": 3, "leechers": 12,
-      "last_announce_at": "2026-10-31T17:59:00Z" }
-  ],
-  "age_seconds": 540,
-  "idle_seconds": 515,
-  "error": 0,
-  "error_string": "",
-  "verdict": "no_peers",
-  "reason": "0 peers connected, incomplete, idle 515s, tracker announced 3 seeds"
+  "count": 1,
+  "torrents": [
+    {
+      "info_hash": "0123...",
+      "found": true,
+      "name": "Show S01 1080p",
+      "status": 4,
+      "status_name": "downloading",
+      "percent": 3.2,
+      "rate_download": 0,
+      "eta_seconds": null,
+      "peers_connected": 0,
+      "peers_sending": 0,
+      "trackers": [
+        { "host": "tracker.example", "announce": "success", "seeds": 3, "leechers": 12,
+          "last_announce_at": "2026-10-31T17:59:00Z" }
+      ],
+      "age_seconds": 540,
+      "idle_seconds": 515,
+      "error": 0,
+      "error_string": "",
+      "verdict": "no_peers",
+      "reason": "0 peers connected, incomplete, idle 515s, tracker announced 3 seeds"
+    }
+  ]
 }
 ```
+
+O pareamento com o cliente é por `hashString` normalizado (o Transmission devolve UPPER case), então
+um hash ausente no cliente não contamina os outros: ele vira `missing` no próprio slot.
 
 | verdict | regra (a primeira que casa vence) |
 |---|---|
