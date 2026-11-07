@@ -166,8 +166,8 @@ export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS
 # sobem, nao sao configurados e nao aparecem no events.json (ver os guards abaixo e o
 # `--without sonarr` do render). Trazer os dois de volta e' `--profile series`, explicito.
 # ANIME=0 (default) nao muda NADA no deploy atual: sem override, sem servico novo, sem topicos de
-# anime e o settings.json fica com o false/"" de sempre. NAO implica HUB=1 (o hub e' outro opt-in);
-# sem hub o hook so' falha no log e a api do anime nao publica — o setup avisa.
+# anime e o settings.json fica com o false/"" de sempre. EXIGE HUB=1: o hook publica no hub e o
+# importer do tracker e' o subscriber — sem hub nao ha' fluxo (ver o erro logo abaixo).
 if [ -z "${ANIME:-}" ] && [ -f .env ]; then
   ANIME="$(sed -n 's/^ANIME=//p' .env | head -1)"
 fi
@@ -1098,22 +1098,28 @@ else
     # dele — foi assim que a webhook sumiu em silencio e o setup fechou 0.
     if [ "$HUB" = "1" ]; then
       # O customize acabou de reescrever as notifications e o Sonarr aplica isso em runtime: uma
-      # leitura que caia no meio da recarga volta sem JSON. Era um curl UNICO, e um 5xx transitorio
-      # derrubava o setup com "o Sonarr nao tem a notification" num deploy correto — medido no e2e
-      # local (RUN 1 exit 1). Agora: "missing" (estado de verdade) falha na hora; erro de
-      # transporte/5xx tem 6 tentativas de 5s antes de virar falha.
+      # leitura que caia no meio da recarga volta sem JSON, e um curl unico derrubava o setup com
+      # "o Sonarr nao tem a notification" num deploy correto (medido: RUN 1 exit 1 no e2e local).
+      # Aqui "missing" (estado de verdade) falha na hora; transporte/5xx ganham 6 tentativas de 5s,
+      # e a ApiKey e' RELIDA do config.xml a cada volta: se o Sonarr regravou o config no meio, a
+      # variavel antiga viraria 401 e o gate mediria a key em vez do gatilho.
       GATILHO=""
       for i in $(seq 1 6); do
-        GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
-          | python3 -c 'import json,sys
-  try: ns = json.load(sys.stdin)
-  except Exception: print("erro"); raise SystemExit
-  print("ok" if any(n.get("implementation") == "Webhook"
-                    and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
-                    for n in ns) else "missing")' 2>/dev/null || echo erro)"
+        CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
+        gatilho_body="$(mktemp)"
+        gatilho_code="$(curl -s -o "$gatilho_body" -w '%{http_code}' --max-time 15 \
+          -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null || true)"
+        GATILHO="$(python3 -c 'import json,sys
+try: ns = json.load(sys.stdin)
+except Exception: print("erro"); raise SystemExit
+print("ok" if any(n.get("implementation") == "Webhook"
+                  and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
+                  for n in ns) else "missing")' < "$gatilho_body" 2>/dev/null || echo erro)"
+        rm -f "$gatilho_body"
         case "$GATILHO" in
           ok|missing) break ;;
         esac
+        echo "   (gatilho: tentativa $i sem resposta util — HTTP ${gatilho_code:-nenhum}, key de ${#CFG} chars)" >&2
         sleep 5
       done
       if [ "$GATILHO" != "ok" ]; then
