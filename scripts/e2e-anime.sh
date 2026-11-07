@@ -411,8 +411,12 @@ docker exec "$TR" transmission-remote 127.0.0.1:9091 -a /tmp/anime-fixture.torre
   -w /downloads/anime >/dev/null 2>&1 || true
 deadline=$((SECONDS+120)); done100=""
 while [ "$SECONDS" -lt "$deadline" ]; do
-  docker exec "$TR" transmission-remote 127.0.0.1:9091 -t "$INFO_HASH" -i 2>/dev/null \
-    | grep -q 'Percent Done: 100%' && { done100=yes; break; }
+  # `docker exec ... | grep -q` cai no mesmo SIGPIPE do resto do script (pipefail): o grep sai no
+  # primeiro match, o transmission-remote leva SIGPIPE e o pipeline volta != 0 — reprovou um
+  # torrent que estava a 100% (medido). Le a info inteira e decide sem pipe.
+  tr_info="$(docker exec "$TR" transmission-remote 127.0.0.1:9091 -t "$INFO_HASH" -i 2>/dev/null || true)"
+  case "$tr_info" in *"Percent Done: 100%"*) done100=yes ;; esac
+  [ -n "$done100" ] && break
   sleep 2
 done
 [ -n "$done100" ] && ok "torrent 100% (hook script-torrent-done disparado)" \

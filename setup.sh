@@ -952,7 +952,7 @@ PY
     available=$(docker run --rm --entrypoint python3 -v "$HUB_SCRIPTS_DIR:/scripts:ro" \
       "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null)
     for command in $declaration; do
-      printf '%s\n' "$available" | grep -qxF "$command" \
+      grep -qxF "$command" <<< "$available" \
         || { echo "ERRO: command '$command' esta no events.json e nao em $HUB_SCRIPTS_DIR (o runner da image nao o resolve)." >&2; exit 1; }
     done
     echo "== executor: $(printf '%s\n' "$declaration" | wc -l) command(s) do events.json presentes em $HUB_SCRIPTS_DIR"
