@@ -1325,6 +1325,37 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **`ANIME=1` virou flavor: Sonarr e seerr estacionados + lane de e2e própria (07/11/2026)** — a
+  flag só acrescentava o `anime-tracker` ao lado do Sonarr, então os dois fluxos disputavam os
+  mesmos releases e o `events.json` declarava commands de um Sonarr que nada configurava (o setup
+  nunca chegou a "== Pronto ==" com a flag). Agora `ANIME=1` estaciona `sonarr` e `seerr` por
+  `profiles: ["series"]` **no próprio override** (base intocado; escape hatch
+  `docker compose --profile series up -d`), o render sai com `--without sonarr` (some `license-br`,
+  `prioritize-episodes`, `progressive-import`), o setup pula seções 9/10 e a leitura da
+  `SONARR_API_KEY`, e `ANIME=1` sem `HUB=1` (ou com `SABLIER=1`) falha em vez de subir torto.
+  **Medido** (`scripts/e2e-anime.sh`, nova lane, VPN ligada): **30 checagens, 0 falhas** — RUN 1
+  deploy do zero até "Pronto", RUN 2 re-run idempotente (flags só do `.env`), RUN 3 estado
+  (`anime.localhost` 200, `sonarr.localhost`/`seerr.localhost` 502, nenhum container dos dois,
+  `--profile series` devolve o par, `events.json` sem commands do Sonarr) e RUN 4 fluxo real
+  (release → `download.queued` → `transmission-add` exit 0 → torrent 100% → hook →
+  `download.completed` → importer → arquivo com o sha da fixture em `/animes` → `media.imported`
+  **daquele path** → delivery `delivered`). Custou: `autoDownload` default no `POST /series`
+  dispara busca no indexer e **baixou um release real de 582 MB** no meio da rodada — o e2e cria a
+  série com `autoDownload=false`. CI: job `e2e-anime` só roda com a variable `ANIME_IMAGE`
+  (imagem publicada do tracker); sem ela fica skipped, porque o checkout do `anime-tracker` não tem
+  remote para o runner buildar.
+- **`jellyfin-setup.py` lê o estado do wizard na fonte certa (07/11/2026)** — o probe era
+  `GET /Startup/User != 200 ⇒ wizard completo`; durante o boot esse endpoint responde 5xx, o script
+  concluía "já completado" num Jellyfin recém-criado e gastava 30 s de login contra um admin
+  inexistente: **`FAIL: login admin falhou — password diferente da configurada?`** num deploy
+  correto (visto no RUN 1 do `e2e-anime`; a 2ª tentativa do setup mascarava). Agora a fonte é
+  `StartupWizardCompleted` de `/System/Info/Public`, o `POST /Startup/User` espera o endpoint
+  responder 200 e o login ganhou 60 s de tolerância.
+- **o gate do gatilho do hub não morre de um 5xx do Sonarr (07/11/2026)** — depois do customize o
+  Sonarr aplica as notifications em runtime e uma leitura no meio da recarga volta sem JSON; o gate
+  era um curl único e o `e2e-rerun` local falhou o RUN 1 inteiro em **`ERRO: o Sonarr nao tem a
+  notification Webhook -> /ingest (estado: erro)`** com o deploy correto. Agora `missing` (estado
+  real) falha na hora e erro de transporte tem 6 tentativas de 5 s.
 - **o Sonarr voltou a publicar no hub: `/ingest` precisa de `?origem=sonarr` (07/11/2026)** — com a
   topologia declarando mais de um producer (`sonarr` + `translator`, e `transmission` no flavor com
   ANIME=1), o `/ingest` recusa POST ambíguo com **400 `table with varios producers: informe
