@@ -2398,3 +2398,84 @@ coisa daquele torrent ainda está na biblioteca:
   depois disso o `keep` acontece de fato) e a entrega real hub -> executor contra um Transmission
   vivo — só o RPC falso foi exercitado aqui. O deploy exige reconstruir `hub-executor` e
   re-renderizar o `events.json`; o script em si chega pelo mount, sem rebuild.
+
+### E30. Um event como gatilho de N ações (fan-out + cadeia + agenda) — **estudado e MEDIDO em 07/11/2026, sem adoção decidida**
+
+**Pedido:** um event servir de gatilho para várias ações — o exemplo dado foi "add no Transmission
+roda o command de add, e também publica outro event ou ativa uma agenda".
+
+**O que já existe no binário (nenhum código novo):** as ações de um event são os **subscribers do
+tópico**, e um tópico aceita N subscribers (o reconcile casa por nome dentro do tópico). Só há duas
+espécies de ação: `webhook` (POST HTTP para qualquer URL) e `command` (container descartável rodando
+um script do diretório montado). Com elas, mais dois encadeamentos que usam as rotas do próprio hub:
+
+| objetivo | como se declara |
+|---|---|
+| N efeitos independentes | N subscribers no mesmo tópico (cada um com `max_attempts`/`backoff_ms`/`timeout_ms` próprios) |
+| "disparar outro event" sem script | subscriber `webhook` com `url` = `http://hub:8095/events/<outro-topico>`: republica o **mesmo payload** no tópico destino |
+| "disparar outro event" transformando o dado | subscriber `command` com `outputs: [{"kind":"event","topic":"<destino>"}]`: o stdout vira o payload do próximo event |
+| **ativar agenda** | subscriber `webhook` com `url` = `http://hub:8095/activities/<slug>/run`: o slot roda na hora, conta `runs_count` e o próximo slot avança a partir dali |
+
+**Medição (imagem `ghcr.io/ravileal/event-hub:1.12.0`, banco temporário, 07/11/2026):** um único
+`POST /events/demo.trigger` com 7 subscribers no tópico respondeu em **13 ms** com
+`deliveries_created: 7` — o fan-out nasce no publish, antes de qualquer worker. Cinco commands de
+2 s cada iniciaram em fila, um a cada 2,4 s, fechando **15,1 s** de parede; os dois webhooks
+(reemitir e ativar agenda) só rodaram depois deles. O webhook de reeemissão criou o event no tópico
+destino em **0 ms** e o de agenda respondeu **202 em 1 ms** (`runs_count` 0 -> 1, `next_run_at` de
++1 h). A cadeia `trigger -> activity -> after -> command -> chain` fechou em 2 saltos: 3 events
+publicados pelo caminho e 9 deliveries, todas `delivered`, zero erro no log.
+
+**O limite que importa:** fan-out de delivery **não** é fan-out de execução. O claim pega até 20
+linhas por vez (`fetch_lote_deliveries ... LIMIT 20`) e o worker processa o lote **em série**; as 4
+workers só ajudam entre lotes. Por isso as N ações de UM event rodam uma atrás da outra — 5 comandos
+de 2 s custaram 15 s, não 2,4 s. Para N ações pesadas no mesmo event, ou se aceita a fila, ou se
+distribui em tópicos diferentes com eventos publicados em momentos distintos.
+
+**O que não existe (e não vale inventar):** não há subscriber "publique no tópico X" nativo (é o
+webhook para `/events/<topic>`), nem gatilho nativo event -> activity (é o webhook para
+`/activities/<slug>/run`), nem fan-out por *lista* dentro de um payload. Três cuidados de contrato:
+o retry do webhook de agenda **reexecuta** a atividade (não há idempotência entre event e
+`runs_count`); a reemissão por `/events/<topic>` entrega o payload cru, sem `producer`/`fields`, então
+quem depende de campo achatado precisa do command com `outputs`; e o event publicado por `outputs`
+não tem retry, enquanto o command que o gerou tem.
+
+**No stack hoje:** `download.queued` (bloco `anime`) tem **1** subscriber, o command
+`transmission-add` — é exatamente o caso do pedido com N=1. Prefixar mais ações nele é acrescentar
+entradas no mesmo array; a topologia é reconciliada no boot, então a mudança só vale com restart do
+hub. Recomendação: efeito que age no mundo -> `command`; roteamento/agenda -> `webhook` para o
+próprio hub, que custa 0-1 ms e não gasta container.
+
+**Pendente:** decisão de quais ações entram em `download.queued` (e se alguma delas é a ativação do
+sampler de progresso), deploy com restart do hub e prova no stack vivo em vez do demo.
+
+### E31. SSE no lugar do polling do progresso de download — **estudado em 07/11/2026, sem adoção decidida (só como invalidação)**
+
+**Pedido:** trocar o polling da verificação de progresso do download por SSE.
+
+**O que já é SSE (medido no sandbox, 07/11/2026):** o *número* do progresso já chega por evento.
+A api mantém UMA conexão `GET /stream?topic=download.progress` no hub para N abas e reemite com
+`snapshot` para aba que chega tarde (`GET /api/v1/queue/stream`); o sampler `anime-download-progress`
+só pergunta ao Transmission quando `download.progress` tem consumidor. Prova do gate: 20 s com o
+stream aberto e a fila parada devolveram **1 frame `ready`, 140 B e zero RPC** ao cliente.
+
+**O que continua polling:** a lista — `GET /api/v1/queue` a cada 3 s por aba visível. Medido com 12
+linhas: **11,8 KB e 2–10 ms**, o que dá 1200 requisições e ~14 MB por hora por aba aberta.
+
+**O que NÃO pode virar SSE:** a leitura do Transmission. O RPC 4.x é request/response puro
+(`torrent-get`, `session-get`), sem assinatura nem callback de progresso; o gancho nativo só fala no
+fim do download. O tick de 15 s é o piso da latência do número e SSE não muda a origem — esse ganho
+já foi colhido (uma amostra serve N abas, e sem consumidor não há trabalho nenhum).
+
+**Recomendação:** SSE como **invalidação**, não como segundo serializador. Um frame `queue` com a
+marca de mudança (maior `updated_at`/contador) no stream que já existe; a web refaz
+`GET /api/v1/queue` só quando a marca muda. Volume real medido: 55 transições em ~30 h de sandbox
+(~1,8/h), então ~2 fetches/h no lugar de 1200 — 600x menos. Fallback: poll de 30 s enquanto o stream
+estiver `down`. A lista continua vindo de uma rota só; mandar o array dentro da SSE duplicaria o
+contrato e é o risco de divergência que o desenho atual evita.
+
+**Risco e custo:** toda mutação da fila precisa emitir (grab, cancel, retry, import, swap e cancel do
+vigia, refresh) — uma esquecida deixa a tela velha até o fallback/reconnect. Ponto único de
+notificação no `QueueService` e teste que prove cada mutação. Estimativa: ~1 dia (api + web + testes).
+
+**Veredito:** vale, mas metade do pedido já está entregue — os números são SSE desde a T24.1; o que
+resta é a lista, e para ela SSE só compensa na forma de invalidação com fallback lento.
