@@ -18,11 +18,18 @@ sai byte a byte igual ao de antes do bloco existir.
 
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin [--with translator] [--anime]
+                           [--without sonarr]
 
 example:
   scripts/events-render.py scripts/events.json ./events.json --stack plex
   scripts/events-render.py scripts/events.json ./events.json --stack jellyfin --with translator
   scripts/events-render.py scripts/events.json ./events.json --stack plex --anime
+  scripts/events-render.py scripts/events.json ./events.json --stack plex --anime --without sonarr
+
+`--without <servico>` tira um servico do flavor mesmo ele estando em BASE_SERVICES: e' o caso do
+ANIME=1, que estaciona o Sonarr (profile `series`) — sem isso o render manteria license-br,
+prioritize-episodes e progressive-import no events.json de um deploy onde o Sonarr nao existe, e o
+executor declararia commands que so' falham (o mesmo delivery impossivel que este script combate).
 
 Servico exigido por subscriber:
   - webhook  -> o host da url (http://translator:8080/events -> translator)
@@ -73,6 +80,7 @@ def required_service(sub):
 def parse_args(argv):
     stack = ""
     extras = []
+    absent = []
     positional = []
     anime = False
     i = 0
@@ -81,10 +89,11 @@ def parse_args(argv):
         if arg == "--stack":
             i += 1
             stack = argv[i] if i < len(argv) else ""
-        elif arg == "--with":
+        elif arg in ("--with", "--without"):
+            destino = extras if arg == "--with" else absent
             i += 1
             while i < len(argv) and not argv[i].startswith("--"):
-                extras.append(argv[i])
+                destino.append(argv[i])
                 i += 1
             continue
         elif arg == "--anime":
@@ -92,7 +101,7 @@ def parse_args(argv):
         else:
             positional.append(arg)
         i += 1
-    return positional, stack, extras, anime
+    return positional, stack, extras, absent, anime
 
 
 def merge_anime(data, anime):
@@ -123,13 +132,13 @@ def merge_anime(data, anime):
 
 
 def main(argv):
-    positional, stack, extras, anime_flag = parse_args(argv[1:])
+    positional, stack, extras, absent, anime_flag = parse_args(argv[1:])
     if len(positional) != 2 or stack not in ("plex", "jellyfin"):
         print(__doc__)
         return 2
     src, dst = positional
 
-    present = set(BASE_SERVICES) | {stack} | set(extras)
+    present = (set(BASE_SERVICES) | {stack} | set(extras)) - set(absent)
     data = json.loads(pathlib.Path(src).read_text())
 
     # o bloco anime NUNCA vai cru para o output (o hub recusa config com secao unknown):

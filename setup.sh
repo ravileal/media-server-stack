@@ -161,6 +161,10 @@ export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS
 # renderiza events.json com --anime (topicos download.* + producer `transmission` + o subscriber
 # webhook da api do anime), sobe o service `anime-tracker` e liga o slot `script-torrent-done` do
 # Transmission apontando para /config/on-torrent-done.sh.
+# A flag e' um FLAVOR: o anime-tracker faz busca, fila e import por conta propria, entao Sonarr e
+# seerr (que vivem do fluxo de serie) ficam ESTACIONADOS pelo profile `series` do override — nao
+# sobem, nao sao configurados e nao aparecem no events.json (ver os guards abaixo e o
+# `--without sonarr` do render). Trazer os dois de volta e' `--profile series`, explicito.
 # ANIME=0 (default) nao muda NADA no deploy atual: sem override, sem servico novo, sem topicos de
 # anime e o settings.json fica com o false/"" de sempre. NAO implica HUB=1 (o hub e' outro opt-in);
 # sem hub o hook so' falha no log e a api do anime nao publica — o setup avisa.
@@ -193,6 +197,15 @@ esac
 export ANIME ANIME_IMAGE ANIME_DIR ANIME_DATA ANIME_IMPORT_MODE
 if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   echo "   AVISO: ANIME=1 sem HUB=1 — o hook do transmission vai falhar (nao ha' hub:8095 no stack)"
+fi
+# ANIME=1 estaciona o seerr (o tracker faz a busca/fila dele) e o Sablier existe para escalar
+# justamente esse servico para zero: as duas flags se contradizem. Falha aqui, com a saida na mao,
+# em vez de subir um Sablier com grupo vazio — ninguem percebe isso olhando o `up`.
+if [ "$ANIME" = "1" ] && [ "$SABLIER" = "1" ]; then
+  echo "!! ANIME=1 estaciona o servico 'seerr' e o SABLIER=1 escala exatamente ele (grupo '$SABLIER_GRUPO')." >&2
+  echo "   Rode com SABLIER=0 (ANIME=1), ou sem ANIME=1 se o alvo e' o fluxo de serie." >&2
+  echo "   Para os dois de pe: ANIME=1 + 'docker compose --profile series up -d' (sem Sablier)." >&2
+  exit 1
 fi
 
 # PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
@@ -276,7 +289,12 @@ if [ "$HUB" = "1" ]; then
   # anime-tracker (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
   # renderizado nao cita download.* nem o servico `anime-tracker` — e' o ANIME=0 que garante o
   # prod intocado.
-  [ "$ANIME" = "1" ] && _events_extra+=(--with anime-tracker --anime)
+  # E tira o Sonarr do flavor (`--without sonarr`): com ANIME=1 ele nao sobe (profile `series` do
+  # override), entao license-br/prioritize-episodes/progressive-import sairiam como delivery
+  # impossivel e o executor os listaria como command obrigatorio sem ter a quem falar.
+  if [ "$ANIME" = "1" ]; then
+    _events_extra+=(--with anime-tracker --anime --without sonarr)
+  fi
   python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
 
@@ -827,7 +845,10 @@ fi
 # --- 8. Sobe o stack? ---
 if [ "$DO_UP" = "ask" ]; then
   if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
-    read -rp "Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: " r || true
+    # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
+    [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anime-tracker? [S/n]: " \
+      || _prompt="Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: "
+    read -rp "$_prompt" r || true
     case "${r:-s}" in s|S|"") DO_UP=yes ;; *) DO_UP=no ;; esac
   fi
 fi
@@ -835,7 +856,11 @@ fi
 if [ "$DO_UP" = "no" ]; then
   echo ""
   echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
-  echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
+  if [ "$ANIME" = "1" ]; then
+    echo "  (pos-up manual: abra o anime-tracker em http://localhost:32560 — Host: anime.localhost)"
+  else
+    echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
+  fi
   exit 0
 fi
 
@@ -992,7 +1017,13 @@ fi
 # por `command` falha com "SONARR_API_KEY nao definido" (license-br, jellyfin-refresh,
 # prioritize-episodes, progressive-import) e o evento ja' foi consumido. Por isso a gravacao e'
 # aqui: le' a key que o Sonarr gerou e recria o hub pra ele pegar o valor novo.
-if [ "$HUB" = "1" ]; then
+if [ "$HUB" = "1" ] && [ "$ANIME" = "1" ]; then
+  # ANIME=1: nao ha' Sonarr de quem ler ApiKey, e os commands que a usavam (license-br,
+  # prioritize-episodes, progressive-import) ja' sairam do events.json pelo `--without sonarr`.
+  # O executor continua recebendo SONARR_* vazios do compose — nenhum command do flavor os le'.
+  echo "== ApiKeys do executor (hub): SONARR_API_KEY nao se aplica (ANIME=1, Sonarr estacionado)"
+fi
+if [ "$HUB" = "1" ] && [ "$ANIME" != "1" ]; then
   echo "== ApiKeys do executor (hub) =="
   CFG_SONARR=""
   for i in $(seq 1 60); do
@@ -1014,63 +1045,73 @@ if [ "$HUB" = "1" ]; then
     || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
 fi
 
-# --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
-#        creates download client/indexer/formats/profiles de forma idempotente ---
-# SONARR_BASE: override p/ tests/portas alternativas (default: nginx do stack)
-# SONARR_BASE ja' definido no topo (lido do .env quando existe)
-API="$SONARR_BASE/api/v3"
-HOST_H="Host: sonarr.localhost"
-
-echo "== Aguardando Sonarr subir (config.xml com ApiKey + API) =="
-# boot FRIO (config zerada) roda a migracao do DB e pode levar 2-3min ate a
-# API abrir — loop unico (ate 6min) lendo a key do config.xml a cada tick
-UP=0
-for i in $(seq 1 90); do
-  CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
-  if [ -n "$CFG" ]; then
-    CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/system/status" || true)"
-    [ "$CODE" = "200" ] && UP=1 && break
-  fi
-  sleep 4
-done
-if [ "$UP" != "1" ]; then
-  echo "ERRO: Sonarr nao respondeu a API em 6min — configure o download client manualmente (README)." >&2
-  exit 1
-fi
-echo "  Sonarr no ar."
-
-# --- 10. Customize: download client + indexer + profiles por fonte + license BR ---
-if command -v python3 >/dev/null 2>&1; then
+# ANIME=1: o Sonarr nao sobe neste deploy (profile `series` do override), entao as secoes 9 e 10
+# inteiras saem do caminho — nao ha' API para esperar, download client/indexer/profiles a
+# aplicar, nem gatilho do hub a conferir: e' tudo do fluxo de serie que a flag estaciona.
+# Servico parado que ainda assim e' configurado e' pior que servico ausente: o setup falharia
+# no wait de 6min ("Sonarr nao respondeu") e derrubaria um deploy que estava correto.
+if [ "$ANIME" = "1" ]; then
   echo ""
-  echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
-  LAN_IP="${LAN_IP:-}" python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
-
-  # --- 10b. o gatilho do hub tem que existir DE VERDADE ---
-  # Sem a notification Webhook -> /ingest o Sonarr nunca publica SeriesAdd: o topico
-  # media.added nao dispara e o command license-br nao roda (a serie fica no profile que
-  # veio do add). O customize a cria; aqui a gente CONFERE pelo estado (API), nao pelo log
-  # dele — foi assim que a webhook sumiu em silencio e o setup fechou 0.
-  if [ "$HUB" = "1" ]; then
-    GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
-      | python3 -c 'import json,sys
-try: ns = json.load(sys.stdin)
-except Exception: print("erro"); raise SystemExit
-print("ok" if any(n.get("implementation") == "Webhook"
-                  and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
-                  for n in ns) else "missing")' 2>/dev/null || echo erro)"
-    if [ "$GATILHO" != "ok" ]; then
-      echo "ERRO: o Sonarr nao tem a notification Webhook -> /ingest (estado: $GATILHO)." >&2
-      echo "      Sem ela o hub nao recebe SeriesAdd e o license-br nao roda." >&2
-      exit 1
-    fi
-    echo "   hub: gatilho confirmado (Sonarr -> Webhook -> /ingest)"
-  fi
+  echo "== ANIME=1: Sonarr estacionado — secao 9/10 (espera + customize) pulada =="
 else
-  echo ""
-  echo "AVISO: python3 nao installed — pulei a customizacao de profiles/formats."
-  echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
-fi
+  # --- 9. Pós-up: espera o Sonarr (config.xml + API) — o customize (secao 10)
+  #        creates download client/indexer/formats/profiles de forma idempotente ---
+  # SONARR_BASE: override p/ tests/portas alternativas (default: nginx do stack)
+  # SONARR_BASE ja' definido no topo (lido do .env quando existe)
+  API="$SONARR_BASE/api/v3"
+  HOST_H="Host: sonarr.localhost"
 
+  echo "== Aguardando Sonarr subir (config.xml com ApiKey + API) =="
+  # boot FRIO (config zerada) roda a migracao do DB e pode levar 2-3min ate a
+  # API abrir — loop unico (ate 6min) lendo a key do config.xml a cada tick
+  UP=0
+  for i in $(seq 1 90); do
+    CFG="$(sed -n 's/.*<ApiKey>\([^<]*\)<\/ApiKey>.*/\1/p' sonarr/config/config.xml 2>/dev/null || true)"
+    if [ -n "$CFG" ]; then
+      CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/system/status" || true)"
+      [ "$CODE" = "200" ] && UP=1 && break
+    fi
+    sleep 4
+  done
+  if [ "$UP" != "1" ]; then
+    echo "ERRO: Sonarr nao respondeu a API em 6min — configure o download client manualmente (README)." >&2
+    exit 1
+  fi
+  echo "  Sonarr no ar."
+
+  # --- 10. Customize: download client + indexer + profiles por fonte + license BR ---
+  if command -v python3 >/dev/null 2>&1; then
+    echo ""
+    echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
+    LAN_IP="${LAN_IP:-}" python3 scripts/sonarr-customize.py || echo "  customize falhou — rode manualmente: python3 scripts/sonarr-customize.py"
+
+    # --- 10b. o gatilho do hub tem que existir DE VERDADE ---
+    # Sem a notification Webhook -> /ingest o Sonarr nunca publica SeriesAdd: o topico
+    # media.added nao dispara e o command license-br nao roda (a serie fica no profile que
+    # veio do add). O customize a cria; aqui a gente CONFERE pelo estado (API), nao pelo log
+    # dele — foi assim que a webhook sumiu em silencio e o setup fechou 0.
+    if [ "$HUB" = "1" ]; then
+      GATILHO="$(curl -s --max-time 15 -H "$HOST_H" -H "X-Api-Key: $CFG" "$API/notification" 2>/dev/null \
+        | python3 -c 'import json,sys
+  try: ns = json.load(sys.stdin)
+  except Exception: print("erro"); raise SystemExit
+  print("ok" if any(n.get("implementation") == "Webhook"
+                    and any("/ingest" in str(f.get("value")) for f in (n.get("fields") or []))
+                    for n in ns) else "missing")' 2>/dev/null || echo erro)"
+      if [ "$GATILHO" != "ok" ]; then
+        echo "ERRO: o Sonarr nao tem a notification Webhook -> /ingest (estado: $GATILHO)." >&2
+        echo "      Sem ela o hub nao recebe SeriesAdd e o license-br nao roda." >&2
+        exit 1
+      fi
+      echo "   hub: gatilho confirmado (Sonarr -> Webhook -> /ingest)"
+    fi
+  else
+    echo ""
+    echo "AVISO: python3 nao installed — pulei a customizacao de profiles/formats."
+    echo "  Instale python3 e rode: python3 scripts/sonarr-customize.py"
+  fi
+
+fi
 # --- 11. Media server pos-up ---
 #      plex: biblioteca 'Animes' via SQLite (a API do Plex recusa create secao)
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
@@ -1129,12 +1170,19 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   # Seerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
   # ja mora no Preferences.xml do Plex claimado — sem tela e sem PIN (defina
   # PLEX_TOKEN=... pra forcar outro token). Media server = plex.
-  echo ""
-  echo "== Configurando Seerr/Seerr (pedidos de media: Plex + Sonarr) =="
-  SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
-  SEERR_SERVER=plex \
-    python3 scripts/seerr-setup.py \
-    || echo "  seerr ainda subindo? rode depois: SEERR_SERVER=plex python3 scripts/seerr-setup.py"
+  # ANIME=1 estaciona o seerr (profile `series`): configurar um servico que nao subiu so' gera
+  # erro no log e uma dica falsa ("seerr ainda subindo?"). O bloco sai inteiro.
+  if [ "$ANIME" = "1" ]; then
+    echo ""
+    echo "== ANIME=1: seerr estacionado — setup de pedidos (seerr) pulado =="
+  else
+    echo ""
+    echo "== Configurando Seerr/Seerr (pedidos de media: Plex + Sonarr) =="
+    SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+    SEERR_SERVER=plex \
+      python3 scripts/seerr-setup.py \
+      || echo "  seerr ainda subindo? rode depois: SEERR_SERVER=plex python3 scripts/seerr-setup.py"
+  fi
 elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Configurando Jellyfin (wizard automatico: admin + biblioteca) =="
@@ -1161,12 +1209,17 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
     echo "  jellyfin ainda subindo? rode depois: JELLYFIN_PASSWORD=... python3 scripts/jellyfin-setup.py"
   fi
 
-  echo ""
-  echo "== Configurando Seerr (pedidos de media: Jellyfin + Sonarr) =="
-  SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
-  JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
-    python3 scripts/seerr-setup.py \
-    || echo "  seerr ainda subindo? rode depois: python3 scripts/seerr-setup.py"
+  if [ "$ANIME" = "1" ]; then
+    echo ""
+    echo "== ANIME=1: seerr estacionado — setup de pedidos (seerr) pulado =="
+  else
+    echo ""
+    echo "== Configurando Seerr (pedidos de media: Jellyfin + Sonarr) =="
+    SEERR_URL="${SEERR_URL:-$SONARR_BASE}" SONARR_BASE="$SONARR_BASE" \
+    JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}" \
+      python3 scripts/seerr-setup.py \
+      || echo "  seerr ainda subindo? rode depois: python3 scripts/seerr-setup.py"
+  fi
 
   # Plugin companion do Litefin (cliente de TV Tizen/webOS). Instala codigo de
   # terceiro (md5 conferido contra o manifesto), por isso e opt-in: LITEFIN_PLUGIN=1.
@@ -1234,6 +1287,10 @@ echo ""
 echo "== Pronto =="
 echo "  Media:     $MEDIA_DIR   (folders romaji por series, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
+# Quem faz o import depende do flavor: sem ANIME=1 e' o Sonarr; com ANIME=1 e' o anime-tracker,
+# que publica media.imported no hub. As linhas de refresh seguem essa fonte para nao anunciar um
+# gatilho que nao existe neste deploy.
+if [ "$ANIME" = "1" ]; then IMPORT_ORIGEM="o anime-tracker"; else IMPORT_ORIGEM="o Sonarr"; fi
 if [ "$STACK" = "plex" ]; then
   if [ -n "$PLEX_CLAIM" ]; then
     echo "  Plex: ver status do claim na secao acima"
@@ -1243,22 +1300,35 @@ if [ "$STACK" = "plex" ]; then
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
   echo "        senao: python3 scripts/plex-library.py quando o plex subir"
   if [ "${HUB:-0}" = "1" ]; then
-    echo "  Plex: refresh automatico quando o Sonarr importar (command plex-refresh, via hub);"
+    echo "  Plex: refresh automatico quando $IMPORT_ORIGEM importar (command plex-refresh, via hub);"
     echo "        sem PLEX_TOKEN no .env o hub deixa a entrega em temporary_failure"
   fi
-  echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
-  echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
-  echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
+  if [ "$ANIME" = "1" ]; then
+    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+  else
+    echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
+    echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
+    echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
+  fi
 else
   echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM password"
   echo "            (so digita o name); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
-  echo "  Jellyfin: refresh automatico quando o Sonarr importar (notification 'Jellyfin Refresh');"
+  echo "  Jellyfin: refresh automatico quando $IMPORT_ORIGEM importar (command jellyfin-refresh, via hub);"
   echo "            scan periodico (JELLYFIN_SCAN_MIN) fica como network de seguranca"
   echo "  Jellyfin: playback default audio japones + subtitle pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
-  echo "  Seerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
-  echo "              com Host: seerr.localhost; ja configurado com Jellyfin+Sonarr"
+  if [ "$ANIME" = "1" ]; then
+    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+  else
+    echo "  Seerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
+    echo "              com Host: seerr.localhost; ja configurado com Jellyfin+Sonarr"
+  fi
   [ "${PTBR_SUBS:-0}" = "1" ] && echo "  translator: translation EN->PT-BR automatica no import (log: docker logs translator)"
   [ "${LITEFIN_PLUGIN:-0}" = "1" ] && echo "  Litefin (TV): plugin companion installed + Discover so de anime"
 fi
-echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
+if [ "$ANIME" = "1" ]; then
+  echo "  Anime: tracker (UI + API no mesmo processo) — Host: anime.localhost"
+  echo "  UIs: http://localhost:32560 (Host: anime.localhost / transmission.localhost) — ver README"
+else
+  echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
+fi

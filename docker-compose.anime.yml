@@ -104,3 +104,16 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # ANIME=1 e' um FLAVOR, nao um enfeite: o deploy passa a ser o do anime-tracker (que faz busca,
+  # fila e import por conta propria), entao Sonarr e seerr — os dois servicos que vivem do fluxo de
+  # serie — saem do projeto por PROFILE. `profiles` e' o mecanismo que o compose tem para isso sem
+  # apagar nada do base: com ANIME=0 este arquivo nem e' passado, e o base continua subindo os dois
+  # exatamente como antes. Com ANIME=1 o `up` nao os cria (nem `ps` os lista); o escape hatch e'
+  # explicito, `docker compose --profile series up -d`, que os traz de volta com o mesmo config.
+  # Config dir (./sonarr/config, ./seerr/config) e dados NAO sao tocados: parar e' parar, nao apagar.
+  sonarr:
+    profiles: ["series"]
+
+  seerr:
+    profiles: ["series"]
