@@ -67,6 +67,7 @@ Variaveis opcionais de cada command:
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `transmission-remove` | `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
+| `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
 grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
@@ -93,6 +94,7 @@ foi feita, sai 0 com uma line explicando.
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
 | `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados; campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
+| `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON, por que um torrent esta parado: peers conectados, trackers, ociosidade e veredito |
 
 ### `transmission-add`
 
@@ -269,6 +271,92 @@ Prova medida (`/tmp/e2e-progress/run.sh`, hub + Transmission falso descartaveis,
 fechado = 0 consultas ao RPC e 0 events; SSE conectado = event publicado e recebido com o torrent
 certo; subscriber declarado = delivery `delivered`; e o intervalo disparou sozinho, 1 consulta por
 event publicado.
+
+### `torrent-health`
+
+Sonda **síncrona** de um torrent: o tracker aprende a porcentagem (`download.progress`) mas não
+**por quê** o torrent parou; este command é o porquê. O hub o roda num container descartável
+(`POST /run`) e devolve o JSON para o anime-tracker decidir a troca do torrent. Nada é publicado,
+nada é agendado e nenhum tópico é criado.
+
+**Input** (`EVENT_HUB_EVENT`):
+
+```json
+{ "info_hash": "0123456789abcdef0123456789abcdef01234567", "download_id": "uuid" }
+```
+
+`download_id` é informativo (ecoado quando presente, nunca confiado); `info_hash` é obrigatório e
+normalizado por `scripts/lib/info-hash.sh` (trim + lower-case, só 40 hex).
+
+**Output** — exatamente um objeto JSON no stdout, nada mais (os logs vão para stderr):
+
+```json
+{
+  "event": "torrent.health",
+  "info_hash": "0123...",
+  "checked_at": "2026-10-31T18:04:22Z",
+  "found": true,
+  "name": "Show S01 1080p",
+  "status": 4,
+  "status_name": "downloading",
+  "percent": 3.2,
+  "rate_download": 0,
+  "eta_seconds": null,
+  "peers_connected": 0,
+  "peers_sending": 0,
+  "trackers": [
+    { "host": "tracker.example", "announce": "success", "seeds": 3, "leechers": 12,
+      "last_announce_at": "2026-10-31T17:59:00Z" }
+  ],
+  "age_seconds": 540,
+  "idle_seconds": 515,
+  "error": 0,
+  "error_string": "",
+  "verdict": "no_peers",
+  "reason": "0 peers connected, incomplete, idle 515s, tracker announced 3 seeds"
+}
+```
+
+| verdict | regra (a primeira que casa vence) |
+|---|---|
+| `missing` | o cliente não tem o hash (`found:false`, demais campos no default, `status_name:"missing"`) |
+| `complete` | `percentDone >= 1` (100 %) |
+| `stopped` | `status_name` em `stopped`/`seeding`/`seed-wait`/`checking`/`check-wait` — não é assunto da sonda |
+| `no_peers` | incompleto, `peers_connected == 0`, `age_seconds >= TORRENT_HEALTH_MIN_AGE` (120) |
+| `idle` | incompleto, `peers_connected > 0`, `rate_download == 0`, `idle_seconds >= TORRENT_HEALTH_IDLE_SECONDS` (600) |
+| `healthy` | o resto |
+
+- `status` é o código do Transmission (0 stopped, 1 check-wait, 2 checking, 3 download-wait,
+  4 downloading, 5 seed-wait, 6 seeding) e `status_name` a tradução.
+- `percent` é `percentDone` em 0..100 com uma decimal; `eta_seconds` é `eta` ou `null` quando o
+  cliente não sabe (-1/-2).
+- `age_seconds` = agora − `addedDate`; `idle_seconds` = agora − `activityDate`. Quando o cliente reporta
+  `activityDate` 0 (nunca ativo), a ociosidade é medida desde `addedDate` — meio século de "idle" não
+  é resposta para ninguém.
+- `trackers[]` vem de `trackerStats`: `host`, o desfecho do último announce
+  (`success`/`failure`/`pending`), `seeds`/`leechers` e `last_announce_at` em ISO-8601 UTC.
+  `seeds`/`leechers` **-1** significa "o tracker nunca respondeu" e atravessa intacto — não é
+  achatado para 0.
+- `reason` é uma frase curta, as mesmas palavras que a UI mostra.
+
+**Exit codes**: `0` um veredito foi produzido — **inclusive `missing`** (o veredito fala do
+torrent, o exit code fala da sonda); `1` falha de RPC (inalcançável, HTTP != 200, `torrent-get`
+recusado ou resposta ilegível) — o único caso que vale retry; `2` input inválido (sem
+`EVENT_HUB_EVENT`, JSON quebrado, sem `info_hash` usável).
+
+**Um RPC só, read-only**: `torrent-get` com `ids:["<hash>"]` e os campos fixos — nunca
+`recently-active`, nunca uma segunda chamada, nada é adicionado/iniciado/parado/removido.
+O handshake `409`/`X-Transmission-Session-Id` é o mesmo dos scripts vizinhos.
+
+**Tempo**: cada `curl` tem `--max-time 10` e o script inteiro roda sob `timeout 20`, dentro do
+`timeout_ms` de 30 s do caller.
+
+*Prova*: `tests/torrent-health.test.sh` sobe um RPC falso em loopback (handshake, modos
+`no-peers`/`healthy`/`one-peer`/`complete`/`stopped`/`idle`/`young`/`never-active`/`unknown-tracker`/`absent`/`http-500`/
+`refused`/`no-torrents`) e roda o script real: 109 asserções cobrem os seis vereditos, a ordem das
+regras, os dois limiares por env, o `-1` do tracker preservado, os exits 0/1/2, o hash
+normalizado, o RPC único com todos os campos, a pureza do stdout, o eco do `download_id` e o
+Basic auth.
 
 ## Adicionar um script
 
