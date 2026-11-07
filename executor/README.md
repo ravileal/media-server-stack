@@ -368,11 +368,11 @@ O handshake `409`/`X-Transmission-Session-Id` é o mesmo dos scripts vizinhos.
 `timeout_ms` de 30 s do caller.
 
 *Prova*: `tests/torrent-health.test.sh` sobe um RPC falso em loopback (handshake, modos
-`no-peers`/`healthy`/`one-peer`/`complete`/`stopped`/`idle`/`young`/`never-active`/`unknown-tracker`/`absent`/`http-500`/
-`refused`/`no-torrents`) e roda o script real: 109 asserções cobrem os seis vereditos, a ordem das
-regras, os dois limiares por env, o `-1` do tracker preservado, os exits 0/1/2, o hash
-normalizado, o RPC único com todos os campos, a pureza do stdout, o eco do `download_id` e o
-Basic auth.
+`no-peers`/`healthy`/`one-peer`/`complete`/`stopped`/`idle`/`young`/`never-active`/`unknown-tracker`/
+`pair`/`upper`/`absent`/`http-500`/`refused`/`no-torrents`) e roda o script real: 141 asserções cobrem
+os seis vereditos, a ordem das regras, os dois limiares por env, o `-1` do tracker preservado, os
+exits 0/1/2, o hash normalizado, **um RPC para N hashes** (ordem, duplicados, hash ausente no próprio
+slot, teto do lote), o evento antigo de hash único recusado, a pureza do stdout e o Basic auth.
 
 ## Adicionar um script
 
