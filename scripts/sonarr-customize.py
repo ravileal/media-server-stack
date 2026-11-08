@@ -592,8 +592,9 @@ def main():
         print(f"  profiles target incompletos ({len(have & TARGETS)}/4) — nada removido")
 
     # 6) as acoes que nascem no add e no grab (license-br em media.added,
-    #    prioritize-episodes e progressive-import em episode.grabbed) sao commands do
-    #    hub: a topologia mora em scripts/events.json e o hub aplica no boot. Com
+    #    prioritize-episodes em episode.grabbed e progressive-import no relogio
+    #    `import.tick`, armado pelo grab) sao commands do hub: a topologia mora em
+    #    scripts/events.json e o hub aplica no boot. Com
     #    HUB=1 as notifications diretas saem (senao a acao roda duas vezes) e nenhum
     #    script e' instalado no container. Com HUB=0 nao ha' essas acoes — o repo nao
     #    tem mais a fonte delas.
@@ -603,7 +604,8 @@ def main():
         _remove_notification("Prioritize Episodes (queue)",
                              "quem delivery e o hub via episode.grabbed (command prioritize-episodes)")
         _remove_notification("Import Progressive (pack)",
-                             "quem delivery e o hub via media.imported (command progressive-import)")
+                             "quem delivery e o hub no relogio import.tick (atividade "
+                             "progressive-import-tick, armada pelo grab)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
               "(HUB=1 — viram commands do hub)")
     else:
@@ -682,9 +684,10 @@ def main():
         for morto in MORTOS:
             _remove_file(morto, "path direto substituido pelo hub")
 
-    # 9) prioritize-episodes e progressive-import nascem no Grab e sao commands do hub
-    #    (episode.grabbed): quem decide e' a topologia (scripts/events.json + o render do
-    #    deploy). O path direto morreu com a fonte — nao ha' script a instalar nem
+    # 9) prioritize-episodes nasce no Grab e o progressive-import roda num relogio do hub
+    #    que o Grab arma (episode.grabbed -> import.tick): quem decide e' a topologia
+    #    (scripts/events.json + o render do deploy). O path direto morreu com a fonte —
+    #    nao ha' script a instalar nem
     #    notification a criar. Os flags antigos nao desligam mais nada; o aviso fica pra
     #    quem ainda tenta desligar por eles.
     for _flag, _acao in (("PRIORIZA_EPS", "prioritize-episodes"),

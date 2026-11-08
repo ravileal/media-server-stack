@@ -129,13 +129,15 @@ não mais por causa do NTFS.
   não é alcançável sem grab manual.
 - **Fix proposto**: Prowlarr (entende alias) ou títulos alternativos por série.
 
-### 7b. `progressive-import`: janela de ~280s por Grab, sem re-arme
-- **Onde**: `executor/scripts/progressive-import.sh` + timeout do assinante no `events.json`
-- **Comportamento**: o script se limita ao teto da entrega (`teto 280s` no proprio log) e nao tem
-  quem o re-dispare depois. Ou seja: importa o que ficou 100% dentro desses ~4,7 min (tipicamente
-  o EP1 do pack, que e o objetivo) e o resto continua entrando so no fim do pack.
-- **Nao e bug** — e o desenho atual. Para cobrir packs longos: re-arme (o comando publica um novo
-  event no hub enquanto a serie estiver na queue) ou um topico de progresso.
+### 7b. `progressive-import`: janela de ~280s por Grab, sem re-arme — **ENTREGUE em 08/11/2026**
+- **Onde**: `executor/scripts/progressive-import.sh` + atividade `progressive-import-tick` no `events.json`
+- **Comportamento antigo**: o script se limitava ao teto da entrega (`teto 280s` no proprio log) e nao
+  tinha quem o re-dispare depois — importava o que ficasse 100% dentro de ~4,7 min e o resto só no fim
+  do pack.
+- **Como foi resolvido**: o relogio virou atividade do hub (1 min), o command faz uma passada por
+  tick, pausa a atividade quando nao ha' pack em voo e o grab re-arma pelo webhook
+  `progressive-import-arm`. Detalhe, provas medidas e o que ficou pendente (redeploy do prod): entrada
+  de 08/11/2026 em **Feito**.
 
 ### 8. Prosa em PT no codigo (nomes ja estao em ingles)
 
@@ -1326,6 +1328,48 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **O import progressive virou relógio do hub: uma passada por tick, sem laço (08/11/2026)** — o
+  command `progressive-import` dormia **280 s dentro de um worker** (o dispatcher tem quatro) só para
+  voltar a olhar a queue a cada 60 s; o efeito útil era uma fração disso e o resto era container
+  parado. Agora quem dá o ritmo é o hub: a atividade `progressive-import-tick` (intervalo de **1
+  min**, tópico `import.tick`) publica, o subscriber `progressive-import` faz **uma** passada por
+  entrega e volta. Sem `sleep`, sem contador de ciclos, sem teto de 280 s.
+  O que a passada faz: lê a queue, agrupa por `downloadId` (pack = hash repetido em mais de uma
+  linha) e importa os files 100% baixados. Três mudanças de contrato, todas necessárias porque cada
+  tick é processo novo: (a) `series_id`/`title`/`tvdb_id` vêm **do pack**, não de uma global — numa
+  passada global o `$SID` único importaria a série errada; (b) "já importado" continua saindo do
+  Sonarr (`episodeFileId > 0`), nunca da memória do container — era a dívida real da migração, não o
+  agendador; (c) a espera pelo `episodeFileId` virou **conjunta** (um GET da série a cada 2 s, teto
+  `IMPORT_FILE_WAIT`), em vez de dez polls de 3 s por episódio.
+  **Quem para e quem arma:** sem pack em voo o próprio command pausa a atividade
+  (`POST /activities/progressive-import-tick/pause`) — um relógio que bate num tópico sem trabalho é
+  uma entrega por minuto de graça. Quem retoma é o grab, por um webhook declarado
+  (`progressive-import-arm`, `POST .../resume`), o mesmo desenho do vigia de torrent; como o
+  `runs_count` é preservado, o `next_run_at` cai no passado e a primeira passada sai em ~1 s.
+  **Falha de API não pausa:** queue ilegível sai **3** (o hub retenta) e a atividade fica ativa — o
+  modo de falha que o desenho existe para evitar é o silêncio, não o barulho.
+  **Boot:** o `setup.sh` (§8c) reconcilia por estado (atividade pausada + pack em voo na queue →
+  `resume`), porque a pausa mora no banco do hub e sobrevive a restart; sem isso, um hub que subiu
+  no meio de um pack ficaria sem relógio até o próximo grab.
+  **Flavor:** o `events-render.py` ganhou duas regras que são a mesma consequência do `ANIME=1`
+  estacionar o Sonarr — atividade cujo tópico ficou sem subscriber sai (relógio publicando para
+  ninguém) e webhook apontando atividade ausente sai (seria 404 + retry em todo grab).
+  **Medido:** `tests/progressive-import.test.sh` **46/46** (Sonarr/Transmission/hub falsos: pack,
+  filtro de biblioteca, pause, erro de API, duas séries, deadline, forma do event, tick sem
+  `EVENT_HUB_EVENT`, espera conjunta, filtro por série, episódio que nunca ganha file). Prova viva
+  com hub descartável 1.12.0 + imagem do executor + **Sonarr real**: tick → `delivered` em **649 ms**
+  (exit 0, "no pack in flight — pausing") → atividade `paused` com `next_run_at` nulo; **70 s de
+  janela sem tick** → continuou 1 entrega; `resume` → nova passada `delivered` em **514 ms** →
+  pausada de novo; **0 ERROR** no log do hub. Uma URL de Sonarr inválida de propósito deu exit 3 com
+  a atividade **ativa** (o caminho de erro nunca pausa). A topologia **real do repo** provisiona
+  igual (10 tópicos / 9 subscribers, tick `delivered` em 560 ms, pausada). `interval_seconds: 60` foi
+  trocado por `interval_minutes: 1` por medição, não por gosto: um hub **1.4.0** recusa a atividade
+  com `invalid_interval_minutes` e entra em crash-loop, e o mesmo arquivo com `interval_minutes`
+  provisiona nele (atividade criada, `next_run_at` +60 s, boot limpo). E2E: **`scripts/e2e-rerun.sh`
+  7 runs, 0 falhas**.
+  **Pendente:** o prod (`/opt/stacks/plex`) tem `HUB=1` no `.env` mas **nenhum container de hub de
+  pé** (pin em 1.3.1, anterior ao `--executor-scripts`): o efeito só aparece quando aquele stack for
+  reimplantado, e lá o hub sobe junto com o `events.json` novo.
 - **O path direto do Sonarr morreu de vez: toda ação é command do hub (07/11/2026)** — os quatro
   ramos `HUB=0` do `sonarr-customize.py` apontavam para scripts que já não existem no repo
   (`sonarr-license-br.sh`, `translator-notify.sh`, `sonarr-prioritize-episodes.sh`,
