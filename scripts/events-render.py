@@ -36,9 +36,23 @@ Servico exigido por subscriber:
   - command  -> tabela COMMAND_SERVICE abaixo (jellyfin-refresh -> jellyfin, plex-refresh -> plex, e os
                 commands que falam com o Sonarr -> sonarr)
   - sem exigencia conhecida -> mantido, com aviso (nunca dropa em silencio)
+
+Depois do filtro por servico, duas regras cuidam da AGENDA (chave `activities`) e de quem a
+aciona — sao o mesmo problema do flavor ANIME=1, que estaciona o Sonarr:
+
+  1. Atividade cujo topico ficou sem subscriber sai. Publicar num topico sem ninguem e' trabalho
+     sem efeito: o relogio bateria uma vez por minuto numa entrega inexistente. Topico vazio por
+     desenho (ex.: `download.progress`) continua legitimo — a regra vale so' para atividade.
+  2. Subscriber `webhook` que aponta para uma atividade ausente sai. A url e' parseada e casa
+     `/activities/<slug>/(resume|run|pause)`; se `<slug>` nao esta' mais na agenda, o POST viraria
+     404 + retry a cada grab. Sem atividade declarada nao ha' o que acionar.
+
+Se a agenda ficar vazia, a chave `activities` e' removida do output: o arquivo base ja' declara o
+que existe, e lista vazia so' confunde o reconcile do hub.
 """
 import json
 import pathlib
+import re
 import sys
 from urllib.parse import urlsplit
 
@@ -63,6 +77,10 @@ COMMAND_SERVICE = {
 
 # servicos que todo deploy do stack tem, qualquer flavor.
 BASE_SERVICES = {"sonarr", "transmission", "nginx", "hub"}
+
+# url que aciona uma atividade: POST /activities/<slug>/resume|run|pause. Casa o PATH inteiro —
+# substring frouxa confundiria `/activities/x/resume` com qualquer url que cite "activities".
+ACTIVITY_URL = re.compile(r"^/activities/(?P<slug>[^/]+)/(?:resume|run|pause)/?$")
 
 
 def required_service(sub):
@@ -131,6 +149,48 @@ def merge_anime(data, anime):
             destino.append(act)
 
 
+def prune_activities(data):
+    """Regra 1: atividade cujo topico ficou sem subscriber sai da agenda.
+
+    Devolve o conjunto de slugs que sobraram (a regra 2 depende dele).
+    """
+    activities = data.get("activities") or []
+    topics = data.get("topics") or {}
+    kept = []
+    for act in activities:
+        topic = act.get("topic")
+        body = topics.get(topic)
+        if body is not None and not (body.get("subscribers") or []):
+            print(f"   atividade {act.get('slug')} fora do flavor: topico {topic} sem subscriber")
+            continue
+        kept.append(act)
+    if not kept:
+        # agenda vazia nao vai para o output: o arquivo base ja' declara o que existe
+        data.pop("activities", None)
+    else:
+        data["activities"] = kept
+    return {act.get("slug") for act in kept}
+
+
+def prune_activity_hooks(data, slugs, dropped):
+    """Regra 2: webhook que aciona atividade ausente sai (viraria 404 + retry)."""
+    for topic, body in (data.get("topics") or {}).items():
+        kept = []
+        for sub in body.get("subscribers") or []:
+            alvo = None
+            if sub.get("kind") == "webhook":
+                m = ACTIVITY_URL.match(urlsplit(sub.get("url", "")).path)
+                if m:
+                    alvo = m.group("slug")
+            if alvo is not None and alvo not in slugs:
+                label = sub.get("name", "?")
+                print(f"   {label} ({topic}) fora do flavor: atividade {alvo} nao existe aqui")
+                dropped.append(f"{topic}/{label} (atividade {alvo} ausente)")
+                continue
+            kept.append(sub)
+        body["subscribers"] = kept
+
+
 def main(argv):
     positional, stack, extras, absent, anime_flag = parse_args(argv[1:])
     if len(positional) != 2 or stack not in ("plex", "jellyfin"):
@@ -164,6 +224,11 @@ def main(argv):
             else:
                 dropped.append(f"{topic}/{label} (precisa {need})")
         body["subscribers"] = kept
+
+    # A agenda vem DEPOIS do filtro por servico: e' o resultado dele que diz se a atividade ainda
+    # tem quem a consuma e se o webhook de re-arme ainda tem o que acionar.
+    slugs = prune_activities(data)
+    prune_activity_hooks(data, slugs, dropped)
 
     pathlib.Path(dst).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     print(f"== events: {dst} gerado (stack={stack}, servicos={' '.join(sorted(present))}"

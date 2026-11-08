@@ -1029,8 +1029,9 @@ fi
 # depois que o container sobe e o config.xml e' criado — e a do Jellyfin so' depois do wizard.
 # O hub passa esses valores ao container do executor por --executor-env: sem eles, TODA entrega
 # por `command` falha com "SONARR_API_KEY nao definido" (license-br, jellyfin-refresh,
-# prioritize-episodes, progressive-import) e o evento ja' foi consumido. Por isso a gravacao e'
-# aqui: le' a key que o Sonarr gerou e recria o hub pra ele pegar o valor novo.
+# prioritize-episodes, e o progressive-import, que agora roda por tick e morre igual sem a key)
+# e o evento ja' foi consumido. Por isso a gravacao e' aqui: le' a key que o Sonarr gerou e
+# recria o hub pra ele pegar o valor novo.
 if [ "$HUB" = "1" ] && [ "$ANIME" = "1" ]; then
   # ANIME=1: nao ha' Sonarr de quem ler ApiKey, e os commands que a usavam (license-br,
   # prioritize-episodes, progressive-import) ja' sairam do events.json pelo `--without sonarr`.
@@ -1057,6 +1058,58 @@ if [ "$HUB" = "1" ] && [ "$ANIME" != "1" ]; then
   fi
   docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
     || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
+
+  # --- 8c. Relogio do progressive-import: reconcilia por ESTADO no boot ---
+  # A pausa da atividade e' estado no banco do hub e sobrevive ao restart. Se o hub volta pausado
+  # (o pack anterior terminou) e existe pack em voo, nenhum grab novo acontece para re-armar o
+  # relogio: o import progressive ficaria desligado em silencio. Reconcilia pela QUEUE do Sonarr
+  # (estado), nunca por log. Idempotente: atividade ativa (o caso normal) nao muda nada; pausada
+  # com 0 packs continua pausada, esperando o proximo grab. O hub nao publica porta — a leitura e
+  # o POST saem de dentro do container do Sonarr, que esta' na mesma rede.
+  TICK_URL="http://hub:8095/activities/progressive-import-tick"
+  TICK_STATUS=""
+  for i in $(seq 1 15); do  # ate ~30 s: o hub acabou de ser recriado
+    if TICK_JSON="$(docker exec "${NAME_PREFIX:-}sonarr" curl -s -m 10 "$TICK_URL")"; then
+      TICK_STATUS="$(printf '%s' "$TICK_JSON" | python3 -c 'import json, sys
+try:
+    print(json.load(sys.stdin).get("status", ""))
+except Exception:
+    print("")')"
+      [ -n "$TICK_STATUS" ] && break
+    fi
+    sleep 2
+  done
+  if [ -z "$TICK_STATUS" ]; then
+    echo "   AVISO: nao li o estado da atividade progressive-import-tick — relogio nao reconciliado." >&2
+  elif [ "$TICK_STATUS" != "paused" ]; then
+    echo "   progressive-import: atividade $TICK_STATUS — nada a reconciliar"
+  else
+    PACKS=""
+    if ! QUEUE_JSON="$(docker exec "${NAME_PREFIX:-}sonarr" curl -sf -m 10 \
+          -H "X-Api-Key: $CFG_SONARR" \
+          'http://127.0.0.1:8989/api/v3/queue?pageSize=250&includeEpisode=true')"; then
+      echo "   AVISO: queue do Sonarr ilegivel (curl) — relogio do progressive-import fica pausado ate o proximo grab." >&2
+    elif ! PACKS="$(printf '%s' "$QUEUE_JSON" | python3 -c 'import json, re, sys
+try:
+    q = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+hex40 = re.compile(r"^[0-9a-fA-F]{40}$")
+counts = {}
+for row in q.get("records") or []:
+    did = str(row.get("downloadId") or "")
+    if hex40.match(did):
+        counts[did.lower()] = counts.get(did.lower(), 0) + 1
+print(sum(1 for n in counts.values() if n > 1))')"; then
+      echo "   AVISO: queue do Sonarr ilegivel (JSON) — relogio do progressive-import fica pausado ate o proximo grab." >&2
+    elif [ "$PACKS" = "0" ]; then
+      echo "   progressive-import: atividade pausada e nenhum pack em voo — fica pausada ate o proximo grab"
+    elif docker exec "${NAME_PREFIX:-}sonarr" curl -sf -m 10 -X POST "$TICK_URL/resume" >/dev/null; then
+      echo "   progressive-import: relogio retomado ($PACKS pack(s) em voo na queue)"
+    else
+      echo "   AVISO: POST $TICK_URL/resume falhou — relogio segue pausado ate o proximo grab." >&2
+    fi
+  fi
 fi
 
 # ANIME=1: o Sonarr nao sobe neste deploy (profile `series` do override), entao as secoes 9 e 10

@@ -97,10 +97,25 @@
           "timeout_ms": 240000
         },
         {
+          "name": "progressive-import-arm",
+          "kind": "webhook",
+          "url": "http://hub:8095/activities/progressive-import-tick/resume",
+          "max_attempts": 3,
+          "backoff_ms": 2000,
+          "timeout_ms": 15000
+        }
+      ]
+    },
+    "import.tick": {
+      "description": "Clock of the progressive import: the activity `progressive-import-tick` publishes here every 60 s while a multi-episode pack is in flight; the command does ONE pass and pauses the clock when no pack is left, and a new grab resumes it",
+      "subscribers": [
+        {
           "name": "progressive-import",
           "kind": "command",
           "command": "progressive-import",
-          "timeout_ms": 300000
+          "max_attempts": 3,
+          "backoff_ms": 5000,
+          "timeout_ms": 60000
         }
       ]
     },
@@ -116,6 +131,25 @@
       ]
     }
   },
+  "activities": [
+    {
+      "slug": "progressive-import-tick",
+      "name": "Progressive import tick",
+      "topic": "import.tick",
+      "description": "Every 60 s: the progressive-import command does one pass over the packs in the Sonarr queue and pauses this clock when no pack is left; a new grab resumes it",
+      "action": "publish_event",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "import"
+      ],
+      "schedule": {
+        "kind": "interval",
+        "interval_seconds": 60
+      }
+    }
+  ],
   "producers": {
     "sonarr": {
       "selector": "/eventType",

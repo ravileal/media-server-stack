@@ -254,16 +254,24 @@ Verificado no e2e com grabs reais:
 ### Import progressive (assistir o E01 sem esperar o pack)
 
 O Sonarr só importa um torrent quando ele **completa**. Num pack de 12 eps o ep 1 termina de baixar
-em minutos, mas só apareceria na biblioteca no fim. O `scripts/sonarr-progressive-import.sh` (Custom
-Script, **On Grab**, installed pelo `sonarr-customize.py`) resolve: a cada
-`IMPORT_PROGRESSIVO_INTERVALO=60`s ele olha a queue da série, pega os files do pack **100%
-baixados** (`bytesCompleted == length`) e manda um `ManualImport` (API v3) só dos que ainda não estão
-na biblioteca — com o `downloadId` junto, então quando o pack completar o Sonarr entende que aqueles
-eps já foram importados (não vira "import falhou" nem re-importa).
+em minutos, mas só apareceria na biblioteca no fim. O command `progressive-import` do executor resolve:
+a cada passada ele olha a queue, pega os files do pack **100% baixados** (`bytesCompleted == length`)
+e manda um `ManualImport` (API v3) só dos que ainda não estão na biblioteca — com o `downloadId`
+junto, então quando o pack completar o Sonarr entende que aqueles eps já foram importados (não vira
+"import falhou" nem re-importa).
 
-Roda em background, com **lock por série** (um watcher por série) e sai sozinho quando a série sai da
-queue. Idempotente: pula episódios que já têm file (`episodeFileId > 0`) — o `filterExistingFiles`
-do Sonarr **não** bastou (re-submetia o mesmo ep a cada ciclo).
+Quem dá o ritmo é o hub, não um processo no Sonarr: a atividade `progressive-import-tick` publica
+`import.tick` a cada 60 s e o subscriber `progressive-import` (command, teto de 60 s) faz **uma**
+passada por tick — cada tick é um container novo, e o estado é a própria queue. Sem pack em voo o
+command **pausa a própria atividade** (`POST /activities/progressive-import-tick/pause`) e o relógio
+para: nada de uma entrega por minuto sem trabalho. O Grab re-arma pelo webhook
+`progressive-import-arm` (`POST /activities/progressive-import-tick/resume`); como o `runs_count`
+é preservado, o hub calcula o próximo slot a partir do último run (que já passou) e a primeira
+passada acontece em ~1 s, sem esperar o intervalo.
+
+Idempotente: pula episódios que já têm file (`episodeFileId > 0`) — o `filterExistingFiles` do
+Sonarr **não** bastou (re-submetia o mesmo ep a cada ciclo). Depois do `ManualImport` a espera pelo
+`episodeFileId` é **conjunta**: um GET da série a cada 2 s, com teto `IMPORT_FILE_WAIT`.
 
 Verificado no e2e com o pack real (12 eps, ~1,4 GB por ep): com o pack em ~7% e só o E01 completo,
 o E01 foi importado e apareceu na biblioteca, com o pack seguindo normalmente.
@@ -275,10 +283,13 @@ o E01 foi importado e apareceu na biblioteca, com o pack seguindo normalmente.
 - Em setups com `copyUsingHardlinks=false` (import por *move* — o padrão de alguns deploys), vale
   ligar `copyUsingHardlinks` pra importar por hardlink: sem espaço extra e sem quebrar o seed.
 
-Envs: `IMPORT_PROGRESSIVO=0` (no `sonarr-customize.py`) não desliga mais nada — a ação é o command
-`progressive-import` em `episode.grabbed` e quem decide é a topologia (`scripts/events.json`, renderizada
-por `scripts/events-render.py`); `IMPORT_PROGRESSIVO_INTERVALO`, `IMPORT_PROGRESSIVO_MAX_CICLOS`. Log:
-`sonarr/config/progressive-import.log`.
+Envs do command: `IMPORT_PASS_DEADLINE` (45 s: teto de cada passada — se estourar, o próximo tick
+continua os packs restantes), `IMPORT_FILE_WAIT` (20 s: teto da espera conjunta pelo
+`episodeFileId`) e `IMPORT_ACTIVITY_SLUG` (`progressive-import-tick`: a atividade que ele pausa sem
+pack). O intervalo (60 s) e o timeout do subscriber vivem na topologia (`scripts/events.json`,
+renderizada por `scripts/events-render.py`); `IMPORT_PROGRESSIVO=0` no `sonarr-customize.py` não
+desliga mais nada. Log: a saída de cada passada fica nas tentativas da delivery no hub
+(`GET /deliveries`).
 
 Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
 alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a queue do Transmission estiver
@@ -620,7 +631,8 @@ o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não exist
   event se perde (o producer é fire-and-forget).
 - **O path direto sai quando o hub entra:** com `HUB=1` as notifications diretas são removidas e
   nenhum script mora no container do Sonarr — quem delivery é o hub, com um subscriber
-  por ação (`translator` em `media.imported`; `progressive-import` em `episode.grabbed`;
+  por ação (`translator` em `media.imported`; `progressive-import` em `import.tick`, re-armado pelo
+  webhook `progressive-import-arm` em `episode.grabbed`;
   `license-br` em `media.added`; `prioritize-episodes` em `episode.grabbed`). Sem hub (`HUB=0`) essas ações
   simplesmente não existem (o repo não tem mais a fonte delas), e o flavor `jellyfin` **exige**
   `HUB=1` (o setup implica).
