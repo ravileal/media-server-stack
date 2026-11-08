@@ -151,6 +151,11 @@ que entrega os nameservers do management), então o resolver da zona fica fora d
 distribution group `All`, match domain `LAN_DOMAIN`) — é ele que mantém os dois lados em sincronia
 quando o peer muda de IP.
 
+Cada peer também tem nome próprio, resolvido pelo cliente do NetBird a partir da netmap (sem entrada
+no resolver): `<dns_label>.<DNS_PEER_DOMAIN>`, com `DNS_PEER_DOMAIN=internal` — então `ravipc-cachy.internal`,
+`2510dpc44g.internal`. Esse domínio tem de ficar **fora** do `LAN_DOMAIN`: a zona da LAN é wildcard para o
+ingress, e um nome de peer dentro dela responderia com o IP do ingress em vez do IP do peer.
+
 Depois:
 
 ```
