@@ -5,11 +5,15 @@
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 # ============================================================
-# progressive-import.sh — command do hub-executor
+# progressive-import.sh — command do hub-executor (one pass per tick)
 #
-# Importa os episodes de um SEASON PACK conforme cada file termina de
-# baixar — pra assistir o ep 1 sem esperar o pack inteiro. A cada INTERVALO
-# olha a queue do Sonarr DAQUELA series; para cada pack (torrent com varios eps),
+# Importa os episodes de um SEASON PACK conforme cada file termina de baixar —
+# pra assistir o ep 1 sem esperar o pack inteiro. Roda UMA passada por tick: a
+# atividade `progressive-import-tick` publica `import.tick` a cada 60 s e o
+# subscriber entrega este command com timeout_ms 60000. Nada de laco/sleep
+# longo: cada tick e um container novo e o estado e a propria queue do Sonarr.
+#
+# A passada olha a queue do Sonarr, acha os packs (torrent com varios eps),
 # pega os files 100% baixados (bytesCompleted == length) e manda um
 # ManualImport (API v3) so dos que ainda nao estao na biblioteca
 # (filterExistingFiles=true). O downloadId vai junto, entao quando o pack
@@ -17,50 +21,56 @@ export PATH
 # "import falhou" nem re-importa. O import pede importMode=hardlink: mover
 # tiraria o file do torrent em andamento.
 #
-# Input: EVENT_HUB_EVENT (JSON) com titulo, series_id e, se houver,
-#        download_id/tvdb_id.
+# Relogio: sem pack em voo, o command PAUSA a propria atividade
+# (POST /activities/<slug>/pause) e o tick para. Com pack em voo ele nao toca
+# na atividade: o proximo tick vem sozinho. Quem RETOMA e o grab (subscriber
+# webhook de `episode.grabbed`), nunca este script — aqui nunca ha resume.
+# Falha de API do Sonarr (queue ilegivel) NUNCA pausa o relogio: exit 3, o hub
+# retenta com backoff. Pausar numa falha desligaria o import em silencio.
+#
+# Input: EVENT_HUB_EVENT (JSON) OPCIONAL. O tick manda {"reason":"schedule"} e
+#        esse e o caso normal (passada global). Se o JSON trouxer `series_id`
+#        (uso manual/depuracao), a queue e filtrada por essa serie.
 # Output: importa os eps que ja terminaram e PUBLICA um Download por ep no hub
 #         (media.imported), porque o ManualImport do Sonarr nao emite webhook —
 #         sem isso o ep entra na biblioteca e nunca e traduzido.
 # APIs por env (nunca fixas no codigo):
 #   SONARR_URL, SONARR_API_KEY, TRANSMISSION_URL,
 #   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth).
-# Output: stdout/stderr (o hub guarda em tentativas.output). Sem log em file.
-# Sincrono: sem background, sem lock — o container morre quando o command
-# retorna e o timeout_ms do subscriber cobre a espera. Exit 0 em success/no-op;
-# != 0 em failure de configuracao.
-#
 # Env opcional:
-#   IMPORT_PROGRESSIVO_INTERVALO=60  segundos entre checagens
-#   IMPORT_PROGRESSIVO_MAX_CICLOS=720 limite de ciclos
-#   IMPORT_PROGRESSIVO_TIMEOUT=280   teto de relogio (s) pra sair 0 antes do
-#                                    timeout_ms do subscriber (300000 ms)
+#   HUB_URL=http://hub:8095                        hub de events/activities
+#   IMPORT_PASS_DEADLINE=45                        teto (s) desta passada; se
+#                                                  estourar, o proximo tick
+#                                                  continua os packs restantes
+#   IMPORT_ACTIVITY_SLUG=progressive-import-tick   atividade pausada sem pack
+#   IMPORT_FILE_WAIT=20                            teto (s) esperando o
+#                                                  episodeFileId aparecer
+#                                                  depois do ManualImport
+# Exit: 0 em success/no-op (mesmo importando 0 files); 3 quando a queue do
+#       Sonarr esta ilegivel (o hub retenta); != 0 so em failure de config.
 # ============================================================
 set -u
 
 SONARR_URL="${SONARR_URL:?SONARR_URL nao definido}"
 SONARR_API_KEY="${SONARR_API_KEY:?SONARR_API_KEY nao definido}"
 TRANSMISSION_URL="${TRANSMISSION_URL:?TRANSMISSION_URL nao definido}"
-INTERVALO="${IMPORT_PROGRESSIVO_INTERVALO:-60}"
-MAX_CICLOS="${IMPORT_PROGRESSIVO_MAX_CICLOS:-720}"
-DEADLINE="${IMPORT_PROGRESSIVO_TIMEOUT:-280}"
+HUB_URL="${HUB_URL:-http://hub:8095}"
+PASS_DEADLINE="${IMPORT_PASS_DEADLINE:-45}"
+ACTIVITY_SLUG="${IMPORT_ACTIVITY_SLUG:-progressive-import-tick}"
+FILE_WAIT="${IMPORT_FILE_WAIT:-20}"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
 
-# ---------- event ----------
+# ---------- event (opcional) ----------
+# O tick publica {"reason":"schedule"}: sem series_id a passada e global.
+# JSON quebrado/ausente nao e erro — so nao restringe nada.
 EVENT_JSON="${EVENT_HUB_EVENT:-}"
-if [ -z "$EVENT_JSON" ]; then
-  log "sem EVENT_HUB_EVENT — nada a fazer"
-  exit 2
+EVENT_SERIES_ID=""
+if [ -n "$EVENT_JSON" ]; then
+  EVENT_SERIES_ID=$(printf '%s' "$EVENT_JSON" \
+    | jq -r 'if type == "object" then (.series_id // empty) else empty end' 2>/dev/null)
+  [ -n "$EVENT_SERIES_ID" ] || EVENT_SERIES_ID=""
 fi
-SID=$(printf '%s' "$EVENT_JSON" | jq -r '.series_id // empty' 2>/dev/null)
-TITLE=$(printf '%s' "$EVENT_JSON" | jq -r '.title // "?"' 2>/dev/null)
-DOWNLOAD_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.download_id // empty' 2>/dev/null)
-TVDB_ID=$(printf '%s' "$EVENT_JSON" | jq -r '.tvdb_id // empty' 2>/dev/null)
-# hub de events — para onde publicamos o Download dos eps importados daqui (ver publica_importados)
-HUB_URL="${HUB_URL:-http://hub:8095}"
-
-[ -n "$SID" ] || { log "sem series_id no event — nada a fazer"; exit 0; }
 
 # ---------- RPC do Transmission (handshake do session-id) ----------
 TR_AUTH=()
@@ -92,48 +102,69 @@ tr_call() {
 # aqui fica na biblioteca so com a legenda original e nunca e traduzido (o evento simplesmente
 # nao nasce). Publicamos no topico media.imported — o mesmo caminho dos eventos nativos, entao
 # quem ja reage a ele (translator, jellyfin-refresh) reage sem saber de onde veio. Um event por
-# file, esperando o file aparecer na biblioteca (o import e async do lado do Sonarr).
-publica_evento() {  # publica_evento <path> <season> <episode>
-  local path="$1" season="${2:-0}" episode="${3:-0}" corpo s
-  corpo=$(jq -nc --arg p "$path" --arg t "$TITLE" --argjson sid "${SID:-0}" \
-                 --argjson tvdb "${TVDB_ID:-0}" --argjson se "$season" --argjson ep "$episode" \
-                 --arg h "${DOWNLOAD_ID:-}" \
+# episode, esperando o file aparecer na biblioteca (o import e async do lado do Sonarr).
+publica_evento() {  # publica_evento <path> <season> <episode> <title> <series_id> <tvdb_id> <download_id>
+  local path="$1" season="${2:-0}" episode="${3:-0}" title="$4" sid="$5" tvdb="$6" hash="$7" corpo s
+  corpo=$(jq -nc --arg p "$path" --arg t "$title" --argjson sid "${sid:-0}" \
+                 --argjson tvdb "${tvdb:-0}" --argjson se "$season" --argjson ep "$episode" \
+                 --arg h "$hash" \
     '{source:"progressive-import", event:"Download", title:$t, series_id:$sid, tvdb_id:$tvdb,
       path:$p, season:$se, episodes:$ep, download_id:$h}')
   s=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-        -d "$corpo" "$HUB_URL/events/media.imported")
-  log "series=$TITLE | Download publicado: $(basename "$path") (hub HTTP $s)"
+        -d "$corpo" "$HUB_URL/events/media.imported" 2>/dev/null)
+  log "series=$title | Download published: $(basename "$path") (hub HTTP $s)"
 }
 
-publica_importados() {  # publica_importados <payload do ManualImport>
-  local ids id ep fid path season epnum tent
-  ids=$(printf '%s' "$1" | jq -r '.files[].episodeIds[]' 2>/dev/null)
-  for id in $ids; do
-    [ -n "$id" ] || continue
-    # o hardlink do import e rapido, mas e async: espera curta (ate ~30s) pelo episodeFileId
-    ep=""; fid=""
-    for tent in $(seq 1 10); do
-      ep=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
-             "$SONARR_URL/api/v3/episode/$id" 2>/dev/null)
-      fid=$(printf '%s' "$ep" | jq -r '.episodeFileId // 0' 2>/dev/null)
-      [ -n "$fid" ] && [ "$fid" != "0" ] && break
-      sleep 3
+# Uma espera CONJUNTA pelo episodeFileId (o import e async do lado do Sonarr):
+# um GET da serie a cada 2 s, e publica o event de todo episodio do payload que
+# ja tenha file. Para quando todos tem file ou quando estoura o IMPORT_FILE_WAIT.
+publica_importados() {  # publica_importados <payload> <series_id> <title> <tvdb_id> <download_id>
+  local payload="$1" sid="$2" title="$3" tvdb="$4" hash="$5"
+  local ids id remaining resp table line fid season epnum path elapsed missing
+  ids=$(printf '%s' "$payload" | jq -r '.files[].episodeIds[]' 2>/dev/null | sort -un)
+  [ -n "$ids" ] || return 0
+  remaining="$ids"
+  elapsed=0
+  while :; do
+    resp=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
+             "$SONARR_URL/api/v3/episode?seriesId=$sid" 2>/dev/null)
+    table=$(printf '%s' "$resp" \
+      | jq -r '.[]? | [.id, (.episodeFileId // 0), (.seasonNumber // 0), (.episodeNumber // 0)] | @tsv' 2>/dev/null)
+    missing=""
+    for id in $remaining; do
+      line=$(printf '%s\n' "$table" | awk -F'\t' -v want="$id" '$1 == want {print; exit}')
+      fid=$(printf '%s' "$line" | cut -f2)
+      if [ -n "$fid" ] && [ "$fid" != "0" ]; then
+        season=$(printf '%s' "$line" | cut -f3)
+        epnum=$(printf '%s' "$line" | cut -f4)
+        path=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
+                 "$SONARR_URL/api/v3/episodefile/$fid" 2>/dev/null | jq -r '.path // empty' 2>/dev/null)
+        if [ -n "$path" ]; then
+          publica_evento "$path" "$season" "$epnum" "$title" "$sid" "$tvdb" "$hash"
+        else
+          missing="$missing $id"
+        fi
+      else
+        missing="$missing $id"
+      fi
     done
-    if [ -z "$fid" ] || [ "$fid" = "0" ]; then
-      log "series=$TITLE | ep $id ainda sem file apos a espera — Download nao publicado"
-      continue
-    fi
-    season=$(printf '%s' "$ep" | jq -r '.seasonNumber // 0' 2>/dev/null)
-    epnum=$(printf '%s' "$ep" | jq -r '.episodeNumber // 0' 2>/dev/null)
-    path=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
-             "$SONARR_URL/api/v3/episodefile/$fid" 2>/dev/null | jq -r '.path // empty' 2>/dev/null)
-    [ -n "$path" ] && publica_evento "$path" "$season" "$epnum"
+    remaining="${missing# }"
+    [ -z "$remaining" ] && break
+    [ "$elapsed" -ge "$FILE_WAIT" ] && break
+    sleep 2
+    elapsed=$((elapsed + 2))
+  done
+  for id in $remaining; do
+    log "ep $id still has no file after ${FILE_WAIT}s — event not published"
   done
 }
 
 # ---------- importa o que ja baixou de um pack ----------
-importa_pack() {  # importa_pack <hash>
-  local hash="$1" cand completos comarquivo payload n s
+# series_id/title/tvdb_id vem do PACK (nao de uma global): numa passada global
+# a queue tem varios packs e usar um $SID unico importaria a serie errada.
+importa_pack() {  # importa_pack <hash> <series_id> <title> <tvdb_id>
+  local hash="$1" sid="$2" title="$3" tvdb="$4"
+  local completos comarquivo cand payload n eps names s
   # 1. files 100% baixados do torrent (basename)
   completos=$(tr_call "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$hash\"],\"fields\":[\"files\",\"fileStats\"]}}" \
     | jq -c '[ .arguments.torrents[0] as $t
@@ -146,7 +177,7 @@ importa_pack() {  # importa_pack <hash>
   # 2. episodes que JA tem file na biblioteca -> nao re-importar
   #    (o filterExistingFiles do Sonarr nao deu conta: re-submetia o mesmo ep)
   comarquivo=$(curl -s -m 60 -H "X-Api-Key: $SONARR_API_KEY" \
-               "$SONARR_URL/api/v3/episode?seriesId=$SID" \
+               "$SONARR_URL/api/v3/episode?seriesId=$sid" \
                | jq -c '[ .[] | select((.episodeFileId // 0) > 0) | .id ]' 2>/dev/null)
   [ -n "$comarquivo" ] || comarquivo='[]'
 
@@ -157,7 +188,7 @@ importa_pack() {  # importa_pack <hash>
   [ -n "$cand" ] || return 0
 
   # 4. monta o command so com os files completos, elegiveis e sem file
-  payload=$(jq -n --argjson sid "$SID" --arg hash "$hash" --argjson comp "$completos" \
+  payload=$(jq -n --argjson sid "$sid" --arg hash "$hash" --argjson comp "$completos" \
              --argjson com "$comarquivo" --argjson cand "$cand" '
     { name: "ManualImport",
       files: [ $cand[]
@@ -180,43 +211,69 @@ importa_pack() {  # importa_pack <hash>
   if [ "$s" = "201" ] || [ "$s" = "200" ]; then
     eps=$(printf '%s' "$payload" | jq -r '[.files[].episodeIds[]] | length' 2>/dev/null)
     names=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
-    log "series=$TITLE pack=${hash:0:8} | mandei importar ${n} arq(s)/${eps} ep(s): ${names}"
+    log "series=$title pack=${hash:0:8} | sent import for ${n} file(s)/${eps} episode(s): ${names}"
     # o Sonarr nao emite webhook para ManualImport: publicamos o Download dos eps importados
-    publica_importados "$payload"
+    publica_importados "$payload" "$sid" "$title" "$tvdb" "$hash"
   else
-    log "series=$TITLE pack=${hash:0:8} | ManualImport HTTP $s"
+    log "series=$title pack=${hash:0:8} | manual import HTTP $s"
   fi
 }
 
-# ---------- ciclo (sincrono, sem background) ----------
-inicio=$(date +%s)
-log "series=$TITLE | import progressive iniciado (a cada ${INTERVALO}s, teto ${DEADLINE}s)"
+# ---------- one pass per tick ----------
+start=$(date +%s)
+log "one pass per tick (deadline ${PASS_DEADLINE}s, file wait ${FILE_WAIT}s)"
+[ -n "$EVENT_SERIES_ID" ] && log "event restricts the pass to series_id=$EVENT_SERIES_ID"
 
-# o pack do proprio event (se vier) entra primeiro — idempotente
-[ -n "$DOWNLOAD_ID" ] && importa_pack "$DOWNLOAD_ID"
+queue_url="$SONARR_URL/api/v3/queue?pageSize=250&includeEpisode=true&includeSeries=true"
+[ -n "$EVENT_SERIES_ID" ] && queue_url="$queue_url&seriesId=$EVENT_SERIES_ID"
 
-i=0
-while [ "$i" -lt "$MAX_CICLOS" ]; do
-  i=$((i + 1))
-  queue=$(curl -s -m 20 -H "X-Api-Key: $SONARR_API_KEY" \
-          "$SONARR_URL/api/v3/queue?seriesId=$SID&includeEpisode=true&pageSize=250")
-  # hashes de packs (mesmo downloadId com mais de 1 episode)
-  packs=$(printf '%s' "$queue" | jq -r '
-    [ .records[]? | select(.downloadId != null and (.downloadId | test("^[0-9a-fA-F]{40}$")))
-      | {h: .downloadId} ] | group_by(.h) | map(select(length > 1) | .[0].h) | .[]' 2>/dev/null)
-  if [ -z "$packs" ]; then
-    log "series=$TITLE | nada mais na queue — encerrando o import progressive"
-    exit 0
+queue_raw=$(curl -s -m 20 -w $'\n%{http_code}' -H "X-Api-Key: $SONARR_API_KEY" "$queue_url" 2>/dev/null)
+queue_code="${queue_raw##*$'\n'}"
+queue_body="${queue_raw%$'\n'*}"
+[ -n "$queue_code" ] || queue_code=000
+
+# "queue vazia" (JSON valido com totalRecords) e' diferente de "Sonarr falhou"
+# (HTTP != 200, HTML, corpo vazio). Falha de API nunca pausa o relogio.
+if [ "$queue_code" != "200" ] \
+   || ! printf '%s' "$queue_body" | jq -e 'type == "object" and has("totalRecords")' >/dev/null 2>&1; then
+  log "sonarr queue unavailable: $queue_code $(printf '%s' "$queue_body" | tr '\n' ' ' | cut -c1-200)"
+  exit 3
+fi
+
+# packs = mesmo downloadId (40 hex) em mais de uma linha da queue
+packs=$(printf '%s' "$queue_body" | jq -c '
+  [ (.records // [])[]
+    | select((.downloadId | type) == "string" and (.downloadId | test("^[0-9a-fA-F]{40}$")))
+    | { h: .downloadId,
+        sid: (.seriesId // .series.id // 0),
+        title: (.series.title // ""),
+        tvdb: (.series.tvdbId // 0) } ]
+  | group_by(.h)
+  | map(select(length > 1) | .[0])
+  | .[]' 2>/dev/null)
+
+if [ -z "$packs" ]; then
+  log "no pack in flight — pausing $ACTIVITY_SLUG"
+  pause_code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST \
+                 "$HUB_URL/activities/$ACTIVITY_SLUG/pause" 2>/dev/null)
+  [ -n "$pause_code" ] || pause_code=000
+  [ "$pause_code" = "200" ] || log "pause HTTP $pause_code"
+  exit 0
+fi
+
+while IFS= read -r pack; do
+  [ -n "$pack" ] || continue
+  hash=$(printf '%s' "$pack" | jq -r '.h // empty' 2>/dev/null)
+  [ -n "$hash" ] || continue
+  psid=$(printf '%s' "$pack" | jq -r '.sid // 0' 2>/dev/null)
+  ptitle=$(printf '%s' "$pack" | jq -r '.title // ""' 2>/dev/null)
+  ptvdb=$(printf '%s' "$pack" | jq -r '.tvdb // 0' 2>/dev/null)
+  importa_pack "$hash" "$psid" "$ptitle" "$ptvdb" || true
+  now=$(date +%s)
+  if [ $((now - start)) -ge "$PASS_DEADLINE" ]; then
+    log "pass deadline (${PASS_DEADLINE}s) reached — next tick continues"
+    break
   fi
-  for h in $packs; do
-    importa_pack "$h"
-  done
-  agora=$(date +%s)
-  if [ $((agora - inicio)) -ge "$DEADLINE" ]; then
-    log "series=$TITLE | teto de ${DEADLINE}s atingido — encerrando (queue ainda tem pack; idempotente)"
-    exit 0
-  fi
-  sleep "$INTERVALO"
-done
-log "series=$TITLE | atingiu o maximo de ${MAX_CICLOS} ciclos — encerrando"
+done <<< "$packs"
+
 exit 0
