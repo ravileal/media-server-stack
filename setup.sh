@@ -587,6 +587,23 @@ fi
 [ "$LAN_DOMAIN" = "-" ] && LAN_DOMAIN=""
 export LAN_DOMAIN
 
+# VPN_DOMAIN: sufixo dos nomes que o DNS do NetBird serve (o FQDN do proprio peer, ex.:
+# `<host>.<vpn-domain>`). Cada rota ganha também `<rota>.<VPN_DOMAIN>`, então
+# `http://sonarr.<host>.<vpn-domain>` cai no bloco certo em qualquer peer da VPN — o
+# `.local` nao serve para isso em cliente movel (mDNS intercepta antes do DNS). Sem o nome,
+# o pedido chega no nginx sem `server_name` casando e cai no servidor DEFAULT (UI errada).
+# Default: o FQDN que o `netbird status` reporta; `VPN_DOMAIN=-` desliga.
+if [ -z "${VPN_DOMAIN:-}" ] && [ -f .env ]; then
+  VPN_DOMAIN="$(sed -n 's/^VPN_DOMAIN=//p' .env | head -1)"
+fi
+if [ -z "${VPN_DOMAIN:-}" ] && command -v netbird >/dev/null 2>&1; then
+  NB_FQDN="$(netbird status 2>/dev/null | sed -n 's/^FQDN: *//p' | head -1)"
+  # so' o dominio que o cliente resolve: <label>.<dns_domain> -> usa o FQDN inteiro
+  [ -n "$NB_FQDN" ] && VPN_DOMAIN="$NB_FQDN"
+fi
+[ "${VPN_DOMAIN:-}" = "-" ] && VPN_DOMAIN=""
+export VPN_DOMAIN
+
 # DNS=1 (opt-in): resolver proprio para os nomes de LAN. O avahi publica so' o nome do HOST, entao
 # `plex.<LAN_DOMAIN>` nao resolve em nenhum cliente — no celular, so' resta digitar o IP. Com DNS=1
 # o servico `dns` (docker-compose.dns.yml) responde *.<LAN_DOMAIN> com o IP do ingress e o NetBird
@@ -776,6 +793,8 @@ SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 HUB_EXECUTOR_NETWORK=$HUB_EXECUTOR_NETWORK
 LAN_DOMAIN=$LAN_DOMAIN
+# sufixo dos nomes servidos pelo DNS do NetBird (vazio = so' LAN/avahi)
+VPN_DOMAIN=$VPN_DOMAIN
 # resolver dos nomes de LAN (opt-in): 1 sobe o servico dns (wildcard *.<LAN_DOMAIN> -> ingress)
 DNS=$DNS
 DNS_TARGET=$DNS_TARGET
@@ -811,8 +830,9 @@ fi
 CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="seerr.localhost"
 [ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="seerr.localhost litefin-seerr"; }
 SRC="$CONF_BASE"
-if [ -n "$LAN_DOMAIN" ]; then
-  python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf "$LAN_DOMAIN"
+if [ -n "$LAN_DOMAIN$VPN_DOMAIN" ]; then
+  python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf \
+    ${LAN_DOMAIN:+"$LAN_DOMAIN"} ${VPN_DOMAIN:+"$VPN_DOMAIN"}
   SRC="nginx/nginx.lan.conf"
 else
   rm -f nginx/nginx.lan.conf
@@ -830,7 +850,7 @@ if [ -n "$NETNS" ]; then
 else
   cp "$SRC" nginx/nginx.generated.conf
 fi
-echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} sablier=$SABLIER netns=${NETNS:-0})"
+echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} sablier=$SABLIER netns=${NETNS:-0})"
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do

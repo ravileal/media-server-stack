@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""lan-domain-render.py — adiciona os nomes de LAN (mDNS) a cada server_name.
+"""lan-domain-render.py — adiciona os nomes externos (LAN/VPN) a cada server_name.
 
 As UIs sao roteadas por Host header (sonarr.localhost). O `.localhost` so' vale na propria
-maquina: no celular ele resolve pro proprio aparelho. Este render acrescenta um segundo nome
-por rota — `sonarr.<dominio>` — que o avahi publica apontando pro host, entao o celular abre
-`http://sonarr.<dominio>:<porta>` e cai no bloco certo.
+maquina: no celular ele resolve pro proprio aparelho. Este render acrescenta um nome por
+dominio para cada rota — `sonarr.<dominio>` — entao `http://sonarr.<dominio>` cai no bloco
+certo tanto pelo avahi/DNS da LAN quanto pelo DNS do NetBird (ex.: `internal`).
 
-Sem isto o pedido do celular chega no nginx e nao casa com nenhum `server_name`: cai no
+Sem isto o pedido do cliente chega no nginx e nao casa com nenhum `server_name`: cai no
 servidor DEFAULT (no flavor jellyfin, o Jellyfin) e a UI errada abre.
 
 uso:
-  scripts/lan-domain-render.py <conf-in> <conf-out> <dominio>
+  scripts/lan-domain-render.py <conf-in> <conf-out> <dominio> [dominio...]
 
 example:
-  scripts/lan-domain-render.py nginx/nginx.conf.jellyfin nginx/nginx.lan.conf ravipc-cachy.local
+  scripts/lan-domain-render.py nginx/nginx.conf.jellyfin nginx/nginx.lan.conf \\
+      example-host.lan example-host.internal
 
 Idempotente: rodar de novo nao duplica os nomes.
 """
@@ -23,25 +24,30 @@ import sys
 
 
 def main(argv):
-    if len(argv) != 4:
+    if len(argv) < 4:
         print(__doc__)
         return 2
-    src, dst, dominio = argv[1:4]
-    dominio = dominio.lower().lstrip(".")
+    src, dst = argv[1:3]
+    dominios = [d.lower().lstrip(".") for d in argv[3:] if d and d != "-"]
 
     out = []
     for line in pathlib.Path(src).read_text().splitlines():
         m = re.match(r"(\s*server_name\s+)([^;]+)(;.*)$", line)
         if m:
             nomes = m.group(2).split()
-            # so' rotas .localhost ganham o par na LAN: `litefin-seerr` (alias interno) fica
-            extra = [f"{n.split('.')[0]}.{dominio}" for n in nomes if n.endswith(".localhost")]
+            # so' rotas .localhost ganham o par: `litefin-seerr` (alias interno) fica
+            extra = [
+                f"{n.split('.')[0]}.{dominio}"
+                for dominio in dominios
+                for n in nomes
+                if n.endswith(".localhost")
+            ]
             todos = nomes + [e for e in extra if e not in nomes]
             line = m.group(1) + " ".join(todos) + m.group(3)
         out.append(line)
 
     pathlib.Path(dst).write_text("\n".join(out) + "\n")
-    print(f"== lan-domain: {dst} gerado (dominio={dominio})")
+    print(f"== lan-domain: {dst} gerado (dominios={','.join(dominios) or 'off'})")
     return 0
 
 
