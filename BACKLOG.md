@@ -165,7 +165,8 @@ nada fora do contrato.
   executor. Maiores: `sonarr-customize.py` (160), `jellyseerr-setup.py` (91),
   `translate-episode.sh` (81), `progressive-import.sh` (54), `jellyfin-refresh.sh` (53),
   `translator/app.py` (52).
-- **legados de fora**: os 4 scripts do item 5 seguem em PT de proposito (vão ser deletados).
+- **legados de fora**: nenhum — os 4 scripts do path direto e o `scripts/jellyfin-refresh.sh`
+  (que morava no Sonarr) foram deletados em 07/11/2026; o que sobrou de PT é prosa de arquivo vivo.
 **Achados de 17/09 (levantados durante o item 7):**
 
 - `pulado:` e **contrato cruzado entre dois arquivos**: o `translator/app.py` decide skip por
@@ -1325,6 +1326,25 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **O path direto do Sonarr morreu de vez: toda ação é command do hub (07/11/2026)** — os quatro
+  ramos `HUB=0` do `sonarr-customize.py` apontavam para scripts que já não existem no repo
+  (`sonarr-license-br.sh`, `translator-notify.sh`, `sonarr-prioritize-episodes.sh`,
+  `sonarr-progressive-import.sh`), então só imprimiam um skip; e o `e2e-functional.py` ainda testava
+  aquele script e injetava um mock do AniList no `nginx.conf` (pulava sempre, e quando não pulava
+  reescrevia a config do nginx). Agora: os ramos e as constantes saíram, os flags `PRIORIZA_EPS=0` e
+  `IMPORT_PROGRESSIVO=0` avisam que **não desligam mais nada** (quem decide é a topologia em
+  `scripts/events.json`), o RUN 3 não mexe mais no nginx (o flip DSNP é provado no RUN 4 pela
+  delivery `license-br`), o `jellyfin-setup.py` perdeu o ramo direto e o template
+  `scripts/jellyfin-refresh.sh` foi deletado (o port vive em `executor/scripts/`), e `STACK=jellyfin`
+  **implica `HUB=1`** no `setup.sh` — sem hub o refresh da biblioteca simplesmente não existiria.
+  **Medido** (`scripts/e2e-rerun.sh`, 07/11/2026): **7 runs, 0 falhas** (RUN 1 deploy do zero, RUN 2
+  re-run, RUN 2b customize avulso, RUN 3 funcional, RUN 4 events, RUN 5 sablier, RUN 6 estado) — no
+  RUN 4 as **8 deliveries** assentaram em `delivered` (incluindo `license-br` x2: a do payload de
+  teste e a do **SeriesAdd real** do RUN 3, que nasce da webhook nativa do Sonarr), `scripts no
+  container do Sonarr = 0` e a notification do hub segue `Webhook -> /ingest?origem=sonarr`. A
+  implicação foi medida à parte: `STACK=jellyfin HUB=0 ./setup.sh --no-up` imprime a linha, renderiza
+  o `events.json` com o hub no flavor e grava `HUB=1` no `.env`; `STACK=plex HUB=0` continua `HUB=0`
+  e sem `events.json`. Custo: −317 linhas líquidas em 8 arquivos.
 - **`ANIME=1` virou flavor: Sonarr e seerr estacionados + lane de e2e própria (07/11/2026)** — a
   flag só acrescentava o `anime-tracker` ao lado do Sonarr, então os dois fluxos disputavam os
   mesmos releases e o `events.json` declarava commands de um Sonarr que nada configurava (o setup
