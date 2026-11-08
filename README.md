@@ -138,9 +138,20 @@ Wildcard de propósito: rota nova no nginx não pede mudança nenhuma aqui, e n�
 nomes para sair de sincronia. Variáveis no `.env`: `LAN_DOMAIN` (domínio; `-` desliga), `DNS=1`,
 `DNS_TARGET` (IP do ingress; vazio = IP da LAN detectado) e `DNS_PORT` (53).
 
-Quem consome de fora da LAN precisa receber esse resolver. No NetBird: **DNS → Add nameserver →
-Custom**, IP `<LAN_IP>`, porta 53, distribution group dos peers e match domain = `LAN_DOMAIN`
-(o peer que roteia a LAN precisa estar nesse grupo). Depois:
+Quem está **fora da LAN** (VPN) não usa esse resolver. O management entrega aos peers um resolver
+sempre no ar, hospedado no peer do servidor OCI (`/opt/netbird`, profile `dns` do compose +
+`provision-dns.sh`): ele responde `*.<LAN_DOMAIN>` com o **IP do túnel do ingress** (`100.90.8.83`),
+não com o IP da LAN — o nome resolve e conecta sem depender da rota `192.168.1.0/24` nem do
+masquerade do peer que roteia a LAN. O `dns` do stack continua servindo as máquinas da LAN (e o
+`DNS_TARGET` dele segue sendo o IP da LAN).
+
+A porta é **5353** de propósito: no IP do túnel o próprio cliente do NetBird escuta a 53 (o forwarder
+que entrega os nameservers do management), então o resolver da zona fica fora dessa porta. O
+`provision-dns.sh` cria/atualiza no management o nameserver custom (`<ip-do-peer-oci>:5353`,
+distribution group `All`, match domain `LAN_DOMAIN`) — é ele que mantém os dois lados em sincronia
+quando o peer muda de IP.
+
+Depois:
 
 ```
 http://plex.SEU-HOST.local      # porta 80 do nginx
@@ -150,8 +161,9 @@ http://sonarr.SEU-HOST.local
 Conferindo sem sair da máquina:
 
 ```bash
-dig +short @192.168.1.12 plex.SEU-HOST.local    # -> 192.168.1.12
-docker logs dns                                  # cada query respondida
+dig +short @192.168.1.12 plex.SEU-HOST.local               # LAN  -> IP do ingress na LAN
+dig +short @100.90.68.247 -p 5353 plex.SEU-HOST.local      # VPN  -> IP do túnel do ingress
+docker logs dns                                            # cada query respondida
 ```
 
 

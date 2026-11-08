@@ -1328,6 +1328,31 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **Resolver sempre no ar para o domínio da LAN, num peer do servidor OCI (08/11/2026)** — o resolver
+  do stack mora na máquina da LAN: se ela está desligada, ou se a rota `192.168.1.0/24`/masquerade do
+  peer que roteia a LAN não está de pé, o nome `plex.<domínio>` não resolve para um cliente da VPN.
+  Agora o próprio servidor OCI entra na rede como peer (`oci-dns`) e hospeda um dnsmasq
+  (`/opt/netbird`, profile `dns` do compose): ele responde **todo** nome do domínio com o IP do
+  **túnel** do ingress (`100.90.8.83`), que é o endereço que qualquer peer alcança sem passar pela
+  subnet da LAN, e o management entrega esse resolver a todos os peers (match domain = `LAN_DOMAIN`,
+  grupo `All`). O `dns` do stack continua sendo o resolver da LAN, com `DNS_TARGET` = IP da LAN: os
+  dois convivem, cada um servindo o público que o alcança.
+  **Medido:** `dig @100.90.68.247 -p 5353 plex|sonarr|nome-inventado.<domínio>` → `100.90.8.83`
+  (wildcard), `example.com` segue saindo pelo upstream; o forwarder do cliente no peer da LAN
+  (`@100.90.8.83`) devolve os mesmos nomes e `netbird status` mostra `[100.90.68.247:5353] ...
+  is Available`; `GET /web/index.html` com `Host: plex.<domínio>` e origem no IP do túnel → **200**;
+  dashboard do management em **200** e o DNS do host do OCI intacto. `provision-dns.sh` é idempotente
+  (rodado 2x: criou e depois só atualizou a entrada) e `docker compose restart dns-peer` manteve o
+  mesmo IP e o resolver respondendo.
+  **Três pitfalls, todos medidos:** (1) o cliente do NetBird ocupa a **53** no IP do túnel (é o
+  forwarder dos nameservers do management) e instala DNAT `:53 -> :5053`; servir a zona ali é
+  impossível sem briga, então o dnsmasq fica em **5353** — mesma armadilha que já tinha aparecido no
+  host da LAN; (2) `network_mode: "service:dns-peer"` deixa o resolver órfão no netns antigo quando o
+  peer reinicia sozinho (query passou a dar *connection refused* — reproduzido), então os dois rodam
+  em `network_mode: host`, onde restart de um não mexe no namespace do outro; (3) o estado do cliente
+  em 0.82 vive em `/var/lib/netbird`, não em `/etc/netbird` — sem volume ali cada recreate registra
+  **peer novo** (três `oci-dns` na lista, IPs diferentes) e o nameserver aponta para um IP morto.
+  **Pendente:** prova no celular (VPN ligada, abrir `http://plex.ravipc-cachy.local/web`).
 - **Os peers da VPN passaram a entrar no ingress — o bloqueio era o ufw, não o DNS (08/11/2026)** — o
   `plex.<domínio>` resolvia até no celular, mas a porta 80 morria: o ufw liberava 80/32400 **só** para
   `192.168.1.0/24`, e nenhuma regra de 53 existia. A primeira ideia — `DNS_TARGET=100.90.8.83`, o IP do
