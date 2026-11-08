@@ -40,8 +40,11 @@ still wanted.**
 2. **`queue_gate <when>`**, defined before the `# ---------- already there? ----------` section and called
    twice (see 4). Behaviour, in this order:
 
-   - empty `ANIME_API_URL` or empty `DOWNLOAD_ID` → log one line (`queue-gate: skipped …`) and return 0
-     without any HTTP call;
+   - empty `ANIME_API_URL` → return 0 silently: no log line and no HTTP call. The prod stack has no api
+     wired to this command, so a line per delivery would be permanent noise in the hub's attempts output;
+   - `ANIME_API_URL` set but empty `DOWNLOAD_ID` → log one line
+     (`queue-gate: skipped (no download_id in the event)`) and return 0 without any HTTP call — a real
+     misconfiguration that must stay visible;
    - `GET ${ANIME_API_URL%/}/api/v1/queue/${DOWNLOAD_ID}` capped at `ANIME_API_CURL_TIMEOUT`;
    - `200` with `.state == "cancelled"` → the download is over: when `DRY_RUN` is `false` send
      `torrent-remove` with `delete-local-data: true` for `INFO_HASH` through the existing `rpc`
@@ -115,7 +118,8 @@ run_add() {  # run_add <event-json> [extra docker env args...]
    expect the normal `added:` / `already-added:` line and `exit=0` — the gate must not block a live
    download.
 3. **Gate off** — the same cancelled-row event **without** `ANIME_API_URL`: expect the pre-T31.2A
-   behaviour (`added:` or `narrow-*` lines, no `queue-gate` line) — proof that prod is untouched.
+   behaviour (`added:` or `narrow-*` lines) and **no `queue-gate` line at all** (not even a
+   `skipped (ANIME_API_URL empty)` one) — proof that prod is untouched and stays quiet.
 4. **Fail-open** — `ANIME_API_URL=http://127.0.0.1:1` with a `published` row: expect
    `queue-gate: api unavailable` and the torrent still added.
 5. **Race** — `ANIME_API_URL` pointing at the api while the row is cancelled *after* the pre-add read:

@@ -13,18 +13,43 @@
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
+#   ANIME_API_URL     (anime-tracker base URL, e.g. http://api:8481; empty =
+#                      gate off, i.e. the prod stack, where this command is
+#                      not wired to an api)
+#   ANIME_API_CURL_TIMEOUT (default 5, seconds; cap on each queue read)
 # Output: stdout/stderr (the hub stores them in attempts.output). No log file.
 #   Log lines go to stderr on purpose: the RPC body is read by command
 #   substitution, and a log line on stdout would end up inside the JSON.
 #
 # Exit codes (the hub retries on != 0):
 #   0  torrent added (or already present) and the narrowing was applied — or no
-#      narrowing was requested
+#      narrowing was requested — OR the queue row is no longer wanted: a
+#      `cancelled` row at the pre-add read adds nothing, and one that turns
+#      `cancelled` between the read and the add has the torrent removed again.
+#      Both of those exit paths end the delivery with 0 on purpose.
 #   1  RPC failure (unreachable, HTTP != 200, Transmission refused the add/set)
 #   2  invalid event (no event JSON, no magnet and no torrent_url)
 #   3  narrowing NOT applied: metadata unavailable, no file names the episode,
 #      or the set was refused. The torrent is LEFT PAUSED so the full pack is
 #      not pulled, and the hub retries the delivery.
+#
+# Cancelled rows: when ANIME_API_URL is set, the command reads
+# `GET /api/v1/queue/<download_id>` before it touches the client
+# (`queue_gate pre-add`) and again right after a fresh add
+# (`queue_gate post-add`). `cancelled` is terminal: the api already removed
+# the torrent and its payload, so adding it back is wrong, and exiting
+# non-zero is what makes the hub retry the delivery — the very retry that
+# resurrected the torrent for ~10 minutes (T31.2-A). The cancelled path exits
+# 0 and logs `skipped: queue row <id> is cancelled — not adding (<when>)`.
+# Every other state, including `failed` (POST /retry republishes it on
+# purpose), lets the run continue untouched. An unreachable api, a timeout,
+# a 404/5xx or a body without a usable `.state` is fail-open: the command
+# logs `queue-gate: api unavailable …` and adds as before, because an api
+# that is down must never keep a real download from starting. Empty
+# ANIME_API_URL turns the gate off AND keeps it silent: no queue-gate line,
+# no HTTP call — exactly the pre-gate behaviour. That is the prod stack,
+# where this command is not wired to an api and a line per delivery would be
+# permanent noise in the hub's attempts output.
 #
 # Idempotent by design: `torrent-get` by hash first; when the torrent is
 # already there it logs `already-added` and STILL applies the narrowing on
@@ -54,9 +79,10 @@
 # metadata waits up to TRANSMISSION_ADD_METADATA_TIMEOUT (40 s) and the whole
 # script re-execs under `timeout 100`, well inside the subscriber's timeout_ms
 # (120 s) in scripts/events.json. Do not raise the subscriber timeout without
-# raising this cap. The EXIT trap stops a torrent that was started for the
-# metadata but never got a selection, so a kill mid-wait cannot leak a full
-# pack download.
+# raising this cap. The two queue reads add at most 2 × ANIME_API_CURL_TIMEOUT
+# (10 s by default) to that budget. The EXIT trap stops a torrent that was
+# started for the metadata but never got a selection, so a kill mid-wait
+# cannot leak a full pack download.
 # ============================================================
 set -euo pipefail
 
@@ -89,6 +115,13 @@ fi
 
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 CURL_TIMEOUT="${TRANSMISSION_ADD_CURL_TIMEOUT:-20}"
+# No default: an empty ANIME_API_URL means "this stack has no api wired to this
+# command" and turns the cancelled-row gate off completely (prod).
+API_URL="${ANIME_API_URL:-}"
+API_TIMEOUT="${ANIME_API_CURL_TIMEOUT:-5}"
+case "$API_TIMEOUT" in
+  ''|*[!0-9]*) API_TIMEOUT=5 ;;
+esac
 # curl binary: overridable so tests can stub the RPC without touching PATH.
 CURL_BIN="${TRANSMISSION_ADD_CURL:-curl}"
 METADATA_TIMEOUT="${TRANSMISSION_ADD_METADATA_TIMEOUT:-40}"
@@ -419,7 +452,62 @@ apply_narrow() {
   return 0
 }
 
+# ---------- cancelled-row gate ----------
+# The api owns the queue row, this command owns the delivery. A cancelled row
+# is terminal, so the delivery must end 0 — a non-zero exit is what makes the
+# hub retry and resurrect the torrent. Reads the row and, when it is
+# `cancelled`, removes the torrent (idempotent: Transmission answers success
+# for a hash it does not hold) and exits 0. Anything unexpected is fail-open.
+queue_gate() {  # queue_gate <pre-add|post-add>
+  local when="$1" code state reason resp
+  if [ -z "$API_URL" ]; then
+    # Gate off (prod): silent, so it adds no noise to every delivery.
+    return 0
+  fi
+  if [ -z "$DOWNLOAD_ID" ]; then
+    log "queue-gate: skipped (no download_id in the event) ($when)"
+    return 0
+  fi
+  if ! code=$("$CURL_BIN" -sS --max-time "$API_TIMEOUT" \
+        -o "$WORK_DIR/queue-gate.json" -w '%{http_code}' \
+        "${API_URL%/}/api/v1/queue/${DOWNLOAD_ID}" \
+        2>"$WORK_DIR/queue-gate.err"); then
+    reason=$(tr -d '\n' < "$WORK_DIR/queue-gate.err" 2>/dev/null || true)
+    log "queue-gate: api unavailable (${reason:-request failed}) — adding as before"
+    return 0
+  fi
+  if [ "$code" != "200" ]; then
+    log "queue-gate: api unavailable (HTTP $code) — adding as before"
+    return 0
+  fi
+  state=$(jq -r '.state // empty' "$WORK_DIR/queue-gate.json" 2>/dev/null || true)
+  if [ -z "$state" ]; then
+    log "queue-gate: api unavailable (no state in the response) — adding as before"
+    return 0
+  fi
+  [ "$state" = "cancelled" ] || return 0
+
+  if [ "$DRY_RUN" = true ]; then
+    log "dry-run: would torrent-remove ${INFO_HASH:-?}"
+  elif [ -n "$INFO_HASH" ]; then
+    if ! resp=$(rpc "{\"method\":\"torrent-remove\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"delete-local-data\":true}}"); then
+      # The api already removed it; failing to repeat that must not fail the
+      # delivery (the hub would retry and re-add).
+      log "queue-gate: torrent-remove failed for $INFO_HASH — the row is still cancelled, continuing"
+    fi
+  else
+    log "queue-gate: no info_hash in the event — nothing to remove (download_id=$DOWNLOAD_ID)"
+  fi
+  # Keep the EXIT trap from stopping a torrent that was just removed.
+  NARROW_STATE=cancelled
+  log "skipped: queue row $DOWNLOAD_ID is cancelled — not adding ($when)"
+  exit 0
+}
+
 # ---------- already there? ----------
+# Ask the api before the client: a cancelled row must not even get a
+# torrent-get, a session handshake or an add.
+queue_gate pre-add
 if [ -n "$INFO_HASH" ]; then
   existing=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":[\"id\",\"hashString\",\"name\",\"downloadDir\"]}}") || exit 1
   count=$(printf '%s' "$existing" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
@@ -514,6 +602,12 @@ fi
 TORRENT_PRESENT=true
 added_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-added"].name // "?"')
 log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
+
+# Re-read before narrowing: the user may have cancelled between the pre-add
+# read and the add. The add lands, this read sees `cancelled`, the torrent is
+# removed again and the delivery exits 0 instead of selecting files nobody
+# wants.
+queue_gate post-add
 
 if [ "$NARROW" = "true" ]; then
   apply_narrow || exit $?
