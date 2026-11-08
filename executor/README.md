@@ -87,7 +87,7 @@ foi feita, sai 0 com uma line explicando.
 |---------|--------|-----------|
 | `prioritize-episodes` | `episode.grabbed` | reordena a queue do Transmission da series por season/episode |
 | `license-br` | `media.added` | detecta a license BR no JustWatch e applies o Quality Profile |
-| `progressive-import` | `import.tick` (atividade `progressive-import-tick`, 60 s) | importa os files de um pack conforme terminam de baixar — one pass per tick (hub activity `progressive-import-tick`); pauses the activity when no pack is in flight |
+| `progressive-import` | `import.tick` (atividade `progressive-import-tick`, 60 s) | importa os files de um pack conforme terminam de baixar: **uma passada por tick**, sem laco, e pausa a propria atividade quando nao ha' pack em voo (quem retoma e' o grab). Prova sem docker: `tests/progressive-import.test.sh` (46 asserts, Sonarr/Transmission/hub falsos) |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |

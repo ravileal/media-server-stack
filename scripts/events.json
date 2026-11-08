@@ -136,7 +136,7 @@
       "slug": "progressive-import-tick",
       "name": "Progressive import tick",
       "topic": "import.tick",
-      "description": "Every 60 s: the progressive-import command does one pass over the packs in the Sonarr queue and pauses this clock when no pack is left; a new grab resumes it",
+      "description": "Every minute: the progressive-import command does one pass over the packs in the Sonarr queue and pauses this clock when no pack is left; a new grab resumes it. interval_minutes (not interval_seconds) so the schedule needs no hub release newer than the scheduler itself: sub-minute cadence is the only thing that requires interval_seconds",
       "action": "publish_event",
       "payload": {
         "reason": "schedule"
@@ -146,7 +146,7 @@
       ],
       "schedule": {
         "kind": "interval",
-        "interval_seconds": 60
+        "interval_minutes": 1
       }
     }
   ],
