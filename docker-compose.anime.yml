@@ -26,17 +26,11 @@ services:
       # :ro — o script so' le o ambiente; o log vai para /config/on-torrent-done.log
       - ./transmission/on-torrent-done.sh:/config/on-torrent-done.sh:ro
 
-  # O hub ganha AQUI o endereco da api, que o `transmission-add` consulta pra nao ressuscitar
-  # linha `cancelled` da fila (gate T31.2-A). A FLAG (`--executor-env ANIME_API_URL`) mora no
-  # docker-compose.hub.yml porque `command` de override REPLACE a lista inteira do base em vez de
-  # acrescentar — repetir o command aqui seria uma segunda copia da topologia do hub, e um flag
-  # novo no base sumiria em silencio neste flavor. Aqui so' entra o VALOR, que so' existe onde a
-  # api existe: `anime-tracker` e' o name do service na media_net (prefixo do container nao muda
-  # o alias), mesma forma do HUB_URL. `:-` e nao `-`: vazio no .env cairia no default e o gate
-  # desligaria em silencio num deploy ANIME=1 — o oposto do que este file existe pra garantir.
-  hub:
-    environment:
-      - ANIME_API_URL=${ANIME_API_URL:-http://anime-tracker:8481}
+  # O endereco da api do anime-tracker que o `transmission-add` consulta (gate T31.2-A da linha
+  # `cancelled`) NAO mora aqui: a flag `--executor-env ANIME_API_URL` e o default do valor ficam
+  # os dois no docker-compose.hub.yml, porque ANIME=1 ja' exige HUB=1 no setup.sh — este file
+  # nunca e' aplicado sem o hub.yml, e um default copiado para ca' seria a segunda copia do mesmo
+  # contrato (o hub.yml ganharia um flag novo e este flavor ficaria para tras em silencio).
 
   # Api do anime-tracker (NestJS): metadata/indexers/queue/importer + a UI no mesmo processo.
   #

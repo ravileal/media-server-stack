@@ -279,11 +279,11 @@ else
 fi
 
 # 3g. Gate da linha cancelada (T31.2-A): o `transmission-add` so' consegue perguntar o estado
-# da linha quando recebe a URL da api, e sao DOIS arquivos que o entregam — a FLAG no
+# da linha quando recebe a URL da api, e o contrato inteiro mora num arquivo so': a FLAG no
 # docker-compose.hub.yml (`--executor-env ANIME_API_URL`, porque `command` de override REPLACE a
-# lista do base) e o VALOR no docker-compose.anime.yml. Faltando qualquer um, o gate nasce
-# desligado e silencioso em TODO deploy: e' o tipo de buraco que nao aparece em log nenhum, por
-# isso o e2e olha o estado do container, nao a intencao do arquivo.
+# lista do base) e o DEFAULT do valor no MESMO file, colado na flag. Faltando qualquer um, o gate
+# nasce desligado e silencioso em TODO deploy: e' o tipo de buraco que nao aparece em log nenhum,
+# por isso o e2e olha o estado do container, nao a intencao do arquivo.
 HUB_CMD="$(docker inspect -f '{{json .Config.Cmd}}' "${PRE}hub" 2>/dev/null || true)"
 HUB_ENV="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${PRE}hub" 2>/dev/null || true)"
 case "$HUB_CMD" in
