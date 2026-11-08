@@ -1328,6 +1328,27 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **Os peers da VPN passaram a entrar no ingress — o bloqueio era o ufw, não o DNS (08/11/2026)** — o
+  `plex.<domínio>` resolvia até no celular, mas a porta 80 morria: o ufw liberava 80/32400 **só** para
+  `192.168.1.0/24`, e nenhuma regra de 53 existia. A primeira ideia — `DNS_TARGET=100.90.8.83`, o IP do
+  túnel — **não fecha**: o próprio cliente do NetBird escuta `:53` no IP dele (é o forwarder que entrega
+  os nameservers do management) e um publish do docker ali não consegue bind; medido no `ss` (`netbird`,
+  pid 839). E não precisa: o resolver do cliente já devolve o wildcard (`dig @100.90.8.83
+  plex.<domínio>` → `192.168.1.12`) e o cliente anuncia `Networks: 192.168.1.0/24`, então o peer chega
+  no dnsmasq pelo IP da LAN através do túnel. O dnsmasq continua publicado no IP da LAN.
+  Correção: regras de firewall para a rede da VPN — `53/udp`, `53/tcp`, `80/tcp`, `32400/tcp` a partir
+  de `100.90.0.0/16`. **Medido com a origem do túnel** (`-b 100.90.8.83` / `--interface 100.90.8.83`):
+  `dig @100.90.8.83 plex|sonarr.<domínio>` → `192.168.1.12`; `dig @192.168.1.12 hub.<domínio>` com
+  origem `100.90.8.83` → `192.168.1.12` (rc=0, é o caminho que passa pelo INPUT do ufw); `Host:
+  plex.<domínio>/web/index.html` → **200** (a raiz é 401, como sempre), `sonarr` → **200**, Plex direto
+  em `:32400/identity` → **200**; o mesmo teste pelo IP da LAN continua **200** e a LAN em si não mudou.
+  Durable no repo: `setup.sh` §7b, opt-in por `VPN_CIDR` (vazio = não toca em firewall nenhum; sem
+  `sudo -n` avisa e segue em vez de travar), `ufw` idempotente por natureza, var preservada no `.env`
+  (o `.env` é reescrito a cada run) e documentada no `.env.example`; `VPN_CIDR=100.90.0.0/16` no `.env`
+  do prod. **Pitfall:** IP do túnel não serve como `DNS_TARGET` — a porta 53 ali é do cliente da VPN.
+  **Pendente:** prova no celular (VPN ligada, `http://plex.ravipc-cachy.local/web`).
+  **Achado lateral:** o `.env` do prod tem `HUB=1` mas nenhum container de hub está no ar — `hub.<domínio>`
+  responde **502** (rota existe, serviço não roda).
 - **Os nomes de LAN passaram a resolver fora da máquina: `*.<domínio>` -> ingress (08/11/2026)** — o
   `.local` é mDNS: o avahi publica o nome do HOST e só ele, então `plex.ravipc-cachy.local` (que o
   `lan-domain-render.py` já punha em `server_name`) não resolvia em cliente nenhum — no celular, mesmo

@@ -620,6 +620,15 @@ if [ "$DNS" = "1" ] && [ -z "$DNS_TARGET" ]; then
 fi
 export DNS DNS_TARGET DNS_PORT
 
+# VPN_CIDR: rede da VPN (NetBird) que pode entrar no host pelas portas do ingress e do resolver.
+# O nginx publica em 0.0.0.0, mas o ufw so' liberava a LAN — o peer da VPN via a porta fechada
+# mesmo com a rota anunciada (`Networks:` no `netbird status`). Vazio = nao toca em firewall.
+if [ -z "${VPN_CIDR:-}" ] && [ -f .env ]; then
+  VPN_CIDR="$(sed -n 's/^VPN_CIDR=//p' .env | head -1)"
+fi
+VPN_CIDR="${VPN_CIDR:-}"
+export VPN_CIDR
+
 # SONARR_BASE: endereco do Sonarr DESTE stack, usado na espera da API e na customizacao. Tem que
 # ser a porta do proprio nginx — a do default (32560) e' a do prod, e num clone com porta
 # alternativa a espera batia no nginx de PRODUCAO (401, porque a ApiKey e' outra) ate' o timeout
@@ -771,6 +780,8 @@ LAN_DOMAIN=$LAN_DOMAIN
 DNS=$DNS
 DNS_TARGET=$DNS_TARGET
 DNS_PORT=$DNS_PORT
+# rede da VPN autorizada no firewall do host (vazio = nao mexe em firewall)
+VPN_CIDR=$VPN_CIDR
 EOF
 echo ""
 echo ".env gerado:"
@@ -894,6 +905,26 @@ if [ -d "$SEERR_CFG" ] && [ -n "$(find "$SEERR_CFG" \( ! -uid 1000 -o ! -gid 100
   docker run --rm -v "$SEERR_CFG_ABS":/c alpine:latest chown -R 1000:1000 /c >/dev/null 2>&1 \
     && echo "  seerr: dono do config ajustado para 1000:1000 (o container roda como node)" \
     || echo "  AVISO: nao ajustei o dono de $SEERR_CFG — o seerr pode falhar no boot com EACCES"
+fi
+
+# --- 7b. Firewall: portas do ingress e do resolver para a rede da VPN ---
+# O peer da VPN chega pelo IP do tunel (o nginx esta' em 0.0.0.0) ou pela rota da LAN que o cliente
+# anuncia; quem barrava era o ufw, com regra so' para 192.168.1.0/24. Idempotente: o proprio ufw
+# ignora regra repetida. Sem `sudo -n` (senha) o setup nao trava — avisa e segue.
+if [ -n "$VPN_CIDR" ]; then
+  if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
+    for _r in "53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
+              "${NGINX_HTTP_PORT:-80}:tcp:media stack nginx (vpn)" \
+              "${PLEX_PORT:-32400}:tcp:plex direto (vpn)"; do
+      _port="${_r%%:*}"; _rest="${_r#*:}"; _proto="${_rest%%:*}"; _comment="${_rest#*:}"
+      sudo -n ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
+        || echo "  AVISO: ufw recusou a regra ${_port}/${_proto} para $VPN_CIDR"
+    done
+    echo "Firewall: $VPN_CIDR liberado em ${NGINX_HTTP_PORT:-80}/tcp, ${PLEX_PORT:-32400}/tcp e 53/udp+tcp"
+  else
+    echo "!! VPN_CIDR=$VPN_CIDR definido, mas o ufw nao esta' ativo ou o sudo pede senha:"
+    echo "   sudo ufw allow from $VPN_CIDR to any port ${NGINX_HTTP_PORT:-80} proto tcp   # e 32400/tcp, 53/udp, 53/tcp"
+  fi
 fi
 
 # --- 8. Sobe o stack? ---
@@ -1462,3 +1493,4 @@ if [ "$DNS" = "1" ]; then
   echo "       fora desta maquina: registrar ${DNS_TARGET}:${DNS_PORT} como nameserver no NetBird"
   echo "       com match domain $LAN_DOMAIN; depois http://plex.$LAN_DOMAIN (porta 80 do nginx)"
 fi
+[ -n "$VPN_CIDR" ] && echo "  Firewall: $VPN_CIDR liberado no ufw em ${NGINX_HTTP_PORT:-80}, ${PLEX_PORT:-32400} e 53"
