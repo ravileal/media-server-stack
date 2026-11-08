@@ -1328,6 +1328,26 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **Os nomes de LAN passaram a resolver fora da máquina: `*.<domínio>` -> ingress (08/11/2026)** — o
+  `.local` é mDNS: o avahi publica o nome do HOST e só ele, então `plex.ravipc-cachy.local` (que o
+  `lan-domain-render.py` já punha em `server_name`) não resolvia em cliente nenhum — no celular, mesmo
+  com o NetBird de pé, só restava digitar IP. Opt-in novo `DNS=1` (`docker-compose.dns.yml`): um dnsmasq
+  que responde **todos** os nomes do domínio com o IP do ingress (`nginx:80`, que roteia por Host
+  header), sem lista de rotas para sair de sincronia — wildcard de propósito. O NetBird recebe esse
+  resolver como nameserver com match domain `LAN_DOMAIN` (grupo All), então qualquer peer alcança os
+  nomes pelo túnel; `DNS=1` sem `LAN_DOMAIN` aborta, `LAN_DOMAIN=-` desliga os dois.
+  **Medido:** `dig @192.168.1.12 plex.ravipc-cachy.local` → `192.168.1.12` (idem `sonarr` e um nome
+  inventado qualquer, prova do wildcard) e `google.com` continua saindo pelo upstream; o resolver do
+  próprio cliente NetBird (`@100.90.8.83`) devolve os mesmos nomes e `netbird status` mostra
+  `Nameservers: 1/1 Available` — a config foi **entregue ao cliente**, não só gravada no servidor. No
+  ingress, `plex.ravipc-cachy.local/web/index.html` = **200** e `sonarr.ravipc-cachy.local/` = **200**
+  (a raiz do Plex é 401 e sempre foi; o `/web` é o caminho). `./setup.sh --no-up --yes` num clone com
+  `DNS=1` grava `COMPOSE_FILE=...docker-compose.dns.yml...` e as três vars; com `DNS=0` o `COMPOSE_FILE`
+  sai idêntico ao de antes (opt-in neutro).
+  **Pitfall que custou duas rodadas:** o `/etc/dnsmasq.conf` da image liga `local-service`, e aí o
+  dnsmasq só responde à subnet do container — a query do host/celular morria em timeout com
+  `ignoring query from non-local network` no log. O `--conf-file=/dev/null` na linha de comando resolve.
+  **Pendente:** prova no celular (VPN ligada, abrir `http://plex.ravipc-cachy.local/web`).
 - **O import progressive virou relógio do hub: uma passada por tick, sem laço (08/11/2026)** — o
   command `progressive-import` dormia **280 s dentro de um worker** (o dispatcher tem quatro) só para
   voltar a olhar a queue a cada 60 s; o efeito útil era uma fração disso e o resto era container

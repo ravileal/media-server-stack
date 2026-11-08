@@ -479,6 +479,9 @@ COMPOSE_F="-f docker-compose.yml"
 [ "$ANIME" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.anime.yml"
 # o proxy vive DENTRO do hub, entao entra depois do -f do hub
 [ "$PROXY" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.proxy.yml"
+# DNS=1: resolver dos nomes de LAN (wildcard -> ingress). Servico proprio, independente do resto;
+# entra antes do -f do nginx-conf, que fica sempre por ultimo.
+[ "$DNS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.dns.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -583,6 +586,39 @@ if [ -z "${LAN_DOMAIN:-}" ]; then
 fi
 [ "$LAN_DOMAIN" = "-" ] && LAN_DOMAIN=""
 export LAN_DOMAIN
+
+# DNS=1 (opt-in): resolver proprio para os nomes de LAN. O avahi publica so' o nome do HOST, entao
+# `plex.<LAN_DOMAIN>` nao resolve em nenhum cliente — no celular, so' resta digitar o IP. Com DNS=1
+# o servico `dns` (docker-compose.dns.yml) responde *.<LAN_DOMAIN> com o IP do ingress e o NetBird
+# distribui esse resolver para os peers (nameserver com match domain = LAN_DOMAIN). Preserva a flag
+# do .env anterior, como SABLIER/HUB/ANIME.
+if [ -z "${DNS:-}" ] && [ -f .env ]; then
+  DNS="$(sed -n 's/^DNS=//p' .env | head -1)"
+fi
+DNS="${DNS:-0}"
+case "$DNS" in
+  0|1) ;;
+  *) echo "!! DNS must be 0 or 1 (got '$DNS')" >&2; exit 1 ;;
+esac
+# Sem LAN_DOMAIN o wildcard nao tem dominio para servir: as duas flags vivem juntas.
+if [ "$DNS" = "1" ] && [ -z "$LAN_DOMAIN" ]; then
+  echo "!! DNS=1 exige LAN_DOMAIN (LAN_DOMAIN=- desliga os dois)" >&2
+  exit 1
+fi
+# DNS_TARGET: IP que o wildcard devolve e onde o resolver publica. Default: o IP da LAN detectado
+# acima (o que o celular alcanca via NetBird). Preservado do .env: quem apontou um IP especifico
+# nao pode ver o setup troca'-lo pelo detectado na rodada seguinte.
+if [ -f .env ]; then
+  [ -z "${DNS_TARGET:-}" ] && DNS_TARGET="$(sed -n 's/^DNS_TARGET=//p' .env | head -1)"
+  [ -z "${DNS_PORT:-}" ] && DNS_PORT="$(sed -n 's/^DNS_PORT=//p' .env | head -1)"
+fi
+DNS_TARGET="${DNS_TARGET:-$LAN_IP}"
+DNS_PORT="${DNS_PORT:-53}"
+if [ "$DNS" = "1" ] && [ -z "$DNS_TARGET" ]; then
+  echo "!! DNS=1: nao detectei o IP da LAN; defina DNS_TARGET" >&2
+  exit 1
+fi
+export DNS DNS_TARGET DNS_PORT
 
 # SONARR_BASE: endereco do Sonarr DESTE stack, usado na espera da API e na customizacao. Tem que
 # ser a porta do proprio nginx — a do default (32560) e' a do prod, e num clone com porta
@@ -731,6 +767,10 @@ SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 HUB_EXECUTOR_NETWORK=$HUB_EXECUTOR_NETWORK
 LAN_DOMAIN=$LAN_DOMAIN
+# resolver dos nomes de LAN (opt-in): 1 sobe o servico dns (wildcard *.<LAN_DOMAIN> -> ingress)
+DNS=$DNS
+DNS_TARGET=$DNS_TARGET
+DNS_PORT=$DNS_PORT
 EOF
 echo ""
 echo ".env gerado:"
@@ -1416,4 +1456,9 @@ if [ "$ANIME" = "1" ]; then
   echo "  UIs: http://localhost:32560 (Host: anime.localhost / transmission.localhost) — ver README"
 else
   echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
+fi
+if [ "$DNS" = "1" ]; then
+  echo "  DNS: *.$LAN_DOMAIN -> ${DNS_TARGET}:${DNS_PORT} (servico dns)"
+  echo "       fora desta maquina: registrar ${DNS_TARGET}:${DNS_PORT} como nameserver no NetBird"
+  echo "       com match domain $LAN_DOMAIN; depois http://plex.$LAN_DOMAIN (porta 80 do nginx)"
 fi

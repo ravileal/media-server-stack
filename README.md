@@ -123,6 +123,38 @@ ao `/etc/hosts` (Linux) ou `C:\Windows\System32\drivers\etc\hosts` (Windows):
 
 e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 
+### Nomes de LAN fora da máquina (`DNS=1`)
+
+O `.local` da LAN é mDNS: o avahi publica só o nome do **host** (`SEU-HOST.local`), nunca o das
+rotas. `plex.SEU-HOST.local` não resolve em cliente nenhum — no celular, só resta digitar o IP.
+Com `DNS=1` o stack sobe o serviço `dns` (dnsmasq), que responde **todos** os nomes do domínio com
+o IP do ingress (`nginx:80`, que roteia por Host header):
+
+```bash
+DNS=1 ./setup.sh --yes        # LAN_DOMAIN default = <hostname>.local
+```
+
+Wildcard de propósito: rota nova no nginx não pede mudança nenhuma aqui, e não existe lista de
+nomes para sair de sincronia. Variáveis no `.env`: `LAN_DOMAIN` (domínio; `-` desliga), `DNS=1`,
+`DNS_TARGET` (IP do ingress; vazio = IP da LAN detectado) e `DNS_PORT` (53).
+
+Quem consome de fora da LAN precisa receber esse resolver. No NetBird: **DNS → Add nameserver →
+Custom**, IP `<LAN_IP>`, porta 53, distribution group dos peers e match domain = `LAN_DOMAIN`
+(o peer que roteia a LAN precisa estar nesse grupo). Depois:
+
+```
+http://plex.SEU-HOST.local      # porta 80 do nginx
+http://sonarr.SEU-HOST.local
+```
+
+Conferindo sem sair da máquina:
+
+```bash
+dig +short @192.168.1.12 plex.SEU-HOST.local    # -> 192.168.1.12
+docker logs dns                                  # cada query respondida
+```
+
+
 ## Pós-setup obrigatório (UI)
 
 1. **Plex**: se o setup criou a biblioteca, confira em app.plex.tv que a seção

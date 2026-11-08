@@ -1,0 +1,36 @@
+# Override OPCIONAL: resolver dos nomes de LAN (opt-in DNS=1).
+#
+# O `.local` da LAN e' mDNS: o avahi publica o nome do HOST (`ravipc-cachy.local`), nunca o das
+# rotas. Os nomes que scripts/lan-domain-render.py acrescenta ao nginx (`plex.<LAN_DOMAIN>`,
+# `sonarr.<LAN_DOMAIN>`...) nao resolvem em nenhum cliente que nao seja esta maquina — no celular
+# so' resta digitar o IP. Este servico responde por todos eles: um wildcard no dominio aponta
+# para o ingress (`nginx:80`), que roteia por Host header. Wildcard de proposito: rota nova no
+# nginx nao exige mexer aqui, e nao ha' lista de nomes para sair de sincronia.
+#
+# O publish e' no IP da LAN, nao em 0.0.0.0: o cliente do NetBird ja' escuta :53 no IP dele
+# (100.x.x.x) e um bind em todas as interfaces disputaria a porta com ele.
+
+services:
+  dns:
+    image: ${DNS_IMAGE:-4km3/dnsmasq:2.90-r3-alpine-latest}
+    container_name: ${NAME_PREFIX:-}dns
+    restart: unless-stopped
+    command:
+      - --keep-in-foreground
+      - --log-facility=-
+      # sem /etc/hosts nem resolv.conf do container: o que vale e' o que esta' aqui
+      - --no-hosts
+      - --no-resolv
+      # descarta o /etc/dnsmasq.conf da image: ele liga `local-service`, e o dnsmasq passa a
+      # IGNORAR query de fora da subnet do container — justamente a do celular/host
+      - --conf-file=/dev/null
+      # todo nome sob LAN_DOMAIN (o proprio dominio incluso) responde com o IP do ingress
+      - --address=/${LAN_DOMAIN:?LAN_DOMAIN e obrigatorio com DNS=1}/${DNS_TARGET:?DNS_TARGET e obrigatorio com DNS=1}
+      # fora do dominio, o resolver segue resolvendo o mundo
+      - --server=1.1.1.1
+      - --server=9.9.9.9
+    ports:
+      - "${DNS_TARGET}:${DNS_PORT:-53}:53/udp"
+      - "${DNS_TARGET}:${DNS_PORT:-53}:53/tcp"
+    networks:
+      - media_net
