@@ -131,6 +131,14 @@ if [ -f .env ]; then
   [ -z "${HUB_EXECUTOR_IMAGE:-}" ] && HUB_EXECUTOR_IMAGE="$(sed -n 's/^HUB_EXECUTOR_IMAGE=//p' .env | head -1)"
 fi
 HUB="${HUB:-0}"
+# STACK=jellyfin exige HUB=1: o refresh da biblioteca no import e' o command `jellyfin-refresh`,
+# entregue pelo hub (media.imported, series.removed e file.removed). Nao existe outro caminho — o
+# script que rodava dentro do Sonarr saiu do repo. Implica (como PROXY=1) em vez de falhar: o valor
+# e' deterministico e o operador nao tem o que decidir; o aviso fica no log do setup.
+if [ "$STACK" = "jellyfin" ] && [ "$HUB" != "1" ]; then
+  HUB=1
+  echo "   STACK=jellyfin: HUB=1 implicado (o refresh da biblioteca e' o command jellyfin-refresh)"
+fi
 HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub

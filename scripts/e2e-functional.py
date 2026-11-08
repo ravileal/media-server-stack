@@ -8,8 +8,9 @@ names/portas e2e-*.
 Valida:
   1. health do Sonarr limpo (RSS/auto-search/tv-sonarr resolvidos)
   2. auth da UI: forms + SPA abre sem login
-  3. script de license (mock do AniList no proprio nginx e2e -> flip DSNP
-     deterministico, sem depender da API real)
+  3. caminho direto da licenca: nao existe mais. O flip de profile virou o
+     command `license-br` no hub, exercitado no RUN 4 (scripts/e2e-events.sh),
+     entao o RUN 3 nao instala mock de AniList nem mexe em nginx.conf
   4. regression da corrida do monitor: add monitor=future -> politica assenta
      (espera o conjunto estabilizar, ~50-90s), nenhum ep ja' exibido monitorado,
      queue 0 (nenhum pack antigo)
@@ -33,7 +34,6 @@ import urllib.request
 
 SONARR = os.environ.get("SONARR_BASE", "http://127.0.0.1:32561").rstrip("/")
 PLEX_PORT = os.environ.get("PLEX_PORT", "32401")
-PRE = os.environ.get("NAME_PREFIX", "")
 PLEX_CT = os.environ.get("PLEX_CONTAINER", "e2e-plex")
 CLAIM = os.environ.get("E2E_PLEX_CLAIM", "")
 
@@ -67,11 +67,6 @@ def api(method: str, path: str, body: Any = None, timeout: int = 90,
         return e.code, e.read().decode()[:200]
     except Exception as e:  # noqa: BLE001
         return 0, str(e)
-
-
-def dkr(*args: str, timeout: int = 90) -> str:
-    return subprocess.run(["docker", *args], capture_output=True, text=True,
-                          timeout=timeout).stdout.strip()
 
 
 def wait_cmds_idle(timeout: int = 150) -> bool:
@@ -136,34 +131,7 @@ if not spa_ok:
     else:
         bad(f"UI do Sonarr: {spa_erro}")
 
-# ---------------------------------------------------------------- 3+4. mock + license + corrida
-# 3a. mock do AniList no proprio nginx do test (location fixa -> Disney+/Star+)
-conf = "nginx/nginx.conf"
-src = open(conf).read()
-if "/anilist-mock" not in src:
-    mock_json = ('{"data":{"Media":{"title":{"romaji":"Bleach","english":"Bleach"},'
-                 '"streamingEpisodes":[],"externalLinks":[{"site":"Star+"},'
-                 '{"site":"Crunchyroll"}]}}}')
-    anchor = "    }\n\n    # SONARR (UI usa SignalR"
-    assert anchor in src, "anchor do default server no nginx.conf"
-    block = (f"        location = /anilist-mock {{\n"
-             f"            default_type application/json;\n"
-             f"            return 200 '{mock_json}';\n"
-             f"        }}\n    }}\n\n    # SONARR (UI usa SignalR")
-    open(conf, "w").write(src.replace(anchor, block, 1))
-    subprocess.run(["docker", "restart", f"{PRE}nginx"], check=True, timeout=120)
-    time.sleep(5)
-# o script dentro do sonarr aponta pro mock
-tem_script = subprocess.run(
-    ["docker", "exec", f"{PRE}sonarr", "sh", "-c",
-     "test -f /config/scripts/sonarr-license-br.sh"],
-    capture_output=True).returncode == 0
-if tem_script:
-    dkr("exec", f"{PRE}sonarr", "sh", "-c",
-    "sed -i 's|https://graphql.anilist.co/|http://" + PRE + "nginx/anilist-mock|' "
-    "/config/scripts/sonarr-license-br.sh")
-else:
-    print("  (skip) script de licenca nao esta no container — mock do AniList pulado")
+# ---------------------------------------------------------------- 3+4. add da serie + corrida do monitor
 
 # limpa series/queue existentes
 for ser in (api("GET", "/series")[1] or []):
@@ -173,9 +141,9 @@ for item in q.get("records", []):
     api("DELETE", f"/queue/{item['id']}?removeFromClient=true&blocklist=true")
 time.sleep(2)
 
-# add Bleach: monitor=future + search nativo (profile inicial CR default; script -> DSNP)
+# add Bleach: monitor=future + search nativo (profile inicial CR default; o flip DSNP
+# e' efeito do command license-br no hub, provado no RUN 4)
 profiles = {p["name"]: p["id"] for p in api("GET", "/qualityprofile")[1]}
-rev = {v: k for k, v in profiles.items()}
 _, lookup = api("GET", f"/series/lookup?term={urllib.parse.quote('Bleach')}")
 # lookup nao-lista = a API respondeu erro (401 por chave/porta errada, 5xx, timeout). Antes isso
 # virava StopIteration e derrubava o RUN 3 com traceback, sem dizer o motivo.
@@ -213,20 +181,9 @@ if s != 201:
 SID = created["id"]
 print("  (series Bleach id=%s adicionada com monitor=future)" % SID)
 
-# aguarda o onSeriesAdd (profile via mock ~40s) + politica de monitor (~90s)
+# Efeito do onSeriesAdd (profile DSNP) e' do command license-br, provado no RUN 4 pela delivery
+# `delivered`; aqui o RUN 3 so' espera a politica de monitor assentar (~90s).
 time.sleep(50)
-s, ser = api("GET", f"/series/{SID}")
-if isinstance(ser, dict):
-    got = rev.get(ser.get("qualityProfileId"))
-    if got == "DSNP":
-        ok("script de license aplicou DSNP (mock AniList: Star+/Disney -> DSNP)")
-    elif not tem_script:
-        print("  (skip) profile apos onSeriesAdd: sem o script de licenca instalado "
-              "(HUB=0 sem hub) — o caminho direto nao existe neste repo")
-    else:
-        bad(f"profile apos onSeriesAdd: {got} (esperado DSNP)")
-else:
-    bad(f"GET series: {s}")
 
 # regression da corrida: politica future precisa desmonitorar o passado e a queue ficar 0.
 #

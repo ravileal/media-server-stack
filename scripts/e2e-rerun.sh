@@ -8,8 +8,9 @@
 #   RUN 2  setup.sh de novo (re-run: o cenario de quem ja' provisionou; flags so' do .env)
 #   RUN 2b customize a mao (fallback sem flags: nao pode apagar o gatilho do hub, nem
 #          apontar pro nginx do PROD — SONARR_BASE sai do .env do clone)
-#   RUN 3  funcional (e2e-functional.py: health, auth da UI, license com mock do AniList,
-#          regression da corrida do monitor=future, plex claimado se E2E_PLEX_CLAIM)
+#   RUN 3  funcional (e2e-functional.py: health, auth da UI, regression da corrida do
+#          monitor=future, plex claimado se E2E_PLEX_CLAIM; a licenca BR nao e' mais testada
+#          aqui — virou o command license-br, coberto pelo RUN 4)
 #   RUN 4  events (e2e-events.sh: Sonarr -> /ingest -> hub -> consumidores)
 #   RUN 5  sablier (e2e-sablier.sh: escala para zero com cold start e expiracao)
 #   RUN 6  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha

@@ -12,10 +12,8 @@ Idempotente: tudo ja feito -> nada a fazer.
 
 Env: JELLYFIN_URL (default http://127.0.0.1:32560 — nginx default server),
      JELLYFIN_PASSWORD (default admin123 — troque se expor fora da LAN),
-     SONARR_BASE (default http://127.0.0.1:32560 — p/ a notification onDownload
-     do refresh do Jellyfin; aponte pra outra port em tests, ex: 32561),
-     HUB=1 (o refresh/delete vira command do hub: nao instala o script no
-     container do Sonarr nem creates a notification direta),
+     SONARR_BASE (default http://127.0.0.1:32560 — base da API do Sonarr;
+     aponte pra outra port em tests, ex: 32561),
      JELLYFIN_AUDIO_LANG (default jpn), JELLYFIN_SUBTITLE_LANG (default por),
      JELLYFIN_SUBTITLE_MODE (default Always — subtitle sempre visivel).
 """
@@ -40,10 +38,6 @@ SUBTITLE_MODE = os.environ.get("JELLYFIN_SUBTITLE_MODE", "Always")
 SONARR_BASE = os.environ.get("SONARR_BASE", "http://127.0.0.1:32560").rstrip("/")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
-SONARR_NAME = "Jellyfin Refresh"
-SCRIPT_SRC = os.path.join(ROOT, "scripts", "jellyfin-refresh.sh")
-SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "jellyfin-refresh.sh")
-HUB_ON = os.environ.get("HUB", "0") == "1"
 # O setup exporta COMPOSE_FILE (lista de arquivos separada por `:`), que o compose le'
 # nativamente; o COMPOSE_F NAO e' exportado. Usar o COMPOSE_F aqui caia no default
 # `-f docker-compose.yml`, que nao tem o service `hub` — o `up` falhava e a recriacao do hub
@@ -239,9 +233,11 @@ if scan_id:
 else:
     bad("task de scan nao encontrada")
 
-# 3c) refresh na hora: notification CustomScript onDownload/Upgrade no Sonarr
-#     -> scripts/jellyfin-refresh.sh -> POST /Library/Refresh no Jellyfin.
-#     O scan de SCAN_MIN (3b) vira so network de seguranca.
+# 3c) refresh na hora: o refresh da biblioteca no import e' o command `jellyfin-refresh`
+#     do hub (assina media.imported, series.removed e file.removed — topologia em
+#     scripts/events.json, aplicada pelo hub). O path direto nao existe mais: nao ha'
+#     script instalado no container do Sonarr nem notification CustomScript, e a acao
+#     nao pode rodar duas vezes. O scan de SCAN_MIN (3b) vira so network de seguranca.
 
 # API key (idempotente: procura por AppName antes de create; o POST nao
 # devolve a key no body — 204 — entao lista depois)
@@ -268,101 +264,42 @@ if jf_key:
 else:
     bad(f"API key do Jellyfin nao criada (GET /Auth/Keys -> HTTP {s})")
 
-if HUB_ON:
-    # 3c) HUB=1: o refresh/delete do Jellyfin vira command do hub (o mesmo
-    #     command jellyfin-refresh assina media.imported, series.removed e
-    #     file.removed — topologia em scripts/routes.json, aplicada pelo hub). Nao
-    #     instala o script no container do Sonarr nem creates a notification: a
-    #     acao nao pode rodar duas vezes. A API key 'sonarr-refresh' (acima)
-    #     segue sendo criada — e ela que o operador usa como JELLYFIN_API_KEY
-    #     no ambiente do hub/executor.
-    #
-    # A key e' publicada no .env AQUI: o hub a repassa ao executor por --executor-env e sem
-    # ela a entrega do jellyfin-refresh falha com "JELLYFIN_API_KEY nao definido" (o evento ja'
-    # foi consumido). O hub e' recriado depois pra pegar o valor — o .env e' lido no start.
-    if jf_key:
-        env = pathlib.Path(".env")
-        if env.exists():
-            linhas = [f"JELLYFIN_API_KEY={jf_key}\n" if linha.startswith("JELLYFIN_API_KEY=") else linha
-                      for linha in env.read_text().splitlines(True)]
-            if not any(linha.startswith("JELLYFIN_API_KEY=") for linha in linhas):
-                linhas.append(f"JELLYFIN_API_KEY={jf_key}\n")
-            env.write_text("".join(linhas))
-            ok("JELLYFIN_API_KEY gravada no .env (o hub a repassa ao executor)")
-            _args = ["docker", "compose"]
-            if not COMPOSE_FILE and COMPOSE_F:
-                _args += COMPOSE_F.split()
-            # O wizard roda no HOST, entao o JELLYFIN_URL dele e' o endereco do nginx
-            # (127.0.0.1:<porta>). O executor roda na rede do compose, onde esse endereco e' o
-            # proprio localhost dele — foi assim que o jellyfin-refresh falhou com HTTP 000.
-            # Tira a variavel do ambiente do subprocesso: o compose volta ao default
-            # (`http://jellyfin:8096`, alias do servico na rede).
-            _env = {k: v for k, v in os.environ.items() if k != "JELLYFIN_URL"}
-            _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "hub"],
-                                capture_output=True, text=True, timeout=300, env=_env)
-            if _r.returncode == 0:
-                ok("hub recriado para pegar a JELLYFIN_API_KEY")
-            else:
-                bad("nao recriei o hub: "
-                    + (((_r.stderr or _r.stdout) or "").strip()[:160] or "sem saida"))
+# A API key 'sonarr-refresh' (acima) e' criada sempre: e ela que o operador usa como
+# JELLYFIN_API_KEY no ambiente do hub/executor.
+#
+# A key e' publicada no .env AQUI: o hub a repassa ao executor por --executor-env e sem
+# ela a entrega do jellyfin-refresh falha com "JELLYFIN_API_KEY nao definido" (o evento ja'
+# foi consumido). O hub e' recriado depois pra pegar o valor — o .env e' lido no start.
+if jf_key:
+    env = pathlib.Path(".env")
+    if env.exists():
+        linhas = [f"JELLYFIN_API_KEY={jf_key}\n" if linha.startswith("JELLYFIN_API_KEY=") else linha
+                  for linha in env.read_text().splitlines(True)]
+        if not any(linha.startswith("JELLYFIN_API_KEY=") for linha in linhas):
+            linhas.append(f"JELLYFIN_API_KEY={jf_key}\n")
+        env.write_text("".join(linhas))
+        ok("JELLYFIN_API_KEY gravada no .env (o hub a repassa ao executor)")
+        _args = ["docker", "compose"]
+        if not COMPOSE_FILE and COMPOSE_F:
+            _args += COMPOSE_F.split()
+        # O wizard roda no HOST, entao o JELLYFIN_URL dele e' o endereco do nginx
+        # (127.0.0.1:<porta>). O executor roda na rede do compose, onde esse endereco e' o
+        # proprio localhost dele — foi assim que o jellyfin-refresh falhou com HTTP 000.
+        # Tira a variavel do ambiente do subprocesso: o compose volta ao default
+        # (`http://jellyfin:8096`, alias do servico na rede).
+        _env = {k: v for k, v in os.environ.items() if k != "JELLYFIN_URL"}
+        _r = subprocess.run([*_args, "up", "-d", "--force-recreate", "hub"],
+                            capture_output=True, text=True, timeout=300, env=_env)
+        if _r.returncode == 0:
+            ok("hub recriado para pegar a JELLYFIN_API_KEY")
         else:
-            bad("sem .env para gravar a JELLYFIN_API_KEY")
+            bad("nao recriei o hub: "
+                + (((_r.stderr or _r.stdout) or "").strip()[:160] or "sem saida"))
     else:
-        bad("sem a API key do Jellyfin — o command jellyfin-refresh vai falhar")
-    ok("jellyfin-refresh: path direto disabled (HUB=1 — vira command do hub)")
+        bad("sem .env para gravar a JELLYFIN_API_KEY")
 else:
-    if os.path.exists(SCRIPT_SRC):
-        content = open(SCRIPT_SRC, encoding="utf-8").read() \
-            .replace("__JELLYFIN_API_KEY__", jf_key)
-        os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
-        if not os.path.exists(SCRIPT_DST) or \
-                open(SCRIPT_DST, encoding="utf-8").read() != content:
-            tmp = SCRIPT_DST + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(content)
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, SCRIPT_DST)
-            ok(f"script installed em {SCRIPT_DST}")
-        else:
-            ok("script jellyfin-refresh.sh ja installed")
-    else:
-        bad(f"template missing: {SCRIPT_SRC}")
-
-    # notification CustomScript (creates se faltar; REPARA se existir sem algum
-    # event — instalacoes feitas antes da sincronizacao de remocao precisam
-    # de PUT pra ligar onSeriesDelete/onEpisodeFileDelete)
-    EVENTS = ("onDownload", "onUpgrade", "onSeriesDelete", "onEpisodeFileDelete")
-    EVT_LABEL = "refresh no import; delete sincronizado (series/ep)"
-    s, notifs = sonarr_api("GET", "/notification")
-    notif = None
-    if isinstance(notifs, list):
-        notif = next((n for n in notifs if n.get("name") == SONARR_NAME), None)
-    if notif:
-        missing = [f for f in EVENTS if not notif.get(f)]
-        if missing:
-            body = dict(notif)
-            for f in missing:
-                body[f] = True
-            s, j = sonarr_api("PUT", f"/notification/{notif['id']}", body)
-            if s in (200, 202):
-                ok(f"notification '{SONARR_NAME}' reparada (ligados: {', '.join(missing)})")
-            else:
-                bad(f"reparar notification: HTTP {s} {j}")
-        else:
-            ok(f"notification '{SONARR_NAME}' ja existe com todos os events")
-    else:
-        body = {"name": SONARR_NAME, "implementation": "CustomScript",
-                "configContract": "CustomScriptSettings",
-                "onGrab": False, "onDownload": True, "onUpgrade": True,
-                "onSeriesDelete": True, "onEpisodeFileDelete": True,
-                "onRename": False, "onSeriesAdd": False,
-                "fields": [{"name": "path", "value": "/config/scripts/jellyfin-refresh.sh"},
-                           {"name": "arguments", "value": ""}]}
-        s, j = sonarr_api("POST", "/notification", body)
-        if s == 201:
-            ok(f"notification '{SONARR_NAME}' criada ({EVT_LABEL})")
-        else:
-            bad(f"create notification: HTTP {s} {j}")
+    bad("sem a API key do Jellyfin — o command jellyfin-refresh vai falhar")
+ok("jellyfin-refresh: nao instalado no Sonarr (a acao e' o command do hub)")
 
 # 4) user SEM password (o admin tem password obrigatoria; este entra com 1 clique
 #    no tile da tela de login — IsHidden=false mostra o tile, EnableAutoLogin

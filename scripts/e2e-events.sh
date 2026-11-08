@@ -2,7 +2,7 @@
 # e2e-events.sh — exercita a arquitetura de events no e2e.
 #
 # Depois do routing o Sonarr NAO tem script: ele manda o payload DELE (Webhook nativa)
-# pro `POST /ingest` do hub, que decide os tópicos pela table de routes (scripts/routes.json)
+# pro `POST /ingest` do hub, que decide os tópicos pela table de routes (scripts/events.json)
 # e publica com os fields no formato que os consumidores conhecem.
 # Este E2E faz o papel do Sonarr: POSTA o payload nativo (mesmo schema) e confere event ->
 # tópico pela RESPOSTA do /ingest (tópico sem subscriber não gera delivery, então a resposta

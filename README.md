@@ -275,16 +275,20 @@ o E01 foi importado e apareceu na biblioteca, com o pack seguindo normalmente.
 - Em setups com `copyUsingHardlinks=false` (import por *move* — o padrão de alguns deploys), vale
   ligar `copyUsingHardlinks` pra importar por hardlink: sem espaço extra e sem quebrar o seed.
 
-Envs: `IMPORT_PROGRESSIVO=0` (no `sonarr-customize.py`) desliga; `IMPORT_PROGRESSIVO_INTERVALO`,
-`IMPORT_PROGRESSIVO_MAX_CICLOS`. Log: `sonarr/config/progressive-import.log`.
+Envs: `IMPORT_PROGRESSIVO=0` (no `sonarr-customize.py`) não desliga mais nada — a ação é o command
+`progressive-import` em `episode.grabbed` e quem decide é a topologia (`scripts/events.json`, renderizada
+por `scripts/events-render.py`); `IMPORT_PROGRESSIVO_INTERVALO`, `IMPORT_PROGRESSIVO_MAX_CICLOS`. Log:
+`sonarr/config/progressive-import.log`.
 
 Ajustes opcionais (env no container do Sonarr): `PRIORIZA_EPS_PRIMEIROS=3` (quantos com prioridade
 alta), `PRIORIZA_EPS_BAIXOS=1` (resto com prioridade baixa — útil se a queue do Transmission estiver
 desligada), `PRIORIZA_EPS_SEQUENCIAL=0` (não mexer no download sequencial),
 `PRIORIZA_EPS_POR_ARQUIVO=0` (não selecionar file por file no pack),
 `PRIORIZA_EPS_PRIMEIROS_PACK=2` (quantos files do pack entram na frente),
-`PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a queue). Desligar a feature:
-`PRIORIZA_EPS=0` no `sonarr-customize.py`. Log: `sonarr/config/prioritize-episodes.log`.
+`PRIORIZA_EPS_TENTATIVAS=24` (tentativas de 5s esperando a queue). `PRIORIZA_EPS=0` no
+`sonarr-customize.py` não desliga mais nada: a ação é o command `prioritize-episodes` em
+`episode.grabbed`, e quem decide é a topologia (`scripts/events.json`, renderizada por
+`scripts/events-render.py`). Log: `sonarr/config/prioritize-episodes.log`.
 
 ## Seerr/Seerr na variante Plex (pedidos de mídia com o Plex)
 
@@ -316,9 +320,9 @@ request handler do Plex estiver travado (o log do Plex mostra `GET /` com token 
 ## translator — tradução automática da subtitle (EN→PT-BR)
 
 Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
-Fluxo: notification CustomScript do Sonarr no import (`onDownload`/`onUpgrade`) →
-`scripts/translator-notify.sh` avisa o serviço (`http://translator:8080/translate`, fire-and-forget)
-→ o serviço roda `scripts/translate-episode.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
+Fluxo: quem entrega é o hub — o subscriber `translator` do tópico `media.imported`
+(`scripts/events.json`) faz `POST http://translator:8080/events` (fire-and-forget) → o serviço roda
+`scripts/translate-episode.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
 porteiro de QA) → mux com **mkvmerge** e **verificação antes de substituir** (duração,
 nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o file fica intacto.
 
@@ -338,7 +342,7 @@ smoke test de tradução no próprio build:
 - O serviço mora no profile `ptbr` do compose — um `docker compose up -d` normal não o sobe.
 - Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
 - Testar o hook sem importar nada:
-  `docker exec -e sonarr_eventtype=Test sonarr /config/scripts/translator-notify.sh`.
+  `docker exec translator curl -G --data-urlencode "path=/animes/.../ep.mkv" http://127.0.0.1:8080/translate`.
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
   e o file é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
 
@@ -516,12 +520,15 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 | `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/event-hub:${HUB_VERSION}`, SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
-| `scripts/routes.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
+| `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
 
 ### Como ligar/desligar (opt-in idempotente)
 
     HUB=1 ./setup.sh     # puxa a image publicada do hub (GHCR) e applies o override
     HUB=0 ./setup.sh     # volta ao stack sem o hub
+
+Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import, refresh
+da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda sem hub (o setup implica `HUB=1`).
 
 - Ajustes por env: `HUB_VERSION` (tag do hub usada pelo stack, default em `setup.sh`), `HUB_IMAGE`
   (override completo; `event-hub:local` volta a construir do fonte em `HUB_DIR`), `HUB_DIR`
@@ -600,22 +607,23 @@ o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não exist
 
 ### Arquitetura de events (quem publica / quem consome)
 
-- **Um hook só no Sonarr** (`sonarr-bus-notify.sh`, notification `Hub: all events`): mapeia
-  `sonarr_eventtype` → tópico e publica. Tópicos: `media.imported` (Download/Upgrade),
+- **O Sonarr não tem script**: ele manda o payload **nativo** por uma notification Webhook nativa para
+  `POST /ingest?origem=sonarr` e o hub roteia por `eventType`. Tópicos: `media.imported` (Download/Upgrade),
   `episode.grabbed` (Grab), `media.added` (SeriesAdd), `series.removed` (SeriesDelete),
   `file.removed` (EpisodeFileDelete), `file.renamed` (Rename) e `subtitle.status`
   (publicado pelo próprio `translator` depois de traduzir, ok ou failure).
-- **A topologia mora em `scripts/routes.json`** (seção `topics`) e o **hub applies no boot**
+- **A topologia mora em `scripts/events.json`** (seção `topics`) e o **hub applies no boot**
   (reconcile **aditivo**: creates o que falta, updates o que divergiu, **nunca remove** — um typo no
   file não pode apagar subscriber). Se o file citar tópico que não existe na seção `topics`,
   o hub **recusa subir**: melhor não subir do que subir cego. O tópico
   precisa existir **antes** — ingest de tópico missing devolve **404** e o
   event se perde (o producer é fire-and-forget).
 - **O path direto sai quando o hub entra:** com `HUB=1` as notifications diretas são removidas e
-  os scripts não são mais instalados no container do Sonarr — quem delivery é o hub, com um subscriber
-  por ação (`translator` e `progressive-import` em `media.imported`; `license-br` em
-  `media.added`; `prioritize-episodes` em `episode.grabbed`). Com `HUB=0` o direto continua,
-  senão o serviço ficaria sem delivery.
+  nenhum script mora no container do Sonarr — quem delivery é o hub, com um subscriber
+  por ação (`translator` em `media.imported`; `progressive-import` em `episode.grabbed`;
+  `license-br` em `media.added`; `prioritize-episodes` em `episode.grabbed`). Sem hub (`HUB=0`) essas ações
+  simplesmente não existem (o repo não tem mais a fonte delas), e o flavor `jellyfin` **exige**
+  `HUB=1` (o setup implica).
 - **E2E:** `scripts/e2e-events.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de event, e confere o tópico
   de cada um, a delivery pelo hub e a ausência do path direto.
 

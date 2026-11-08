@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
 """sonarr-customize.py — configura o Sonarr inteiro (idempotente).
 
-Garante o download client Transmission + indexer Nyaa (creates se faltar, testa
-na createsção), custom formats, os 4 profiles (CR default/DSNP/AMZ/Generic) com
-os scores da matriz em sonarr/profiles.json, remove profiles padrão não usados,
-creates a notification CustomScript (onSeriesAdd) e instala o script de licença BR.
-Com HUB=1 a notification `Hub: all events` e' uma Webhook NATIVA apontando para
-http://hub:8095/ingest?origem=sonarr (o hub roteia por eventType; nenhum script mora no container do
-Sonarr). O `?origem=` nao e' decorativo: com mais de um producer na topologia (sonarr + translator,
-e transmission no flavor com ANIME=1) o `/ingest` recusa o POST ambíguo com 400 e o Sonarr marca a
-notification como invalida — ela some da API e nenhum event do Sonarr nasce. E DESLIGA o path
-direto: remove a notification `PT-BR Subs → Tradução`
-(quem delivery a tradução passa a ser o hub, com o translator subscriber de
-`media.imported`; a topologia mora em scripts/events.json e o hub applies no boot), as três
-notifications diretas que viram command do hub (`Licença BR → Profile`,
-`Prioritize Episodes (queue)`, `Import Progressive (pack)`) e a `Jellyfin Refresh`
-(que vira o command jellyfin-refresh), sem install os scripts correspondentes no
-container do Sonarr (a ação não pode rodar duas vezes). Também limpa os scripts
-mortos do container (sonarr-license-br.sh, sonarr-prioritize-episodes.sh,
-sonarr-progressive-import.sh, translator-notify.sh) e o log bus-notify.log.
-Com HUB=0 as três continuam no path direto.
-Sem o hub (HUB=0) o translator ainda usa o path direto: com PTBR_SUBS=1 instala
-o notify do translator (onDownload/onUpgrade), que pede a tradução EN->PT-BR da
-subtitle embutida no event de import.
-Instala também o sonarr-prioritize-episodes.sh (onGrab), que reordena a queue do
-Transmission por episódio — os primeiros eps de uma série new baixam primeiro
-(PRIORIZA_EPS=0 desliga).
-E o sonarr-progressive-import.sh (onGrab), que importa os eps de um season pack
-conforme cada file termina, pra assistir o ep 1 sem esperar o pack inteiro
-(IMPORT_PROGRESSIVO=0 desliga).
+Garante o download client Transmission + indexer Nyaa (cria se faltar, testa
+na criação), custom formats, os 4 profiles (CR default/DSNP/AMZ/Generic) com
+os scores da matriz em sonarr/profiles.json, remove profiles padrão não usados
+e mantém a notification nativa do hub quando HUB=1.
+
+As ações que antes viviam no path direto — licença BR, prioritize-episodes,
+progressive-import, o translator e o jellyfin-refresh — são commands/subscribers
+do hub: a topologia mora em scripts/events.json e o hub aplica no boot. Nenhum
+script mora no container do Sonarr. Com HUB=1 a notification `Hub: all events`
+e' uma Webhook NATIVA apontando para
+http://hub:8095/ingest?origem=sonarr (o hub roteia por eventType). O `?origem=`
+nao e' decorativo: com mais de um producer na topologia (sonarr + translator,
+e transmission no flavor com ANIME=1) o `/ingest` recusa o POST ambíguo com 400
+e o Sonarr marca a notification como invalida — ela some da API e nenhum event
+do Sonarr nasce. Com HUB=1 também saem as notifications diretas que viraram
+command do hub (`Licença BR → Profile`, `Prioritize Episodes (queue)`,
+`Import Progressive (pack)`, `PT-BR Subs → Tradução` e `Jellyfin Refresh`), e os
+scripts mortos do path direto são limpos do container (a tupla MORTOS lista os
+nomes) junto do log bus-notify.log.
+
+Sem hub (HUB=0) não há essas ações: o repo não tem mais a fonte delas. Os flags
+antigos PRIORIZA_EPS e IMPORT_PROGRESSIVO não desligam mais nada — quem decide
+e' a topologia (scripts/events.json + o render do deploy).
 
 Uso (repo root):  python3 scripts/sonarr-customize.py
 Env: SONARR_BASE (ambiente -> .env do stack -> default http://127.0.0.1:32560) — via nginx
@@ -38,7 +33,6 @@ Env: SONARR_BASE (ambiente -> .env do stack -> default http://127.0.0.1:32560) �
 import json
 import os
 import re
-import shutil
 import time
 import urllib.request
 import uuid
@@ -73,17 +67,6 @@ BASE = (os.environ.get("SONARR_BASE") or _flag_do_env("SONARR_BASE")
 API = BASE + "/api/v3"
 CONFIG_XML = os.path.join(ROOT, "sonarr", "config", "config.xml")
 TARGETS = {"CR default", "DSNP", "AMZ", "Generic"}
-SCRIPT_SRC = os.path.join(ROOT, "scripts", "sonarr-license-br.sh")
-SCRIPT_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-license-br.sh")
-PTBR_SRC = os.path.join(ROOT, "scripts", "translator-notify.sh")
-PTBR_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "translator-notify.sh")
-PTBR_ON = (os.environ.get("PTBR_SUBS") or _flag_do_env("PTBR_SUBS")) == "1"
-PRIORIZA_SRC = os.path.join(ROOT, "scripts", "sonarr-prioritize-episodes.sh")
-PRIORIZA_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-prioritize-episodes.sh")
-PRIORIZA_ON = (os.environ.get("PRIORIZA_EPS") or _flag_do_env("PRIORIZA_EPS") or "1") not in ("0", "false", "no")
-IMP_SRC = os.path.join(ROOT, "scripts", "sonarr-progressive-import.sh")
-IMP_DST = os.path.join(ROOT, "sonarr", "config", "scripts", "sonarr-progressive-import.sh")
-IMP_ON = (os.environ.get("IMPORT_PROGRESSIVO") or _flag_do_env("IMPORT_PROGRESSIVO") or "1") not in ("0", "false", "no")
 # O hook `sonarr-bus-notify.sh` foi APOSENTADO: o Sonarr manda o payload dele por uma
 # notification Webhook nativa direto pro `POST /ingest?origem=sonarr` do hub, que roteia por
 # `eventType` pela table de routes (scripts/events.json). Nenhum script mora no container.
@@ -608,13 +591,12 @@ def main():
     else:
         print(f"  profiles target incompletos ({len(have & TARGETS)}/4) — nada removido")
 
-    # 6) as TRES acoes que o hub passa a entregar por command (license-br em
-    #    media.added, prioritize-episodes em episode.grabbed, progressive-import
-    #    em media.imported — topologia em scripts/routes.json, aplicada pelo hub) tem path
-    #    direto no Sonarr. Com HUB=1 as notifications diretas saem e os scripts
-    #    nao sao instalados no container (senao a acao roda duas vezes). Com HUB=0
-    #    o comportamento de hoje e mantido.
-    existing_n = {n["name"] for n in get("/notification")}
+    # 6) as acoes que nascem no add e no grab (license-br em media.added,
+    #    prioritize-episodes e progressive-import em episode.grabbed) sao commands do
+    #    hub: a topologia mora em scripts/events.json e o hub aplica no boot. Com
+    #    HUB=1 as notifications diretas saem (senao a acao roda duas vezes) e nenhum
+    #    script e' instalado no container. Com HUB=0 nao ha' essas acoes — o repo nao
+    #    tem mais a fonte delas.
     if HUB_ON:
         _remove_notification("Licença BR → Profile",
                              "quem delivery e o hub via media.added (command license-br)")
@@ -624,41 +606,15 @@ def main():
                              "quem delivery e o hub via media.imported (command progressive-import)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
               "(HUB=1 — viram commands do hub)")
-    elif not os.path.exists(SCRIPT_SRC):
-        # Sem hub o caminho direto precisa do script, e ele nao existe neste repo: a versao viva
-        # da acao e' o command `license-br` do executor, entregue pelo hub em media.added. Sem hub
-        # E sem o script, pular e' melhor que derrubar o setup inteiro (era o que acontecia:
-        # FileNotFoundError aqui abortava toda a configuracao do Sonarr).
-        print("  licenca BR: sem hub (HUB=0) e sem scripts/sonarr-license-br.sh — notification")
-        print("             CustomScript nao instalada (a acao existe como command do hub)")
     else:
-        # 6a) script de license PRIMEIRO (a notification valida o path no container)
-        os.makedirs(os.path.dirname(SCRIPT_DST), exist_ok=True)
-        if not os.path.exists(SCRIPT_DST):
-            shutil.copy(SCRIPT_SRC, SCRIPT_DST)
-            os.chmod(SCRIPT_DST, 0o755)
-            print(f"  script copiado pra {SCRIPT_DST}")
-        else:
-            print("  script de license: ja installed")
+        print("  licenca BR: sem hub (HUB=0) nao ha' acao — ela e' o command license-br, "
+              "entregue pelo hub")
 
-        # 6b) notification CustomScript (onSeriesAdd)
-        if "Licença BR → Profile" not in existing_n:
-            body = {"name": "Licença BR → Profile", "implementation": "CustomScript",
-                    "configContract": "CustomScriptSettings",
-                    "onGrab": False, "onDownload": False, "onImport": False,
-                    "onRename": False, "onSeriesAdd": True, "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path", "value": "/config/scripts/sonarr-license-br.sh"},
-                               {"name": "arguments", "value": ""}]}
-            s, j = post("/notification", body)
-            print(f"  notification Licença BR → Profile: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-        else:
-            print("  notification Licença BR → Profile: ja existe")
-
-    # 8) translator: com o hub enabled (HUB=1) a delivery passa a ser por
-    #    assinatura do topic media.imported (scripts/bus-provisionar.py) e o
-    #    path DIRETO e disabled — a notification 'PT-BR Subs → Tradução'
-    #    (translator-notify.sh) e removida (idempotente). Sem o hub (HUB=0) ele e
-    #    o unico path, entao continua sendo criado quando PTBR_SUBS=1.
+    # 8) translator: com o hub (HUB=1) a delivery passa a ser por assinatura do
+    #    topic media.imported (scripts/events.json) e o path DIRETO nao existe mais —
+    #    a notification 'PT-BR Subs → Tradução' e removida (idempotente). Sem o hub
+    #    (HUB=0) tambem nao ha' traducao: ela e' subscriber do hub e o repo nao tem
+    #    mais a fonte.
     if HUB_ON:
         for n in get("/notification"):
             if n.get("name") == "PT-BR Subs → Tradução":
@@ -669,37 +625,18 @@ def main():
                 break
         else:
             print("  notification direta 'PT-BR Subs → Tradução': ja missing")
-    elif PTBR_ON and not os.path.exists(PTBR_SRC):
-        print("  translator: PTBR_SUBS=1 mas scripts/translator-notify.sh nao existe — "
-              "notification nao instalada (a acao existe como command do hub)")
-    elif PTBR_ON:
-        if not os.path.exists(PTBR_DST):
-            shutil.copy(PTBR_SRC, PTBR_DST)
-            os.chmod(PTBR_DST, 0o755)
-            print(f"  script translator-notify.sh copiado pra {PTBR_DST}")
-        else:
-            print("  script translator-notify.sh: ja installed")
-        if "PT-BR Subs → Tradução" not in existing_n:
-            body = {"name": "PT-BR Subs → Tradução", "implementation": "CustomScript",
-                    "configContract": "CustomScriptSettings",
-                    "onGrab": False, "onDownload": True, "onImport": False,
-                    "onUpgrade": True, "onRename": False, "onSeriesAdd": False,
-                    "onEpisodeFileDelete": False,
-                    "fields": [{"name": "path", "value": "/config/scripts/translator-notify.sh"},
-                               {"name": "arguments", "value": ""}]}
-            s, j = post("/notification", body)
-            print(f"  notification PT-BR Subs → Tradução: {'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-        else:
-            print("  notification PT-BR Subs → Tradução: ja existe")
     else:
-        print("  translator: notify nao installed (rode com PTBR_SUBS=1 pra ativar)")
+        print("  translator: sem hub (HUB=0) nao ha' traducao — ela e' o subscriber do hub "
+              "em media.imported")
 
-    # 8b) hub de events (HUB=1): UMA notification com TODOS os events aponta pro
-    #     sonarr-bus-notify.sh, que publica um topic por event no hub
+    # 8b) hub de events (HUB=1): UMA notification Webhook NATIVA com TODOS os events
+    #     aponta direto pro `POST /ingest?origem=sonarr`; nenhum script mora no
+    #     container. O hub publica um topic por event
     #     (media.imported, media.added, episode.grabbed, series.removed,
-    #     file.removed, file.renamed). Os consumidores passam a assinar o
-    #     topic em vez de cada um ser chamado direto pelo hook.
-    #     Topologia (topics + subscribers): scripts/bus-provisionar.py.
+    #     file.removed, file.renamed) e os consumidores assinam o topic em vez de
+    #     cada um ser chamado direto pelo Sonarr.
+    #     Topologia (topics + subscribers): scripts/events.json, renderizada por
+    #     flavor em scripts/events-render.py e reconciliada pelo hub no boot.
     #
     #     Limpa tambem a notification legada "PT-BR Subtitles" (name antigo do
     #     path direto) e a "Bus: media.imported" (name antigo, so
@@ -745,71 +682,16 @@ def main():
         for morto in MORTOS:
             _remove_file(morto, "path direto substituido pelo hub")
 
-    # 9) prioritize os primeiros episodes na queue do download client (default ON):
-    #    no Grab, o script reordena a queue do Transmission por SxxExx e da
-    #    prioridade alta de banda aos primeiros. PRIORIZA_EPS=0 desliga.
-    if PRIORIZA_ON:
-        if HUB_ON:
-            print("  prioritize-episodes: path direto disabled (HUB=1 — vira command "
-                  "prioritize-episodes em episode.grabbed); script nao installed")
-        elif not os.path.exists(PRIORIZA_SRC):
-            print("  prioritize-episodes: sem hub (HUB=0) e sem "
-                  "scripts/sonarr-prioritize-episodes.sh — notification nao instalada")
-        else:
-            if not os.path.exists(PRIORIZA_DST):
-                shutil.copy(PRIORIZA_SRC, PRIORIZA_DST)
-                os.chmod(PRIORIZA_DST, 0o755)
-                print(f"  script sonarr-prioritize-episodes.sh copiado pra {PRIORIZA_DST}")
-            else:
-                print("  script sonarr-prioritize-episodes.sh: ja installed")
-            if "Prioritize Episodes (queue)" not in existing_n:
-                body = {"name": "Prioritize Episodes (queue)", "implementation": "CustomScript",
-                        "configContract": "CustomScriptSettings",
-                        "onGrab": True, "onDownload": False, "onImport": False,
-                        "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
-                        "fields": [{"name": "path",
-                                    "value": "/config/scripts/sonarr-prioritize-episodes.sh"},
-                                   {"name": "arguments", "value": ""}]}
-                s, j = post("/notification", body)
-                print(f"  notification Prioritize Episodes (queue): "
-                      f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-            else:
-                print("  notification Prioritize Episodes (queue): ja existe")
-    else:
-        print("  prioritize-episodes: disabled (PRIORIZA_EPS=0)")
-
-    # 10) import progressive: num season pack em andamento, importa cada ep na
-    #     biblioteca assim que o file termina de baixar — da pra assistir o
-    #     ep 1 sem esperar o pack inteiro. IMPORT_PROGRESSIVO=0 desliga.
-    if IMP_ON:
-        if HUB_ON:
-            print("  progressive-import: path direto disabled (HUB=1 — vira command "
-                  "progressive-import em episode.grabbed); script nao installed")
-        elif not os.path.exists(IMP_SRC):
-            print("  progressive-import: sem hub (HUB=0) e sem "
-                  "scripts/sonarr-progressive-import.sh — notification nao instalada")
-        else:
-            if not os.path.exists(IMP_DST):
-                shutil.copy(IMP_SRC, IMP_DST)
-                os.chmod(IMP_DST, 0o755)
-                print(f"  script sonarr-progressive-import.sh copiado pra {IMP_DST}")
-            else:
-                print("  script sonarr-progressive-import.sh: ja installed")
-            if "Import Progressive (pack)" not in existing_n:
-                body = {"name": "Import Progressive (pack)", "implementation": "CustomScript",
-                        "configContract": "CustomScriptSettings",
-                        "onGrab": True, "onDownload": False, "onImport": False,
-                        "onRename": False, "onSeriesAdd": False, "onEpisodeFileDelete": False,
-                        "fields": [{"name": "path",
-                                    "value": "/config/scripts/sonarr-progressive-import.sh"},
-                                   {"name": "arguments", "value": ""}]}
-                s, j = post("/notification", body)
-                print(f"  notification Import Progressive (pack): "
-                      f"{'criada' if s == 201 else f'FALHOU HTTP {s} {j}'}")
-            else:
-                print("  notification Import Progressive (pack): ja existe")
-    else:
-        print("  progressive-import: disabled (IMPORT_PROGRESSIVO=0)")
+    # 9) prioritize-episodes e progressive-import nascem no Grab e sao commands do hub
+    #    (episode.grabbed): quem decide e' a topologia (scripts/events.json + o render do
+    #    deploy). O path direto morreu com a fonte — nao ha' script a instalar nem
+    #    notification a criar. Os flags antigos nao desligam mais nada; o aviso fica pra
+    #    quem ainda tenta desligar por eles.
+    for _flag, _acao in (("PRIORIZA_EPS", "prioritize-episodes"),
+                         ("IMPORT_PROGRESSIVO", "progressive-import")):
+        _valor = (os.environ.get(_flag) or _flag_do_env(_flag) or "1").strip().lower()
+        if _valor in ("0", "false", "no"):
+            print(f"  {_flag}=0 ignorado: a acao e' o command {_acao} (topologia do hub)")
 
     print("== Sonarr customizado (formats/profiles/notification prontos) ==")
 
