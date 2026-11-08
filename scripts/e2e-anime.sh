@@ -8,7 +8,8 @@
 #            hook do transmission, profile `series`) — tem de chegar em "== Pronto =="
 #     RUN 2  setup.sh de novo, com as flags vindas SO' do .env (o cenario de quem ja' provisionou)
 #     RUN 3  estado: containers, Sonarr/seerr estacionados, rotas do nginx, events.json, hook,
-#            hub com download.completed, DB do tracker
+#            hub com download.completed (e com ANIME_API_URL pra ligar o gate da linha
+#            cancelada no transmission-add), DB do tracker
 #     RUN 4  fluxo real: release -> queue -> download.queued -> transmission-add -> torrent
 #            completo -> script-torrent-done -> hub download.completed -> importer -> arquivo na
 #            biblioteca -> media.imported -> command jellyfin-refresh
@@ -276,6 +277,23 @@ if [ -f anime-data/anime-tracker.db ]; then
 else
   failure "anime-data/anime-tracker.db nao existe"
 fi
+
+# 3g. Gate da linha cancelada (T31.2-A): o `transmission-add` so' consegue perguntar o estado
+# da linha quando recebe a URL da api, e sao DOIS arquivos que o entregam — a FLAG no
+# docker-compose.hub.yml (`--executor-env ANIME_API_URL`, porque `command` de override REPLACE a
+# lista do base) e o VALOR no docker-compose.anime.yml. Faltando qualquer um, o gate nasce
+# desligado e silencioso em TODO deploy: e' o tipo de buraco que nao aparece em log nenhum, por
+# isso o e2e olha o estado do container, nao a intencao do arquivo.
+HUB_CMD="$(docker inspect -f '{{json .Config.Cmd}}' "${PRE}hub" 2>/dev/null || true)"
+HUB_ENV="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${PRE}hub" 2>/dev/null || true)"
+case "$HUB_CMD" in
+  *'"ANIME_API_URL"'*) ok "hub: --executor-env ANIME_API_URL no command" ;;
+  *) failure "hub sem --executor-env ANIME_API_URL no command ($(printf '%s' "$HUB_CMD" | head -c 120))" ;;
+esac
+case "$HUB_ENV" in
+  *"ANIME_API_URL=http://anime-tracker:8481"*) ok "hub: ANIME_API_URL=http://anime-tracker:8481 (gate do transmission-add ligado)" ;;
+  *) failure "hub sem ANIME_API_URL do anime-tracker — gate da linha cancelada fica desligado" ;;
+esac
 
 # --- RUN 4: fluxo real -------------------------------------------------------------
 # Um release de verdade atravessa o stack inteiro:
