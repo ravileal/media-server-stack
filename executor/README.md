@@ -62,7 +62,7 @@ Variaveis opcionais de cada command:
 |---------|---------------------|
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
-| `progressive-import` | `IMPORT_PASS_DEADLINE` (45 s: teto de cada passada), `IMPORT_FILE_WAIT` (20 s: teto da espera conjunta pelo `episodeFileId`), `IMPORT_ACTIVITY_SLUG` (`progressive-import-tick`: atividade pausada quando nao ha' pack em voo) |
+| `progressive-import` | `IMPORT_PASS_DEADLINE` (45 s: teto de cada passada), `IMPORT_FILE_WAIT` (20 s: teto da espera conjunta pelo `episodeFileId`) |
 | `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `transmission-remove` | `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
@@ -87,7 +87,7 @@ foi feita, sai 0 com uma line explicando.
 |---------|--------|-----------|
 | `prioritize-episodes` | `episode.grabbed` | reordena a queue do Transmission da series por season/episode |
 | `license-br` | `media.added` | detecta a license BR no JustWatch e applies o Quality Profile |
-| `progressive-import` | `import.tick` (atividade `progressive-import-tick`, 60 s) | importa os files de um pack conforme terminam de baixar: **uma passada por tick**, sem laco, e pausa a propria atividade quando nao ha' pack em voo (quem retoma e' o grab). Prova sem docker: `tests/progressive-import.test.sh` (46 asserts, Sonarr/Transmission/hub falsos) |
+| `progressive-import` | `import.tick` (atividade `progressive-import-tick`, 20 s sempre ativa) | importa os files de um pack conforme terminam de baixar: **uma passada por tick**, sem laco; sem pack em voo a passada e' ociosa e sai 0. Devolve um event por ep no stdout (outputs declarativos em `media.imported`), sem nenhuma chamada HTTP de controle ao hub. Prova sem docker: `tests/progressive-import.test.sh` (Sonarr/Transmission falsos e um sink de hub que precisa ficar sem POSTs) |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |

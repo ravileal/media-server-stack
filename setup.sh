@@ -1150,13 +1150,12 @@ if [ "$HUB" = "1" ] && [ "$ANIME" != "1" ]; then
   docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
     || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
 
-  # --- 8c. Relogio do progressive-import: reconcilia por ESTADO no boot ---
-  # A pausa da atividade e' estado no banco do hub e sobrevive ao restart. Se o hub volta pausado
-  # (o pack anterior terminou) e existe pack em voo, nenhum grab novo acontece para re-armar o
-  # relogio: o import progressive ficaria desligado em silencio. Reconcilia pela QUEUE do Sonarr
-  # (estado), nunca por log. Idempotente: atividade ativa (o caso normal) nao muda nada; pausada
-  # com 0 packs continua pausada, esperando o proximo grab. O hub nao publica porta — a leitura e
-  # o POST saem de dentro do container do Sonarr, que esta' na mesma rede.
+  # --- 8c. Relogio do progressive-import: sempre ativo, sem pausa/resume ---
+  # A atividade virou sempre ativa (interval_seconds 20): a passada sem pack e' ociosa e sai 0.
+  # O estado `paused` de um deploy antigo sobrevive ao restart e nenhum grab o retoma mais, entao
+  # o boot garante UMA vez que a atividade esta' ativa. Nao le' a queue do Sonarr: a cadencia nao
+  # depende de pack em voo. O hub nao publica porta — a leitura e o POST saem de dentro do
+  # container do Sonarr, que esta' na mesma rede.
   TICK_URL="http://hub:8095/activities/progressive-import-tick"
   TICK_STATUS=""
   for i in $(seq 1 15); do  # ate ~30 s: o hub acabou de ser recriado
@@ -1172,34 +1171,14 @@ except Exception:
   done
   if [ -z "$TICK_STATUS" ]; then
     echo "   AVISO: nao li o estado da atividade progressive-import-tick — relogio nao reconciliado." >&2
-  elif [ "$TICK_STATUS" != "paused" ]; then
-    echo "   progressive-import: atividade $TICK_STATUS — nada a reconciliar"
-  else
-    PACKS=""
-    if ! QUEUE_JSON="$(docker exec "${NAME_PREFIX:-}sonarr" curl -sf -m 10 \
-          -H "X-Api-Key: $CFG_SONARR" \
-          'http://127.0.0.1:8989/api/v3/queue?pageSize=250&includeEpisode=true')"; then
-      echo "   AVISO: queue do Sonarr ilegivel (curl) — relogio do progressive-import fica pausado ate o proximo grab." >&2
-    elif ! PACKS="$(printf '%s' "$QUEUE_JSON" | python3 -c 'import json, re, sys
-try:
-    q = json.load(sys.stdin)
-except Exception:
-    raise SystemExit(1)
-hex40 = re.compile(r"^[0-9a-fA-F]{40}$")
-counts = {}
-for row in q.get("records") or []:
-    did = str(row.get("downloadId") or "")
-    if hex40.match(did):
-        counts[did.lower()] = counts.get(did.lower(), 0) + 1
-print(sum(1 for n in counts.values() if n > 1))')"; then
-      echo "   AVISO: queue do Sonarr ilegivel (JSON) — relogio do progressive-import fica pausado ate o proximo grab." >&2
-    elif [ "$PACKS" = "0" ]; then
-      echo "   progressive-import: atividade pausada e nenhum pack em voo — fica pausada ate o proximo grab"
-    elif docker exec "${NAME_PREFIX:-}sonarr" curl -sf -m 10 -X POST "$TICK_URL/resume" >/dev/null; then
-      echo "   progressive-import: relogio retomado ($PACKS pack(s) em voo na queue)"
+  elif [ "$TICK_STATUS" = "paused" ]; then
+    if docker exec "${NAME_PREFIX:-}sonarr" curl -sf -m 10 -X POST "$TICK_URL/resume" >/dev/null; then
+      echo "   progressive-import: relogio retomado (sempre ativo, sem pausa)"
     else
-      echo "   AVISO: POST $TICK_URL/resume falhou — relogio segue pausado ate o proximo grab." >&2
+      echo "   AVISO: POST $TICK_URL/resume falhou — relogio segue pausado." >&2
     fi
+  else
+    echo "   progressive-import: atividade $TICK_STATUS — sempre ativa"
   fi
 fi
 

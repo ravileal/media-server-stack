@@ -6,30 +6,36 @@
 # origins in the same process:
 #   /transmission/rpc   RPC (409 handshake + X-Transmission-Session-Id, torrent-get)
 #   /api/v3/...         Sonarr v3 (queue, manualimport, command, episode, episodefile)
-#   /events/<topic>     hub event sink  (/activities/<slug>/pause too)
+#   /events, /activities  hub sink — kept answering on purpose, because the
+#                       script must NOT call it anymore: zero POSTs there is the
+#                       proof of the declarative contract
 # and runs the real script against it, one state dir per case.
+#
+# Contract under test: stdout is ONE JSON array (empty = nothing published),
+# one item per imported episode with the media.imported shape; every human log
+# is on stderr; the script makes ZERO HTTP control calls to the hub.
 #
 # Cases:
 #   one-file-ready      pack of 2 eps, E01 100 % and E02 half: ONE command with
-#                       ONE file, ONE media.imported with the right shape, no pause
+#                       ONE file, ONE item in the stdout array, no hub call
 #   already-in-library  episode already has episodeFileId > 0: empty ManualImport,
-#                       no command
-#   no-pack             queue with only a single-episode torrent: one pause, no
-#                       ManualImport, exit 0
-#   sonarr-error        /api/v3/queue answers 500: exit 3, zero pauses
+#                       no command, empty stdout
+#   no-pack             queue with only a single-episode torrent: idle pass,
+#                       empty stdout, exit 0
+#   sonarr-error        /api/v3/queue answers 500: exit 3, empty stdout, zero
+#                       hub calls
 #   two-series          two packs of different series: two ManualImports, each
-#                       with its own pack seriesId (the global $SID is gone)
-#   deadline            IMPORT_PASS_DEADLINE=0 with two packs: one ManualImport,
-#                       no pause
-#   event-shape         media.imported carries source/event/title/series_id/
+#                       with its own pack seriesId, four items in stdout
+#   deadline            IMPORT_PASS_DEADLINE=0 with two packs: one ManualImport
+#   event-shape         every stdout item carries source/event/title/series_id/
 #                       tvdb_id/path/season/episodes/download_id
 #   no-event-env        run with no EVENT_HUB_EVENT at all: exit 0 and the pass
 #                       happens (the old exit 2 is gone)
 #   file-wait           episodeFileId only appears on the second poll: the joint
-#                       wait keeps polling and publishes both events
+#                       wait keeps polling and buffers both events
 #   series-filter       event with series_id narrows the queue query
 #   leftover            a payload episode that never gets a file is logged, the
-#                       rest still publishes
+#                       rest still lands in the array
 #
 # Prints ok/FAIL per case and exits 1 when any case fails.
 # ============================================================
@@ -404,7 +410,7 @@ run() {  # run <scenario> [VAR=value ...]   (EVENT_HUB_EVENT only when passed)
   set +e
   OUT=$(env -u EVENT_HUB_EVENT \
         SONARR_URL="$BASE" SONARR_API_KEY=test-key \
-        TRANSMISSION_URL="$BASE/transmission/rpc" HUB_URL="$BASE" \
+        TRANSMISSION_URL="$BASE/transmission/rpc" \
         IMPORT_FILE_WAIT=0 "$@" bash "$SCRIPT" 2>"$STATE/stderr" </dev/null)
   RC=$?
   set -e
@@ -415,11 +421,54 @@ reqs() { if [ -s "$STATE/requests.jsonl" ]; then cat "$STATE/requests.jsonl"; fi
 
 expect_rc() { if [ "$RC" -eq "$1" ]; then pass "$2"; else fail "$2 (expected rc=$1, got rc=$RC)"; fi; }
 
-expect_log() {  # the script logs to stdout; failures may land on stderr too
-  if printf '%s\n%s\n' "$OUT" "$ERR" | grep -Fq -- "$1"; then
+expect_log() {  # every human line is on stderr; stdout is only the JSON array
+  if printf '%s\n' "$ERR" | grep -Fq -- "$1"; then
     pass "$2"
   else
-    fail "$2 (output lacks '$1')"
+    fail "$2 (stderr lacks '$1')"
+  fi
+}
+
+expect_stdout_array() {  # the whole stdout is ONE JSON array and nothing else
+  if printf '%s' "$OUT" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    pass "$1"
+  else
+    fail "$1 (stdout is not a single JSON array)"
+  fi
+}
+
+out_jq() {  # out_jq <filter over the stdout array> <description>
+  if printf '%s' "$OUT" | jq -e "$1" >/dev/null 2>&1; then
+    pass "$2"
+  else
+    fail "$2 (stdout jq did not match '$1')"
+  fi
+}
+
+out_len() {  # number of items in stdout; empty stdout means zero items
+  if [ -n "$OUT" ]; then
+    printf '%s' "$OUT" | jq 'if type == "array" then length else -1 end' 2>/dev/null || echo -1
+  else
+    echo 0
+  fi
+}
+
+expect_empty_stdout() {  # empty stdout is valid: nothing is published
+  if [ -z "$OUT" ]; then
+    pass "$1"
+  else
+    fail "$1 (stdout was not empty)"
+  fi
+}
+
+expect_hub_silent() {  # zero POSTs to /activities and /events in this run
+  local activities events
+  activities=$(count_posts /activities/)
+  events=$(count_posts /events/)
+  if [ "$activities" -eq 0 ] && [ "$events" -eq 0 ]; then
+    pass "$1: zero HTTP calls to the hub"
+  else
+    fail "$1: expected 0 hub POSTs, got activities=$activities events=$events"
   fi
 }
 
@@ -449,75 +498,88 @@ expect_count() {  # expect_count <actual> <expected> <description>
 run one-file-ready EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 0 "one-file-ready: exit 0"
 expect_count "$(count_posts /api/v3/command)" 1 "one-file-ready: exactly one ManualImport command"
-expect_count "$(count_posts /activities/)" 0 "one-file-ready: no activity paused"
+expect_hub_silent "one-file-ready"
 expect_jq 'any(.[]; .path == "/api/v3/command" and (.body.files | length) == 1)' \
   "one-file-ready: the command carries one file (E02 was half done)"
 expect_jq 'any(.[]; .path == "/api/v3/command" and .body.files[0].episodeIds == [101])' \
   "one-file-ready: the command imports only E01"
 expect_jq 'any(.[]; .path == "/api/v3/command" and (.body.files[0].path | endswith("Show.S01E01.mkv")))' \
   "one-file-ready: the file is the 100 % one"
-expect_jq '[.[] | select(.path == "/events/media.imported")] | length == 1' \
-  "one-file-ready: exactly one media.imported event"
-expect_jq 'any(.[]; .path == "/events/media.imported" and .body.series_id == 11 and .body.season == 1 and .body.episodes == 1)' \
-  "one-file-ready: the event carries series_id/season/episodes"
+expect_stdout_array "one-file-ready: stdout is one JSON array"
+expect_count "$(out_len)" 1 "one-file-ready: one item for the imported episode"
+out_jq '.[0] | .series_id == 11 and .season == 1 and .episodes == 1' \
+  "one-file-ready: the item carries series_id/season/episodes"
 expect_log "sent import for 1 file(s)/1 episode(s): Show.S01E01.mkv" \
   "one-file-ready: the log says how many files/episodes were sent"
+expect_log "series=Show A | Download emitted: Show.A.S01E01.mkv" \
+  "one-file-ready: the log names the emitted event"
 
 # ---------- 2. already-in-library ----------
 run already-in-library EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 0 "already-in-library: exit 0"
 expect_count "$(count_posts /api/v3/command)" 0 "already-in-library: no ManualImport when the file is in the library"
-expect_count "$(count_posts /events/media.imported)" 0 "already-in-library: no event for an existing file"
+expect_hub_silent "already-in-library"
+expect_count "$(out_len)" 0 "already-in-library: no event for an existing file"
+expect_empty_stdout "already-in-library: stdout stays empty"
 expect_jq 'any(.[]; .path == "/api/v3/manualimport")' \
   "already-in-library: the pass still asks Sonarr for candidates"
 
 # ---------- 3. no-pack ----------
 run no-pack EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 0 "no-pack: a single-episode torrent is not a pack -> exit 0"
-expect_count "$(count_posts /activities/progressive-import-tick/pause)" 1 \
-  "no-pack: the activity is paused exactly once"
+expect_hub_silent "no-pack"
 expect_count "$(count_posts /api/v3/manualimport)" 0 "no-pack: no ManualImport without a pack"
-expect_log "no pack in flight — pausing progressive-import-tick" \
-  "no-pack: the log names the pause"
+expect_count "$(out_len)" 0 "no-pack: no events on stdout"
+expect_empty_stdout "no-pack: the idle pass prints nothing"
+expect_log "no pack in flight — idle pass" \
+  "no-pack: the log calls it an idle pass"
 
-# ---------- 4. sonarr-error: an API failure never pauses the clock ----------
+# ---------- 4. sonarr-error: an API failure never publishes ----------
 run sonarr-error EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 3 "sonarr-error: a broken queue exits 3"
-expect_count "$(count_posts /activities/)" 0 "sonarr-error: zero pauses on an API failure"
+expect_hub_silent "sonarr-error"
 expect_count "$(count_posts /api/v3/manualimport)" 0 "sonarr-error: no import attempt on a broken queue"
+expect_empty_stdout "sonarr-error: stdout stays empty"
 expect_log "sonarr queue unavailable: 500" "sonarr-error: the log carries the HTTP status"
 
 # ---------- 5. two-series: each pack keeps its own series id ----------
 run two-series EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 0 "two-series: exit 0"
 expect_count "$(count_posts /api/v3/command)" 2 "two-series: one command per pack"
+expect_hub_silent "two-series"
 expect_jq '([.[] | select(.path == "/api/v3/command") | .body.files[].seriesId] | unique) == [21, 22]' \
   "two-series: each command uses its own pack seriesId"
 expect_jq '[.[] | select(.path == "/api/v3/manualimport") | .query] | length == 2' \
   "two-series: two candidate lookups"
 expect_jq '[.[] | select(.path == "/api/v3/manualimport") | (.query | capture("downloadId=(?<h>[0-9a-f]{40})").h)] | sort == ["'"$H1"'", "'"$H2"'"]' \
   "two-series: each lookup uses its own downloadId"
+expect_stdout_array "two-series: stdout is one JSON array"
+expect_count "$(out_len)" 4 "two-series: four items (two episodes per pack)"
 
 # ---------- 6. deadline: the pass spends its budget and stops ----------
 run deadline EVENT_HUB_EVENT='{"reason":"schedule"}' IMPORT_PASS_DEADLINE=0
 expect_rc 0 "deadline: exit 0"
 expect_count "$(count_posts /api/v3/command)" 1 "deadline: only one pack is imported"
-expect_count "$(count_posts /activities/)" 0 "deadline: a deadline is not a pause"
+expect_hub_silent "deadline"
+expect_stdout_array "deadline: stdout is one JSON array"
+expect_count "$(out_len)" 2 "deadline: the first pack's two episodes land in the array"
 expect_log "pass deadline (0s) reached — next tick continues" \
   "deadline: the log says the next tick continues"
 
 # ---------- 7. event-shape ----------
 run one-file-ready EVENT_HUB_EVENT='{"reason":"schedule"}'
 EXPECTED_KEYS='["download_id","episodes","event","path","season","series_id","source","title","tvdb_id"]'
-expect_jq "any(.[]; .path == \"/events/media.imported\" and ((.body | keys) == $EXPECTED_KEYS))" \
-  "event-shape: the event has exactly the contract keys"
-expect_jq 'any(.[]; .path == "/events/media.imported" and .body.source == "progressive-import" and .body.event == "Download")' \
+expect_stdout_array "event-shape: stdout is one JSON array"
+expect_count "$(out_len)" 1 "event-shape: one item for the imported episode"
+out_jq "(.[0] | keys) == $EXPECTED_KEYS" \
+  "event-shape: the item has exactly the contract keys"
+out_jq '.[0] | .source == "progressive-import" and .event == "Download"' \
   "event-shape: source and event are right"
-expect_jq 'any(.[]; .path == "/events/media.imported" and .body.title == "Show A" and .body.tvdb_id == 111)' \
+out_jq '.[0] | .title == "Show A" and .tvdb_id == 111' \
   "event-shape: title and tvdb_id come from the pack's series"
-expect_jq 'any(.[]; .path == "/events/media.imported" and .body.download_id == "'"$H1"'")' \
+out_jq '.[0] | .download_id == "'"$H1"'"' \
   "event-shape: download_id is the pack hash"
-expect_jq 'any(.[]; .path == "/events/media.imported" and (.body.path | type) == "string" and (.body.path | length) > 0)' \
+out_jq '.[0] | (.path | type) == "string" and (.path | length) > 0' \
   "event-shape: path is the library path"
 
 # ---------- 8. no-event-env: the tick has no event ----------
@@ -525,11 +587,15 @@ run one-file-ready
 expect_rc 0 "no-event-env: running without EVENT_HUB_EVENT exits 0"
 expect_count "$(count_gets /api/v3/queue)" 1 "no-event-env: the global pass still reads the queue"
 expect_count "$(count_posts /api/v3/command)" 1 "no-event-env: the pass still imports"
+expect_hub_silent "no-event-env"
+expect_count "$(out_len)" 1 "no-event-env: the event still lands on stdout"
 
 # ---------- 9. file-wait: the joint wait keeps polling ----------
 run late-file EVENT_HUB_EVENT='{"reason":"schedule"}' IMPORT_FILE_WAIT=6
 expect_rc 0 "file-wait: exit 0"
-expect_count "$(count_posts /events/media.imported)" 2 "file-wait: both events published once the files appear"
+expect_hub_silent "file-wait"
+expect_stdout_array "file-wait: stdout is one JSON array"
+expect_count "$(out_len)" 2 "file-wait: both events buffered once the files appear"
 if [ "$(count_gets /api/v3/episode)" -ge 2 ]; then
   pass "file-wait: the episode list was polled more than once"
 else
@@ -539,14 +605,18 @@ fi
 # ---------- 10. series-filter: an event narrows the queue ----------
 run one-file-ready EVENT_HUB_EVENT='{"series_id":11}'
 expect_rc 0 "series-filter: exit 0"
+expect_hub_silent "series-filter"
 expect_jq 'any(.[]; .path == "/api/v3/queue" and (.query | contains("seriesId=11")))' \
   "series-filter: the queue query carries the event series_id"
+expect_count "$(out_len)" 1 "series-filter: the filtered pass still emits the event"
 
 # ---------- 11. leftover: a payload episode that never gets a file ----------
 run leftover EVENT_HUB_EVENT='{"reason":"schedule"}'
 expect_rc 0 "leftover: exit 0 even with a missing file"
-expect_count "$(count_posts /events/media.imported)" 1 "leftover: only the episode with a file publishes"
-expect_log "ep 102 still has no file after 0s — event not published" \
+expect_hub_silent "leftover"
+expect_stdout_array "leftover: stdout is one JSON array"
+expect_count "$(out_len)" 1 "leftover: only the episode with a file lands in the array"
+expect_log "ep 102 still has no file after 0s — event not emitted" \
   "leftover: the episode without a file is reported"
 
 if [ "$FAILS" -ne 0 ]; then

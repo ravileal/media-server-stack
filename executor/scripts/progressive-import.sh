@@ -9,7 +9,7 @@ export PATH
 #
 # Importa os episodes de um SEASON PACK conforme cada file termina de baixar —
 # pra assistir o ep 1 sem esperar o pack inteiro. Roda UMA passada por tick: a
-# atividade `progressive-import-tick` publica `import.tick` a cada 60 s e o
+# atividade `progressive-import-tick` publica `import.tick` a cada 20 s e o
 # subscriber entrega este command com timeout_ms 60000. Nada de laco/sleep
 # longo: cada tick e um container novo e o estado e a propria queue do Sonarr.
 #
@@ -21,28 +21,36 @@ export PATH
 # "import falhou" nem re-importa. O import pede importMode=hardlink: mover
 # tiraria o file do torrent em andamento.
 #
-# Relogio: sem pack em voo, o command PAUSA a propria atividade
-# (POST /activities/<slug>/pause) e o tick para. Com pack em voo ele nao toca
-# na atividade: o proximo tick vem sozinho. Quem RETOMA e o grab (subscriber
-# webhook de `episode.grabbed`), nunca este script — aqui nunca ha resume.
-# Falha de API do Sonarr (queue ilegivel) NUNCA pausa o relogio: exit 3, o hub
-# retenta com backoff. Pausar numa falha desligaria o import em silencio.
+# Relogio: a atividade fica SEMPRE ativa, a cada 20 s. Sem pack em voo a
+# passada e' ociosa: loga "idle pass" no stderr e sai 0 — nao pausa, nao
+# retoma, nao fala com o hub. Um tick ocioso custa o spawn do container
+# (330-357 ms quente), ja' medido no hub.
+#
+# Declarativo: este script NAO faz HTTP de controle — nenhum POST
+# /activities/<slug>/pause, nenhum POST /events/<topico>. Cada ep importado
+# vira UMA linha JSON num buffer e, no fim, o stdout carrega UM array JSON com
+# todos os eventos. O subscriber declara
+# `outputs: [{"kind":"event","topic":"media.imported"}]` e o hub publica item a
+# item: entrega duravel, idempotencia cmd:<sub>:<event_id>:<topico>:<indice> e
+# retry do caminho de delivery. O unico stdout deste script e' esse array
+# (vazio = nada publicado); todo log vai pro stderr.
+#
+# Falha de API do Sonarr (queue ilegivel) NUNCA publica nada: exit 3, o hub
+# retenta com backoff. Publicar num erro desligaria o import em silencio.
 #
 # Input: EVENT_HUB_EVENT (JSON) OPCIONAL. O tick manda {"reason":"schedule"} e
 #        esse e o caso normal (passada global). Se o JSON trouxer `series_id`
 #        (uso manual/depuracao), a queue e filtrada por essa serie.
-# Output: importa os eps que ja terminaram e PUBLICA um Download por ep no hub
-#         (media.imported), porque o ManualImport do Sonarr nao emite webhook —
-#         sem isso o ep entra na biblioteca e nunca e traduzido.
+# Output: importa os eps que ja terminaram e devolve um Download por ep no
+#         stdout (media.imported), porque o ManualImport do Sonarr nao emite
+#         webhook — sem isso o ep entra na biblioteca e nunca e traduzido.
 # APIs por env (nunca fixas no codigo):
 #   SONARR_URL, SONARR_API_KEY, TRANSMISSION_URL,
 #   TRANSMISSION_USER / TRANSMISSION_PASS (vazios = sem auth).
 # Env opcional:
-#   HUB_URL=http://hub:8095                        hub de events/activities
 #   IMPORT_PASS_DEADLINE=45                        teto (s) desta passada; se
 #                                                  estourar, o proximo tick
 #                                                  continua os packs restantes
-#   IMPORT_ACTIVITY_SLUG=progressive-import-tick   atividade pausada sem pack
 #   IMPORT_FILE_WAIT=20                            teto (s) esperando o
 #                                                  episodeFileId aparecer
 #                                                  depois do ManualImport
@@ -54,12 +62,15 @@ set -u
 SONARR_URL="${SONARR_URL:?SONARR_URL nao definido}"
 SONARR_API_KEY="${SONARR_API_KEY:?SONARR_API_KEY nao definido}"
 TRANSMISSION_URL="${TRANSMISSION_URL:?TRANSMISSION_URL nao definido}"
-HUB_URL="${HUB_URL:-http://hub:8095}"
 PASS_DEADLINE="${IMPORT_PASS_DEADLINE:-45}"
-ACTIVITY_SLUG="${IMPORT_ACTIVITY_SLUG:-progressive-import-tick}"
 FILE_WAIT="${IMPORT_FILE_WAIT:-20}"
 
-log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | $*"; }
+# Scratch da passada: o buffer de events vive aqui e morre junto com o run.
+WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/progressive-import.XXXXXX")
+trap 'rm -rf "$WORK_DIR"' EXIT
+EVENT_BUFFER="$WORK_DIR/events.jsonl"
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') | progressive-import | $*" >&2; }
 
 # ---------- event (opcional) ----------
 # O tick publica {"reason":"schedule"}: sem series_id a passada e global.
@@ -97,26 +108,26 @@ tr_call() {
   printf '%s' "$out" | sed '$d'
 }
 
-# ---------- publica o Download dos eps importados ----------
+# ---------- bufferiza o Download dos eps importados ----------
 # O ManualImport do Sonarr NAO emite o webhook de Download. Sem isto, todo ep que entra por
 # aqui fica na biblioteca so com a legenda original e nunca e traduzido (o evento simplesmente
-# nao nasce). Publicamos no topico media.imported — o mesmo caminho dos eventos nativos, entao
+# nao nasce). Cada ep vira UMA linha JSON no buffer; no fim da passada o stdout entrega o array
+# inteiro e o hub publica no topico media.imported — o mesmo caminho dos eventos nativos, entao
 # quem ja reage a ele (translator, jellyfin-refresh) reage sem saber de onde veio. Um event por
 # episode, esperando o file aparecer na biblioteca (o import e async do lado do Sonarr).
 publica_evento() {  # publica_evento <path> <season> <episode> <title> <series_id> <tvdb_id> <download_id>
-  local path="$1" season="${2:-0}" episode="${3:-0}" title="$4" sid="$5" tvdb="$6" hash="$7" corpo s
+  local path="$1" season="${2:-0}" episode="${3:-0}" title="$4" sid="$5" tvdb="$6" hash="$7" corpo
   corpo=$(jq -nc --arg p "$path" --arg t "$title" --argjson sid "${sid:-0}" \
                  --argjson tvdb "${tvdb:-0}" --argjson se "$season" --argjson ep "$episode" \
                  --arg h "$hash" \
     '{source:"progressive-import", event:"Download", title:$t, series_id:$sid, tvdb_id:$tvdb,
       path:$p, season:$se, episodes:$ep, download_id:$h}')
-  s=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-        -d "$corpo" "$HUB_URL/events/media.imported" 2>/dev/null)
-  log "series=$title | Download published: $(basename "$path") (hub HTTP $s)"
+  printf '%s\n' "$corpo" >> "$EVENT_BUFFER"
+  log "series=$title | Download emitted: $(basename "$path")"
 }
 
 # Uma espera CONJUNTA pelo episodeFileId (o import e async do lado do Sonarr):
-# um GET da serie a cada 2 s, e publica o event de todo episodio do payload que
+# um GET da serie a cada 2 s, e bufferiza o event de todo episodio do payload que
 # ja tenha file. Para quando todos tem file ou quando estoura o IMPORT_FILE_WAIT.
 publica_importados() {  # publica_importados <payload> <series_id> <title> <tvdb_id> <download_id>
   local payload="$1" sid="$2" title="$3" tvdb="$4" hash="$5"
@@ -155,7 +166,7 @@ publica_importados() {  # publica_importados <payload> <series_id> <title> <tvdb
     elapsed=$((elapsed + 2))
   done
   for id in $remaining; do
-    log "ep $id still has no file after ${FILE_WAIT}s — event not published"
+    log "ep $id still has no file after ${FILE_WAIT}s — event not emitted"
   done
 }
 
@@ -212,7 +223,7 @@ importa_pack() {  # importa_pack <hash> <series_id> <title> <tvdb_id>
     eps=$(printf '%s' "$payload" | jq -r '[.files[].episodeIds[]] | length' 2>/dev/null)
     names=$(printf '%s' "$payload" | jq -r '[.files[].path | split("/") | last] | join(", ")' 2>/dev/null)
     log "series=$title pack=${hash:0:8} | sent import for ${n} file(s)/${eps} episode(s): ${names}"
-    # o Sonarr nao emite webhook para ManualImport: publicamos o Download dos eps importados
+    # o Sonarr nao emite webhook para ManualImport: bufferizamos o Download dos eps importados
     publica_importados "$payload" "$sid" "$title" "$tvdb" "$hash"
   else
     log "series=$title pack=${hash:0:8} | manual import HTTP $s"
@@ -253,11 +264,7 @@ packs=$(printf '%s' "$queue_body" | jq -c '
   | .[]' 2>/dev/null)
 
 if [ -z "$packs" ]; then
-  log "no pack in flight — pausing $ACTIVITY_SLUG"
-  pause_code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST \
-                 "$HUB_URL/activities/$ACTIVITY_SLUG/pause" 2>/dev/null)
-  [ -n "$pause_code" ] || pause_code=000
-  [ "$pause_code" = "200" ] || log "pause HTTP $pause_code"
+  log "no pack in flight — idle pass"
   exit 0
 fi
 
@@ -275,5 +282,11 @@ while IFS= read -r pack; do
     break
   fi
 done <<< "$packs"
+
+# stdout: UM array JSON com todos os events bufferizados. Buffer vazio = stdout
+# vazio = nada publicado (o hub registra um info e segue).
+if [ -s "$EVENT_BUFFER" ]; then
+  jq -cs . "$EVENT_BUFFER"
+fi
 
 exit 0

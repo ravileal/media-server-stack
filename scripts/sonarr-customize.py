@@ -593,7 +593,7 @@ def main():
 
     # 6) as acoes que nascem no add e no grab (license-br em media.added,
     #    prioritize-episodes em episode.grabbed e progressive-import no relogio
-    #    `import.tick`, armado pelo grab) sao commands do hub: a topologia mora em
+    #    `import.tick`, sempre ativo) sao commands do hub: a topologia mora em
     #    scripts/events.json e o hub aplica no boot. Com
     #    HUB=1 as notifications diretas saem (senao a acao roda duas vezes) e nenhum
     #    script e' instalado no container. Com HUB=0 nao ha' essas acoes — o repo nao
@@ -605,7 +605,7 @@ def main():
                              "quem delivery e o hub via episode.grabbed (command prioritize-episodes)")
         _remove_notification("Import Progressive (pack)",
                              "quem delivery e o hub no relogio import.tick (atividade "
-                             "progressive-import-tick, armada pelo grab)")
+                             "progressive-import-tick, sempre ativa a cada 20 s)")
         print("  scripts de license/prioritize-episodes/progressive-import: nao instalados "
               "(HUB=1 — viram commands do hub)")
     else:
@@ -685,7 +685,7 @@ def main():
             _remove_file(morto, "path direto substituido pelo hub")
 
     # 9) prioritize-episodes nasce no Grab e o progressive-import roda num relogio do hub
-    #    que o Grab arma (episode.grabbed -> import.tick): quem decide e' a topologia
+    #    sempre ativo (import.tick): quem decide e' a topologia
     #    (scripts/events.json + o render do deploy). O path direto morreu com a fonte —
     #    nao ha' script a instalar nem
     #    notification a criar. Os flags antigos nao desligam mais nada; o aviso fica pra
