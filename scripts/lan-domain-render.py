@@ -9,15 +9,22 @@ certo tanto pelo avahi/DNS da LAN quanto pelo DNS do NetBird (ex.: `internal`).
 Sem isto o pedido do cliente chega no nginx e nao casa com nenhum `server_name`: cai no
 servidor DEFAULT (no flavor jellyfin, o Jellyfin) e a UI errada abre.
 
+Sufixo por stack: quando `LAN_DOMAIN_SUFFIX` esta' no ambiente (ex.: 2), o par gerado
+vira `sonarr2.<dominio>` em vez de `sonarr.<dominio>` — um segundo stack no mesmo
+host/dominio nao briga pelo mesmo nome mDNS. O `X.localhost` continua intacto.
+
 uso:
-  scripts/lan-domain-render.py <conf-in> <conf-out> <dominio> [dominio...]
+  LAN_DOMAIN_SUFFIX=2 scripts/lan-domain-render.py <conf-in> <conf-out> <dominio> [dominio...]
 
 example:
   scripts/lan-domain-render.py nginx/nginx.conf.jellyfin nginx/nginx.lan.conf \\
       example-host.lan example-host.internal
+  LAN_DOMAIN_SUFFIX=2 scripts/lan-domain-render.py nginx/nginx.conf nginx/nginx.lan.conf \\
+      example-host.local
 
 Idempotente: rodar de novo nao duplica os nomes.
 """
+import os
 import pathlib
 import re
 import sys
@@ -29,6 +36,8 @@ def main(argv):
         return 2
     src, dst = argv[1:3]
     dominios = [d.lower().lstrip(".") for d in argv[3:] if d and d != "-"]
+    # sufixo por stack (`2`, `3`, ...): vazio = nomes base de sempre
+    sufixo = os.environ.get("LAN_DOMAIN_SUFFIX", "").strip()
 
     out = []
     for line in pathlib.Path(src).read_text().splitlines():
@@ -37,7 +46,7 @@ def main(argv):
             nomes = m.group(2).split()
             # so' rotas .localhost ganham o par: `litefin-seerr` (alias interno) fica
             extra = [
-                f"{n.split('.')[0]}.{dominio}"
+                f"{n.split('.')[0]}{sufixo}.{dominio}"
                 for dominio in dominios
                 for n in nomes
                 if n.endswith(".localhost")
@@ -47,7 +56,10 @@ def main(argv):
         out.append(line)
 
     pathlib.Path(dst).write_text("\n".join(out) + "\n")
-    print(f"== lan-domain: {dst} gerado (dominios={','.join(dominios) or 'off'})")
+    print(
+        f"== lan-domain: {dst} gerado (dominios={','.join(dominios) or 'off'}"
+        f"{', sufixo=' + sufixo if sufixo else ''})"
+    )
     return 0
 
 

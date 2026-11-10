@@ -1,0 +1,24 @@
+# Override OPCIONAL: publica os nomes de MDNS_NAMES em <LAN_DOMAIN> (opt-in MDNS=1).
+#
+# O nome publicado e' exatamente o que chega em MDNS_NAMES — o setup ja' entrega os nomes
+# FINAIS, com o sufixo do stack quando houver (`plex2`, `sonarr2`, ...), para um segundo stack
+# no mesmo host/dominio nao brigar pelo mesmo nome mDNS.
+#
+# mDNS e' multicast UDP 5353: um container em bridge nao ve' nem alcanca o multicast da LAN,
+# entao este servico usa network_mode: host. O D-Bus e' o canal com o avahi-daemon do HOST, que
+# continua sendo o dono da 5353 — NAO se sobe um segundo daemon aqui (dois donos do mesmo nome
+# brigariam pelo registro). O container so' descobre o IPv4 em runtime e chama avahi-publish; se
+# o IP muda (DHCP) ou o publisher morre, o watchdog republica sozinho.
+services:
+  mdns:
+    build: ./mdns
+    image: media-stack-mdns:local
+    container_name: ${NAME_PREFIX:-}mdns
+    network_mode: host
+    environment:
+      - MDNS_DOMAIN=${LAN_DOMAIN:?LAN_DOMAIN e obrigatorio com MDNS=1}
+      - MDNS_NAMES=${MDNS_NAMES:?MDNS_NAMES e obrigatorio com MDNS=1}
+      - MDNS_REFRESH=${MDNS_REFRESH:-15}
+    volumes:
+      - /var/run/dbus/system_bus_socket:/var/run/dbus/system_bus_socket
+    restart: unless-stopped

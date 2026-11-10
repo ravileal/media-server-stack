@@ -481,7 +481,10 @@ COMPOSE_F="-f docker-compose.yml"
 [ "$PROXY" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.proxy.yml"
 # DNS=1: resolver dos nomes de LAN (wildcard -> ingress). Servico proprio, independente do resto;
 # entra antes do -f do nginx-conf, que fica sempre por ultimo.
-[ "$DNS" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.dns.yml"
+[ "${DNS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.dns.yml"
+# MDNS=1: publica <rota>.<LAN_DOMAIN> no mDNS a partir de um container (network host + o D-Bus do
+# host). Entra depois do dns e antes do nginx-conf, que fica sempre por ultimo.
+[ "${MDNS:-1}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.mdns.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -636,6 +639,131 @@ if [ "$DNS" = "1" ] && [ -z "$DNS_TARGET" ]; then
   exit 1
 fi
 export DNS DNS_TARGET DNS_PORT
+
+# MDNS=1 (opt-in, default): publica <rota>.<LAN_DOMAIN> no mDNS a partir do container `mdns`
+# (network_mode: host). Independente de IP: o container descobre o endereco em runtime e
+# republica quando ele muda. O avahi-daemon do HOST continua dono da 5353 — o container so' fala
+# com ele pelo D-Bus. Preserva a flag do .env anterior, como SABLIER/HUB/DNS.
+if [ -z "${MDNS:-}" ] && [ -f .env ]; then
+  MDNS="$(sed -n 's/^MDNS=//p' .env | head -1)"
+fi
+MDNS="${MDNS:-1}"
+case "$MDNS" in
+  0|1) ;;
+  *) echo "!! MDNS must be 0 or 1 (got '$MDNS')" >&2; exit 1 ;;
+esac
+# Sem LAN_DOMAIN nao ha' dominio para publicar: desliga a flag em vez de quebrar o setup.
+if [ "$MDNS" = "1" ] && [ -z "$LAN_DOMAIN" ]; then
+  echo "!! MDNS=1 exige LAN_DOMAIN (mantendo a flag desligada)" >&2
+  MDNS=0
+fi
+# O -f do mdns entrou no COMPOSE_F antes deste bloco (o default e' 1). Se a flag acabou
+# desligada, tira o override e regrava o COMPOSE_FILE: um `up` com o servico dentro falharia no
+# ${LAN_DOMAIN:?...} do compose (ou subiria sem nada para publicar).
+case " $COMPOSE_F " in
+  *" -f docker-compose.mdns.yml "*)
+    if [ "$MDNS" != "1" ]; then
+      COMPOSE_F="$(printf '%s' "$COMPOSE_F" | sed 's| -f docker-compose\.mdns\.yml||')"
+      COMPOSE_FILE="$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')"
+      export COMPOSE_FILE
+    fi
+    ;;
+esac
+MDNS_REFRESH="${MDNS_REFRESH:-15}"
+# MDNS_NAMES: nomes publicaveis derivados do conf do nginx — o GERADO quando ja' existe (run
+# anterior), senao o conf do flavor. Os tokens de server_name que terminam em .localhost sao as
+# rotas; corta-se o sufixo e ordena/deduplica. Derivado AQUI, antes do heredoc, para o dump do
+# .env ja' sair com a chave preenchida; o passo 5b so' reescreve a chave com este valor.
+_MDNS_CONF="nginx/nginx.generated.conf"
+[ -f "$_MDNS_CONF" ] || _MDNS_CONF="${CONF_BASE:-nginx/nginx.conf}"
+MDNS_NAMES="$(
+  grep -ho 'server_name[[:space:]][^;]*' "$_MDNS_CONF" 2>/dev/null \
+    | sed 's/^server_name[[:space:]]*//' \
+    | tr -s '[:space:]' '\n' \
+    | grep '\.localhost$' \
+    | sed 's/\.localhost$//' \
+    | sort -u \
+    | tr '\n' ' ' \
+    | sed 's/[[:space:]]*$//'
+)"
+MDNS_NAMES="${MDNS_NAMES:-plex sonarr transmission}"
+
+# Sufixo POR STACK: com um segundo stack ativo no mesmo host/dominio, `plex.<dominio>` ja'
+# existe na rede e publicar de novo brigaria pelo nome. O setup entao publica `plex2.<dominio>`,
+# `sonarr2.<dominio>`, ... (um sufixo so' para todos os nomes). Deteccao so' quando
+# MDNS_SUFFIX esta' vazio e MDNS_SUFFIX_AUTO=1; um sufixo ja' gravado no .env MANDA — sem isso,
+# o proprio stack (ja' publicado) faria o setup pular de 2 para 3 a cada rodada.
+# MDNS_SUFFIX=3 no ambiente forca o 3, sem sondar.
+mdns_pick_suffix() {
+  if ! command -v avahi-resolve >/dev/null 2>&1; then
+    echo "mdns: avahi-resolve ausente, sufixo nao verificado" >&2
+    return 0
+  fi
+  # primeira tentativa: os nomes base (sufixo vazio); depois 2, 3, ... 10 — no maximo 9 tentativas
+  _suf=""
+  while :; do
+    _taken=0
+    for _n in $MDNS_NAMES; do
+      # QUALQUER nome que resolva ja' e' colisao (outro stack, ou um container de teste).
+      # O rc do avahi-resolve nao serve (esta build sai 0 mesmo no timeout): vale a linha
+      # "nome<TAB>ip" na saida.
+      _out="$(avahi-resolve -n "${_n}${_suf}.${LAN_DOMAIN}" 2>/dev/null)"
+      if printf '%s' "$_out" | grep -Eq '[[:space:]][0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
+        _taken=1
+        break
+      fi
+    done
+    if [ "$_taken" = "0" ]; then
+      printf '%s\n' "$_suf"
+      return 0
+    fi
+    if [ -z "$_suf" ]; then
+      _suf=2
+    elif [ "$_suf" -ge 10 ]; then
+      break
+    else
+      _suf=$((_suf + 1))
+    fi
+  done
+  echo "!! nenhum sufixo livre de 2 a 10 para $LAN_DOMAIN" >&2
+  return 1
+}
+if [ -z "${MDNS_SUFFIX:-}" ] && [ -f .env ]; then
+  MDNS_SUFFIX="$(sed -n 's/^MDNS_SUFFIX=//p' .env | head -1)"
+fi
+MDNS_SUFFIX="${MDNS_SUFFIX:-}"
+if [ -z "${MDNS_SUFFIX_AUTO:-}" ] && [ -f .env ]; then
+  MDNS_SUFFIX_AUTO="$(sed -n 's/^MDNS_SUFFIX_AUTO=//p' .env | head -1)"
+fi
+MDNS_SUFFIX_AUTO="${MDNS_SUFFIX_AUTO:-1}"
+case "$MDNS_SUFFIX_AUTO" in
+  0|1) ;;
+  *) echo "!! MDNS_SUFFIX_AUTO must be 0 or 1 (got '$MDNS_SUFFIX_AUTO')" >&2; exit 1 ;;
+esac
+# Sem MDNS ativo nao ha' nome a publicar: nao sonda e nao persiste sufixo.
+if [ "$MDNS" != "1" ]; then
+  MDNS_SUFFIX=""
+else
+  case "$MDNS_SUFFIX" in
+    "") ;;
+    1) echo "!! MDNS_SUFFIX=1 nao existe: use vazio (nomes base) ou 2, 3, ..." >&2; exit 1 ;;
+    *[!0-9]*) echo "!! MDNS_SUFFIX must be empty or an integer >= 2 (got '$MDNS_SUFFIX')" >&2; exit 1 ;;
+  esac
+  if [ -z "$MDNS_SUFFIX" ] && [ "$MDNS_SUFFIX_AUTO" = "1" ]; then
+    MDNS_SUFFIX="$(mdns_pick_suffix)" || exit 1
+  fi
+fi
+# A lista publicada ja' sai com o sufixo: o compose e o watchdog leem nomes FINAIS.
+if [ -n "$MDNS_SUFFIX" ]; then
+  _mdns_final=""
+  for _n in $MDNS_NAMES; do
+    _mdns_final="$_mdns_final ${_n}${MDNS_SUFFIX}"
+  done
+  MDNS_NAMES="${_mdns_final# }"
+fi
+# O render (passo 5b) gera `plex2.<dominio>` a partir do mesmo sufixo; sem MDNS fica vazio.
+LAN_DOMAIN_SUFFIX="$MDNS_SUFFIX"
+export MDNS MDNS_REFRESH MDNS_NAMES MDNS_SUFFIX MDNS_SUFFIX_AUTO LAN_DOMAIN_SUFFIX
 
 # VPN_CIDR: rede da VPN (NetBird) que pode entrar no host pelas portas do ingress e do resolver.
 # O nginx publica em 0.0.0.0, mas o ufw so' liberava a LAN — o peer da VPN via a porta fechada
@@ -799,6 +927,13 @@ VPN_DOMAIN=$VPN_DOMAIN
 DNS=$DNS
 DNS_TARGET=$DNS_TARGET
 DNS_PORT=$DNS_PORT
+# mDNS dos nomes de LAN (opt-in): 1 sobe o container mdns (publica <rota>.<LAN_DOMAIN> pela 5353)
+MDNS=$MDNS
+MDNS_NAMES=$MDNS_NAMES
+MDNS_REFRESH=${MDNS_REFRESH:-15}
+# sufixo por stack dos nomes publicados (2, 3, ...; vazio = nomes base) e a deteccao automatica
+MDNS_SUFFIX=$MDNS_SUFFIX
+MDNS_SUFFIX_AUTO=$MDNS_SUFFIX_AUTO
 # rede da VPN autorizada no firewall do host (vazio = nao mexe em firewall)
 VPN_CIDR=$VPN_CIDR
 EOF
@@ -851,6 +986,16 @@ else
   cp "$SRC" nginx/nginx.generated.conf
 fi
 echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} sablier=$SABLIER netns=${NETNS:-0})"
+
+# MDNS_NAMES ja' foi derivado antes do heredoc e o .env ja' foi escrito no passo 5. O render
+# acima nao muda a lista de rotas (server_name); atualiza a chave sem duplicar.
+set_env MDNS_NAMES "$MDNS_NAMES"
+
+# Colisao de nome: uma unit antiga do host publicando os mesmos nomes brigaria com o container.
+# So' avisa — desligar a unit fica a cargo de quem administra o host.
+if [ "$MDNS" = "1" ] && systemctl cat avahi-publish-subdomains.service >/dev/null 2>&1; then
+  echo "!! avahi-publish-subdomains.service existe no host: desative (systemctl disable --now) para evitar colisão de nome mDNS" >&2
+fi
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do
@@ -961,6 +1106,11 @@ fi
 if [ "$DO_UP" = "no" ]; then
   echo ""
   echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
+  if [ "$MDNS" = "1" ]; then
+    echo "mdns: ativo (dominio=$LAN_DOMAIN, sufixo=${MDNS_SUFFIX:-nenhum}, nomes=$MDNS_NAMES)"
+  else
+    echo "mdns: desligado"
+  fi
   if [ "$ANIME" = "1" ]; then
     echo "  (pos-up manual: abra o anime-tracker em http://localhost:32560 — Host: anime.localhost)"
   else
@@ -1493,3 +1643,8 @@ if [ "$DNS" = "1" ]; then
   echo "       com match domain $LAN_DOMAIN; depois http://plex.$LAN_DOMAIN (porta 80 do nginx)"
 fi
 [ -n "$VPN_CIDR" ] && echo "  Firewall: $VPN_CIDR liberado no ufw em ${NGINX_HTTP_PORT:-80}, ${PLEX_PORT:-32400} e 53"
+if [ "$MDNS" = "1" ]; then
+  echo "mdns: ativo (dominio=$LAN_DOMAIN, sufixo=${MDNS_SUFFIX:-nenhum}, nomes=$MDNS_NAMES)"
+else
+  echo "mdns: desligado"
+fi
