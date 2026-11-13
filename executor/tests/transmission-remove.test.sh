@@ -212,6 +212,7 @@ run() {  # run <mode> <event-json> [user pass]
         TRANSMISSION_REMOVE_CURL_TIMEOUT=5 \
         TRANSMISSION_USER="${3:-}" \
         TRANSMISSION_PASS="${4:-}" \
+        ANIME_INPLACE="${IN_PLACE_MODE:-0}" \
         bash "$SCRIPT" 2>&1)
   RC=$?
   set -e
@@ -368,6 +369,21 @@ else
   fail "remove payload wrong: $LAST"
 fi
 expect_method_calls torrent-set 0 "remove sends no torrent-set"
+
+# ---------- 9b. in-place remove keeps the payload (it IS the library file) ----------
+IN_PLACE_MODE=1
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\"}"
+expect_rc 0 "in-place remove -> exit 0"
+expect_log "in-place: keeping data" "in-place logs that the data stays"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "false" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
+  pass "in-place remove sends delete-local-data=false"
+else
+  fail "in-place remove payload wrong: $LAST"
+fi
+IN_PLACE_MODE=0
 
 # ---------- 10. field absent = remove (old queued events) ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"season\":1,\"episodes\":[3],\"path\":\"/animes/x.mkv\",\"info_hash\":\"$HASH\"}"

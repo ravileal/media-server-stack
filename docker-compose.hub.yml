@@ -56,6 +56,10 @@ services:
               # cada script cairia no proprio default e um override no .env ficaria pela metade.
               "--executor-env", "ANIME_DOWNLOAD_DIR",
               "--executor-env", "ANIME_DOWNLOAD_LABEL",
+              # modo in-place: os commands de remocao (`transmission-remove` e o queue-gate do
+              # `transmission-add`) precisam saber que o payload E' o arquivo da biblioteca. Sem
+              # repassar, cada script cairia no default 0 e apagaria a biblioteca ao remover.
+              "--executor-env", "ANIME_INPLACE",
               # api do anime-tracker: o `transmission-add` a consulta antes e depois de adicionar
               # o torrent pra nao ressuscitar linha `cancelled` (T31.2-A). Vazio = gate DESLIGADO
               # e calado, que e' o caso de qualquer deploy sem ANIME=1 — o valor entra pelo
@@ -92,6 +96,10 @@ services:
       # ligado. Onde a variavel esta ausente, o default abaixo vale.
       - ANIME_DOWNLOAD_DIR=${ANIME_DOWNLOAD_DIR-/downloads/anime}
       - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anime-tracker}
+      # 1 = download in-place: o `dir` do event e' a pasta final da biblioteca e remover o
+      # torrent nao apaga o dado. O setup grava no .env (1 quando ANIME=1); `:-` porque
+      # ausente/vazio aqui significa "fluxo antigo" e tem de voltar ao 0 explicitamente.
+      - ANIME_INPLACE=${ANIME_INPLACE:-0}
       # api do anime-tracker consumida pelo `transmission-add` (--executor-env ANIME_API_URL):
       # sem ela o gate da linha cancelada nasce desligado e calado, sem log nenhum. O default
       # mora AQUI, colado na flag, porque ANIME=1 ja' exige HUB=1 (setup.sh) — todo deploy em

@@ -4,6 +4,7 @@
 Uso (o script do Sonarr chama isso no event de import):
     POST /translate?path=/animes/<series>/<episode>.mkv   -> 202 imediato, processa em background
     POST /events                                        -> 202 imediato, event JSON do event-hub
+    POST /cues     {"cues":[{"id","start","end","text"}]} -> 200 texto traduzido (player, ao vivo)
     GET  /health                                          -> 200 {"status":"ok","queue":N}
 
 O path é o do ARQUIVO DENTRO DO CONTAINER (o Sonarr manda sonarr_episodefile_path,
@@ -13,6 +14,7 @@ que já vem como /animes/...). O serviço confere antes de traduzir:
   - tem ingles e não tem portugues -> translate e injeta a faixa PT-BR no próprio file
 A tradução em si é o script translate-episode.sh (testado: ~16s por episódio, verificação antes de substituir).
 """
+import glob
 import json
 import os
 import queue
@@ -82,7 +84,7 @@ def langs_subtitle(arq: str) -> list[str]:
     except (subprocess.SubprocessError, OSError) as exc:
         log(f"ERRO ffprobe {arq}: {exc}")
         return []
-    return [l.strip().lower() for l in out.splitlines() if l.strip()]
+    return [lang.strip().lower() for lang in out.splitlines() if lang.strip()]
 
 
 def traduzir(arq: str) -> str:
@@ -245,7 +247,7 @@ def processo_worker() -> None:
                     stats["skipped"] += 1
                 continue
             langs = langs_subtitle(arq)
-            if any(re.fullmatch(r"(por|pt|pt-br|pt_br|pob|pb)", l) for l in langs):
+            if any(re.fullmatch(r"(por|pt|pt-br|pt_br|pob|pb)", lang) for lang in langs):
                 log(f"PULADO  (ja tem PT: {','.join(langs)})  {arq}")
                 with _lock:
                     stats["skipped"] += 1
@@ -255,7 +257,7 @@ def processo_worker() -> None:
                 # ficava permanentemente vazio sem que houvesse bug na traducao em si.
                 publica_status(arq, "skipped", f"ja tem PT: {','.join(langs)}", 0.0)
                 continue
-            if not any(l == "eng" for l in langs):
+            if not any(lang == "eng" for lang in langs):
                 log(f"PULADO  (sem subtitle EN: {','.join(langs) or 'nenhuma'})  {arq}")
                 with _lock:
                     stats["skipped"] += 1
@@ -290,14 +292,221 @@ def processo_worker() -> None:
             queue.task_done()
 
 
+# --------------------------------------------------------------- POST /cues (texto -> texto)
+#
+# O player (service `player`, opt-in PLAYER=1) traduz a legenda AO VIVO chamando este endpoint:
+# manda os cues de um trecho e recebe a mesma quantidade, na mesma ordem, com o timing ecoado.
+# Nada de arquivo e nada de ffmpeg aqui — texto entra, texto sai.
+#
+# O modelo e' o MESMO pacote Argos en->pb que o translate-episode.sh usa: a image do translator ja'
+# o traz em /opt/argos (HOME do usuario do container). Carregado UMA vez (lazy, na primeira
+# chamada) e mantido no processo — este e' o caminho quente do player, nao pode reabrir o
+# ctranslate2 a cada request.
+MAX_CUES = 500                       # cues por request
+MAX_CUE_BYTES = 4096                 # 4 KB por cue
+MAX_BODY_BYTES = 4 * 1024 * 1024     # teto do corpo (500 cues x 4 KB + JSON cabem com folga)
+MODELO_NOME = "argos-en-pt"
+
+_MOTOR: tuple | None = None
+_MOTOR_ERRO = ""
+_MOTOR_LOCK = threading.Lock()
+
+
+class ModeloIndisponivel(RuntimeError):
+    """O modelo Argos (ou o ctranslate2) nao esta' disponivel neste container -> HTTP 503."""
+
+
+def dir_do_modelo() -> str:
+    """Diretorio do pacote Argos en->pb: ARGOS_MODEL_DIR, o HOME (o da image e' /opt/argos) ou
+    o caminho do Argos Translate do host. Vazio quando nenhum pacote existe."""
+    candidatos = []
+    env = os.environ.get("ARGOS_MODEL_DIR", "").strip()
+    if env:
+        candidatos.append(env)
+    for raiz in (os.path.expanduser("~"), "/opt/argos"):
+        candidatos.append(os.path.join(raiz, ".local/share/argos-translate/packages"))
+    for caminho in candidatos:
+        # aceita o pacote direto (tem model/ + sentencepiece.model) ou a pasta de pacotes
+        if os.path.isdir(os.path.join(caminho, "model")) \
+                and os.path.isfile(os.path.join(caminho, "sentencepiece.model")):
+            return caminho
+        achados = sorted(glob.glob(os.path.join(caminho, "translate-en_pb-*")))
+        if achados:
+            return achados[-1]
+    return ""
+
+
+def motor_argos() -> tuple:
+    """(sentencepiece, ctranslate2) do pacote en->pb, carregado uma unica vez."""
+    global _MOTOR, _MOTOR_ERRO
+    with _MOTOR_LOCK:
+        if _MOTOR is not None:
+            return _MOTOR
+        try:
+            import ctranslate2  # importado aqui: o service funciona sem o modelo (503 no /cues)
+            import sentencepiece as spm
+
+            pkg = dir_do_modelo()
+            if not pkg:
+                raise FileNotFoundError("pacote Argos en->pb nao encontrado (ARGOS_MODEL_DIR/HOME)")
+            sp = spm.SentencePieceProcessor(model_file=os.path.join(pkg, "sentencepiece.model"))
+            tr = ctranslate2.Translator(os.path.join(pkg, "model"), device="cpu",
+                                        inter_threads=1, intra_threads=0, compute_type="auto")
+        except Exception as exc:  # nunca derruba o processo: /cues responde 503 e o resto segue
+            _MOTOR_ERRO = f"{type(exc).__name__}: {exc}"
+            log(f"modelo Argos indisponivel: {_MOTOR_ERRO}")
+            raise ModeloIndisponivel(_MOTOR_ERRO) from exc
+        _MOTOR = (sp, tr)
+        _MOTOR_ERRO = ""
+        log(f"modelo Argos en->pb carregado de {pkg}")
+        return _MOTOR
+
+
+# Mesma normalizacao PT-PT -> PT-BR do scripts/translate-episode.sh: o pacote en->pb traduz para
+# portugues EUROPEU, e a legenda do dia a dia aqui e' pt-BR.
+_LEX = {"telemóvel": "celular", "casa de banho": "banheiro", "autocarro": "ônibus",
+        "pequeno-almoço": "café da manhã", "ecrã": "tela", "utilizador": "usuário",
+        "rapariga": "garota", "frigorífico": "geladeira", "autoclismo": "descarga",
+        "comboio": "trem", "sumo": "suco", "connosco": "conosco", "convosco": "com vocês",
+        "contigo": "com você", "equipa": "equipe", "facto": "fato", "objectivo": "objetivo",
+        "acção": "ação", "a seguir": "depois"}
+_VERBOS = {"tens": "tem", "estás": "está", "estas": "está", "queres": "quer", "podes": "pode",
+           "vais": "vai", "fazes": "faz", "achas": "acha", "sabes": "sabe", "és": "é",
+           "dizes": "diz", "pensas": "pensa", "foste": "foi", "serás": "será",
+           "conseguiste": "conseguiu", "querias": "queria", "deverias": "deveria",
+           "terias": "teria", "havias": "havia"}
+_AUX = {"estou": "estou", "está": "está", "estás": "você está", "estamos": "estamos",
+        "estão": "estão"}
+_GER = {"ar": "ando", "er": "endo", "ir": "indo"}
+_ABREV = re.compile(r"\b(Mr|Mrs|Ms|Dr|Prof|St|vs|etc|Jr|Sr|no|No|Inc|Ltd)\.$")
+_FRASE = re.compile(r"(?<=[.!?\u2026])\s+(?=[A-Z\u00c1\u00c9\u00cd\u00d3\u00da\u00c2\u00ca"
+                    r"\u00d4\u00c3\u00d5\"'\u201c])")
+_TAG_INLINE = re.compile(r"(<[^<>]{1,40}>)")
+
+
+def normaliza(texto: str) -> str:
+    """Aplica o vocabulario PT-BR por cima do que o Argos devolveu em PT-PT."""
+    s = texto
+    for k, v in _LEX.items():
+        s = re.sub(r"\b" + re.escape(k) + r"\b", v, s, flags=re.I)
+    s = re.sub(r"\b(estou|está|estás|estamos|estão)\s+a\s+(\w+?)(ar|er|ir)\b",
+               lambda m: _AUX.get(m.group(1).lower(), m.group(1).lower()) + " " + m.group(2).lower()
+               + _GER.get(m.group(3).lower(), ""), s, flags=re.I)
+    s = re.sub(r"\b(preciso|precisamos|tenho|temos|tinha|tínhamos|vou|vamos|há)\s+de\s+(?=\w)",
+               r"\1 ", s, flags=re.I)
+    for a, b in (("a minha", "minha"), ("o meu", "meu"), ("a tua", "sua"), ("o teu", "seu"),
+                 ("a vossa", "sua"), ("o vosso", "seu"), ("as minhas", "minhas"),
+                 ("os meus", "meus"), ("as tuas", "suas"), ("os teus", "seus")):
+        s = re.sub(r"\b" + a + r"\b", b, s, flags=re.I)
+    s = re.sub(r"\bti\b", "você", s, flags=re.I)
+    for k, v in _VERBOS.items():
+        s = re.sub(r"\b" + k + r"\b", v, s, flags=re.I)
+    s = re.sub(r"\btu\b", "você", s, flags=re.I)
+    return re.sub(r"\bvós\b", "vocês", s, flags=re.I)
+
+
+def traduz_argos(texto: str) -> str:
+    """Traduz um trecho com o modelo carregado + normalizacao PT-BR (a fn REAL do /cues)."""
+    try:
+        sp, tr = motor_argos()
+    except ModeloIndisponivel:
+        raise
+    h = tr.translate_batch([sp.encode(texto, out_type=str)], beam_size=4)[0].hypotheses[0]
+    return normaliza(re.sub(r"\s+", " ", sp.decode(h).replace("\u2581", " ")).strip())
+
+
+# Hook trocavel: os testes (translator/test-cues.py) substituem por um dublê, entao o contrato da
+# rota e' testado sem modelo, sem ctranslate2 e sem rede.
+TRADUZ = traduz_argos
+
+
+def traduz_frases(texto: str, fn=traduz_argos) -> str:
+    """Traduz por FRASE e remonta o trecho, como o translate-episode.sh faz na legenda.
+
+    O modelo en->pb as vezes engole o fim de um trecho com varias frases ("Don't fight him? But
+    he's tricking me." -> so' "Mas ele esta me enganando."); fatiar por frase devolve o trecho
+    inteiro. Abreviacao (Mr. Smith) nao quebra a frase.
+    """
+    partes = [p for p in _FRASE.split(texto) if p.strip()]
+    juntas: list[str] = []
+    for parte in partes:
+        if juntas and _ABREV.search(juntas[-1].strip()):
+            juntas[-1] = juntas[-1] + " " + parte
+        else:
+            juntas.append(parte)
+    if len(juntas) <= 1:
+        return fn(texto).strip()
+    return " ".join(fn(p).strip() for p in juntas).strip()
+
+
+def caixa_alta(texto: str) -> bool:
+    letras = [c for c in texto if c.isalpha()]
+    return bool(letras) and sum(1 for c in letras if c.isupper()) / len(letras) > 0.85
+
+
+def traduz_texto(texto: str, fn=traduz_argos) -> str:
+    """Texto de UM cue -> texto traduzido.
+
+    Preserva `<i>`/`<b>` (traduzindo SO' o que esta' entre as tags, como o player faz) e as
+    quebras de linha do cue: o player desenha uma linha por quebra, entao juntar tudo numa linha
+    so' mudaria o desenho. Funcao pura: quem traduz de verdade e' a `fn` recebida.
+    """
+    saida: list[str] = []
+    for parte in _TAG_INLINE.split(texto):
+        if not parte:
+            continue
+        if _TAG_INLINE.fullmatch(parte):      # <i>, </i>, <b>, <font ...> — vai intacta
+            saida.append(parte)
+            continue
+        linhas = []
+        for linha in parte.split("\n"):
+            if not linha.strip():
+                linhas.append(linha)          # linha vazia nao passa pelo modelo
+                continue
+            alto = caixa_alta(linha)
+            out = traduz_frases(linha, fn)
+            # Trecho sem pontuacao final (quebra de linha de legenda) nao ganha ponto do modelo:
+            # "Hello" sozinho volta "Olá." e, colado na linha seguinte, vira um ponto no meio da
+            # fala. So' o ponto que a fonte NAO tinha e' removido — a pontuacao da fonte fica.
+            if out.endswith(".") and not linha.rstrip().endswith((".", "!", "?", "\u2026")):
+                out = out[:-1].rstrip()
+            # o strip do modelo comeria o espaco que separa o texto da tag (`<i>Hello</i> world`
+            # viraria `<i>Olá</i>mundo`): devolve as pontas exatamente como vieram
+            ini = len(linha) - len(linha.lstrip())
+            fim = len(linha.rstrip())
+            linhas.append(linha[:ini] + (out.upper() if alto else out) + linha[fim:])
+        saida.append("\n".join(linhas))
+    return "".join(saida)
+
+
+def traduz_cues(cues: list, fn=traduz_argos) -> list:
+    """Traduz a lista de cues preservando id/start/end e a ORDEM (contrato do player)."""
+    out = []
+    for cue in cues:
+        texto = cue.get("text") or ""
+        out.append({
+            "id": cue.get("id"),
+            "start": cue.get("start"),
+            "end": cue.get("end"),
+            "text": traduz_texto(texto, fn) if texto.strip() else texto,
+        })
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "translator"
 
-    def _resp(self, code: int, payload: dict) -> None:
+    def _resp(self, code: int, payload: dict, cors: bool = False) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if cors:
+            # O /cues e' chamado server-side pelo player, mas a rota fica aberta como as outras
+            # do service: sem o header, um consumidor no browser levaria CORS no mesmo stack.
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
         self.end_headers()
         self.wfile.write(body)
 
@@ -324,6 +533,58 @@ class Handler(BaseHTTPRequestHandler):
         enfileira(path, dedup=True)
         self._resp(202, {"enfileirado": True, "path": path})
 
+    def _cues(self) -> None:
+        """POST /cues — traducao texto->texto dos cues de um trecho (o player chama isto).
+
+        Contrato: mesma quantidade, mesma ordem, timing ecoado, `<i>`/`<b>` preservados.
+        400 JSON invalido/sem `cues`; 413 acima de 500 cues ou 4 KB por cue; 502 quando a
+        traducao falha; 503 quando o modelo nao carregou (o player segue com a legenda original).
+        """
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            n = -1
+        if n < 0:
+            return self._resp(400, {"error": "content-length invalido"}, cors=True)
+        if n > MAX_BODY_BYTES:
+            # nao le' o corpo inteiro: fecha a conexao logo depois da resposta
+            self.close_connection = True
+            return self._resp(413, {"error": "corpo grande demais",
+                                    "limit": MAX_BODY_BYTES}, cors=True)
+        try:
+            data = json.loads(self.rfile.read(n) or b"{}")
+        except (ValueError, OSError):
+            return self._resp(400, {"error": "json invalido"}, cors=True)
+        cues = data.get("cues") if isinstance(data, dict) else None
+        if not isinstance(cues, list):
+            return self._resp(400, {"error": "cues required"}, cors=True)
+        if len(cues) > MAX_CUES:
+            return self._resp(413, {"error": "cues demais", "limit": MAX_CUES}, cors=True)
+        for cue in cues:
+            if not isinstance(cue, dict):
+                return self._resp(400, {"error": "cue invalido"}, cors=True)
+            texto = cue.get("text")
+            if not isinstance(texto, str):
+                return self._resp(400, {"error": "cue sem text"}, cors=True)
+            if len(texto.encode("utf-8")) > MAX_CUE_BYTES:
+                return self._resp(413, {"error": "cue grande demais",
+                                        "limit": MAX_CUE_BYTES}, cors=True)
+        try:
+            traduzidos = traduz_cues(cues, TRADUZ)
+        except ModeloIndisponivel as exc:
+            log(f"/cues 503: {exc}")
+            return self._resp(503, {"error": "model_not_loaded"}, cors=True)
+        except Exception as exc:      # traducao quebrou: o player mantem a legenda original
+            log(f"/cues 502: {type(exc).__name__}: {exc}")
+            return self._resp(502, {"error": "translate_failed"}, cors=True)
+        self._resp(200, {"cues": traduzidos, "model": MODELO_NOME}, cors=True)
+
+    def do_OPTIONS(self) -> None:
+        route = urlparse(self.path)
+        if route.path == "/cues":     # preflight do CORS
+            return self._resp(204, {}, cors=True)
+        self._resp(404, {"error": "route desconhecida"})
+
     def do_GET(self) -> None:
         route = urlparse(self.path)
         if route.path == "/health":
@@ -333,12 +594,14 @@ class Handler(BaseHTTPRequestHandler):
         elif route.path == "/translate":   # aceito tambem por GET: curl -G --data-urlencode "path=..."
             self._aceita((parse_qs(route.query).get("path") or [""])[0])
         else:
-            self._resp(404, {"error": "use /health, /stats ou /translate?path=<file>"})
+            self._resp(404, {"error": "use /health, /stats, /translate?path=<file> ou POST /cues"})
 
     def do_POST(self) -> None:
         route = urlparse(self.path)
         if route.path == "/events":        # subscriber de topic do event-hub (body JSON)
             return self._event()
+        if route.path == "/cues":          # traducao texto->texto (player, ao vivo)
+            return self._cues()
         if route.path != "/translate":
             return self._resp(404, {"error": "route desconhecida"})
         self._aceita((parse_qs(route.query).get("path") or [""])[0])

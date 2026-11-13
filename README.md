@@ -113,6 +113,7 @@ sed -i '/^PLEX_CLAIM=/d' .env
 | Sonarr | `http://localhost:32560` com `Host: sonarr.localhost` | ou hosts entry abaixo |
 | Transmission | `http://localhost:32560` com `Host: transmission.localhost` | RPC em `/transmission/rpc` |
 | Seerr | `http://localhost:32560` com `Host: seerr.localhost` | só variante jellyfin — pedidos de mídia |
+| Player | `http://localhost:32560` com `Host: player.localhost` | só com `PLAYER=1` — HLS do torrent, sem porta publicada |
 
 Pra abrir Sonarr/Transmission no navegador do próprio host sem plugin, adicione
 ao `/etc/hosts` (Linux) ou `C:\Windows\System32\drivers\etc\hosts` (Windows):
@@ -395,9 +396,12 @@ nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o fil
 Opt-in, porque o build baixa ~100 MB (ffmpeg estático + modelo Argos) e roda um
 smoke test de tradução no próprio build:
 
-    SUBS_TRANSLATOR=1 ./setup.sh     # ou: docker compose --profile ptbr up -d --build translator
+    PTBR_SUBS=1 HUB=1 ./setup.sh     # ou: docker compose -f docker-compose.yml -f docker-compose.translator.yml up -d --build translator
 
-- O serviço mora no profile `ptbr` do compose — um `docker compose up -d` normal não o sobe.
+- O serviço mora no overlay `docker-compose.translator.yml`, que o setup só passa com `PTBR_SUBS=1`
+  (`COMPOSE_FILE` no `.env`). Vale nos **dois flavors** — antes ele vivia no overlay do jellyfin e
+  não existia em stack Plex. Sem o `-f` do overlay, um `docker compose up -d` normal não o sobe.
+- `PTBR_SUBS=1` exige `HUB=1`: o translator publica `subtitle.status` no hub.
 - Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
 - Testar o hook sem importar nada:
   `docker exec translator curl -G --data-urlencode "path=/animes/.../ep.mkv" http://127.0.0.1:8080/translate`.
@@ -421,10 +425,61 @@ saía como só `"Mas ele está me enganando."`).
 
 ⚠️ O motor é copiado pra image **no build**: depois de editar `scripts/translate-episode.sh`,
 
-    docker compose --profile ptbr build translator
-    docker compose -p <projeto> --profile ptbr up -d --force-recreate --no-deps translator
+    docker compose -f docker-compose.yml -f docker-compose.translator.yml build translator
+    docker compose -p <projeto> -f docker-compose.yml -f docker-compose.translator.yml up -d --force-recreate --no-deps translator
 
-(no e2e o projeto é `e2e` — sem `-p e2e` o `up` tenta create container duplicado e failure).
+(flavor jellyfin: troque `docker-compose.yml` por `docker-compose.jellyfin.yml`. No e2e o projeto é
+`e2e` — sem `-p e2e` o `up` tenta create container duplicado e failure).
+
+## Player — HLS do torrent, dentro do stack (`PLAYER=1`)
+
+Player que toca o arquivo **enquanto ele baixa**: pega o torrent no Transmission, remuxa o parcial
+em HLS com o ffmpeg e serve a UI + os segmentos por HTTP. Ele **não** carrega modelo de tradução —
+a legenda ao vivo vem do `translator` pelo `POST /cues` (por isso a dependência abaixo).
+
+Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
+
+    PTBR_SUBS=1 PLAYER=1 HUB=1 ./setup.sh     # PTBR_SUBS porque o /cues vem do translator
+
+| exigência | por quê |
+|---|---|
+| `PTBR_SUBS=1` | `TRANSLATOR_MODE=http`: sem o translator a legenda fica só em inglês |
+| `PLAYER_TOKEN` (16+ chars) | é o único controle de acesso do serviço; o setup **gera** (48 hex) e grava no `.env` quando você não passa, e nunca imprime o valor |
+
+- O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
+  (`COMPOSE_FILE` no `.env`). O código **não mora neste repo**: `PLAYER_BUILD_CONTEXT`
+  (default `../torrent-play-poc`) é o build context, e o `Dockerfile` é `app/Dockerfile`.
+- **Sem `ports`**: o player não publica nada. O ingress é o nginx do stack, com a rota
+  `player.localhost` -> `http://player:8080` (renderizada por `scripts/player-render-conf.py`) e o
+  par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. Como o
+  `MDNS_NAMES` é derivado do conf renderizado, o nome `player` entra na lista do mDNS/DNS de graça.
+- Volumes: `${MEDIA_DIR}:/animes:ro` (só leitura), `${DOWNLOAD_DIR}:/downloads` (escrita: o ffmpeg
+  remuxa ali) e o volume nomeado `player-hls` em `/tmp/hls` (descartável).
+- Com `PLAYER=1` o setup também ajusta o `settings.json` do Transmission:
+  `rename-partial-files=false` — o player abre o **parcial** pelo nome final, e o rename só na
+  conclusão deixaria o arquivo invisível até o fim do download. Idempotente, como o
+  `incomplete-dir-enabled`. Para assistir **durante** o download use também `ANIME_INPLACE=1`
+  (sem ele o torrent fica em `/downloads/incomplete/` e só aparece no fim).
+- Desligar: `PLAYER=0 ./setup.sh` — o `.env` perde o bloco `PLAYER*` e o `COMPOSE_FILE` deixa de
+  passar o overlay; `docker compose up -d --remove-orphans` tira o container.
+- Log/saúde: `docker logs player`, e o healthcheck bate em `http://127.0.0.1:8080/api/health`
+  (com `python`, não `curl`: a imagem do player é `python:3.12-slim` sem curl).
+
+### O contrato do `/cues` (o que o player chama no translator)
+
+    POST http://translator:8080/cues
+    {"cues":[{"id":"0","start":"00:00:01.000","end":"00:00:03.500","text":"Hello\nworld"}]}
+
+    200 {"cues":[{"id":"0","start":"00:00:01.000","end":"00:00:03.500","text":"Olá\nmundo"}],
+         "model":"argos-en-pt"}
+
+Mesma quantidade e mesma ordem, `id`/`start`/`end` ecoados, `<i>`/`<b>` preservados (só o texto
+entre as tags passa pelo modelo), quebras de linha mantidas e a tradução feita **por frase** — a
+mesma rotina da legenda. Limites: 500 cues por request e 4 KB por cue (acima disso **413**);
+JSON inválido ou sem `cues` **400**; tradução quebrada **502** (`translate_failed`, o player segue
+com a legenda original); modelo ainda não carregado **503** (`model_not_loaded`). O teste do
+contrato é `python3 translator/test-cues.py` (stdlib, sem modelo e sem rede: troca só a função de
+tradução por um dublê).
 
 ## Sablier — escala para zero (experimento validado no e2e)
 
@@ -707,6 +762,16 @@ publica `media.imported` — que o hub entrega ao `jellyfin-refresh` (e ao `tran
 | `scripts/events-render.py --anime` | funde o bloco `anime` no `events.json` renderizado; **sem a flag o bloco é descartado** e o render fica byte a byte igual ao de antes. O subscriber da api só sobrevive com `--with anime-tracker` (o render tira subscriber cujo serviço não existe no deploy) |
 | `nginx/nginx.conf[.jellyfin]` | rota `Host: anime.localhost` (e `anime.<LAN_DOMAIN>`) → `anime-tracker:8481`. Sem o container a rota dá 502 e o resto do nginx sobe normal (resolver em runtime) |
 | `setup.sh` (`ANIME`) | aplica o override, passa `--anime --with anime-tracker` ao render, liga o slot no `settings.json`, cria `./anime-data` e builda/puxa a imagem do tracker **antes** do `up` |
+
+**Download in-place (`ANIME_INPLACE`, default `1` com `ANIME=1`):** o evento
+`download.queued` carrega o `dir` da série, então o `transmission-add` grava o torrent **direto
+na pasta final da biblioteca** (`<MEDIA_DIR>/<Série>/`) e o Transmission fica com
+`incomplete-dir-enabled: false` — nada é movido na conclusão (o `rename-partial-files` mantém o
+`.part` fora do scrape). Plex/Jellyfin só escaneiam o episódio quando o torrent termina. Como o
+payload **é** o arquivo da biblioteca, a remoção usa `delete-local-data: false`
+(`transmission-remove` e o gate de linha cancelada do `transmission-add`): remover o torrent não
+apaga o arquivo. Com `ANIME_INPLACE=0` o fluxo volta ao antigo (`/downloads/incomplete` →
+move para a biblioteca); no fluxo com Sonarr o default é `0`.
 
 O fluxo completo, do lado do hub:
 

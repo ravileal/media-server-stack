@@ -63,9 +63,9 @@ Variaveis opcionais de cada command:
 | `prioritize-episodes` | `PRIORIZA_EPS_PRIMEIROS` (3), `PRIORIZA_EPS_BAIXOS` (0), `PRIORIZA_EPS_SEQUENCIAL` (1), `PRIORIZA_EPS_POR_ARQUIVO` (1), `PRIORIZA_EPS_PRIMEIROS_PACK` (2), `PRIORIZA_EPS_TENTATIVAS` (20) |
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PASS_DEADLINE` (45 s: teto de cada passada), `IMPORT_FILE_WAIT` (20 s: teto da espera conjunta pelo `episodeFileId`) |
-| `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
+| `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra; o `dir` do event tem prioridade), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_INPLACE` (`0`; `1` = o `dir` e' a pasta final e o queue-gate remove sem apagar dado), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
-| `transmission-remove` | `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
+| `transmission-remove` | `ANIME_INPLACE` (`0`; `1` mantem o dado no `remove` — o payload e' o arquivo da biblioteca), `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 | `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
 
@@ -90,9 +90,9 @@ foi feita, sai 0 com uma line explicando.
 | `progressive-import` | `import.tick` (atividade `progressive-import-tick`, 20 s sempre ativa) | importa os files de um pack conforme terminam de baixar: **uma passada por tick**, sem laco; sem pack em voo a passada e' ociosa e sai 0. Devolve um event por ep no stdout (outputs declarativos em `media.imported`), sem nenhuma chamada HTTP de controle ao hub. Prova sem docker: `tests/progressive-import.test.sh` (Sonarr/Transmission falsos e um sink de hub que precisa ficar sem POSTs) |
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
-| `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir=/downloads/anime`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
+| `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir` = `dir` do event ou `ANIME_DOWNLOAD_DIR`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
 | `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
-| `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados; campo ausente = `remove`; sem `info_hash` não faz nada |
+| `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados (com `ANIME_INPLACE=1` mantém o dado, que é o arquivo da biblioteca); campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 | `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
 
@@ -109,6 +109,7 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
 | `title` / `series_title` | so log |
 | `season` / `episodes` | contexto do narrowing: quais arquivos do pack nomeiam esses episódios |
 | `narrow_to_episodes` | `true` baixa **só** os arquivos de `episodes`; `false`/ausente baixa o torrent inteiro |
+| `dir` | opcional: destino do torrent dentro do cliente. Tem prioridade sobre `ANIME_DOWNLOAD_DIR`; com `ANIME_INPLACE=1` e' a pasta final da serie (`/animes/<Serie>`) e o log diz `dir=... (event)` |
 
 - **Idempotente**: `torrent-get` by hash antes do add; se o torrent ja existe, loga
   `already-added` e **ainda aplica o narrowing** nesse caminho (um retry do hub nao pode pular a
@@ -158,11 +159,12 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
   com nenhum arquivo retenta para sempre (de proposito: o delivery fica **falhando**, nao
   "sucesso com o pack inteiro"), e cada retry reconcilia a selecao no caminho `already-added`.
 
-*Prova*: `tests/transmission-add.test.sh` (37 checks, curl/RPC falsos) cobre handshake unico,
+*Prova*: `tests/transmission-add.test.sh` (43 checks, curl/RPC falsos) cobre handshake unico,
 selecao no caminho `already-added`, timeout de metadados deixando o torrent pausado com exit 3,
 `no-file` com a lista de arquivos no log, extras nunca casando, uniao do segundo episodio,
-`narrow_to_episodes=false` e o modo dry-run. O mesmo teste rodado contra o script anterior
-**falha em 14 dos 37 checks** — ele fixa exatamente o comportamento que deixou o pack passar.
+`narrow_to_episodes=false`, o modo dry-run e o destino do `dir` do event (in-place). O mesmo teste
+rodado contra o script anterior **falha em 14 dos 37 checks originais** — ele fixa exatamente o
+comportamento que deixou o pack passar.
 
 ### `transmission-select-files`
 
@@ -191,7 +193,7 @@ coisa daquele torrent ainda está na biblioteca:
 | `torrent_action` | o que o command faz |
 |---|---|
 | `keep` | ainda sobrou episódio do pack na biblioteca: o torrent **fica** no cliente e só o arquivo excluído sai do wanted set (`torrent-set` com `files-unwanted: [índice]`), então o Transmission não baixa de novo nem reporta dado faltando |
-| `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto |
+| `remove` | nenhum arquivo daquele torrent sobrou na biblioteca: `torrent-remove` com `delete-local-data: true`, levando o diretório do payload junto (com `ANIME_INPLACE=1` o payload **é** o arquivo da biblioteca, então o dado fica: `delete-local-data: false`) |
 | ausente | event enfileirado antes do campo existir: vale `remove`, exatamente o comportamento anterior |
 
 - **Como o `keep` acha o arquivo**: `path` é o caminho na biblioteca (pós-import) e o torrent nomeia
@@ -208,7 +210,9 @@ coisa daquele torrent ainda está na biblioteca:
   o command loga e sai **0** sem nenhum RPC que muda o cliente.
 - **`delete-local-data: true` é o contrato do `remove`**: o api do anime-tracker só manda `remove`
   quando o último episódio do pack saiu da biblioteca, então não há mais arquivo daquele torrent a
-  preservar. O `keep` existe justamente para o caso em que ainda há.
+  preservar. O `keep` existe justamente para o caso em que ainda há. Com `ANIME_INPLACE=1` o valor
+  vira `false` (o log diz `in-place: keeping data`): o torrent baixou direto na pasta final, então o
+  payload é o próprio arquivo da biblioteca e removê-lo apagaria a série.
 - **Sem hash, sem erro**: o mesmo tópico recebe o `EpisodeFileDelete` do Sonarr, cujo payload não
   tem `info_hash` (o contrato manda `null`). Hash ausente, `null`, vazio ou fora do formato (40 hex)
   loga `skip: no usable info_hash` e sai **0**, sem nenhum RPC; retentar para sempre não resolveria.
@@ -226,12 +230,13 @@ coisa daquele torrent ainda está na biblioteca:
   roda inteiro sob `timeout 100`; o `timeout_ms` do subscriber em `scripts/events.json` é 120 s.
 - **Prova sem docker**: `executor/tests/transmission-remove.test.sh` sobe um RPC falso em loopback
   (handshake 409, `torrent-get` com um pack de 4 arquivos, `torrent-remove`/`torrent-set` com
-  resultado configurável) e roda o script real contra ele: 83 asserções cobrem os exits 0/1/2, os
+  resultado configurável) e roda o script real contra ele: 86 asserções cobrem os exits 0/1/2, os
   skips, o hash normalizado no `ids`, `keep` desmarcando exatamente o índice achado por `torrent_path`
   (arquivo renomeado na biblioteca) e por basename (event antigo, sem o campo), sem nenhum
   `torrent-remove`, `keep` sem match / torrent de um arquivo / sem lista de arquivos / já ausente /
   já fora do wanted set, basename repetido em dois diretórios, `remove` e campo ausente com
-  `delete-local-data: true`, ação desconhecida e o `Authorization`.
+  `delete-local-data: true`, `remove` in-place com `delete-local-data: false`, ação desconhecida e o
+  `Authorization`.
 
 
 ### `anime-download-progress`

@@ -41,6 +41,16 @@ ask() { # ask <varname> <prompt> <default> [--secret]
   printf -v "$var" '%s' "${val:-$def}"
 }
 
+open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a URL
+  local url="$1"
+  if [ -n "${BROWSER:-}" ]; then "$BROWSER" "$url" >/dev/null 2>&1 && return 0; fi
+  if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    command -v xdg-open >/dev/null 2>&1 && xdg-open "$url" >/dev/null 2>&1 && return 0
+    command -v gio >/dev/null 2>&1 && gio open "$url" >/dev/null 2>&1 && return 0
+  fi
+  printf '  abra: %s\n' "$url"
+}
+
 echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
@@ -60,26 +70,37 @@ else
   WHITELIST_DETECTED="127.0.0.1,::1,172.*"
 fi
 echo "Interface LAN: ${GW_IF:-?} (${LAN_IP:-nao detectado})"
-ask WHITELIST "Whitelist RPC do Transmission" "$WHITELIST_DETECTED"
+WHITELIST="${WHITELIST:-$WHITELIST_DETECTED}"
+echo "Whitelist RPC do Transmission: $WHITELIST (detectada; WHITELIST=... sobrepõe)"
 
 # --- 3. Paths de armazenamento ---
 echo ""
 echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
-ask MEDIA_DIR   "Biblioteca de media (vira /animes no Plex/Sonarr; default: ./animes)" "${MEDIA_DIR:-./animes}"
-ask DOWNLOAD_DIR "Downloads de torrent (vira /downloads no Transmission/Sonarr; default: ./downloads)" "${DOWNLOAD_DIR:-./downloads}"
+# NAO pre-definir BASE_DIR antes do ask: o helper trata variavel ja' preenchida como "veio do
+# ambiente", imprime "(env)" e NAO le' o stdin — com o default aplicado antes, a resposta do
+# usuario era consumida pela pergunta seguinte (toda a sequencia saia deslocada).
+ask BASE_DIR "Onde salvar animes e downloads (viram <base>/animes e <base>/downloads)" "."
+MEDIA_DIR="${MEDIA_DIR:-$BASE_DIR/animes}"
+DOWNLOAD_DIR="${DOWNLOAD_DIR:-$BASE_DIR/downloads}"
 
-# absolutiza (compose e .env precisam de path absoluto; ./animes = folder do stack)
-case "$MEDIA_DIR" in
+# absolutiza (compose e .env precisam de path absoluto; BASE_DIR relativo = folder do stack);
+# MEDIA_DIR/DOWNLOAD_DIR relativos resolvem a partir de BASE_DIR.
+case "$BASE_DIR" in
   /*) ;;
-  ./*) MEDIA_DIR="$(pwd)/${MEDIA_DIR#./}" ;;
-  *)   MEDIA_DIR="$(pwd)/$MEDIA_DIR" ;;
+  .) BASE_DIR="$(pwd)" ;;
+  ./*) BASE_DIR="$(pwd)/${BASE_DIR#./}" ;;
+  *)   BASE_DIR="$(pwd)/$BASE_DIR" ;;
 esac
-case "$DOWNLOAD_DIR" in
-  /*) ;;
-  ./*) DOWNLOAD_DIR="$(pwd)/${DOWNLOAD_DIR#./}" ;;
-  *)   DOWNLOAD_DIR="$(pwd)/$DOWNLOAD_DIR" ;;
-esac
+for _dir_var in MEDIA_DIR DOWNLOAD_DIR; do
+  case "${!_dir_var}" in
+    /*) ;;
+    ./*) printf -v "$_dir_var" '%s' "$BASE_DIR/${!_dir_var#./}" ;;
+    *)   printf -v "$_dir_var" '%s' "$BASE_DIR/${!_dir_var}" ;;
+  esac
+done
+unset _dir_var
 echo "  -> MEDIA_DIR=$MEDIA_DIR"
+echo "  -> DOWNLOAD_DIR=$DOWNLOAD_DIR"
 
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
 PLEX_CLAIM="${PLEX_CLAIM:-}"
@@ -99,6 +120,15 @@ if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
 ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
+# STACK invalido NAO pode passar: todo o resto do script testa `= "plex"` e cai no ramo jellyfin,
+# entao um typo (STACK=emby) subiria o media server errado sem nenhum aviso.
+case "$STACK" in
+  plex | jellyfin) ;;
+  *)
+    echo "!! STACK invalido: '$STACK' — use 'plex' ou 'jellyfin'." >&2
+    exit 1
+    ;;
+esac
 # Resolve PLEX_URL/PLEX_TOKEN agora (o flavor decide se valem): preserva o que veio do ambiente
 # ou do .env anterior, e da' o default da URL interna do stack. O TOKEN so' e' lido do
 # Preferences.xml na secao 11 (antes do claim ele ainda nao existe).
@@ -112,6 +142,83 @@ if [ "$STACK" = "plex" ]; then
   PLEX_URL="${PLEX_URL:-http://plex:32400}"
   export PLEX_URL PLEX_TOKEN
 fi
+
+# --- 4a. Apps opt-in: o que instalar neste deploy ---
+#
+# Antes cada flag era lida em silencio do ambiente/.env anterior e quem instalava do zero nao
+# descobria que existiam (ou pior: herdava a flag de uma rodada antiga sem saber). Agora e' um
+# passo unico, na ordem em que o operador pensa, e o resumo de uma linha fica no log.
+# ask_app: como o `ask`, mas normaliza para 0/1 e, em AUTOYES=1, nao le' stdin (so' resolve o
+# default: valor atual do ambiente ou do .env anterior) — a rodada nao interativa fica igual.
+ask_app() { # ask_app <VAR> <pergunta> <default 0|1>
+  local var="$1" prompt="$2" def="$3" cur="" ans="" human=""
+  cur="$(eval "printf '%s' \"\${$var:-}\"")"
+  [ -n "$cur" ] || cur="$def"
+  case "$cur" in
+    1) human="s" ;;
+    *) human="n"; cur=0 ;;
+  esac
+  if [ "$AUTOYES" = "1" ]; then
+    printf -v "$var" '%s' "$cur"
+    echo "  $prompt [$human]"
+    return 0
+  fi
+  ask ans "$prompt (s/n)" "$human"
+  case "$ans" in s|S|y|Y|sim|Sim|SIM|1) printf -v "$var" '%s' 1 ;; *) printf -v "$var" '%s' 0 ;; esac
+}
+# Cada app vem do ambiente, senao do .env anterior, senao do default. A ORDEM das perguntas e'
+# a mesma desta lista — o operador segue o fluxo de dependencia (hub antes dos consumidores).
+_app_from_env() { # _app_from_env <VAR> <default>
+  local var="$1" def="$2" tmp=""
+  tmp="$(eval "printf '%s' \"\${$var:-}\"")"
+  if [ -z "$tmp" ] && [ -f .env ]; then
+    tmp="$(sed -n "s/^$var=//p" .env | head -1)"
+  fi
+  [ -n "$tmp" ] || tmp="$def"
+  printf -v "$var" '%s' "$tmp"
+}
+for _app in HUB:0 ANIME:0 PTBR_SUBS:0 PLAYER:0 SABLIER:0 MDNS:1 DNS:0 PROXY:0; do
+  _app_from_env "${_app%%:*}" "${_app##*:}"
+done
+unset _app
+ask_app HUB          "Hub de eventos (webhooks + commands)?"     "$HUB"
+ask_app ANIME        "Anime-tracker (api + web)?"                "$ANIME"
+ask_app PTBR_SUBS    "Legendas PT-BR (translator en->pt-BR)?"    "$PTBR_SUBS"
+# PLAYER depende do translator: a traducao ao vivo da legenda e' o `POST /cues` dele. Pergunta
+# DEPOIS do PTBR_SUBS de proposito (a ordem segue a dependencia) e o guard abaixo aborta a
+# combinacao invalida em vez de subir um player que nao traduz.
+ask_app PLAYER       "Player (HLS do torrent, atras do nginx)?"  "$PLAYER"
+ask_app SABLIER      "Sablier (scale-to-zero)?"                  "$SABLIER"
+ask_app MDNS         "Publicar nomes mDNS na LAN?"               "$MDNS"
+ask_app DNS          "Resolver DNS curinga do dominio?"          "$DNS"
+ask_app PROXY        "Token proxy?"                              "$PROXY"
+# LITEFIN_PLUGIN e' plugin DENTRO do Jellyfin: em stack Plex nao existe onde instalar, entao
+# nem pergunta (forca 0). No jellyfin o default vem do ambiente/.env anterior, como os outros.
+_app_from_env LITEFIN_PLUGIN 0
+if [ "$STACK" = "jellyfin" ]; then
+  ask_app LITEFIN_PLUGIN "Plugin Litefin no Jellyfin?" "$LITEFIN_PLUGIN"
+else
+  LITEFIN_PLUGIN=0
+fi
+# ANIME_INPLACE (in-place): com ANIME=1 o torrent do anime baixa DIRETO na pasta final da
+# biblioteca (o `dir` que o proprio event carrega), sem passar por /downloads/incomplete e sem
+# mover nada na conclusao. Nesse modo remover o torrent NAO pode apagar o dado — o payload E' o
+# arquivo da biblioteca —, entao os commands de remocao usam `delete-local-data: false`.
+# Default: 1 quando ANIME=1, 0 no fluxo com Sonarr. Preserva o ambiente/`.env` anterior: quem
+# ja' roda o fluxo antigo nao muda de comportamento sem escolher.
+if [ -z "${ANIME_INPLACE:-}" ] && [ -f .env ]; then
+  ANIME_INPLACE="$(sed -n 's/^ANIME_INPLACE=//p' .env | head -1)"
+fi
+if [ -z "${ANIME_INPLACE:-}" ]; then
+  if [ "$ANIME" = "1" ]; then ANIME_INPLACE=1; else ANIME_INPLACE=0; fi
+fi
+case "$ANIME_INPLACE" in
+  0|1) ;;
+  *) echo "!! ANIME_INPLACE must be 0 or 1 (got '$ANIME_INPLACE')" >&2; exit 1 ;;
+esac
+export HUB ANIME ANIME_INPLACE PTBR_SUBS SABLIER MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
+echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE ptbr=$PTBR_SUBS player=$PLAYER sablier=$SABLIER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
+
 # Sablier (opt-in): escala o seerr para zero — acorda no request e para por inatividade.
 # SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
 # override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
@@ -221,6 +328,45 @@ if [ "$ANIME" = "1" ] && [ "$SABLIER" = "1" ]; then
   echo "   Para os dois de pe: ANIME=1 + 'docker compose --profile series up -d' (sem Sablier)." >&2
   exit 1
 fi
+# PTBR_SUBS=1 exige HUB=1: o translator publica 'subtitle.status' no hub. Sem hub o evento nao tem
+# para onde ir — a traducao acontece e ninguem fica sabendo (o mesmo tipo de fiacao morta que o
+# guard do ANIME evita). Falha aqui, antes de gravar .env e antes do --no-up.
+if [ "${PTBR_SUBS:-0}" = "1" ] && [ "$HUB" != "1" ]; then
+  echo "!! PTBR_SUBS=1 exige HUB=1: o translator publica 'subtitle.status' no hub e o subscriber" >&2
+  echo "   que reage ao status fica la. Ligue o hub (responda 's' em 'Hub de eventos' ou rode" >&2
+  echo "   com HUB=1) ou desligue as legendas com PTBR_SUBS=0." >&2
+  exit 1
+fi
+
+# PLAYER=1 (opt-in): sobe o service `player` (o player de HLS do torrent-play-poc) atras do nginx,
+# sem porta publicada. O player NAO carrega modelo: a traducao ao vivo da legenda e' o `POST /cues`
+# do translator, entao sem PTBR_SUBS=1 a rota existiria e o player mostraria a legenda em ingles
+# para sempre — o mesmo tipo de fiacao morta que os guards do ANIME/PTBR_SUBS evitam. Aborta AQUI,
+# antes de gravar o .env.
+if [ "${PLAYER:-0}" = "1" ] && [ "${PTBR_SUBS:-0}" != "1" ]; then
+  echo "!! PLAYER=1 exige PTBR_SUBS=1: o player chama o translator (POST /cues) para traduzir a" >&2
+  echo "   legenda ao vivo — ele nao carrega modelo nenhum. Ligue as legendas (responda 's' em" >&2
+  echo "   'Legendas PT-BR' ou rode com PTBR_SUBS=1) ou desligue o player com PLAYER=0." >&2
+  exit 1
+fi
+# PLAYER_TOKEN: segredo do player (16+ chars). Preserva o do .env anterior — reescrever o token a
+# cada rodada derrubaria toda sessao aberta no player. Sem ele, o setup GERA (48 hex) e grava no
+# .env; com menos de 16 chars aborta, porque o token e' o unico controle de acesso do service.
+if [ -z "${PLAYER_TOKEN:-}" ] && [ -f .env ]; then
+  PLAYER_TOKEN="$(sed -n 's/^PLAYER_TOKEN=//p' .env | head -1)"
+fi
+if [ "${PLAYER:-0}" = "1" ]; then
+  if [ -z "${PLAYER_TOKEN:-}" ]; then
+    PLAYER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+    echo "   player: PLAYER_TOKEN gerado (48 chars, gravado no .env — nao aparece no resumo)"
+  elif [ "${#PLAYER_TOKEN}" -lt 16 ]; then
+    echo "!! PLAYER_TOKEN com ${#PLAYER_TOKEN} char(s): o minimo e' 16 (e' o unico controle de" >&2
+    echo "   acesso do player). Rode com PLAYER_TOKEN=<16+ chars> ou deixe vazio para o setup" >&2
+    echo "   gerar um." >&2
+    exit 1
+  fi
+fi
+export PLAYER PLAYER_TOKEN
 
 # PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
 # seerr enxergar o name `sonarr` no hub em vez do Sonarr real — fase 1: so' seerr -> sonarr.
@@ -485,6 +631,14 @@ COMPOSE_F="-f docker-compose.yml"
 # MDNS=1: publica <rota>.<LAN_DOMAIN> no mDNS a partir de um container (network host + o D-Bus do
 # host). Entra depois do dns e antes do nginx-conf, que fica sempre por ultimo.
 [ "${MDNS:-1}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.mdns.yml"
+# PTBR_SUBS=1: overlay do translator (traduz a subtitle embutida EN->PT-BR no import). Vale nos
+# dois flavors: antes o service vivia no overlay do jellyfin e nao existia em stack Plex.
+[ "${PTBR_SUBS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"
+# PLAYER=1: overlay do player (HLS atras do ingress, sem porta publicada). Entra depois do
+# translator porque o `depends_on` dele aponta para o service `translator`, que o overlay acima
+# garante existir (PLAYER=1 exige PTBR_SUBS=1, checado antes). Com PLAYER=0 o file nem e' passado,
+# entao o compose renderizado fica identico ao de antes.
+[ "${PLAYER:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.player.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -526,6 +680,38 @@ case "$VPN" in
     ;;
 esac
 
+# PLAYER=1: variaveis do service `player` (checkout de origem do build, RPC do transmission,
+# translator e as opcoes do proprio player). Resolvidas AQUI, depois do bloco da VPN, porque em
+# modo gluetun o TRANSMISSION_URL acabou de virar `vpn:9091` — o player tem que falar com o MESMO
+# endereco que o nginx usa (o transmission vive no netns da vpn e o nome `transmission` nao
+# resolve para a media_net). Preserva o valor do .env anterior: quem apontou outro checkout ou
+# outro RPC nao perde a escolha na rodada seguinte.
+if [ "${PLAYER:-0}" = "1" ]; then
+  if [ -f .env ]; then
+    [ -n "${PLAYER_BUILD_CONTEXT:-}" ] || PLAYER_BUILD_CONTEXT="$(sed -n 's/^PLAYER_BUILD_CONTEXT=//p' .env | head -1)"
+    [ -n "${PLAYER_TRANSMISSION_URL:-}" ] || PLAYER_TRANSMISSION_URL="$(sed -n 's/^PLAYER_TRANSMISSION_URL=//p' .env | head -1)"
+    [ -n "${PLAYER_TRANSLATOR_URL:-}" ] || PLAYER_TRANSLATOR_URL="$(sed -n 's/^PLAYER_TRANSLATOR_URL=//p' .env | head -1)"
+    [ -n "${PLAYER_TRANSCODE:-}" ] || PLAYER_TRANSCODE="$(sed -n 's/^PLAYER_TRANSCODE=//p' .env | head -1)"
+    [ -n "${PLAYER_SUB_TRANSLATE:-}" ] || PLAYER_SUB_TRANSLATE="$(sed -n 's/^PLAYER_SUB_TRANSLATE=//p' .env | head -1)"
+    [ -n "${PLAYER_ALLOWED_ORIGINS:-}" ] || PLAYER_ALLOWED_ORIGINS="$(sed -n 's/^PLAYER_ALLOWED_ORIGINS=//p' .env | head -1)"
+  fi
+  PLAYER_BUILD_CONTEXT="${PLAYER_BUILD_CONTEXT:-../torrent-play-poc}"
+  PLAYER_TRANSMISSION_URL="${PLAYER_TRANSMISSION_URL:-$TRANSMISSION_URL}"
+  PLAYER_TRANSLATOR_URL="${PLAYER_TRANSLATOR_URL:-http://translator:8080}"
+  PLAYER_TRANSCODE="${PLAYER_TRANSCODE:-auto}"
+  PLAYER_SUB_TRANSLATE="${PLAYER_SUB_TRANSLATE:-auto}"
+  PLAYER_ALLOWED_ORIGINS="${PLAYER_ALLOWED_ORIGINS:-}"
+  # O player abre o arquivo PARCIAL pelo nome final: isso so' funciona com o modo in-place
+  # (ANIME_INPLACE=1). Com incomplete-dir ligado o torrent fica em /downloads/incomplete e o
+  # player so' ve' o file depois de terminar — funciona, mas perde o "assistir baixando".
+  if [ "${ANIME_INPLACE:-0}" != "1" ]; then
+    echo "   player: ANIME_INPLACE=0 — o transmission baixa em incomplete/ e o player so' enxerga" >&2
+    echo "   o file na conclusao. Para assistir durante o download, use ANIME_INPLACE=1." >&2
+  fi
+fi
+export PLAYER PLAYER_BUILD_CONTEXT PLAYER_TRANSMISSION_URL PLAYER_TRANSLATOR_URL \
+       PLAYER_TRANSCODE PLAYER_SUB_TRANSLATE PLAYER_ALLOWED_ORIGINS
+
 # COMPOSE_FILE lets a bare `docker compose` in this directory — `ps`, `logs`, and the harness's
 # `down` — use the same file set the setup uses. Without it compose falls back to the default
 # and misses the VPN file. Computed here, OUTSIDE the .env heredoc below: inside an unquoted
@@ -536,6 +722,7 @@ if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
   echo "https://plex.tv/claim e cole abaixo (expira em ~4 minutos)."
+  open_url https://plex.tv/claim
   ask PLEX_CLAIM "PLEX_CLAIM" ""
 else
   echo ""
@@ -552,9 +739,8 @@ if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
 fi
 LITEFIN_PLUGIN="${LITEFIN_PLUGIN:-0}"
 export LITEFIN_PLUGIN
-if [ -z "${PTBR_SUBS:-}" ] && [ -f .env ]; then
-  PTBR_SUBS="$(sed -n 's/^PTBR_SUBS=//p' .env | head -1)"
-fi
+# PTBR_SUBS ja' foi resolvido no passo 4a (junto do resto dos apps opt-in), antes do COMPOSE_F —
+# o overlay do translator depende dele.
 PTBR_SUBS="${PTBR_SUBS:-0}"
 export PTBR_SUBS
 
@@ -563,6 +749,11 @@ export PTBR_SUBS
 # pra nao colidir com os containers/portas de producao na mesma maquina.
 for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT; do
   if [ -z "${!v:-}" ] && [ -f .env ]; then
+    # ".env tem a chave" e' uma DECISAO gravada: NAME_PREFIX vazio ali significa "sem prefixo"
+    # e nao pode ser re-derivado depois. Sem esta marca, um clone sem COMPOSE_PROJECT_NAME
+    # explicito rodava a 1a vez sem prefixo e a 2a com `<projeto>-`, renomeando todos os
+    # containers (e recriando-os) na segunda execucao.
+    grep -q "^$v=" .env && [ "$v" = "NAME_PREFIX" ] && NAME_PREFIX_RECORDED=1
     printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
   fi
   # garante que existe mesmo vazia: cada flavor usa so' parte destes portos, e o heredoc do
@@ -570,6 +761,18 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT
   printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
+
+# BINDs publicados (lado HOST da porta do media server). Default 0.0.0.0 = comportamento de antes.
+# 127.0.0.1 restringe a UI ao proprio host (quem chega de fora passa pelo nginx). Mesmas regras dos
+# portos acima: ambiente > .env anterior > default, e sempre definido para o heredoc do .env.
+for v in PLEX_BIND JELLYFIN_BIND; do
+  if [ -z "${!v:-}" ] && [ -f .env ]; then
+    printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
+  fi
+  printf -v "$v" '%s' "${!v:-0.0.0.0}"
+  export "${v?}"
+done
+unset v
 
 # JELLYFIN_HTTP_PORT e' a porta PUBLICADA no HOST; JELLYFIN_PORT e' a porta INTERNA do
 # container (fixa 8096), usada pelos scripts que falam com o jellyfin dentro da network.
@@ -800,7 +1003,7 @@ export JELLYFIN_CONFIG
 # divide a maquina com ele, prefixo vazio faz o compose tentar os MESMOS nomes: o Docker recusa
 # com conflito no meio do `up` (visto no e2e, que ficou sem subir) ou, pior, adota o container do
 # outro stack. Projeto nomeado => prefixo derivado dele. O prod nao nomeia, entao nada muda la.
-if [ "$PROJECT_NAMED" = 1 ] && [ -z "$NAME_PREFIX" ]; then
+if [ "$PROJECT_NAMED" = 1 ] && [ -z "$NAME_PREFIX" ] && [ "${NAME_PREFIX_RECORDED:-0}" != "1" ]; then
   NAME_PREFIX="${COMPOSE_PROJECT_NAME}-"
   export NAME_PREFIX
   echo "   Nomes isolados pelo projeto: NAME_PREFIX=$NAME_PREFIX"
@@ -869,6 +1072,26 @@ if [ "$ANIME" = "1" ]; then
   )"
 fi
 
+# PLAYER=1: as variaveis do service `player` vao para o .env porque o COMPOSE_FILE gravado inclui
+# o overlay — um `docker compose up -d` sem o setup tem que interpolar os MESMOS valores (segredo,
+# checkout de origem do build, RPC do transmission com o endereco da VPN resolvido e as opcoes do
+# player). O TOKEN e' segredo: o print do .env logo abaixo o esconde. Com PLAYER=0 o bloco nao
+# existe, entao o .env fica sem PLAYER_TOKEN.
+_player_env=""
+if [ "${PLAYER:-0}" = "1" ]; then
+  _player_env="$(
+    printf '%s\n' "" \
+      "# player (PLAYER=1): segredo do service, checkout do build, RPC do transmission e opcoes" \
+      "PLAYER_TOKEN=$PLAYER_TOKEN" \
+      "PLAYER_BUILD_CONTEXT=$PLAYER_BUILD_CONTEXT" \
+      "PLAYER_TRANSMISSION_URL=$PLAYER_TRANSMISSION_URL" \
+      "PLAYER_TRANSLATOR_URL=$PLAYER_TRANSLATOR_URL" \
+      "PLAYER_TRANSCODE=$PLAYER_TRANSCODE" \
+      "PLAYER_SUB_TRANSLATE=$PLAYER_SUB_TRANSLATE" \
+      "PLAYER_ALLOWED_ORIGINS=$PLAYER_ALLOWED_ORIGINS"
+  )"
+fi
+
 cat > .env <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -882,11 +1105,16 @@ PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
+# player do torrent (opt-in PLAYER=1): exige PTBR_SUBS=1; vem com o TOKEN e as vars do service
+PLAYER=$PLAYER$_player_env
 NAME_PREFIX=$NAME_PREFIX
 NGINX_HTTP_PORT=$NGINX_HTTP_PORT
 NGINX_ALT_PORT=$NGINX_ALT_PORT
 PLEX_PORT=$PLEX_PORT
 JELLYFIN_HTTP_PORT=$JELLYFIN_HTTP_PORT
+# bind PUBLICADO no host do Plex/Jellyfin (0.0.0.0 = toda a LAN; 127.0.0.1 = so' o proprio host)
+PLEX_BIND=$PLEX_BIND
+JELLYFIN_BIND=$JELLYFIN_BIND
 JELLYFIN_PORT=$JELLYFIN_PORT
 # origem do /config do Jellyfin: bind (default, = prod) ou volume nomeado (o e2e tira o SQLite do ntfs3)
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
@@ -894,6 +1122,8 @@ SABLIER=$SABLIER
 HUB=$HUB
 # fluxo do anime-tracker (hook download.completed + topicos no events.json + service api); opt-in
 ANIME=$ANIME$_anime_env
+# 1 = torrent do anime baixa direto na pasta final da biblioteca, sem mover em /downloads/incomplete
+ANIME_INPLACE=$ANIME_INPLACE
 PROXY=$PROXY
 # HUB_PROXY (e PROXY_SUBNET/PROXY_HUB_IP) ficam no .env DE PROPOSITO: um bare
 # docker compose up -d no dir do stack usa o COMPOSE_FILE daqui e interpola estas vars — sem
@@ -939,7 +1169,7 @@ VPN_CIDR=$VPN_CIDR
 EOF
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' .env | sed 's/^/  /'
 
 # Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
 # --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o
@@ -955,6 +1185,7 @@ fi
 # --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
 # O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
 # anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
+#   0. player — scripts/player-render-conf.py, quando PLAYER=1 (a rota player.localhost)
 #   1. nomes de LAN (celular) — scripts/lan-domain-render.py, quando ha' LAN_DOMAIN
 #   2. Sablier — scripts/sablier-render-conf.py, quando SABLIER=1
 #   3. netns — o upstream do transmission passa a ser a vpn
@@ -965,6 +1196,16 @@ fi
 CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="seerr.localhost"
 [ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="seerr.localhost litefin-seerr"; }
 SRC="$CONF_BASE"
+# 0. player (opt-in PLAYER=1) — a rota `player.localhost` -> `player:8080` entra ANTES do
+# lan-domain: e' o passo 1 que acrescenta `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` a cada
+# server_name `.localhost`, entao entrando depois a rota ficaria sem nome de LAN. Como o
+# MDNS_NAMES e' re-derivado do conf RENDERIZADO, o nome `player` cai na lista publicada sozinho.
+if [ "${PLAYER:-0}" = "1" ]; then
+  python3 scripts/player-render-conf.py "$SRC" nginx/nginx.player.conf
+  SRC="nginx/nginx.player.conf"
+else
+  rm -f nginx/nginx.player.conf
+fi
 if [ -n "$LAN_DOMAIN$VPN_DOMAIN" ]; then
   python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf \
     ${LAN_DOMAIN:+"$LAN_DOMAIN"} ${VPN_DOMAIN:+"$VPN_DOMAIN"}
@@ -985,10 +1226,52 @@ if [ -n "$NETNS" ]; then
 else
   cp "$SRC" nginx/nginx.generated.conf
 fi
-echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} sablier=$SABLIER netns=${NETNS:-0})"
+echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} sablier=$SABLIER player=${PLAYER:-0} netns=${NETNS:-0})"
 
-# MDNS_NAMES ja' foi derivado antes do heredoc e o .env ja' foi escrito no passo 5. O render
-# acima nao muda a lista de rotas (server_name); atualiza a chave sem duplicar.
+# MDNS_NAMES: re-derivado do conf RENDERIZADO. A primeira derivacao (antes do heredoc) usa o
+# nginx.generated.conf se ele ja' existir; num clone novo cai no nginx.conf BASE, que carrega as
+# rotas do flavor oposto — um stack jellyfin publicava `plex.<dominio>` e nao publicava
+# `jellyfin.<dominio>`. Aqui a lista vem das rotas que realmente vao subir, com o mesmo sufixo.
+if [ "${MDNS:-1}" = "1" ] && [ -f nginx/nginx.generated.conf ]; then
+  _mdns_base="$(
+    grep -ho 'server_name[[:space:]][^;]*' nginx/nginx.generated.conf 2>/dev/null \
+      | sed 's/^server_name[[:space:]]*//' \
+      | tr -s '[:space:]' '\n' \
+      | grep '\.localhost$' \
+      | sed 's/\.localhost$//' \
+      | sort -u \
+      | tr '\n' ' ' \
+      | sed 's/[[:space:]]*$//'
+  )"
+  if [ -n "$_mdns_base" ]; then
+    _mdns_final=""
+    for _n in $_mdns_base; do _mdns_final="$_mdns_final ${_n}${MDNS_SUFFIX}"; done
+    MDNS_NAMES="${_mdns_final# }"
+    unset _mdns_base _mdns_final _n
+    export MDNS_NAMES
+    # Publica so' as rotas que TEM servico neste stack. O conf base carrega rotas dos dois
+    # flavors (anime, qbittorrent); sem este filtro um stack sem eles anunciaria nomes que
+    # respondem 502 — o nome existe, o servico nao.
+    if _svcs="$(docker compose $COMPOSE_F config --services 2>/dev/null)"; then
+      _keep=""
+      for _n in $MDNS_NAMES; do
+        _base="${_n%"$MDNS_SUFFIX"}"
+        case "$_base" in
+          anime) _svc=anime-tracker ;;
+          litefin-*) continue ;;
+          *) _svc="$_base" ;;
+        esac
+        printf '%s\n' "$_svcs" | grep -qx "$_svc" && _keep="$_keep $_n"
+      done
+      [ -n "${_keep# }" ] && MDNS_NAMES="${_keep# }"
+      unset _keep _n _base _svc
+    fi
+  fi
+elif [ "${MDNS:-1}" != "1" ]; then
+  # MDNS=0: nada e' publicado, entao a chave vai vazia. Sem isso o .env carrega nomes de um
+  # publicador que nao sobe, e a proxima rodada com MDNS=1 herdaria lista velha.
+  MDNS_NAMES=""
+fi
 set_env MDNS_NAMES "$MDNS_NAMES"
 
 # Colisao de nome: uma unit antiga do host publicando os mesmos nomes brigaria com o container.
@@ -1038,6 +1321,118 @@ if [ "$ANIME" = "1" ]; then
     python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$_tr_cfg"
   fi || { echo "ERRO: $_tr_cfg nao e' JSON valido apos o patch do ANIME=1" >&2; exit 1; }
   echo "  transmission: script-torrent-done -> /config/on-torrent-done.sh (ANIME=1)"
+fi
+
+# ANIME_INPLACE e PLAYER decidem o `incomplete-dir-enabled` do Transmission. Vale para o settings.json
+# recem-gerado do template E para o que ja' existia (o setup so' reescreve o arquivo na primeira
+# rodada, entao sem isto a flag nao teria efeito numa instalacao existente):
+#   ANIME_INPLACE=1 = o torrent do anime baixa direto na pasta final; um /downloads/incomplete faria
+#       o Transmission MOVER o dado na conclusao — exatamente o que o modo dispensa;
+#   PLAYER=1 = o player le o arquivo PARCIAL em /downloads; com incomplete-dir ligado o parcial mora
+#       em /downloads/incomplete e o player (que usa o download_dir do torrent) nunca o acha — foi
+#       o que o E2E de 13/11 mostrou: HLS so' funcionava depois do torrent terminar;
+#   nenhum dos dois = fluxo antigo (baixa em incomplete e move na conclusao).
+# O python troca SO' o valor da chave, preservando o resto do arquivo byte a byte (o que o
+# operador ajustou na mao fica). Idempotente: com o valor certo o arquivo nem e' reescrito.
+_tr_cfg=transmission/config/settings.json
+if [ "$ANIME_INPLACE" = "1" ] || [ "${PLAYER:-0}" = "1" ]; then _tr_incomplete=0; else _tr_incomplete=1; fi
+if grep -q '"incomplete-dir-enabled"' "$_tr_cfg" 2>/dev/null; then
+  _tr_rc=0
+  python3 - "$_tr_cfg" "$_tr_incomplete" <<'PY' || _tr_rc=$?
+import re
+import sys
+
+path, inplace = sys.argv[1], sys.argv[2]
+want = "false" if inplace == "0" else "true"
+with open(path, encoding="utf-8") as fh:
+    text = fh.read()
+new, changes = re.subn(
+    r'"incomplete-dir-enabled"(\s*:\s*)(?:true|false)',
+    lambda m: '"incomplete-dir-enabled"' + m.group(1) + want,
+    text,
+)
+if changes == 0:
+    sys.exit(3)
+if new != text:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(new)
+PY
+  case "$_tr_rc" in
+    0)
+      if [ "$_tr_incomplete" = "0" ]; then
+        if [ "${PLAYER:-0}" = "1" ]; then
+          echo "  transmission: incomplete-dir-enabled=false (PLAYER=1/ANIME_INPLACE=$ANIME_INPLACE — o player le o parcial)"
+        else
+          echo "  transmission: incomplete-dir-enabled=false (ANIME_INPLACE=1 — baixa direto na biblioteca)"
+        fi
+      else
+        echo "  transmission: incomplete-dir-enabled=true (ANIME_INPLACE=0 — baixa em incomplete e move)"
+      fi
+      ;;
+    3)
+      echo "ERRO: $_tr_cfg sem a chave incomplete-dir-enabled — regenere do template" >&2
+      exit 1
+      ;;
+    *)
+      echo "ERRO: falhou ajustar incomplete-dir-enabled em $_tr_cfg" >&2
+      exit 1
+      ;;
+  esac
+else
+  echo "ERRO: $_tr_cfg sem a chave incomplete-dir-enabled — regenere do template" >&2
+  exit 1
+fi
+
+# O `rename-partial-files` do Transmission segue o PLAYER: com PLAYER=1 o player abre o arquivo
+# PARCIAL pelo nome FINAL (o torrent ainda baixando ja' aparece na pasta com o nome definitivo).
+# Por default o Transmission sufixa o parcial (`.part`) e renomeia na conclusao — com isso o player
+# nunca acha o arquivo durante o download, so' depois. Com PLAYER=0 a chave volta para `true` (o
+# default): ninguem lembra de reverter na mao, e um parcial com nome final na pasta de downloads
+# atrapalha o import do Sonarr. Vale para o settings.json recem-gerado E para o que ja' existia (o
+# setup so' reescreve o arquivo na primeira rodada), e e' idempotente: o python troca so' o VALOR da
+# chave e nem reescreve o arquivo quando ele ja' esta' certo.
+if [ "${PLAYER:-0}" = "1" ]; then _tr_rename="false"; else _tr_rename="true"; fi
+_tr_rc=0
+python3 - "$_tr_cfg" "$_tr_rename" <<'PY' || _tr_rc=$?
+import re
+import sys
+
+path, want = sys.argv[1], sys.argv[2]
+if want not in ("true", "false"):
+    sys.exit(2)
+with open(path, encoding="utf-8") as fh:
+    text = fh.read()
+new, changes = re.subn(
+    r'"rename-partial-files"(\s*:\s*)(?:true|false)',
+    lambda m: '"rename-partial-files"' + m.group(1) + want,
+    text,
+)
+if changes == 0:
+    sys.exit(3)
+if new != text:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(new)
+PY
+case "$_tr_rc" in
+  0)
+    if [ "$_tr_rename" = "false" ]; then
+      echo "  transmission: rename-partial-files=false (PLAYER=1 — o player abre o arquivo parcial)"
+    else
+      echo "  transmission: rename-partial-files=true (PLAYER=0 — volta o default: parcial vira .part)"
+    fi
+    ;;
+  3)
+    echo "ERRO: $_tr_cfg sem a chave rename-partial-files — regenere do template" >&2
+    exit 1
+    ;;
+  *)
+    echo "ERRO: falhou ajustar rename-partial-files em $_tr_cfg" >&2
+    exit 1
+    ;;
+esac
+if [ "${PLAYER:-0}" = "1" ] && [ "$ANIME_INPLACE" != "1" ]; then
+  echo "   AVISO: PLAYER=1 com ANIME_INPLACE=0 — o transmission baixa em /downloads/incomplete e"
+  echo "   so' move na conclusao, entao o player so' enxerga o file depois de terminar."
 fi
 
 # --- 7. Diretorios + permissões ---
@@ -1115,6 +1510,10 @@ if [ "$DO_UP" = "no" ]; then
     echo "  (pos-up manual: abra o anime-tracker em http://localhost:32560 — Host: anime.localhost)"
   else
     echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
+  fi
+  if [ "${PLAYER:-0}" = "1" ]; then
+    echo "player: ativo — Host: player.localhost (ou player.$LAN_DOMAIN), sem porta publicada;"
+    echo "        UI do player em http://localhost:${NGINX_ALT_PORT:-32560}/ com esse Host"
   fi
   exit 0
 fi
@@ -1418,58 +1817,53 @@ print("ok" if any(n.get("implementation") == "Webhook"
 
 fi
 # --- 11. Media server pos-up ---
-#      plex: biblioteca 'Animes' via SQLite (a API do Plex recusa create secao)
+#      plex: provisionador (claim + biblioteca via SQLite + prefs + token)
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
+# Diretorio de config do Plex no host: env > flavor com Preferences.xml ja' criado
+# (plex/config ou config, como o setup ja' resolvia) > ./config (bind do compose).
+if [ -z "${PLEX_CONFIG_DIR:-}" ]; then
+  PLEX_CONFIG_DIR=""
+  for c in "plex/config" "config"; do
+    if [ -f "$c/Library/Application Support/Plex Media Server/Preferences.xml" ]; then
+      PLEX_CONFIG_DIR="$c"
+      break
+    fi
+  done
+  [ -n "$PLEX_CONFIG_DIR" ] || PLEX_CONFIG_DIR="config"
+fi
+export PLEX_CONFIG_DIR
+
 if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
-  echo "== Criando biblioteca 'Animes' no Plex (se o plex ja tiver subido) =="
-  PLEX_LAN_IP="${LAN_IP:-}" python3 scripts/plex-library.py \
-    || echo "  plex ainda subindo? rode depois: PLEX_LAN_IP=${LAN_IP:-} python3 scripts/plex-library.py"
+  echo "== Provisionando o Plex (claim, biblioteca, prefs e token) =="
+  # Um caminho so' (host e e2e chamam o mesmo script). Saida 3 = claim pendente:
+  # nao e' falha de infra, o setup segue e o Seerr/hub ficam como estao.
+  PLEX_CONFIG_DIR="$PLEX_CONFIG_DIR" PLEX_PORT="$PLEX_PORT" \
+  PLEX_CONTAINER="${PLEX_CONTAINER:-${NAME_PREFIX:-}plex}" \
+  PLEX_SECTION="${PLEX_SECTION:-Animes}" PLEX_ROOT="${PLEX_ROOT:-/animes}" \
+  PLEX_LAN_IP="${LAN_IP:-}" \
+  ENV_FILE=.env PLEX_COMPOSE="$COMPOSE_F" PLEX_SERVICE=plex \
+    bash scripts/plex-provision.sh || echo "  provisionamento do Plex pendente — veja a mensagem acima"
 
-  # Prefs de operacao do Plex pelo MESMO caminho dos outros scripts (API HTTP,
-  # idempotente). Desliga o backup agendado do banco: em prod (25/09/2026) o job
-  # travou segurando as conexoes do SQLite ('N threads are waiting on db
-  # connections') e o server ficou mudo ~20h. PLEX_DB_BACKUP=1 reativa o task.
-  python3 scripts/plex-prefs.py \
-    || echo "  plex ainda subindo? rode depois: python3 scripts/plex-prefs.py"
+  # O provisionador grava no .env a URL de SONDA (127.0.0.1). O executor do hub fala
+  # com o Plex pela media_net, entao a URL gravada tem que ser a INTERNA do stack.
+  set_env PLEX_URL "$PLEX_URL"
 
-  # Token do plex-refresh: o Plex deixa o PlexOnlineToken no Preferences.xml quando e' claimado
-  # (a mesma fonte de plex-library.py/plex-prefs.py/seerr-setup.py). O executor do hub NAO monta
-  # o /config do Plex, entao a leitura e' aqui e o valor vai pelo hub (--executor-env). Sem isso o
-  # command plex-refresh nasce sem PLEX_TOKEN e toda entrega de media.imported fica em
-  # temporary_failure. No 1o boot o token so' aparece depois do claim: espera ate ~2min (mesmo
-  # loop da secao 12). So' com HUB=1 — sem hub nao existe command pra consumir o valor.
+  # HUB=1: o env do executor e' fixado na criacao. Recria o hub so' quando o .env
+  # tem PLEX_TOKEN; a saida 3 do provisionador nao aborta nem inventa token.
   if [ "${HUB:-0}" = "1" ]; then
-    if [ -z "${PLEX_TOKEN:-}" ]; then
-      PLEX_PREFS="${PLEX_CONFIG:-}"
-      if [ -z "$PLEX_PREFS" ]; then
-        for c in "plex/config" "config"; do
-          if [ -f "$c/Library/Application Support/Plex Media Server/Preferences.xml" ]; then
-            PLEX_PREFS="$c/Library/Application Support/Plex Media Server/Preferences.xml"
-            break
-          fi
-        done
-      fi
-      echo ""
-      echo "== Token do Plex (command plex-refresh) =="
-      for i in $(seq 1 40); do  # ate ~2min
-        PLEX_TOKEN="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "${PLEX_PREFS:-/nonexistent}" 2>/dev/null || true)"
-        [ -n "$PLEX_TOKEN" ] && break
-        sleep 3
-      done
-    fi
-    if [ -n "${PLEX_TOKEN:-}" ]; then
-      set_env PLEX_URL "$PLEX_URL"
-      set_env PLEX_TOKEN "$PLEX_TOKEN"
+    PLEX_TOKEN_ENV="$(sed -n 's/^PLEX_TOKEN=//p' .env 2>/dev/null | head -1)"
+    if [ -n "$PLEX_TOKEN_ENV" ]; then
+      PLEX_TOKEN="$PLEX_TOKEN_ENV"
       export PLEX_URL PLEX_TOKEN
       echo "   PLEX_TOKEN: gravada no .env (PlexOnlineToken do Preferences.xml) — hub recriado"
+      docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
+        || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
     else
-      echo "   AVISO: sem PlexOnlineToken no Preferences.xml (Plex ainda nao claimado?) —" >&2
+      echo "   AVISO: sem PLEX_TOKEN no .env (Plex ainda nao claimado?) — hub nao recriado." >&2
       echo "          o command plex-refresh vai falhar com PLEX_TOKEN nao definido." >&2
       echo "          Depois do claim: docker compose $COMPOSE_F up -d --force-recreate hub" >&2
     fi
-    docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
-      || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
   fi
 
   # Seerr (Seerr) apontado pro PLEX: usa o token do plex.tv do dono, que
@@ -1546,9 +1940,9 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
     echo ""
     echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
     echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
-    docker compose $COMPOSE_F --profile ptbr up -d --build translator \
-      || echo "  falhou — rode depois: docker compose --profile ptbr up -d --build translator"
-    CID="$(docker compose $COMPOSE_F --profile ptbr ps -q translator 2>/dev/null || true)"
+    docker compose $COMPOSE_F up -d --build translator \
+      || echo "  falhou — rode depois: docker compose $COMPOSE_F up -d --build translator"
+    CID="$(docker compose $COMPOSE_F ps -q translator 2>/dev/null || true)"
     PT_ST=""
     for i in $(seq 1 60); do  # ate ~3min
       PT_ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
@@ -1569,13 +1963,46 @@ echo ""
 if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="
   PLEXTOK=""
-  PLEX_PREFS="config/Library/Application Support/Plex Media Server/Preferences.xml"
+  PLEX_PREFS="${PLEX_CONFIG_DIR:-config}/Library/Application Support/Plex Media Server/Preferences.xml"
+  PLEX_API="http://127.0.0.1:${PLEX_PORT:-32400}"
+  CLAIMED=""
   for i in $(seq 1 40); do  # ate ~2min
-    PLEXTOK="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$PLEX_PREFS" 2>/dev/null || true)"
-    [ -n "$PLEXTOK" ] && break
+    CLAIMED="$(curl -fsS --max-time 5 "$PLEX_API/identity" 2>/dev/null \
+      | sed -n 's/.*claimed="\([^"]*\)".*/\1/p' | head -1 || true)"
+    PLEXTOK="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$PLEX_PREFS" 2>/dev/null | head -1 || true)"
+    { [ "$CLAIMED" = "1" ] && [ -n "$PLEXTOK" ]; } && break
     sleep 3
   done
-  if [ -n "$PLEXTOK" ]; then
+
+  # claimed=0: o codigo expirou (~4min) ou nao valeu. Interativo: pede outro e
+  # recria o plex (ate 3 rodadas de 120s). --yes: so' imprime a retomada.
+  TRIES=0
+  while [ "$CLAIMED" = "0" ] && [ "$TRIES" -lt 3 ]; do
+    TRIES=$((TRIES + 1))
+    if [ "$AUTOYES" = "1" ]; then
+      echo "  AVISO: Plex ainda NAO claimado — o codigo expirou (~4min) ou nao valeu."
+      echo "  Retome com um codigo novo: PLEX_CLAIM=claim-... ./setup.sh"
+      break
+    fi
+    echo "  AVISO: o PLEX_CLAIM nao valeu (expira em ~4min ou sem acesso a plex.tv)."
+    open_url https://plex.tv/claim
+    printf '  cole o token claim-... (vazio para pular) [%d/3]: ' "$TRIES"
+    NOVO_CLAIM=""
+    read -r NOVO_CLAIM || true
+    [ -n "$NOVO_CLAIM" ] || break
+    PLEX_CLAIM="$NOVO_CLAIM"
+    export PLEX_CLAIM
+    set_env PLEX_CLAIM "$PLEX_CLAIM"
+    docker compose $COMPOSE_F up -d --force-recreate plex >/dev/null 2>&1 || true
+    for i in $(seq 1 40); do  # ate ~2min
+      CLAIMED="$(curl -fsS --max-time 5 "$PLEX_API/identity" 2>/dev/null \
+        | sed -n 's/.*claimed="\([^"]*\)".*/\1/p' | head -1 || true)"
+      PLEXTOK="$(sed -n 's/.*PlexOnlineToken="\([^"]*\)".*/\1/p' "$PLEX_PREFS" 2>/dev/null | head -1 || true)"
+      { [ "$CLAIMED" = "1" ] && [ -n "$PLEXTOK" ]; } && break
+      sleep 3
+    done
+  done
+  if [ "$CLAIMED" = "1" ] && [ -n "$PLEXTOK" ]; then
     echo "  Plex claimado (token presente)."
     echo "  Depois que aparecer em app.plex.tv: sed -i '/^PLEX_CLAIM=/d' .env"
   else
@@ -1603,7 +2030,7 @@ if [ "$STACK" = "plex" ]; then
     echo "  Plex: configure em http://localhost:32400/web (primeiro acesso pede claim)"
   fi
   echo "  Plex: biblioteca 'Animes' criada automaticamente (se o plex estava no ar);"
-  echo "        senao: python3 scripts/plex-library.py quando o plex subir"
+  echo "        senao: scripts/plex-provision.sh quando o plex subir"
   if [ "${HUB:-0}" = "1" ]; then
     echo "  Plex: refresh automatico quando $IMPORT_ORIGEM importar (command plex-refresh, via hub);"
     echo "        sem PLEX_TOKEN no .env o hub deixa a entrega em temporary_failure"
@@ -1643,6 +2070,10 @@ if [ "$DNS" = "1" ]; then
   echo "       com match domain $LAN_DOMAIN; depois http://plex.$LAN_DOMAIN (porta 80 do nginx)"
 fi
 [ -n "$VPN_CIDR" ] && echo "  Firewall: $VPN_CIDR liberado no ufw em ${NGINX_HTTP_PORT:-80}, ${PLEX_PORT:-32400} e 53"
+if [ "${PLAYER:-0}" = "1" ]; then
+  echo "  Player: HLS do torrent atras do ingress — Host: player.localhost / player.$LAN_DOMAIN"
+  echo "          (nenhuma porta publicada; a legenda ao vivo vem do translator via POST /cues)"
+fi
 if [ "$MDNS" = "1" ]; then
   echo "mdns: ativo (dominio=$LAN_DOMAIN, sufixo=${MDNS_SUFFIX:-nenhum}, nomes=$MDNS_NAMES)"
 else

@@ -25,6 +25,10 @@ services:
     volumes:
       # :ro — o script so' le o ambiente; o log vai para /config/on-torrent-done.log
       - ./transmission/on-torrent-done.sh:/config/on-torrent-done.sh:ro
+      # Com ANIME_INPLACE=1 o `dir` do event e' a pasta final (`/animes/<Serie>`): sem este
+      # mount o Transmission nao enxerga a biblioteca e o torrent falharia com path inexistente.
+      # Fica no override (ANIME=1), entao o flavor com Sonarr nao ganha o acesso.
+      - ${MEDIA_DIR}:/animes
 
   # O endereco da api do anime-tracker que o `transmission-add` consulta (gate T31.2-A da linha
   # `cancelled`) NAO mora aqui: a flag `--executor-env ANIME_API_URL` e o default do valor ficam

@@ -122,9 +122,10 @@ cleanup() {
     echo "  limpar depois: cd $WORK/stack && docker compose --profile '*' down -v && rm -rf $WORK"
     return
   fi
-  # servico em `profiles:` (translator, profile ptbr) fica FORA do modelo do projeto enquanto o
-  # profile nao esta ativo: `down` e ate `down --remove-orphans` deixam o translator de pe.
-  # `--profile '*'` ativa todos os profiles (compose >= 2.20), senao o e2e vaza container.
+  # O translator nao tem mais profile: e' um overlay (docker-compose.translator.yml) e so' entra no
+  # COMPOSE_FILE com PTBR_SUBS=1 — num re-run sem a flag ele sai do file set e `down` deixaria o
+  # container de pe. `--profile '*'` ativa todos os profiles de flavor (compose >= 2.20) e o
+  # --remove-orphans fecha o resto, senao o e2e vaza container.
   (cd "$WORK/stack" 2>/dev/null && docker compose --profile '*' down -v --remove-orphans >/dev/null 2>&1) || true
   # seerr escreve arquivos de root dentro do work dir: o rm do usuario falha neles
   docker run --rm -v "$WORK":/w alpine:latest rm -rf /w >/dev/null 2>&1 || true

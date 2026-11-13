@@ -13,7 +13,7 @@ services:
       - VERSION=docker
       - PLEX_CLAIM=${PLEX_CLAIM:-}
     ports:
-      - "${PLEX_PORT:-32400}:32400"
+      - "${PLEX_BIND:-0.0.0.0}:${PLEX_PORT:-32400}:32400"
     volumes:
       - ./config:/config
       - ${MEDIA_DIR}:/animes
@@ -31,6 +31,9 @@ services:
       - TZ=${TZ:-America/Fortaleza}
       - WHITELIST=${WHITELIST:-127.0.0.1,::1,172.*}
       - PEERPORT=48931
+      # 1 = torrent do anime baixa direto na pasta final (sem incomplete); o render do setup
+      # ajusta `incomplete-dir-enabled` no settings.json para combinar com este valor.
+      - ANIME_INPLACE=${ANIME_INPLACE:-0}
     volumes:
       - ./transmission/config:/config
       # custom-cont-init.d ficou de fora de proposito: o hook 10-wait-warp.sh esperava o

@@ -19,7 +19,7 @@ services:
     ports:
       # JELLYFIN_HTTP_PORT = porta PUBLICADA no HOST; JELLYFIN_PORT = porta INTERNA
       # do container (8096), usada pelos scripts que falam com ele dentro da network.
-      - "${JELLYFIN_HTTP_PORT:-8096}:8096"
+      - "${JELLYFIN_BIND:-0.0.0.0}:${JELLYFIN_HTTP_PORT:-8096}:8096"
     volumes:
       - ${JELLYFIN_CONFIG:-./jellyfin/config}:/config
       - ${MEDIA_DIR}:/animes
@@ -105,41 +105,7 @@ services:
       - media_net
     restart: unless-stopped
 
-  # translator: translate a subtitle embutida (EN -> PT-BR) dos episodes importados.
-  # e o service injeta a faixa PT-BR NO PROPRIO file — so quando NAO existe
-  # trilha em portugues e existe ao menos uma em ingles (senao pula).
-  # Opt-in: `PTBR_SUBS=1 ./setup.sh` (ou `docker compose --profile ptbr up -d --build`).
-  # Image construida local (translator/Dockerfile): ffmpeg estatico + modelo Argos
-  # en->pb + mkvtoolnix, com smoke test de translation no proprio build.
-  translator:
-    profiles: ["ptbr"]
-    build:
-      context: .
-      dockerfile: translator/Dockerfile
-      args:
-        PUID: ${PUID:-1000}
-        PGID: ${PGID:-1000}
-    image: translator:latest
-    container_name: ${NAME_PREFIX:-}translator
-    environment:
-      - TRADUZ_NOME=PT-BR
-      - TZ=${TZ:-America/Fortaleza}
-      # O translator usa isto para descobrir o `tvdbId` de cada arquivo traduzido (o trace
-      # correlaciona por tvdb, e o caminho do .mkv nao carrega esse id). Sem eles a traducao
-      # funciona igual — so' o `subtitle.status` sai sem a ancora de titulo.
-      # SONARR_API_KEY e' SEGREDO: vem do .env do host, nunca do repo.
-      - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
-      - SONARR_API_KEY=${SONARR_API_KEY:-}
-      - HUB_URL=${HUB_URL:-http://hub:8095}
-      # Nome de produtor com que o hub identifica o translator (`?origem=`). A tabela de rotas
-      # (scripts/events.json) tem o produtor `translator`, que manda `event=translation` para
-      # `subtitle.status`; sem isto o hub recusa a entrega quando ha mais de um produtor.
-      - HUB_PRODUCER=${TRANSLATOR_PRODUCER:-translator}
-    volumes:
-      - ${MEDIA_DIR}:/animes
-    networks:
-      - media_net
-    restart: unless-stopped
+  # translator: movido para docker-compose.translator.yml (opt-in PTBR_SUBS=1, vale nos dois flavors).
 
   # qbittorrent: desativado por default (Transmission e o cliente active).
   # Reativar: descomentar + dry-run proxy do qBittorrent.conf (Proxy\IP=vpn,

@@ -30,6 +30,8 @@ OUT=""
 RC=0
 META_TIMEOUT=5
 DRY_RUN_MODE=0
+ANIME_DIR_ENV=""
+IN_PLACE_MODE=0
 
 pass() { CASES=$((CASES + 1)); printf 'ok - %s\n' "$1"; }
 fail() { CASES=$((CASES + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
@@ -92,6 +94,8 @@ run() {  # run <event-json>
         TRANSMISSION_URL="http://transmission.test/transmission/rpc" \
         TRANSMISSION_ADD_METADATA_TIMEOUT="$META_TIMEOUT" \
         NARROW_DRY_RUN="$DRY_RUN_MODE" \
+        ANIME_DOWNLOAD_DIR="$ANIME_DIR_ENV" \
+        ANIME_INPLACE="$IN_PLACE_MODE" \
         bash "$SCRIPT" 2>&1)
   RC=$?
 }
@@ -117,6 +121,7 @@ not_contains() {  # not_contains <desc> <needle>
 EVENT_EP1='{"download_id":"t-1","info_hash":"4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","title":"Bloom Into You","magnet":"magnet:?xt=urn:btih:4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","season":1,"episodes":[1],"narrow_to_episodes":true}'
 EVENT_EP2='{"download_id":"t-2","info_hash":"4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","title":"Bloom Into You","magnet":"magnet:?xt=urn:btih:4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","season":1,"episodes":[2],"narrow_to_episodes":true}'
 EVENT_FULL='{"download_id":"t-3","info_hash":"4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","title":"Bloom Into You","magnet":"magnet:?xt=urn:btih:4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","season":1,"episodes":[1],"narrow_to_episodes":false}'
+EVENT_DIR='{"download_id":"t-4","info_hash":"4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","title":"Bloom Into You","magnet":"magnet:?xt=urn:btih:4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c","season":1,"episodes":[1],"narrow_to_episodes":false,"dir":"/animes/Bleach"}'
 
 # ---------------------------------------------------------------- case 1
 # Add path: metadata is there at once, only S01E01 must be wanted.
@@ -211,6 +216,37 @@ contains "dry-run" "prints the selection it would apply" "dry-run: would set fil
 expect "dry-run" "sends no torrent-set" "$([ "$(calls torrent-set)" -eq 0 ] && echo 0 || echo 1)"
 expect "dry-run" "sends no torrent-start/stop" \
   "$([ "$(( $(calls torrent-start) + $(calls torrent-stop) ))" -eq 0 ] && echo 0 || echo 1)"
+DRY_RUN_MODE=0
+
+# ---------------------------------------------------------------- case 9
+# The event's own `dir` wins over the env: it is the in-place destination (the
+# final series folder) and the log says where it came from.
+ANIME_DIR_ENV="/downloads/anime-alt"
+reset_state 1 0 "$(fixture)"
+run "$EVENT_DIR"
+expect "event dir" "adds to the event's dir, not the env one" \
+  "$([ "$(add_body | jq -r '.arguments["download-dir"]')" = "/animes/Bleach" ] && echo 0 || echo 1)"
+contains "event dir" "logs the dir with its source" "dir=/animes/Bleach (event)"
+
+# ---------------------------------------------------------------- case 10
+# No `dir` in the event: ANIME_DOWNLOAD_DIR still decides, as before.
+reset_state 1 0 "$(fixture)"
+run "$EVENT_FULL"
+expect "env dir" "adds to ANIME_DOWNLOAD_DIR" \
+  "$([ "$(add_body | jq -r '.arguments["download-dir"]')" = "/downloads/anime-alt" ] && echo 0 || echo 1)"
+contains "env dir" "logs the dir with its source" "dir=/downloads/anime-alt (env)"
+ANIME_DIR_ENV=""
+
+# ---------------------------------------------------------------- case 11
+# In-place dry run: the plan names the same destination and the in-place guard
+# does not change an add (only removals are affected).
+IN_PLACE_MODE=1
+DRY_RUN_MODE=1
+reset_state 1 0 "$(fixture)"
+run "$EVENT_DIR"
+expect "in-place dry-run" "exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+contains "in-place dry-run" "names the event dir" "dir=/animes/Bleach (event)"
+IN_PLACE_MODE=0
 DRY_RUN_MODE=0
 
 printf '\n%d checks, %d failed\n' "$CASES" "$FAILS"

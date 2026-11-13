@@ -1,0 +1,39 @@
+# translator: opt-in, ligado por PTBR_SUBS=1 no setup.sh (que passa este -f).
+# Traduz a subtitle embutida (EN -> PT-BR) dos episodes importados: o service injeta a faixa
+# PT-BR NO PROPRIO file — so quando NAO existe trilha em portugues e existe ao menos uma em
+# ingles (senao pula). Publica `subtitle.status` no hub (por isso exige HUB=1).
+#
+# Overlay proprio (nao mora mais no docker-compose.jellyfin.yml): vale nos DOIS flavors. Antes o
+# service vivia no overlay do jellyfin e por isso nao existia em stack Plex.
+# Sem o `-f` deste arquivo o service nem e' renderizado, entao nao ha' profile para desligar.
+# Image construida local (translator/Dockerfile): ffmpeg estatico + modelo Argos en->pt-BR +
+# mkvtoolnix, com smoke test de translation no proprio build — por isso o build e' pesado.
+services:
+  translator:
+    build:
+      context: .
+      dockerfile: translator/Dockerfile
+      args:
+        PUID: ${PUID:-1000}
+        PGID: ${PGID:-1000}
+    image: translator:latest
+    container_name: ${NAME_PREFIX:-}translator
+    environment:
+      - TRADUZ_NOME=PT-BR
+      - TZ=${TZ:-America/Fortaleza}
+      # O translator usa isto para descobrir o `tvdbId` de cada arquivo traduzido (o trace
+      # correlaciona por tvdb, e o caminho do .mkv nao carrega esse id). Sem eles a traducao
+      # funciona igual — so' o `subtitle.status` sai sem a ancora de titulo.
+      # SONARR_API_KEY e' SEGREDO: vem do .env do host, nunca do repo.
+      - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
+      - SONARR_API_KEY=${SONARR_API_KEY:-}
+      - HUB_URL=${HUB_URL:-http://hub:8095}
+      # Nome de produtor com que o hub identifica o translator (`?origem=`). A tabela de rotas
+      # (scripts/events.json) tem o produtor `translator`, que manda `event=translation` para
+      # `subtitle.status`; sem isto o hub recusa a entrega quando ha mais de um produtor.
+      - HUB_PRODUCER=${TRANSLATOR_PRODUCER:-translator}
+    volumes:
+      - ${MEDIA_DIR}:/animes
+    networks:
+      - media_net
+    restart: unless-stopped

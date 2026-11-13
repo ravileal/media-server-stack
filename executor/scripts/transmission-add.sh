@@ -8,8 +8,9 @@
 # hands it to the download client.
 #
 # Input: EVENT_HUB_EVENT (JSON) with download_id, magnet or torrent_url,
-#        info_hash, title, series_id, season, episodes, narrow_to_episodes
-#        (docs/contracts.md: "download.queued").
+#        info_hash, title, series_id, season, episodes, narrow_to_episodes and an
+#        optional `dir` (destination inside the client; in-place mode sends the
+#        final series folder) (docs/contracts.md: "download.queued").
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
@@ -128,11 +129,16 @@ METADATA_TIMEOUT="${TRANSMISSION_ADD_METADATA_TIMEOUT:-40}"
 case "$METADATA_TIMEOUT" in
   ''|*[!0-9]*) METADATA_TIMEOUT=40 ;;
 esac
-# Directory and label that mark the anime torrent. Same names read by the
-# sampler `anime-download-progress`, which filters the queue by them: whoever
-# changes the download destination changes it here and the snapshot follows.
-DOWNLOAD_DIR="${ANIME_DOWNLOAD_DIR:-/downloads/anime}"
+# Label that marks the anime torrent. Same name read by the sampler
+# `anime-download-progress`, which filters the queue by label or downloadDir.
 LABEL="${ANIME_DOWNLOAD_LABEL:-anime-tracker}"
+# In-place (ANIME_INPLACE=1): the torrent lands in its final library folder, so
+# the payload IS the library file. A removal must then keep the data instead of
+# taking the library with it. Default 0 keeps the old contract byte for byte.
+IN_PLACE=false
+case "$(printf '%s' "${ANIME_INPLACE:-0}" | tr 'A-Z' 'a-z')" in
+  1|true|yes) IN_PLACE=true ;;
+esac
 TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats","status"]'
 
 # Read-only mode for live diagnosis: no torrent-add/set/start/stop leaves this
@@ -159,6 +165,10 @@ DOWNLOAD_ID=$(jval '.download_id')
 MAGNET=$(jval '.magnet')
 TORRENT_URL=$(jval '.torrent_url')
 INFO_HASH=$(jval '.info_hash')
+# Optional per-event destination. In in-place mode the tracker sends the final
+# series folder (e.g. /animes/Bleach), so the torrent downloads straight into the
+# library and nothing has to move on completion.
+EVENT_DIR=$(jval '.dir')
 TITLE=$(jval '.title')
 [ -n "$TITLE" ] || TITLE=$(jval '.series_title')
 SEASON=$(jval '.season')
@@ -170,6 +180,20 @@ EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
     end
 ' 2>/dev/null || echo '[]')
 EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
+
+# Destination, in priority order: the event's own `dir` (the tracker decides the
+# series folder), then ANIME_DOWNLOAD_DIR, then the anime flow default. The source
+# travels to the log lines so a delivery says where the folder came from.
+if [ -n "$EVENT_DIR" ]; then
+  DOWNLOAD_DIR="$EVENT_DIR"
+  DIR_SOURCE="event"
+elif [ -n "${ANIME_DOWNLOAD_DIR:-}" ]; then
+  DOWNLOAD_DIR="$ANIME_DOWNLOAD_DIR"
+  DIR_SOURCE="env"
+else
+  DOWNLOAD_DIR="/downloads/anime"
+  DIR_SOURCE="default"
+fi
 
 SOURCE=""
 if [ -n "$MAGNET" ]; then
@@ -459,7 +483,7 @@ apply_narrow() {
 # `cancelled`, removes the torrent (idempotent: Transmission answers success
 # for a hash it does not hold) and exits 0. Anything unexpected is fail-open.
 queue_gate() {  # queue_gate <pre-add|post-add>
-  local when="$1" code state reason resp
+  local when="$1" code state reason resp delete_data
   if [ -z "$API_URL" ]; then
     # Gate off (prod): silent, so it adds no noise to every delivery.
     return 0
@@ -488,9 +512,15 @@ queue_gate() {  # queue_gate <pre-add|post-add>
   [ "$state" = "cancelled" ] || return 0
 
   if [ "$DRY_RUN" = true ]; then
-    log "dry-run: would torrent-remove ${INFO_HASH:-?}"
+    log "dry-run: would torrent-remove ${INFO_HASH:-?} (delete-local-data=$([ "$IN_PLACE" = true ] && echo false || echo true))"
   elif [ -n "$INFO_HASH" ]; then
-    if ! resp=$(rpc "{\"method\":\"torrent-remove\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"delete-local-data\":true}}"); then
+    delete_data=true
+    if [ "$IN_PLACE" = true ]; then
+      delete_data=false
+      log "in-place: keeping data — torrent-remove $INFO_HASH does not touch the library file (queue-gate)"
+    fi
+    if ! resp=$(rpc "$(jq -nc --arg hash "$INFO_HASH" --argjson del "$delete_data" \
+      '{method:"torrent-remove",arguments:{ids:[$hash],"delete-local-data":$del}}')"); then
       # The api already removed it; failing to repeat that must not fail the
       # delivery (the hub would retry and re-add).
       log "queue-gate: torrent-remove failed for $INFO_HASH — the row is still cancelled, continuing"
@@ -546,7 +576,7 @@ add_once() {  # add_once <arguments-json> -> response body
 }
 
 if [ "$DRY_RUN" = true ]; then
-  log "dry-run: would torrent-add (paused=$add_paused) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
+  log "dry-run: would torrent-add (paused=$add_paused) dir=$DOWNLOAD_DIR ($DIR_SOURCE) download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
   log "dry-run: no RPC was sent that changes the client"
   exit 0
 fi
@@ -601,7 +631,7 @@ fi
 # The torrent exists from here on: the EXIT trap must be able to stop it.
 TORRENT_PRESENT=true
 added_name=$(printf '%s' "$added" | jq -r '.arguments["torrent-added"].name // "?"')
-log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
+log "added: \"$added_name\" ($added_hash) dir=$DOWNLOAD_DIR ($DIR_SOURCE) download_id=${DOWNLOAD_ID:-?} title=${TITLE:-?}"
 
 # Re-read before narrowing: the user may have cancelled between the pre-add
 # read and the add. The add lands, this read sees `cancelled`, the torrent is

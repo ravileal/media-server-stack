@@ -1,0 +1,76 @@
+# player: opt-in, ligado por PLAYER=1 no setup.sh (que passa este -f) — e SO' com PTBR_SUBS=1,
+# porque a traducao ao vivo da legenda nao mora aqui: o player chama o `POST /cues` do translator
+# (TRANSLATOR_MODE=http). O setup aborta se PLAYER=1 sem PTBR_SUBS=1, entao o overlay do translator
+# esta' sempre no COMPOSE_FILE junto com este.
+#
+# Overlay proprio (mesma mecanica do docker-compose.translator.yml): sem o `-f` deste arquivo o
+# service nem e' renderizado, entao nao ha' profile para desligar.
+#
+# SEM `ports`: o ingress e' unico (o nginx do stack), a rota e' `player.localhost` /
+# `player.<LAN_DOMAIN>` (nginx renderizado pelo setup). O player fica na media_net e nada dele
+# aparece publicado no host — nem o HLS, nem a API.
+#
+# O codigo do player NAO mora neste repo (PLAYER_BUILD_CONTEXT, default ../torrent-play-poc) e o
+# build context e' a RAIZ do repo dele: o Dockerfile copia app/ e web/.
+services:
+  player:
+    build:
+      context: ${PLAYER_BUILD_CONTEXT:-../torrent-play-poc}
+      dockerfile: app/Dockerfile
+    image: player:latest
+    container_name: ${NAME_PREFIX:-}player
+    environment:
+      - TZ=${TZ:-America/Fortaleza}
+      # RPC do Transmission DENTRO da rede do stack. Com VPN gluetun o setup grava aqui o
+      # TRANSMISSION_URL resolvido (vpn:9091): o transmission vive no netns da vpn e o nome
+      # `transmission` nao resolve para o resto da media_net.
+      - TRANSMISSION_URL=${PLAYER_TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}
+      - DOWNLOAD_DIR=/downloads
+      - HLS_DIR=/tmp/hls
+      - LISTEN_PORT=8080
+      # auto = transcodifica so' quando o file nao e' reproduzivel direto no browser
+      - HLS_VIDEO_TRANSCODE=${PLAYER_TRANSCODE:-auto}
+      # Segredo do player (16+ chars): o setup gera e grava no .env. Vazio desliga a exigencia de
+      # token — por isso o PLAYER=1 do setup nunca deixa vazio.
+      - PLAYER_TOKEN=${PLAYER_TOKEN:-}
+      # A traducao live e' SEMPRE por HTTP (o modelo nao e' carregado no player): quem tem o
+      # pacote Argos carregado e' o translator, via `POST /cues`.
+      - TRANSLATOR_MODE=http
+      - TRANSLATOR_URL=${PLAYER_TRANSLATOR_URL:-http://translator:8080}
+      # auto = traduz quando a legenda nao esta' em portugues; 0 desliga (so' a legenda original)
+      - SUB_TRANSLATE=${PLAYER_SUB_TRANSLATE:-auto}
+      # CORS do player: vazio = o default dele (mesma origem). O ingress do nginx ja' serve a UI.
+      - ALLOWED_ORIGINS=${PLAYER_ALLOWED_ORIGINS:-}
+    volumes:
+      # a biblioteca entra READ-ONLY: o player so' le, quem escreve e' o *arr/importer
+      - ${MEDIA_DIR}:/animes:ro
+      # downloads com escrita: o ffmpeg remuxa o arquivo parcial para o HLS enquanto baixa
+      - ${DOWNLOAD_DIR}:/downloads
+      # HLS e' descartavel e efemero: volume proprio para nao encher o /tmp do container
+      - player-hls:/tmp/hls
+    depends_on:
+      # O transmission do stack base NAO declara healthcheck (quem tem e' o `vpn`, e o transmission
+      # ja' depende dele com service_healthy). `condition: service_healthy` num servico sem
+      # healthcheck faz o `up` falhar, entao aqui e' service_started; o player tolera o RPC ainda
+      # subindo (ele reconecta) e a VPN ja' segura o transmission antes.
+      transmission:
+        condition: service_started
+      # O /cues vem do translator: esperar o healthcheck dele evita a primeira traducao cair em
+      # 503 (o player mostraria a legenda em ingles ate' o modelo carregar).
+      translator:
+        condition: service_healthy
+    # A imagem do player e' python:3.12-slim SEM curl (so' ffmpeg + python): o check usa o proprio
+    # python, como o healthcheck do translator. Com curl a rota existiria mas o service ficaria
+    # "unhealthy" para sempre.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - media_net
+    restart: unless-stopped
+
+volumes:
+  player-hls:
