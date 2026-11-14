@@ -1,0 +1,24 @@
+# Build the player from the checkout instead of pulling `ghcr.io/ravileal/liveplay:<tag>`.
+#
+# Dev-only override: the default stack (`docker-compose.player.yml`) runs a published release,
+# joined by `PLAYER_VERSION`, and never looks at the source tree. Compiling from code is a
+# decision, switched on with PLAYER_FROM_SOURCE=1 — `setup.sh` adds this -f when (and only when)
+# that variable is 1:
+#
+#   PLAYER=1 PLAYER_FROM_SOURCE=1 ./setup.sh --yes
+#   # ou manual, com o COMPOSE_FILE do stack já gravado:
+#   PLAYER_FROM_SOURCE=1 docker compose up -d --build player
+#
+# With the flag back to 0 the override leaves the chain (setup.sh só passa o -f com a flag) and
+# `up -d player` returns to the released image — nothing to undo.
+#
+# The built image gets its OWN tag (`liveplay:source` by default): tagging local code with a
+# published version would shadow `ghcr.io/ravileal/liveplay:<tag>` on this host, so the next
+# `pull` would be a no-op and a dev build would answer for a release.
+services:
+  player:
+    build:
+      # repo root of the player checkout (app/Dockerfile copies app/ and web/)
+      context: ${PLAYER_BUILD_CONTEXT:-../torrent-play-poc}
+      dockerfile: app/Dockerfile
+    image: ${PLAYER_SOURCE_IMAGE:-liveplay:source}

@@ -366,7 +366,36 @@ if [ "${PLAYER:-0}" = "1" ]; then
     exit 1
   fi
 fi
-export PLAYER PLAYER_TOKEN
+# PLAYER_IMAGE / PLAYER_VERSION / PLAYER_FROM_SOURCE: a imagem do player vem PUBLICADA
+# (ghcr.io/ravileal/liveplay:<PLAYER_VERSION>) — compilar do checkout virou override. Os tres
+# preservam o valor do .env anterior porque o setup reescreve o arquivo INTEIRO a cada rodada; sem
+# isso a rodada seguinte trocaria a versao que o operador escolheu pelo default.
+# PLAYER_IMAGE e' o REPOSITORIO (sem tag): a tag e' PLAYER_VERSION, e um valor com tag no fim
+# geraria `img:tag:tag` no compose — aborta em vez de adivinhar.
+if [ -f .env ]; then
+  [ -n "${PLAYER_VERSION:-}" ] || PLAYER_VERSION="$(sed -n 's/^PLAYER_VERSION=//p' .env | head -1)"
+  [ -n "${PLAYER_IMAGE:-}" ] || PLAYER_IMAGE="$(sed -n 's/^PLAYER_IMAGE=//p' .env | head -1)"
+  [ -n "${PLAYER_FROM_SOURCE:-}" ] || PLAYER_FROM_SOURCE="$(sed -n 's/^PLAYER_FROM_SOURCE=//p' .env | head -1)"
+fi
+PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
+PLAYER_VERSION="${PLAYER_VERSION:-0.1.0}"
+PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
+case "${PLAYER_IMAGE##*/}" in
+  *:*)
+    echo "!! PLAYER_IMAGE='$PLAYER_IMAGE' carrega tag: a tag e' PLAYER_VERSION (o compose junta" >&2
+    echo "   \${PLAYER_IMAGE}:\${PLAYER_VERSION}). Use o repositorio puro, ex.: ghcr.io/ravileal/liveplay." >&2
+    exit 1
+    ;;
+esac
+case "$PLAYER_FROM_SOURCE" in
+  0 | 1) ;;
+  *)
+    echo "!! PLAYER_FROM_SOURCE='$PLAYER_FROM_SOURCE' invalido: 0 = imagem publicada (default)," >&2
+    echo "   1 = compila do checkout. Sem valor claro o setup nao escolhe por voce." >&2
+    exit 1
+    ;;
+esac
+export PLAYER PLAYER_TOKEN PLAYER_IMAGE PLAYER_VERSION PLAYER_FROM_SOURCE
 
 # PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
 # seerr enxergar o name `sonarr` no hub em vez do Sonarr real — fase 1: so' seerr -> sonarr.
@@ -639,6 +668,10 @@ COMPOSE_F="-f docker-compose.yml"
 # garante existir (PLAYER=1 exige PTBR_SUBS=1, checado antes). Com PLAYER=0 o file nem e' passado,
 # entao o compose renderizado fica identico ao de antes.
 [ "${PLAYER:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.player.yml"
+# PLAYER_FROM_SOURCE=1: build do CHECKOUT em vez da imagem publicada. O -f entra depois do overlay
+# do player (ele sobrescreve `build:` e o `image:` daquele service) e antes do nginx-conf, que fica
+# sempre por ultimo. Com 0 o arquivo nem entra na cadeia, entao o compose nao olha o source tree.
+[ "${PLAYER:-0}" = "1" ] && [ "${PLAYER_FROM_SOURCE:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.player.source.yml"
 # SEMPRE por ultimo: monta o conf GERADO do nginx (a cadeia de renders do passo 5b). Ficando por
 # ultimo, nenhum outro -f consegue montar um conf intermediario.
 COMPOSE_F="$COMPOSE_F -f docker-compose.nginx-conf.yml"
@@ -1081,8 +1114,11 @@ _player_env=""
 if [ "${PLAYER:-0}" = "1" ]; then
   _player_env="$(
     printf '%s\n' "" \
-      "# player (PLAYER=1): segredo do service, checkout do build, RPC do transmission e opcoes" \
+      "# player (PLAYER=1): segredo do service, imagem/tag, checkout do build, RPC do transmission e opcoes" \
       "PLAYER_TOKEN=$PLAYER_TOKEN" \
+      "PLAYER_IMAGE=$PLAYER_IMAGE" \
+      "PLAYER_VERSION=$PLAYER_VERSION" \
+      "PLAYER_FROM_SOURCE=$PLAYER_FROM_SOURCE" \
       "PLAYER_BUILD_CONTEXT=$PLAYER_BUILD_CONTEXT" \
       "PLAYER_TRANSMISSION_URL=$PLAYER_TRANSMISSION_URL" \
       "PLAYER_TRANSLATOR_URL=$PLAYER_TRANSLATOR_URL" \
@@ -1512,8 +1548,12 @@ if [ "$DO_UP" = "no" ]; then
     echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
   fi
   if [ "${PLAYER:-0}" = "1" ]; then
-    echo "player: ativo — Host: player.localhost (ou player.$LAN_DOMAIN), sem porta publicada;"
-    echo "        UI do player em http://localhost:${NGINX_ALT_PORT:-32560}/ com esse Host"
+    if [ "${PLAYER_FROM_SOURCE:-0}" = "1" ]; then
+      echo "player: ativo — build do checkout ${PLAYER_BUILD_CONTEXT} (imagem ${PLAYER_SOURCE_IMAGE:-liveplay:source}), sem porta publicada;"
+    else
+      echo "player: ativo — imagem ${PLAYER_IMAGE}:${PLAYER_VERSION}, sem porta publicada;"
+    fi
+    echo "        Host: player.localhost (ou player.$LAN_DOMAIN); UI em http://localhost:${NGINX_ALT_PORT:-32560}/ com esse Host"
   fi
   exit 0
 fi
@@ -1638,6 +1678,16 @@ if [ "$ANIME" = "1" ]; then
         || { echo "ERRO: build da image do anime-tracker falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
       ;;
   esac
+fi
+# PLAYER=1 + PLAYER_FROM_SOURCE=1: compila o service do CHECKOUT. A tag do build e' outra
+# (PLAYER_SOURCE_IMAGE, default liveplay:source) para nao sombrear a tag publicada no host — senao um
+# pull futuro de ghcr.io/ravileal/liveplay:<tag> viraria no-op e o build local responderia pela
+# release. `up -d` nao rebuilda tag existente, entao o build e' explicito: com a flag em 1, o que sobe
+# e' sempre este source tree.
+if [ "${PLAYER:-0}" = "1" ] && [ "${PLAYER_FROM_SOURCE:-0}" = "1" ]; then
+  echo "   player: build do checkout ${PLAYER_BUILD_CONTEXT} (PLAYER_FROM_SOURCE=1)"
+  docker compose $COMPOSE_F build player \
+    || { echo "ERRO: build do player falhou — com PLAYER_FROM_SOURCE=1 a imagem publicada NAO e' usada. Verifique ${PLAYER_BUILD_CONTEXT}/app/Dockerfile ou volte com PLAYER_FROM_SOURCE=0." >&2; exit 1; }
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
 

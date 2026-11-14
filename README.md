@@ -447,8 +447,28 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 | `PLAYER_TOKEN` (16+ chars) | é o único controle de acesso do serviço; o setup **gera** (48 hex) e grava no `.env` quando você não passa, e nunca imprime o valor |
 
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
-  (`COMPOSE_FILE` no `.env`). O código **não mora neste repo**: `PLAYER_BUILD_CONTEXT`
-  (default `../torrent-play-poc`) é o build context, e o `Dockerfile` é `app/Dockerfile`.
+  (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
+  publicada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
+  `ghcr.io/ravileal/liveplay:0.1.0`). A tag é a verdade sobre o que está no ar — o setup repassa o
+  mesmo valor ao container, então `GET /api/health` responde `{"ok":true,"version":"0.1.0","contract":1}`
+  e nomeia a versão que o `PLAYER_VERSION` prometeu.
+- **Atualizar o player = uma variável.** `PLAYER_VERSION=0.2.0 ./setup.sh --yes` (ou, com o stack já
+  de pé, `PLAYER_VERSION=0.2.0 docker compose up -d player`). Voltar é a mesma linha com a tag
+  antiga: nada é rebuildado. `PLAYER_IMAGE` é o **repositório, sem tag** (a tag é `PLAYER_VERSION`);
+  um valor com tag no fim aborta o setup em vez de gerar `img:tag:tag`.
+- **Compilar do código em dev** é override, nunca implícito:
+  `PLAYER=1 PTBR_SUBS=1 PLAYER_FROM_SOURCE=1 ./setup.sh --yes` soma
+  `docker-compose.player.source.yml` ao `COMPOSE_FILE`, que builda `PLAYER_BUILD_CONTEXT`
+  (default `../torrent-play-poc`) e marca a imagem como `liveplay:source`. A tag própria é de
+  propósito: um build local **não** pode sombrear `ghcr.io/ravileal/liveplay:<tag>` no host, senão o
+  próximo `pull` vira no-op e código de dev responde por uma release. Com `PLAYER_FROM_SOURCE=0`
+  (default) o compose nem olha o source tree.
+- Antes de culpar a UI, pergunte ao player o que ele fala: `GET http://player:8080/api/health`
+  (`docker compose exec nginx wget -qO- http://player:8080/api/health`, ou pela rota com
+  `curl -H 'Host: player.localhost' http://127.0.0.1:32560/api/health`). `contract` é a revisão
+  inteira da superfície HTTP que o anime-tracker dirige; no repo dele,
+  `bash scripts/check-player-contract.sh` compara com `PLAYER_CONTRACT_MIN` e o gate roda essa
+  checagem (tolerante a player fora do ar, estrita com `PLAYER_CONTRACT_STRICT=1`).
 - **Sem `ports`**: o player não publica nada. O ingress é o nginx do stack, com a rota
   `player.localhost` -> `http://player:8080` (renderizada por `scripts/player-render-conf.py`) e o
   par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. Como o
