@@ -72,6 +72,16 @@ services:
       TRANSMISSION_PASS: ${TRANSMISSION_PASS:-}
       LIBRARY_PATH: /animes
       DOWNLOADS_PATH: /downloads
+      # In-place: a MESMA expressao que o transmission (base) e o hub leem. A api monta o `dir` do
+      # torrent a partir daqui e o client decide onde os bytes caem; sem esta chave a api ficava no
+      # default do codigo (1) enquanto ANIME_INPLACE=0 mandava o transmission baixar em
+      # /downloads/incomplete — api e client discordando em silencio.
+      ANIME_INPLACE: ${ANIME_INPLACE:-0}
+      # MEDIA_LINKS_DIR (opt-in): visao canonica SxxExx que a api cria por hardlink, sem renomear o
+      # arquivo da biblioteca (o torrent continua semeando). Descomente e aponte UMA biblioteca do
+      # Plex/Jellyfin para o mesmo caminho dentro do container — sem isso a visao nao serve a nada.
+      # A pasta precisa existir e ser gravavel pela api (uid 1000).
+      # MEDIA_LINKS_DIR: /animes/media-links
       WEB_DIST: /web
       # copy e' o default seguro: /downloads e /animes sao DOIS mounts, entao hardlink cross-device
       # falha; `auto` cai no copy quando nao da' pra linkar.
@@ -91,6 +101,16 @@ services:
       TORRENT_WATCHDOG_STRIKES: ${ANIME_TORRENT_WATCHDOG_STRIKES:-2}
       TORRENT_WATCHDOG_MAX_SWAPS: ${ANIME_TORRENT_WATCHDOG_MAX_SWAPS:-2}
       TORRENT_WATCHDOG_PROBE_TIMEOUT_MS: ${ANIME_TORRENT_WATCHDOG_PROBE_TIMEOUT_MS:-20000}
+      # Playback (T36). 1 e' literal de proposito: `playerFindings` do deployment-env.spec.ts trata
+      # "o overlay do player declara o service" como "as rotas tem de responder", e uma referencia
+      # (`${PLAYER:-0}`) nao prova nada sobre o valor que chega ao container. Sem esta chave a api
+      # ficava no default 0 e respondia 503 player_disabled em toda rota de playback com um player
+      # saudavel na media_net.
+      PLAYER_ENABLED: 1
+      # O token do player (o MESMO que o overlay docker-compose.player.yml passa ao service). Sem ele
+      # a api chama o player sem X-Player-Token e o player, que roda com token, responde 401: ligar
+      # o playback sem o segredo so troca o 503 por 401. O setup.sh gera o valor no .env com PLAYER=1.
+      PLAYER_TOKEN: ${PLAYER_TOKEN:-}
     volumes:
       - ${ANIME_DATA:-./anime-data}:/data
       # o importer le o torrent terminado em /downloads e escreve na biblioteca em /animes — os
