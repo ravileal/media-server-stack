@@ -88,12 +88,13 @@ def langs_subtitle(arq: str) -> list[str]:
 
 
 def traduzir(arq: str) -> str:
-    """Roda o translate-episode.sh publicando o avanco dos blocos.
+    """Roda o translate-episode.sh publicando o avanco dos blocos como `translating`.
 
     O script imprime `PROGRESSO <feitos>/<total>` a cada 5% dos blocos. Cada linha vira um
-    `subtitle.status` com `status='translating'` e `progress`, que e' o percentual que a fila
-    mostra no hover enquanto a traducao roda (T27); o desfecho continua sendo um evento separado,
-    `ok`/`skipped`/`failure`. Sem isso a traducao e' uma caixa-preta de minutos.
+    `subtitle.status` com `status='translating'`, para o trace mostrar que a traducao esta' viva
+    enquanto roda; o desfecho continua sendo um evento separado, `ok`/`skipped`/`failure`. O
+    percentual NAO vai no payload: o mapa do hub nao tem `progress` (o evento chegaria sem ele) e
+    nenhum consumidor o le — ele fica so' no log local, pelo parametro `progress` de `publica_status`.
     """
     try:
         p = subprocess.Popen(["/bin/bash", SCRIPT, arq, "--name", NOME],
@@ -193,6 +194,10 @@ def publica_status(file: str, status: str, reason: str, seconds: float,
     Nunca pode derrubar a traducao: qualquer erro (hub fora do ar, topic inexistente) vira so'
     uma linha no log.
 
+    `progress` e' 0-100 enquanto `status='translating'` e NAO vai no payload: o mapa do produtor em
+    `events.json` nao tem essa chave (o hub a descartaria em silencio) e nenhum consumidor a le.
+    O parametro existe so' para o log local mostrar o quanto da traducao ja' andou.
+
     ## Por que manda `tvdb_id`, e por que `?origem=`
 
     O trace correlaciona por `tvdb_id` — e' o unico identificador que cruza Seerr, Sonarr e o hub.
@@ -220,8 +225,6 @@ def publica_status(file: str, status: str, reason: str, seconds: float,
         "path": file,
         "reason": reason,
         "seconds": round(seconds, 1),
-        # 0–100 enquanto `status='translating'`; nulo quando o evento nao mede avanco.
-        "progress": progress,
         # a ancora do trace: sem isto o evento chega mas nao entra no trace de nenhum titulo
         "tvdb_id": tvdb,
     }).encode()
@@ -232,7 +235,8 @@ def publica_status(file: str, status: str, reason: str, seconds: float,
         with urllib.request.urlopen(urllib.request.Request(
                 url, data=body, method="POST",
                 headers={"Content-Type": "application/json"}), timeout=8) as r:
-            log(f"STATUS publicado (HTTP {r.status}) {status} tvdb={tvdb or '?'} {file}")
+            pct = f" {progress}%" if progress is not None else ""
+            log(f"STATUS publicado (HTTP {r.status}) {status}{pct} tvdb={tvdb or '?'} {file}")
     except Exception as exc:  # nunca propaga
         log(f"status nao publicado: {exc}")
 
@@ -272,7 +276,7 @@ def processo_worker() -> None:
                 stats[key] += 1
             log(f"{res.upper()}  ({dt:.0f}s)  {arq}")
             if res == "ok":
-                publica_status(arq, "ok", "", dt, progress=100)
+                publica_status(arq, "ok", "", dt)
             elif res.startswith("pulado"):
                 # `traduzir` tambem pode pular (ex.: sem faixa EN no nivel do mkvmerge)
                 publica_status(arq, "skipped", res, dt)
