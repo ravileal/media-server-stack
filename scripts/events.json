@@ -81,7 +81,14 @@
     },
     "subtitle.status": {
       "description": "Subtitle translation result (translator)",
-      "subscribers": []
+      "subscribers": [
+        {
+          "name": "api-subtitle-status",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/subtitle.status",
+          "timeout_ms": 30000
+        }
+      ]
     },
     "unclassified": {
       "description": "Event received on /ingest with no route in the table",
@@ -109,7 +116,10 @@
           "backoff_ms": 5000,
           "timeout_ms": 60000,
           "outputs": [
-            { "kind": "event", "topic": "media.imported" }
+            {
+              "kind": "event",
+              "topic": "media.imported"
+            }
           ]
         }
       ]
@@ -121,6 +131,19 @@
           "name": "transmission-select-files",
           "kind": "command",
           "command": "transmission-select-files",
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "airing.scan": {
+      "description": "Scheduled airing scan: the hub asks the api to refresh airing state and the next episode",
+      "subscribers": [
+        {
+          "name": "anime-tracker-airing",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/airing.scan",
+          "max_attempts": 3,
+          "backoff_ms": 5000,
           "timeout_ms": 120000
         }
       ]
@@ -142,6 +165,20 @@
       "schedule": {
         "kind": "interval",
         "interval_seconds": 20
+      }
+    },
+    {
+      "slug": "airing-scan",
+      "name": "Airing scan",
+      "topic": "airing.scan",
+      "description": "Every 30 minutes the api refreshes which tracked series are airing and when the next episode lands",
+      "action": "publish_event",
+      "payload": {
+        "reason": "schedule"
+      },
+      "schedule": {
+        "kind": "interval",
+        "interval_minutes": 30
       }
     }
   ],
@@ -182,7 +219,9 @@
     "translator": {
       "selector": "/event",
       "routes": {
-        "translation": ["subtitle.status"]
+        "translation": [
+          "subtitle.status"
+        ]
       },
       "fields": {
         "event": "/event",
@@ -249,8 +288,14 @@
             "backoff_ms": 5000,
             "timeout_ms": 30000,
             "outputs": [
-              { "kind": "event", "topic": "download.progress" },
-              { "kind": "stream", "topic": "download.progress" }
+              {
+                "kind": "event",
+                "topic": "download.progress"
+              },
+              {
+                "kind": "stream",
+                "topic": "download.progress"
+              }
             ]
           }
         ]
