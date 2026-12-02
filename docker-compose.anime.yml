@@ -107,6 +107,15 @@ services:
       # ficava no default 0 e respondia 503 player_disabled em toda rota de playback com um player
       # saudavel na media_net.
       PLAYER_ENABLED: 1
+      # PLAYER_URL e' a origem PUBLICA (o que o navegador carrega): o ingress do nginx, nao o
+      # service da media_net. PLAYER_INTERNAL_URL e' o endereco que a api chama por dentro.
+      # Sao dois valores porque o navegador e o container vivem em redes diferentes: `player:8080`
+      # resolve so' na media_net (o iframe nunca abriria) e `player.localhost` resolve so' no
+      # navegador (a api nao alcancaria o service). O default de PLAYER_URL e' o INGRESS — o mesmo
+      # nome que o nginx.conf serve e que vira `player.<LAN_DOMAIN>` no conf renderizado —, nunca o
+      # nome do service; PLAYER_INTERNAL_URL fica no service porque e' por ali que a api fala.
+      PLAYER_URL: ${PLAYER_PUBLIC_URL:-http://player.localhost}
+      PLAYER_INTERNAL_URL: ${PLAYER_INTERNAL_URL:-http://player:8080}
       # O token do player (o MESMO que o overlay docker-compose.player.yml passa ao service). Sem ele
       # a api chama o player sem X-Player-Token e o player, que roda com token, responde 401: ligar
       # o playback sem o segredo so troca o 503 por 401. O setup.sh gera o valor no .env com PLAYER=1.
