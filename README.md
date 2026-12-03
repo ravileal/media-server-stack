@@ -843,10 +843,15 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 - **Imagem:** `ANIME_IMAGE` (default `anime-tracker-api:local`). Com `/` é referência de registro e
   o setup faz `pull`; sem `/` é tag local e o setup faz `docker compose build anime-tracker` com o
   contexto em `ANIME_DIR` (default `$HOME/projects/anime-tracker`) — o código do tracker não mora
-  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. A receita é o **`apps/api/Dockerfile` do próprio
-  repo do tracker** (`dockerfile: apps/api/Dockerfile`, compilado a partir da raiz do contexto): o
-  mesmo arquivo que o `infra/sandbox/docker-compose.yml` usa, então a imagem que roda aqui e a que o
-  E2E do anime exercita saem das mesmas instruções.
+  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. **Faltando o checkout**, o setup o clona de
+  `ANIME_REPO` (`https://github.com/ravileal/anime-tracker.git`, `--depth 1 --branch main`, num
+  `.cloning` temporário que só vira `ANIME_DIR` no fim); com checkout existente ele só faz `fetch
+  origin` e **avisa** quando o local está atrás do `origin/main` — nunca reset nem checkout, porque
+  é o checkout de trabalho do dono e pode ter commit não publicado. A receita é o
+  **`apps/api/Dockerfile` do próprio repo do tracker** (`dockerfile: apps/api/Dockerfile`,
+  compilado a partir da raiz do contexto): o mesmo arquivo que o
+  `infra/sandbox/docker-compose.yml` usa, então a imagem que roda aqui e a que o E2E do anime
+  exercita saem das mesmas instruções.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.
@@ -879,14 +884,14 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   `"script-torrent-done-filename": "/config/on-torrent-done.sh"`, e confere `jq -e .` no fim.
 - O slot `script-torrent-done` é o **mesmo mecanismo** do `on-seed-done.sh` (que fica no campo
   `script-torrent-done-seeding-*`) — não há segundo hook.
-- `ANIME=1` **só** grava as quatro chaves do serviço no `.env` (`ANIME_IMAGE`, `ANIME_DIR`,
-  `ANIME_DATA`, `ANIME_IMPORT_MODE`) quando a flag está ligada — é o que faz um
+- `ANIME=1` **só** grava as cinco chaves do serviço no `.env` (`ANIME_IMAGE`, `ANIME_DIR`,
+  `ANIME_REPO`, `ANIME_DATA`, `ANIME_IMPORT_MODE`) quando a flag está ligada — é o que faz um
   `docker compose up -d` sem o setup continuar sabendo de onde vem a imagem e onde ficam os dados.
-  As quatro são relidas do `.env` na rodada seguinte, então mudar de hexa não é preciso: re-rodar o
+  As cinco são relidas do `.env` na rodada seguinte, então mudar de hexa não é preciso: re-rodar o
   setup com `ANIME=1` reproduz o mesmo `.env` e o mesmo compose.
 - **Ao desligar**, os dois campos do `settings.json` continuam como o `ANIME=1` deixou (o setup não
   escreve nada com `ANIME=0`, por contrato): se quiser o slot off, volte os dois para `false`/`""` e
-  reinicie o Transmission. O override, o service e as quatro chaves do `.env` saem junto com o
+  reinicie o Transmission. O override, o service e as cinco chaves do `.env` saem junto com o
   `ANIME=0`; o diretório `./anime-data` **fica** (é o banco do tracker, como o `./hub-data` e os
   configs dos apps) e o `docker compose up` do setup remove o container órfão
   (`--remove-orphans`).

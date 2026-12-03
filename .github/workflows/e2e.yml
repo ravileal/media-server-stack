@@ -35,9 +35,10 @@ jobs:
   # Lane do flavor ANIME=1 (scripts/e2e-anime.sh): deploy do zero + re-run + estado + o fluxo
   # real (release -> queue -> transmission -> hook -> hub -> importer -> biblioteca -> refresh).
   #
-  # Depende de uma IMAGEM PUBLICADA do tracker: o checkout do anime-tracker nao tem remote, entao
-  # o runner nao tem como buildar a api a partir do fonte. Com a repository variable ANIME_IMAGE
-  # definida (ex.: ghcr.io/<owner>/anime-tracker:<tag>) o job roda; sem ela fica **skipped** — de
+  # Depende de uma IMAGEM PUBLICADA do tracker: o repo do anime-tracker e' PRIVADO e o runner nao
+  # tem credencial, entao a api nao pode ser buildada do fonte aqui. A lane roda com a repository
+  # variable ANIME_IMAGE (ex.: ghcr.io/<owner>/anime-tracker:<tag>) e o setup, com imagem de
+  # registro, nem toca no checkout (sem clone, sem fetch). Sem a variable fica **skipped** — de
   # proposito, para nao existir verde sem a lane ter rodado.
   e2e-anime:
     if: vars.ANIME_IMAGE != ''

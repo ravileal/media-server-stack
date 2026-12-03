@@ -39,8 +39,10 @@ services:
   # Api do anime-tracker (NestJS): metadata/indexers/queue/importer + a UI no mesmo processo.
   #
   # A imagem e' construida do checkout do repo anime-tracker (ANIME_DIR), que nao mora neste repo —
-  # mesmo padrao do hub (HUB_DIR/HUB_IMAGE). ANIME_IMAGE com "/" e' referencia de registro e vira
-  # pull (ver o bloco de build no setup.sh); sem "/" e' tag local e vira build.
+  # mesmo padrao do hub (HUB_DIR/HUB_IMAGE). O setup clona esse checkout de ANIME_REPO quando ele
+  # ainda nao existe (e so' faz fetch quando existe), entao o `context` continua sendo um diretorio
+  # local: o contrato do build nao muda. ANIME_IMAGE com "/" e' referencia de registro e vira pull
+  # (ver o bloco de build no setup.sh); sem "/" e' tag local e vira build.
   anime-tracker:
     image: ${ANIME_IMAGE:-anime-tracker-api:local}
     build:

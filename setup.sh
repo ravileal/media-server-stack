@@ -295,21 +295,26 @@ esac
 # construida (o repo nao mora aqui — mesmo padrao do HUB_DIR/HUB_IMAGE) e o dir do SQLite dentro do
 # stack. Preserva cada um do .env anterior: sem isso, a 2a rodada trocava o path do banco e deixava
 # o anterior inalcancavel (mesmo motivo do STACK/HUB_DIR).
+# ANIME_REPO: de onde o setup CLONA esse checkout quando ANIME_DIR ainda nao existe. O repo do
+# anime-tracker tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
+# existia na maquina do dono. So' e' lido no clone — um checkout existente nunca e' trocado por ele.
 if [ -f .env ]; then
   [ -z "${ANIME_IMAGE:-}" ] && ANIME_IMAGE="$(sed -n 's/^ANIME_IMAGE=//p' .env | head -1)"
   [ -z "${ANIME_DIR:-}" ] && ANIME_DIR="$(sed -n 's/^ANIME_DIR=//p' .env | head -1)"
   [ -z "${ANIME_DATA:-}" ] && ANIME_DATA="$(sed -n 's/^ANIME_DATA=//p' .env | head -1)"
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
+  [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
 ANIME_IMAGE="${ANIME_IMAGE:-anime-tracker-api:local}"
 ANIME_DIR="${ANIME_DIR:-$HOME/projects/anime-tracker}"
 ANIME_DATA="${ANIME_DATA:-./anime-data}"
 ANIME_IMPORT_MODE="${ANIME_IMPORT_MODE:-copy}"
+ANIME_REPO="${ANIME_REPO:-https://github.com/ravileal/anime-tracker.git}"
 case "$ANIME_IMPORT_MODE" in
   copy|hardlink|auto) ;;
   *) echo "!! ANIME_IMPORT_MODE must be copy, hardlink or auto (got '$ANIME_IMPORT_MODE')" >&2; exit 1 ;;
 esac
-export ANIME ANIME_IMAGE ANIME_DIR ANIME_DATA ANIME_IMPORT_MODE
+export ANIME ANIME_IMAGE ANIME_DIR ANIME_DATA ANIME_IMPORT_MODE ANIME_REPO
 if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   # Sem hub o fluxo inteiro fica mudo: o hook do transmission POSTa em hub:8095, o
   # download.completed nunca existe e o importer do tracker nunca roda. Antes isso era so' um
@@ -327,6 +332,56 @@ if [ "$ANIME" = "1" ] && [ "$SABLIER" = "1" ]; then
   echo "   Rode com SABLIER=0 (ANIME=1), ou sem ANIME=1 se o alvo e' o fluxo de serie." >&2
   echo "   Para os dois de pe: ANIME=1 + 'docker compose --profile series up -d' (sem Sablier)." >&2
   exit 1
+fi
+# Checkout do anime-tracker (ANIME_DIR): o build do service usa esse diretorio como contexto e o
+# codigo nao mora neste repo. Com o repo publicado, o setup passa a poder traze-lo:
+#   - ANIME_DIR ausente (ou sem .git): clone raso da main para um `.cloning` e so' entao move para
+#     ANIME_DIR. Clone que falha (rede, credencial do repo privado) nao deixa diretorio pela
+#     metade — um diretorio incompleto seria lido como "checkout invalido" pelo build.
+#   - ANIME_DIR com .git: fetch e, se o local estiver atras do origin/main, apenas AVISA com a
+#     contagem. E' o checkout de TRABALHO do dono e pode ter commit nao publicado: reset, pull e
+#     checkout estao fora de questao — o setup nunca toca numa arvore que nao seja dele.
+# Com ANIME=0 o bloco inteiro nao existe: sem clone, sem fetch, sem mensagem nova no fluxo do Sonarr.
+# Com ANIME_IMAGE de registro (tem "/") o service nem roda `build` — o fonte nao serve para nada e
+# o setup nao clona nem faz fetch: um deploy que so' faz pull nao pode pedir credencial do repo
+# privado (e' o caso do CI do flavor, que roda com ANIME_DIR ausente e ANIME_IMAGE do GHCR).
+if [ "$ANIME" = "1" ] && [ "${ANIME_IMAGE%%/*}" = "$ANIME_IMAGE" ]; then
+  if [ ! -e "$ANIME_DIR/.git" ]; then
+    if [ -d "$ANIME_DIR" ] && [ -n "$(ls -A "$ANIME_DIR" 2>/dev/null)" ]; then
+      echo "!! ANIME_DIR='$ANIME_DIR' existe, nao e' checkout git (sem .git) e nao esta' vazio." >&2
+      echo "   O setup nao apaga nem sobrescreve diretorio alheio. Aponte ANIME_DIR para um path" >&2
+      echo "   livre (ou vazio) para clonar de ANIME_REPO='$ANIME_REPO'." >&2
+      exit 1
+    fi
+    if [ -d "$ANIME_DIR" ]; then rmdir "$ANIME_DIR"; fi   # vazio: so' o nome atrapalha o mv
+    mkdir -p "$(dirname "$ANIME_DIR")"
+    _anime_clone="${ANIME_DIR%/}.cloning"
+    rm -rf "$_anime_clone"
+    echo "   anime: checkout ausente — clonando ANIME_REPO='$ANIME_REPO' (main, depth 1) em $ANIME_DIR"
+    if ! git clone --quiet --depth 1 --branch main "$ANIME_REPO" "$_anime_clone"; then
+      rm -rf "$_anime_clone"
+      echo "!! clone de ANIME_REPO='$ANIME_REPO' falhou (rede, credencial do repo privado ou branch" >&2
+      echo "   main ausente). $ANIME_DIR NAO foi criado." >&2
+      echo "   Ajuste ANIME_REPO, aponte ANIME_DIR para um checkout que ja' exista, ou use ANIME_IMAGE" >&2
+      echo "   com '/' (referencia de registro): nesse caso o fonte nem e' necessario." >&2
+      exit 1
+    fi
+    mv "$_anime_clone" "$ANIME_DIR"
+    echo "   anime: checkout criado em $ANIME_DIR (main, $(git -C "$ANIME_DIR" rev-parse --short HEAD))"
+  else
+    echo "   anime: checkout ja existe em $ANIME_DIR"
+    if git -C "$ANIME_DIR" fetch --quiet origin 2>/dev/null \
+      && git -C "$ANIME_DIR" rev-parse --verify --quiet origin/main >/dev/null; then
+      _anime_behind="$(git -C "$ANIME_DIR" rev-list --count HEAD..origin/main 2>/dev/null || echo 0)"
+      if [ "${_anime_behind:-0}" -gt 0 ]; then
+        echo "   anime: AVISO — o checkout esta' $_anime_behind commit(s) atras de origin/main" >&2
+        echo "   anime: nada foi aplicado (o setup nao faz reset/checkout num checkout de trabalho)." >&2
+        echo "   anime: para atualizar: git -C '$ANIME_DIR' pull --ff-only" >&2
+      fi
+    else
+      echo "   anime: AVISO — git fetch origin falhou em $ANIME_DIR; seguindo com o checkout local" >&2
+    fi
+  fi
 fi
 # PTBR_SUBS=1 exige HUB=1: o translator publica 'subtitle.status' no hub. Sem hub o evento nao tem
 # para onde ir — a traducao acontece e ninguem fica sabendo (o mesmo tipo de fiacao morta que o
@@ -1097,9 +1152,10 @@ _anime_env=""
 if [ "$ANIME" = "1" ]; then
   _anime_env="$(
     printf '%s\n' "" \
-      "# anime-tracker (ANIME=1): imagem, checkout do build e dir do SQLite (bind no stack)" \
+      "# anime-tracker (ANIME=1): imagem, checkout do build, remote do clone e dir do SQLite (bind)" \
       "ANIME_IMAGE=$ANIME_IMAGE" \
       "ANIME_DIR=$ANIME_DIR" \
+      "ANIME_REPO=$ANIME_REPO" \
       "ANIME_DATA=$ANIME_DATA" \
       "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE"
   )"
@@ -1662,9 +1718,10 @@ PY
   fi
 fi
 # ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
-# padrao do hub). ANIME_IMAGE com "/" e' referencia de registro (ex.: ghcr.io/owner/img:tag) e vira
-# pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o service entra em
-# create-failed e o `download.completed` fica em retry contra um container que nao existe.
+# padrao do hub). O checkout ja' foi garantido no bloco do ANIME la' em cima (clone de ANIME_REPO
+# quando ausente, fetch quando existe). ANIME_IMAGE com "/" e' referencia de registro (ex.:
+# ghcr.io/owner/img:tag) e vira pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o
+# service entra em create-failed e o `download.completed` fica em retry contra um container que nao existe.
 if [ "$ANIME" = "1" ]; then
   case "$ANIME_IMAGE" in
     */*)
