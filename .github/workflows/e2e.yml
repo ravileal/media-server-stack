@@ -66,3 +66,92 @@ jobs:
         env:
           ANIME_IMAGE: ${{ vars.ANIME_IMAGE }}
         run: scripts/e2e-anime.sh
+
+  # Lane da jornada (clique em Assistir -> player toca -> cue em PT-BR -> evento no hub),
+  # isolada por execucao: `scripts/journey-run.mjs --fresh` sobe a stack sob /tmp, prova os 7 hops
+  # num navegador real e derruba tudo no fim. Nao depende de `vars.ANIME_IMAGE` (aquela variable so
+  # decide se a lane e2e-anime roda): as imagens que este repo nao constroi vem do GHCR e a lista de
+  # servicos e o recorte (`JOURNEY_SERVICES`) — Plex fica de fora, a jornada nao passa por ele.
+  #
+  # O tracker e o player moram em repos privados e NAO existem neste checkout: `docker compose up`
+  # tentaria buildar `../anime-tracker` e falharia. Por isso a imagem da api vem do pacote
+  # `ghcr.io/ravileal/anime-tracker-api` e a do player de `ghcr.io/ravileal/liveplay`, as duas
+  # privadas — o pull usa o secret GHCR_TOKEN (read:packages, o mesmo da lane anime). Sem o secret
+  # o job FALHA aqui, com a mensagem do que falta, em vez de ser skipped: verde so com a jornada
+  # tendo rodado. Translator e executor sao construidos deste checkout.
+  journey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      JOURNEY_API_IMAGE: ghcr.io/ravileal/anime-tracker-api:latest
+      JOURNEY_PLAYER_IMAGE: ghcr.io/ravileal/liveplay
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/journey-lib/package-lock.json
+
+      - name: Dependencias do orquestrador (testcontainers)
+        run: npm ci --prefix scripts/journey-lib
+
+      # O runner tem ~14 GB de disco e o recorte ocupa ~6,6 GB de imagem. Estes diretorios sao
+      # toolchains pre-instaladas que esta lane nao usa; saem para o espaco nao decidir o run.
+      - name: Liberar disco do runner
+        run: |
+          df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+
+      # Tudo que a jornada NAO constroi sai daqui, explicitamente: um pull/build lento no meio do
+      # `up` viraria "boot de 4 minutos" em vez de erro de preparacao.
+      - name: Imagens da jornada (pull + build do checkout)
+        run: |
+          set -euo pipefail
+          if [ -z "${GHCR_TOKEN:-}" ]; then
+            echo "::error title=GHCR_TOKEN ausente::a api do tracker e o player sao pacotes PRIVADOS do GHCR e nao existem neste repo. Configure o secret GHCR_TOKEN com escopo read:packages."
+            exit 1
+          fi
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          # Versoes publicadas: setup.sh e' a fonte (mesmo default da producao).
+          HUB_VERSION="$(sed -nE 's/^HUB_VERSION="\$\{HUB_VERSION:-([^}]*)\}"$/\1/p' setup.sh)"
+          PLAYER_VERSION="$(sed -nE 's/^PLAYER_VERSION="\$\{PLAYER_VERSION:-([^}]*)\}"$/\1/p' setup.sh)"
+          [ -n "$HUB_VERSION" ] && [ -n "$PLAYER_VERSION" ] || { echo "::error::nao achei HUB_VERSION/PLAYER_VERSION em setup.sh"; exit 1; }
+          echo "hub=${HUB_VERSION} player=${PLAYER_VERSION}"
+          # O navegador e' a maior imagem do recorte (3.7 GB): puxar aqui tira o pull do meio do
+          # `up` e deixa o tempo de boot honesto. A tag vem do compose, nao de uma copia.
+          PLAYWRIGHT_IMAGE="$(sed -nE 's/^[[:space:]]*image:[[:space:]]*(mcr\.microsoft\.com\/playwright:[^[:space:]]+)$/\1/p' docker-compose.journey.yml)"
+          [ -n "$PLAYWRIGHT_IMAGE" ] || { echo "::error::nao achei a imagem do playwright em docker-compose.journey.yml"; exit 1; }
+          docker pull "ghcr.io/ravileal/event-hub:${HUB_VERSION}" & p1=$!
+          docker pull "$JOURNEY_API_IMAGE" & p2=$!
+          docker pull "${JOURNEY_PLAYER_IMAGE}:${PLAYER_VERSION}" & p3=$!
+          docker pull "$PLAYWRIGHT_IMAGE" & p4=$!
+          wait "$p1" "$p2" "$p3" "$p4"
+          # O `up` le do ambiente (o runner nao tem `.env`): os dois valores seguem para o proximo step.
+          echo "HUB_IMAGE=ghcr.io/ravileal/event-hub:${HUB_VERSION}" >> "$GITHUB_ENV"
+          echo "JOURNEY_PLAYER_VERSION=${PLAYER_VERSION}" >> "$GITHUB_ENV"
+          docker build -q -t translator:latest -f translator/Dockerfile . >/dev/null
+          docker build -q -t hub-executor:local executor >/dev/null
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+          df -h / | tail -1
+
+      - name: Journey (stack isolada, 7 hops)
+        run: node scripts/journey-run.mjs --fresh
+
+      # `--fresh` derruba a si mesmo; este passo e' a rede para o run que morreu no meio (compose
+      # up falho, hop que estourou o timeout). Idempotente: sem ambiente no ponteiro, sai 0.
+      - name: Derrubar o ambiente (sempre)
+        if: always()
+        run: |
+          # Sem ponteiro nao existe stack (o run nem chegou a subir): nao vale carregar o
+          # testcontainers so para ouvir que nao ha nada para derrubar.
+          if [ -f "${JOURNEY_TMP:-/tmp}/journey-current.json" ]; then
+            node scripts/journey-run.mjs --down
+          else
+            echo "nada para derrubar: nenhum ambiente foi criado"
+          fi

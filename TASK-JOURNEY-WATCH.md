@@ -130,15 +130,42 @@ Stack quente (smoke, segundos) e stack fria (clone descartável, minutos), com o
 - Modify: `scripts/journey-lib/env.mjs`, `TASK-JOURNEY-WATCH.md`
 
 **Interfaces:**
-- Produces: `JOURNEY_SERVICES` — a lista fechada de serviços que a jornada precisa (`anime-tracker`, `hub`, `nginx`, `player`, `transmitter`/`transmission`, `translator`), passada ao `withServices([...])` do `DockerComposeEnvironment`.
+- Produces: `JOURNEY_SERVICES` — a lista fechada de serviços que a jornada precisa (`anime-tracker`, `hub`, `nginx`, `player`, `transmitter`/`transmission`, `translator`), passada ao `up(...)` do `DockerComposeEnvironment` (a lista vazia sobe o flavor inteiro e é o
+  que `JOURNEY_ALL_SERVICES=1` usa).
 
-- [ ] **Step 1: medir o custo com e sem o recorte**
+- [x] **Step 1: medir o custo com e sem o recorte**
 
 Suba uma vez com todos os serviços do flavor e uma vez só com `JOURNEY_SERVICES`; registre tempo de boot e pico de disco. Plex e Jellyfin não participam da jornada.
 
-- [ ] **Step 2: provar que a jornada continua completa**
+O flavor (os sete compose files que a jornada encadeia) renderiza **sete** serviços: `nginx`, `hub`,
+`anime-tracker`, `player`, `translator`, `transmission` e `plex`. O recorte é esse conjunto menos o
+Plex — não há Sonarr nem Seerr no flavor anime (eles vivem no profile `series`). O opt-in que sobe o
+conjunto inteiro é `JOURNEY_ALL_SERVICES=1` (nunca o default), e a medição abaixo veio dele.
+
+Medido nesta máquina (12 vCPU, imagens já no cache local, fixture de 29,8 MB, uma execução de cada,
+`docker stats --no-stream` amostrado a cada 1,5 s durante o run inteiro e `du -sb` no run dir + nos
+volumes do projeto):
+
+| | serviços | boot (nginx+hub) | run total | pico de RAM | disco em runtime |
+| --- | --- | --- | --- | --- | --- |
+| flavor inteiro (`JOURNEY_ALL_SERVICES=1`) | 7 | 7,8 s | 25,1 s | 984 MiB | 80 MB |
+| recorte (`JOURNEY_SERVICES`) | 6 | 7,9 s | 24,4 s | 719 MiB | 76 MB |
+
+O boot não muda porque Plex não está na espera (o `up` só espera `nginx` e `hub`); o custo dele
+aparece no pico de RAM (~220 MiB com o `/config` recém-criado), nos ~4 MB de `/config` no disco e,
+num runner frio, no pull de uma imagem de 564 MB. As imagens do recorte somam ~6,6 GB em disco
+(3,7 GB delas são o Playwright, que roda o navegador nos dois casos); o Plex é +564 MB que a jornada
+não usa. O Plex também publica a 32400, que numa máquina com o stack de produção de pé colide — o
+recorte elimina essa dependência de host.
+
+- [x] **Step 2: provar que a jornada continua completa**
 
 Rode o journey com o recorte e confirme `JOURNEY PASS` nos 7 hops — se algum hop depender de serviço cortado, ele entra na lista e o motivo é documentado.
+
+Nenhum hop depende de serviço cortado: com o recorte o run fecha `JOURNEY PASS 7/7` (o Plex não
+aparece em hop nenhum — o clique vai do nginx ao tracker, o player fala com o transmission e o cue
+com o translator, e o evento é do hub). A lista fechada ficou `nginx, hub, anime-tracker, player,
+translator, transmission`; `transmission` fica porque o player resolve o torrent por ele.
 
 - [ ] **Step 3: commit**
 

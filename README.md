@@ -1019,6 +1019,19 @@ criar qualquer coisa; `JOURNEY_ALLOW_PROD=1` é o override explícito. `STACK_DI
 checkout de onde saem os compose files (default: este repo), e o navegador recebe `STACK_DIR=/work`
 (a cópia do run), então a guarda do driver concorda com a do orquestrador.
 
+Recorte de serviços: o run sobe só o que a jornada atravessa — `nginx`, `hub`, `anime-tracker`,
+`player`, `translator` e `transmission` (`JOURNEY_SERVICES`, em `scripts/journey-lib/env.mjs`). O
+Plex do flavor fica de fora: medido, ele custa ~265 MiB de RAM, +4 MB de `/config` e 564 MB de
+imagem, e não é tocado por hop nenhum (o boot, que só espera nginx e hub, não muda: ~8 s nos dois
+casos). `JOURNEY_ALL_SERVICES=1` sobe o flavor inteiro para remedir — é opt-in, nunca o default.
+
+No CI, a lane `journey` (`.github/workflows/e2e.yml`) roda esse mesmo `--fresh` em `ubuntu-latest`
+com o recorte e `--down` no fim mesmo em falha. Ela não depende de `vars.ANIME_IMAGE`: o fonte do
+tracker e do player não está neste repo, então o passo de imagens puxa os pacotes privados do GHCR
+(`ghcr.io/ravileal/anime-tracker-api`, `ghcr.io/ravileal/liveplay`) com o secret `GHCR_TOKEN`
+(read:packages) e constrói do checkout o que é local (`translator`, `hub-executor`). Sem o secret o
+job falha no preâmbulo com a mensagem do que falta — não fica skipped.
+
 Notas medidas: o hub não publica porta, então a espera dele roda `curl` **dentro** do container
 (`Wait.forSuccessfulCommand`) — `Wait.forHttp` só enxerga porta publicada; a espera do nginx é
 `GET /health` com `Host: anime.localhost`, ou seja, ela só resolve quando o ingress está roteando

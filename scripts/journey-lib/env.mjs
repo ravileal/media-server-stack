@@ -22,6 +22,9 @@
  *   JOURNEY_RUN_ID     pin the run id (default: timestamp + 4 random chars)
  *   JOURNEY_TMP        parent of `/tmp/journey-<id>` (default: /tmp)
  *   JOURNEY_EDGE_HOST  service name of the ingress inside the network (default: nginx)
+ *   JOURNEY_ALL_SERVICES  1 boots the whole flavor instead of JOURNEY_SERVICES (measurement only)
+ *   JOURNEY_API_IMAGE  image of the tracker api when it is not local (a published tag); the source
+ *                      of the tracker is another repo, so a runner with no checkout names it here
  */
 import { execFile } from 'node:child_process';
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -44,6 +47,16 @@ export const PROD_STACK_DIR = '/opt/stacks/plex';
  * player depends on it and the hub's anime commands talk to it.
  */
 export const JOURNEY_SERVICES = ['nginx', 'hub', 'anime-tracker', 'player', 'translator', 'transmission'];
+
+/**
+ * Which services this run boots. `JOURNEY_ALL_SERVICES=1` boots the whole flavor (the cut plus
+ * Plex) — the opt-in used to measure the cut, never the default: Plex takes no part in click → cue
+ * and would add a GB-scale image and a slow first boot to every run.
+ */
+export function journeyServices(env = process.env) {
+  if ((env.JOURNEY_ALL_SERVICES || '').trim() === '1') return undefined; // no list = every service
+  return JOURNEY_SERVICES;
+}
 
 /** The compose files of the anime flavor, in the same order setup.sh chains them. */
 export const COMPOSE_FILES = [
@@ -235,7 +248,7 @@ async function reuseStack(state) {
     ingressUrl: 'http://anime.localhost',
     edgeIp: await containerIp(state.project, 'nginx'),
     seriesId: state.seriesId,
-    services: JOURNEY_SERVICES,
+    services: state.services || JOURNEY_SERVICES,
     containers: names,
     environment: state.environment || {},
     composeArgs: composeArgs(state.stackDir, state.project),
@@ -298,7 +311,10 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     // The short compose name does not resolve through the Docker API, which is how the hub spawns a
     // command; it has to be told the real network of THIS project.
     HUB_EXECUTOR_NETWORK: `${project}_media_net`,
-    ANIME_IMAGE: process.env.ANIME_IMAGE || 'anime-tracker-api:local',
+    // JOURNEY_API_IMAGE is the journey's own name for the tracker api: the image is not built here
+    // (the tracker source is another repo), so a run against a published tag names it without
+    // borrowing the e2e-anime variable, which gates a different job.
+    ANIME_IMAGE: process.env.JOURNEY_API_IMAGE || process.env.ANIME_IMAGE || 'anime-tracker-api:local',
     ANIME_DIR: path.resolve(sourceDir, '..', 'anime-tracker'),
     // The local player build, so a run never pulls a release just to prove the click.
     PLAYER_IMAGE: process.env.JOURNEY_PLAYER_IMAGE || 'liveplay',
@@ -316,10 +332,11 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     .withWaitStrategy('hub', hubWait())
     .withStartupTimeout(300_000);
 
+  const services = journeyServices();
   const startedAt = Date.now();
   let started;
   try {
-    started = await compose.up(JOURNEY_SERVICES);
+    started = services ? await compose.up(services) : await compose.up();
   } catch (error) {
     await compose.down({ removeVolumes: true }).catch(() => {});
     if (!keep) await removeRunDir(runDir);
@@ -339,7 +356,7 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     baseUrl: `http://127.0.0.1:${httpPort}`,
     ingressUrl: 'http://anime.localhost',
     edgeIp,
-    services: JOURNEY_SERVICES,
+    services: services || 'all',
     environment,
     composeFiles: COMPOSE_FILES.map((file) => path.join(stackDir, file)),
     bootMs,
@@ -373,7 +390,7 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     ingressUrl: state.ingressUrl,
     edgeIp,
     seriesId: null,
-    services: JOURNEY_SERVICES,
+    services: services || 'all',
     environment,
     bootMs,
     previousRun: state.previousRun,
@@ -417,7 +434,9 @@ export async function dropStack() {
   const tmpRoot = (process.env.JOURNEY_TMP || '/tmp').replace(/\/+$/, '');
   const pointer = path.join(tmpRoot, 'journey-current.json');
   const state = await readState(pointer);
-  if (!state || !state.project) throw new Error('nenhum ambiente no ponteiro — nada para derrubar');
+  // Idempotent on purpose: `--down` runs in the `always()` step of CI, where a green run has
+  // already torn itself down and there is nothing left to drop.
+  if (!state || !state.project) return { project: null, runDir: null };
   await exec(
     'docker',
     ['compose', '-p', state.project, ...(state.composeFiles || []).flatMap((file) => ['-f', file]), '--profile', 'journey', 'down', '-v', '--remove-orphans'],

@@ -181,7 +181,11 @@ async function main() {
   const startedAt = Date.now();
   if (args.has('--down')) {
     const dropped = await dropStack();
-    say(`== ambiente ${dropped.project} derrubado (containers + volumes + ${dropped.runDir}) ==`);
+    say(
+      dropped.project
+        ? `== ambiente ${dropped.project} derrubado (containers + volumes + ${dropped.runDir}) ==`
+        : '== nada para derrubar (nenhum ambiente no ponteiro) ==',
+    );
     return 0;
   }
   const stack = await startStack({ fresh: !reuse, reuse, keep });
