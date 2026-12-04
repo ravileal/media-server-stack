@@ -163,8 +163,19 @@ async function clicarAssistir({ page, episode, budget, state }) {
   }
   if (labels.length === 0) throw new HopError('a página abriu sem nenhum botão Assistir');
 
+  // `response.url()` is empty for some responses (aborted, from cache, or a Firefox quirk with
+  // blob/stream handles), and `new URL('')` throws — that used to surface as "Invalid URL" and end
+  // the run at the click, before the wait even timed out. An unparsable URL simply is not the one
+  // we are waiting for.
+  const pathOf = (url) => {
+    try {
+      return new URL(url).pathname;
+    } catch {
+      return '';
+    }
+  };
   const playback = page.waitForResponse(
-    (response) => /\/api\/v1\/episodes\/\d+\/playback$/.test(new URL(response.url()).pathname),
+    (response) => /\/api\/v1\/episodes\/\d+\/playback$/.test(pathOf(response.url())),
     { timeout: budget(2) },
   );
   await buttons.nth(index).click();
@@ -198,7 +209,17 @@ async function clicarAssistir({ page, episode, budget, state }) {
 
   state.playback = facts;
   const episodeId = new URL(response.url()).pathname.split('/')[4];
-  return `episódio ${episodeId} · modo ${facts.mode} · playerUrl ${new URL(facts.playerUrl).host}`;
+  // `playerUrl` is same-origin and relative since the app started serving the player from its own
+  // ingress (`/player?...`); resolving it against the answer keeps the diagnostic honest instead of
+  // throwing "Invalid URL" at the hop that is supposed to prove the click worked.
+  const playerOrigin = (() => {
+    try {
+      return new URL(facts.playerUrl, response.url()).origin;
+    } catch {
+      return facts.playerUrl;
+    }
+  })();
+  return `episódio ${episodeId} · modo ${facts.mode} · playerUrl ${playerOrigin}`;
 }
 
 /**

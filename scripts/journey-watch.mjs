@@ -263,6 +263,11 @@ async function runHops(page, list, context) {
       console.log(formatHop(result, list.length));
       if (pauseAfter.has(hop.n)) await pauseForInjection(hop.n);
     } catch (error) {
+      if (error instanceof HopError) {
+        // expected failure: the message is the whole story
+      } else {
+        console.error(error?.stack || String(error));
+      }
       const detail = error instanceof HopError ? error.message : `erro inesperado: ${error.message}`;
       const result = { hop: hop.n, name: hop.name, ok: false, detail, ms: Date.now() - started };
       results.push(result);
