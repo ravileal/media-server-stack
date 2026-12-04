@@ -1544,6 +1544,13 @@ if [ "${PLAYER:-0}" = "1" ] && [ "$ANIME_INPLACE" != "1" ]; then
 fi
 
 # --- 7. Diretorios + permissões ---
+# Rede de ingress compartilhada entre este stack e as instancias secundarias (ex.: `anime2`). O
+# bloco `server_name anime2.*` do nginx resolve `anime2-tracker` por ela; sem a rede o `up` do
+# nginx falha com "network ingress declared as external, but could not be found". Criar aqui,
+# idempotente, e' o que faz um deploy limpo (e o CI) funcionar sem passo manual.
+docker network inspect ingress >/dev/null 2>&1 \
+  || docker network create ingress >/dev/null \
+  || echo "  aviso: nao criei a rede 'ingress' (sem permissao?) — o nginx vai falhar se precisar dela"
 SEERR_CFG="${SEERR_CONFIG:-./seerr/config}"
 if [ -d jellyseerr/config ] && [ ! -d "$SEERR_CFG" ]; then
   mkdir -p "$(dirname "$SEERR_CFG")"

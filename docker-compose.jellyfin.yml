@@ -62,6 +62,10 @@ services:
         # do nginx serve um Discover só de anime (ver nginx/nginx.conf.jellyfin).
         aliases:
           - litefin-seerr
+      # rede compartilhada com as instancias secundarias: e' por ela que este nginx resolve
+      # `anime2-tracker` (o bloco `server_name anime2.*`). Declarada externa no fim do arquivo e
+      # criada por `docker network create ingress` (o setup faz isso); sem ela o `up` falha claro.
+      ingress:
     restart: unless-stopped
 
   sonarr:
@@ -155,3 +159,6 @@ volumes:
 networks:
   media_net:
     driver: bridge
+  ingress:
+    external: true
+    name: ingress
