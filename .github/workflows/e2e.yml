@@ -127,13 +127,40 @@ jobs:
           # `up` e deixa o tempo de boot honesto. A tag vem do compose, nao de uma copia.
           PLAYWRIGHT_IMAGE="$(sed -nE 's/^[[:space:]]*image:[[:space:]]*(mcr\.microsoft\.com\/playwright:[^[:space:]]+)$/\1/p' docker-compose.journey.yml)"
           [ -n "$PLAYWRIGHT_IMAGE" ] || { echo "::error::nao achei a imagem do playwright em docker-compose.journey.yml"; exit 1; }
-          docker pull "ghcr.io/ravileal/event-hub:${HUB_VERSION}" & p1=$!
-          docker pull "$JOURNEY_API_IMAGE" & p2=$!
-          docker pull "${JOURNEY_PLAYER_IMAGE}:${PLAYER_VERSION}" & p3=$!
-          docker pull "$PLAYWRIGHT_IMAGE" & p4=$!
-          wait "$p1" "$p2" "$p3" "$p4"
+
+          HUB_REF="ghcr.io/ravileal/event-hub:${HUB_VERSION}"
+          PLAYER_REF="${JOURNEY_PLAYER_IMAGE}:${PLAYER_VERSION}"
+
+          # A tag e' validada ANTES do pull. Uma tag que nao existe no GHCR nao falha no setup.sh que
+          # a prometeu: ela aparece como `not found` no meio do `compose up` (ou, pior, como erro do
+          # cleanup depois dele) — foi assim que a 0.1.0 sem o `v` do player virou "compose.down is
+          # not a function" em vez de "essa tag nao existe".
+          require_tag() { # require_tag <ref> <arquivo que prometeu a tag>
+            if ! docker manifest inspect "$1" >/dev/null 2>&1; then
+              echo "::error title=imagem ausente::a tag $1 nao existe no GHCR; ela vem de $2 e um deploy limpo puxaria uma imagem inexistente."
+              exit 1
+            fi
+          }
+          require_tag "$HUB_REF" "HUB_VERSION em setup.sh"
+          require_tag "$JOURNEY_API_IMAGE" "JOURNEY_API_IMAGE deste job"
+          require_tag "$PLAYER_REF" "PLAYER_VERSION em setup.sh"
+          require_tag "$PLAYWRIGHT_IMAGE" "docker-compose.journey.yml"
+
+          # Pulls em paralelo, mas com o status de CADA um conferido: `wait p1 p2 p3 p4` devolve so' o
+          # do ULTIMO pid, entao um pull falho passava silencioso para o `up` (o log do runner tem o
+          # `not found` do player e, logo abaixo, o build do playwright seguindo como se nada).
+          pids=()
+          for ref in "$HUB_REF" "$JOURNEY_API_IMAGE" "$PLAYER_REF" "$PLAYWRIGHT_IMAGE"; do
+            docker pull "$ref" & pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error title=pull falhou::uma das imagens da jornada nao veio do GHCR — veja o erro do docker acima."
+            exit 1
+          fi
           # O `up` le do ambiente (o runner nao tem `.env`): os dois valores seguem para o proximo step.
-          echo "HUB_IMAGE=ghcr.io/ravileal/event-hub:${HUB_VERSION}" >> "$GITHUB_ENV"
+          echo "HUB_IMAGE=${HUB_REF}" >> "$GITHUB_ENV"
           echo "JOURNEY_PLAYER_VERSION=${PLAYER_VERSION}" >> "$GITHUB_ENV"
           docker build -q -t translator:latest -f translator/Dockerfile . >/dev/null
           docker build -q -t hub-executor:local executor >/dev/null

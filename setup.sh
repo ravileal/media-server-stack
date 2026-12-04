@@ -260,13 +260,15 @@ case "$HUB_SCRIPTS_DIR" in
   *) HUB_SCRIPTS_DIR="$(pwd)/${HUB_SCRIPTS_DIR#./}" ;;
 esac
 # Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
-# credencial). Bump aki a cada release do hub. O build a partir do FONTE local segue disponivel
-# com HUB_IMAGE=event-hub:local (o codigo do hub mora em HUB_DIR).
+# credencial). O default acompanha a ULTIMA tag publicada; uma tag que nao existe no GHCR nao falha
+# aqui — ela vira `not found` no meio do `compose up`, longe do arquivo que a prometeu. Por isso o
+# job `journey` do e2e.yml valida a tag com `docker manifest inspect` antes de puxar. O build a
+# partir do FONTE local segue disponivel com HUB_IMAGE=event-hub:local (o codigo mora em HUB_DIR).
 # 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-HUB_VERSION="${HUB_VERSION:-1.12.0}"
+HUB_VERSION="${HUB_VERSION:-1.13.1}"
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
@@ -433,7 +435,10 @@ if [ -f .env ]; then
   [ -n "${PLAYER_FROM_SOURCE:-}" ] || PLAYER_FROM_SOURCE="$(sed -n 's/^PLAYER_FROM_SOURCE=//p' .env | head -1)"
 fi
 PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
-PLAYER_VERSION="${PLAYER_VERSION:-0.1.0}"
+# A tag e' VERBATIM a publicada no GHCR. O player versiona com prefixo `v` (v0.3.11, v0.3.10, ...),
+# entao `PLAYER_VERSION=0.3.11` aponta para uma tag que nao existe e o deploy morre num pull — o
+# mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
+PLAYER_VERSION="${PLAYER_VERSION:-v0.3.11}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
 case "${PLAYER_IMAGE##*/}" in
   *:*)

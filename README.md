@@ -449,11 +449,12 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
   publicada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:0.1.0`). A tag é a verdade sobre o que está no ar — o setup repassa o
-  mesmo valor ao container, então `GET /api/health` responde `{"ok":true,"version":"0.1.0","contract":1}`
-  e nomeia a versão que o `PLAYER_VERSION` prometeu.
-- **Atualizar o player = uma variável.** `PLAYER_VERSION=0.2.0 ./setup.sh --yes` (ou, com o stack já
-  de pé, `PLAYER_VERSION=0.2.0 docker compose up -d player`). Voltar é a mesma linha com a tag
+  `ghcr.io/ravileal/liveplay:v0.3.11`; o `v` faz parte da tag — o player publica `vX.Y.Z`). A tag é
+  a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
+  `GET /api/health` responde `{"ok":true,"version":"v0.3.11","contract":1}` e nomeia a versão que o
+  `PLAYER_VERSION` prometeu.
+- **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
+  de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag
   antiga: nada é rebuildado. `PLAYER_IMAGE` é o **repositório, sem tag** (a tag é `PLAYER_VERSION`);
   um valor com tag no fim aborta o setup em vez de gerar `img:tag:tag`.
 - **Compilar do código em dev** é override, nunca implícito:

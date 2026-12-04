@@ -338,9 +338,17 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
   try {
     started = services ? await compose.up(services) : await compose.up();
   } catch (error) {
-    await compose.down({ removeVolumes: true }).catch(() => {});
+    // `compose` is the builder (`DockerComposeEnvironment`): it has no `down()` — only the object
+    // `up()` returns has one, and that object does not exist when `up` is what failed. The project
+    // containers are already torn down by testcontainers' own compose client on a failed `up`; what
+    // it cannot know about is this run's volumes and directory, so only those are cleaned here.
+    //
+    // The original message is the whole point of the catch (a missing tag, a service that never
+    // answered), so the cleanup is best-effort and never replaces it: `removeProjectVolumes` and
+    // `removeRunDir` swallow their own errors, and the thrown error is the one from `up`.
+    await removeProjectVolumes(project);
     if (!keep) await removeRunDir(runDir);
-    throw new Error(`a stack não subiu (${error.message})`);
+    throw error;
   }
   const bootMs = Date.now() - startedAt;
 
