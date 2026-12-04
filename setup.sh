@@ -1921,7 +1921,6 @@ if docker inspect "${NAME_PREFIX:-}nginx" >/dev/null 2>&1; then
     docker compose $COMPOSE_F up -d --force-recreate nginx
   fi
 fi
-<<<<<<< HEAD
 # INSTANCIA SECUNDARIA: publica os aliases na rede `ingress` (ver o bloco do NAME_PREFIX).
 # Idempotente por ESTADO, nao por "tentar e ignorar o erro": le' os aliases que o container ja'
 # tem na rede e so' age quando o alias pedido nao esta' la' (container recem-criado pelo `up`,
@@ -1951,9 +1950,7 @@ if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
   ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
 fi
 
-=======
 fi
->>>>>>> e2etc
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
