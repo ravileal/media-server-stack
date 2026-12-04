@@ -947,3 +947,34 @@ portas e subnet próprios — nada toca o stack vivo):
   para uma imagem publicada do tracker (`ghcr.io/<owner>/anime-tracker:<tag>`); sem ela o job fica
   **skipped** e visível como tal — o checkout do tracker não tem remote, então não há como buildar
   a imagem no runner.
+
+### Journey watch — o clique até o cue traduzido (`scripts/journey-watch.mjs`)
+
+Os E2E acima provam a **fiação de cada salto**; nenhum prova a **jornada**: que clicar em
+`▶ Assistir` ainda termina num vídeo tocando com legenda em PT-BR. Este driver faz isso num navegador
+real e para no primeiro elo quebrado, com o nome dele:
+
+    HOP 3/7 player-abre ....... ok 412ms · player montado · readyState 4 · 1920x1080
+    JOURNEY FAIL hop 6 (legenda-ptbr): cue em inglês, sem tradução pt-BR ("Huh? | Take care of…")
+    JOURNEY PASS 7/7 · 6.5s de ponta a ponta
+
+Salto a salto: série aberta → `/playback` respondeu com `playerUrl` → player montou e o `<video>`
+tem metadata → `currentTime` avançou → faixa de legenda listada → o cue na tela está em português
+(faixa `Português (auto)` **e** texto — o rótulo sozinho não serve, ele existe mesmo com o
+translator fora) → o hub registrou `subtitle.status` para o arquivo (`GET /trace?path=`). Exit 0 só
+com 7/7; qualquer falha sai ≠0 e nomeia o hop.
+
+O script **não sobe stack**: recebe `JOURNEY_BASE_URL`, `JOURNEY_SERIES_ID`, `JOURNEY_HUB_URL` e
+`STACK_DIR` por ambiente e não sabe quem orquestra (Testcontainers/`DockerComposeEnvironment` é
+quem garante o isolamento por execução). `STACK_DIR=/opt/stacks/plex` é recusado com
+`JOURNEY FAIL: refusing to drive prod` e exit 2, salvo `JOURNEY_ALLOW_PROD=1`.
+
+Atalho sem node/playwright no host (não é a via oficial):
+
+    docker compose -f docker-compose.yml -f docker-compose.journey.yml --profile journey run --rm journey
+    # translated stack quente: JOURNEY_BASE_URL, JOURNEY_SERIES_ID, JOURNEY_EPISODE=S04E01
+
+Duas pegadinhas medidas: o chromium do Playwright **não tem H.264/AAC** (use
+`JOURNEY_BROWSER=firefox` numa stack que serve MP4 sem transcodificar); e o player guarda os
+fragmentos traduzidos em `/tmp/hls` — para treinar a falha do translator, limpe esse diretório
+antes da rodada, senão o cache responde no lugar dele.

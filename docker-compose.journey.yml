@@ -1,0 +1,50 @@
+# Atalho para o journey-watch — NÃO é a via oficial de orquestração.
+#
+# O driver (`scripts/journey-watch.mjs`) não sobe stack nenhuma: ele recebe a origem, o id da série
+# e o hub por ambiente e dirige um navegador real contra o que já está respondendo. Isolamento por
+# execução é responsabilidade de quem chama (Testcontainers, `DockerComposeEnvironment`); este
+# service existe só para não precisar de node/playwright no host quando alguém quer o atalho:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.journey.yml --profile journey run --rm journey
+#
+# Sem profile `journey` o service não é renderizado, então o boot normal não o vê. Nada residente:
+# `run --rm`, sem healthcheck, sem restart.
+#
+# A imagem oficial do Playwright não traz o pacote npm `playwright`, só os browsers: o comando
+# instala a versão da própria imagem num volume (primeira execução ~3 s, depois é cache) e roda o
+# script com NODE_PATH apontando para ele. Este chromium não tem H.264/AAC — uma stack que serve
+# MP4/HLS sem transcodificar precisa de JOURNEY_BROWSER=firefox (ou de um canal chrome instalado).
+services:
+  journey:
+    image: mcr.microsoft.com/playwright:v1.56.0-noble
+    profiles: ["journey"]
+    working_dir: /work
+    environment:
+      # O ingress da stack real; dentro da rede do stack os nomes *.localhost não resolvem, então o
+      # chromium mapeia os dois para JOURNEY_EDGE_HOST (o nginx) por --host-resolver-rules.
+      - JOURNEY_BASE_URL=${JOURNEY_BASE_URL:-http://anime.localhost}
+      - JOURNEY_SERIES_ID=${JOURNEY_SERIES_ID:-2}
+      - JOURNEY_EPISODE=${JOURNEY_EPISODE:-}
+      - JOURNEY_HUB_URL=${JOURNEY_HUB_URL:-http://hub:8095}
+      - JOURNEY_BROWSER=${JOURNEY_BROWSER:-chromium}
+      - JOURNEY_EDGE_HOST=${JOURNEY_EDGE_HOST:-nginx}
+      # guarda de prod: STACK_DIR=/opt/stacks/plex é recusado sem JOURNEY_ALLOW_PROD=1
+      - STACK_DIR=${STACK_DIR:-}
+      - JOURNEY_ALLOW_PROD=${JOURNEY_ALLOW_PROD:-}
+      - PLAYWRIGHT_NODE_MODULES=/modules/node_modules
+    volumes:
+      - ./:/work:ro
+      - journey-modules:/modules
+      # modo stack fria (clone descartável) precisa disto; o modo quente não usa
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - media_net
+    command:
+      [
+        "sh",
+        "-c",
+        "npm i --silent --no-fund --no-audit --prefix /modules playwright@1.56.0 >/dev/null && exec node /work/scripts/journey-watch.mjs",
+      ]
+
+volumes:
+  journey-modules:
