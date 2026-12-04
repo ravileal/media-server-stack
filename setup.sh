@@ -1566,9 +1566,20 @@ for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" hub-data "$
   mkdir -p "$d"
 done
 # ANIME=1: dir do SQLite do anime-tracker. Bind (nao volume nomeado) criado AQUI como o usuario do
-# host — a imagem roda como `node`, uid 1000, entao o banco e' gravavel sem chown privilegiado. Um
-# volume nomeado nasceria root-owned e o api nao abriria o arquivo.
-[ "$ANIME" = "1" ] && mkdir -p "$ANIME_DATA"
+# host, que e' o uid que o service usa (`user: ${PUID}:${PGID}` no docker-compose.anime.yml) — o
+# `node` (1000) fixo da imagem deixou de ser o contrato. O unico caso que sobra e' um diretorio
+# root-owned de uma rodada antiga (bind criado pelo proprio Docker): a api nao conseguiria abrir o
+# SQLite (SQLITE_CANTOPEN), entao o dono e' ajustado no uid do host — sem sudo, com o mesmo
+# container descartavel que o bloco do seerr logo abaixo usa.
+if [ "$ANIME" = "1" ]; then
+  mkdir -p "$ANIME_DATA"
+  if [ -n "$(find "$ANIME_DATA" \( ! -uid "$PUID" -o ! -gid "$PGID" \) -print -quit 2>/dev/null)" ]; then
+    _anime_data_abs="$(cd "$ANIME_DATA" && pwd)"
+    docker run --rm -v "$_anime_data_abs":/d alpine:latest chown -R "$PUID:$PGID" /d >/dev/null 2>&1 \
+      && echo "  anime: dono de $ANIME_DATA ajustado para $PUID:$PGID (o service roda com PUID/PGID)" \
+      || echo "   AVISO: nao ajustei o dono de $ANIME_DATA — a api pode falhar no boot com SQLITE_CANTOPEN"
+  fi
+fi
 # (o antigo chmod do on-seed-done.sh/10-wait-warp.sh saiu: nada no repo cria esses
 # arquivos e o hook do warp ficou redundante com o healthcheck)
 

@@ -56,12 +56,21 @@ services:
       dockerfile: apps/api/Dockerfile
     container_name: ${NAME_PREFIX:-}anime-tracker
     restart: unless-stopped
+    # Roda como o MESMO uid/gid do host que o transmission, o sonarr e o plex (PUID/PGID do .env),
+    # e nao como o `node` (1000) fixo da imagem. A api escreve em DOIS binds do host — /data
+    # (ANIME_DATA, o SQLite) e /animes (o importer copia o arquivo importado para a biblioteca) — e
+    # os dois sao criados pelo setup como o usuario do host. Um uid fixo so' coincide quando o host
+    # e' 1000: no runner do GitHub Actions (uid 1001) o SQLite nao abre o arquivo (SQLITE_CANTOPEN),
+    # a api entra em restart e a lane e2e-anime falha em cascata (502, sem DB, sem import). O default
+    # 1000 mantem o comportamento de quem roda com o uid do `node`.
+    user: "${PUID:-1000}:${PGID:-1000}"
     environment:
       API_PORT: 8481
       API_HOST: 0.0.0.0
-      # /data e' bind do stack dir (ANIME_DATA), nao volume nomeado: o setup cria o diretorio como
-      # o usuario do host (uid 1000) e a imagem roda como `node` (1000), entao o SQLite e' gravavel
-      # sem chown privilegiado — o mesmo layout do sandbox.
+      # /data e' bind do stack dir (ANIME_DATA), nao volume nomeado, e o service roda com PUID/PGID
+      # (ver `user:` acima): o diretorio criado pelo setup como o usuario do host ja' e' gravavel,
+      # em qualquer uid. Um diretorio que tenha sobrado root-owned (bind criado pelo Docker numa
+      # rodada antiga) e' o unico caso que o setup precisa corrigir — bloco do ANIME_DATA no setup.sh.
       DB_PATH: /data/anime-tracker.db
       # nome do servico do hub na network do stack; a api publica media.imported em
       # POST /events/<topico> e sonda <HUB_URL>/health

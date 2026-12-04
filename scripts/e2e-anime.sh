@@ -243,6 +243,19 @@ for ct in anime-tracker hub transmission nginx "$STACK"; do
 done
 ARQ_ST="$(docker inspect -f '{{.State.Health.Status}}' "${PRE}anime-tracker" 2>/dev/null || true)"
 [ "$ARQ_ST" = healthy ] && ok "anime-tracker healthy" || failure "anime-tracker sem healthcheck ok (estado: '${ARQ_ST:-?}')"
+# Diagnostico da api: com ela fora do ar, o estado (restarting/unhealthy) nao diz POR QUE, e a unica
+# prova mora no log do container — que este script nunca imprimiu, e por isso a lane passou uma
+# rodada inteira sem dizer que o SQLite nao abria o bind (SQLITE_CANTOPEN). Sai so' no caso ruim: o
+# caminho verde continua com a mesma saida de antes.
+if [ "$ARQ_ST" != healthy ]; then
+  echo "  --- ${PRE}anime-tracker: estado + logs (o 'por que' da falha) ---"
+  docker inspect -f '    status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} started={{.State.StartedAt}}' \
+    "${PRE}anime-tracker" 2>/dev/null || true
+  docker inspect -f '{{range .Mounts}}    mount {{.Source}} -> {{.Destination}}{{println}}{{end}}' \
+    "${PRE}anime-tracker" 2>/dev/null || true
+  ls -lnd anime-data 2>/dev/null | sed 's/^/    dono do bind: /' || true
+  docker logs --tail 40 "${PRE}anime-tracker" 2>&1 | sed 's/^/    | /' || true
+fi
 
 # 3c. Rotas: o tracker atende, e as duas rotas estacionadas dao 502 (servico fora do projeto).
 code_rota() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 -H "Host: $1" "$BASE/"; }
