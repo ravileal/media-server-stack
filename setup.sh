@@ -79,7 +79,23 @@ echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
 # NAO pre-definir BASE_DIR antes do ask: o helper trata variavel ja' preenchida como "veio do
 # ambiente", imprime "(env)" e NAO le' o stdin — com o default aplicado antes, a resposta do
 # usuario era consumida pela pergunta seguinte (toda a sequencia saia deslocada).
-ask BASE_DIR "Onde salvar animes e downloads (viram <base>/animes e <base>/downloads)" "."
+# Re-run num stack ja' instalado: MEDIA_DIR/DOWNLOAD_DIR vem do .env anterior (o ambiente ainda
+# vence). Sem isso, um `--yes` regrava os paths para dentro do diretorio do stack e a biblioteca
+# existente sai da vista do compose — o setup nao pode mover a midia de lugar porque ninguem passou
+# a variavel no ambiente desta vez.
+for _dir_var in MEDIA_DIR DOWNLOAD_DIR; do
+  if [ -z "${!_dir_var:-}" ] && [ -f .env ]; then
+    printf -v "$_dir_var" '%s' "$(sed -n "s/^$_dir_var=//p" .env | head -1)"
+  fi
+done
+unset _dir_var
+
+if [ -z "${MEDIA_DIR:-}" ]; then
+  ask BASE_DIR "Onde salvar animes e downloads (viram <base>/animes e <base>/downloads)" "."
+else
+  # Ja' sabemos onde esta' a midia: o default de BASE_DIR vem dela, sem perguntar de novo.
+  BASE_DIR="${BASE_DIR:-$(dirname "$MEDIA_DIR")}"
+fi
 MEDIA_DIR="${MEDIA_DIR:-$BASE_DIR/animes}"
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-$BASE_DIR/downloads}"
 
