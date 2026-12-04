@@ -158,18 +158,25 @@ export async function readTrace(baseUrl, file) {
   return response.body;
 }
 
-/** Whether the trace already carries the translator's `subtitle.status` for this file. */
-export function hasSubtitleStatus(trace) {
-  return (trace.linha_do_tempo || []).some((entry) => JSON.stringify(entry).includes('subtitle.status'));
+/** Whether the trace carries the translator's `subtitle.status` for this file at/after `since`. */
+export function hasSubtitleStatus(trace, since = Number.NEGATIVE_INFINITY) {
+  return (trace.linha_do_tempo || []).some(
+    (entry) => JSON.stringify(entry).includes('subtitle.status') && Date.parse(String(entry.quando || '')) >= since,
+  );
 }
 
-/** Polls the trace until the delivery lands, so the hops run against a settled environment. */
-export async function waitForSubtitleStatus({ baseUrl, file, timeoutMs = 180_000 }) {
+/**
+ * Polls the trace until the delivery lands, so the hops run against a settled environment.
+ *
+ * `since` is the run's own window (its boot instant): a `subtitle.status` older than that is a
+ * previous run's, and waiting for it would settle on history. The hop repeats the same comparison.
+ */
+export async function waitForSubtitleStatus({ baseUrl, file, since = Number.NEGATIVE_INFINITY, timeoutMs = 180_000 }) {
   const deadline = Date.now() + timeoutMs;
   let last = null;
   while (Date.now() < deadline) {
     last = await readTrace(baseUrl, file).catch(() => null);
-    if (last && hasSubtitleStatus(last)) return { ok: true, trace: last };
+    if (last && hasSubtitleStatus(last, since)) return { ok: true, trace: last };
     await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   return { ok: false, trace: last };

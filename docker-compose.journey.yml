@@ -12,8 +12,8 @@
 #
 # A imagem oficial do Playwright não traz o pacote npm `playwright`, só os browsers: o comando
 # instala a versão da própria imagem num volume (primeira execução ~3 s, depois é cache) e roda o
-# script com NODE_PATH apontando para ele. Este chromium não tem H.264/AAC — uma stack que serve
-# MP4/HLS sem transcodificar precisa de JOURNEY_BROWSER=firefox (ou de um canal chrome instalado).
+# script com NODE_PATH apontando para ele. Este chromium não tem H.264/AAC: com JOURNEY_BROWSER=auto
+# (default) o driver mede os dois engines e usa o que decodifica; o workflow fixa o medido.
 services:
   journey:
     image: mcr.microsoft.com/playwright:v1.56.0-noble
@@ -26,11 +26,18 @@ services:
       - JOURNEY_SERIES_ID=${JOURNEY_SERIES_ID:-2}
       - JOURNEY_EPISODE=${JOURNEY_EPISODE:-}
       - JOURNEY_HUB_URL=${JOURNEY_HUB_URL:-http://hub:8095}
-      - JOURNEY_BROWSER=${JOURNEY_BROWSER:-chromium}
+      # auto = mede H.264/AAC nos engines da imagem e usa o que decodifica; chromium|firefox|chrome
+      # fixam a escolha. O driver loga a medição antes do primeiro hop.
+      - JOURNEY_BROWSER=${JOURNEY_BROWSER:-auto}
+      # A janela deste run: o hop 7 só aceita subtitle.status com carimbo >= este instante, então
+      # evento de run anterior não fecha a jornada. Vazio = o hop reprova (não adivinha).
+      - JOURNEY_RUN_STARTED_AT=${JOURNEY_RUN_STARTED_AT:-}
+      - JOURNEY_RUN_ID=${JOURNEY_RUN_ID:-}
       - JOURNEY_EDGE_HOST=${JOURNEY_EDGE_HOST:-nginx}
       # IP do ingress na media_net: o chromium mapeia os nomes *.localhost com
       # --host-resolver-rules; o firefox nao tem essa flag e recebe o mesmo mapa por
-      # network.dns.forceResolve (a pagina so fala com o ingress). Vazio = sem mapa.
+      # network.dns.forceResolve (a pagina so fala com o ingress). Vazio = o driver resolve
+      # JOURNEY_EDGE_HOST sozinho dentro do container.
       - JOURNEY_EDGE_IP=${JOURNEY_EDGE_IP:-}
       # guarda de prod: STACK_DIR=/opt/stacks/plex é recusado sem JOURNEY_ALLOW_PROD=1
       - STACK_DIR=${STACK_DIR:-}

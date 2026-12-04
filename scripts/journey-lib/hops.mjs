@@ -306,10 +306,22 @@ async function legendaPtBr({ page, budget, state }) {
   throw new HopError(`cue em inglês, sem tradução pt-BR ("${seen.slice(0, 90)}")${note ? ` — player: "${note}"` : ''}`);
 }
 
-async function eventoPublicado({ hub, budget, state }) {
+/** `2026-12-04T15:04:05.123456Z` -> `2026-12-04 15:04:05` (o carimbo que o operador lê). */
+const stamp = (value) => (value ? String(value).replace('T', ' ').slice(0, 19) : 'sem data');
+
+async function eventoPublicado({ hub, budget, state, windowStart, runId }) {
   const file = state.playback ? state.playback.file : '';
   if (!file) throw new HopError('o playback não trouxe o arquivo da biblioteca — não há como correlacionar o evento');
   if (!hub) throw new HopError('JOURNEY_HUB_URL não definido — o hop do evento não tem de onde ler');
+
+  // The trace answers "what happened to this file, ever". That is a historical view: a previous run
+  // that translated the same path leaves a `subtitle.status` behind, and accepting it would let this
+  // run pass hop 7 without its own translation. The window is this execution's boot: an event older
+  // than it cannot be this run's, and a hop that cannot prove the window fails instead of guessing.
+  const since = Date.parse(String(windowStart || ''));
+  if (!Number.isFinite(since)) {
+    throw new HopError('sem a janela deste run (JOURNEY_RUN_STARTED_AT) — o hop não consegue provar que o evento é desta execução');
+  }
 
   let payload;
   try {
@@ -322,12 +334,28 @@ async function eventoPublicado({ hub, budget, state }) {
     throw new HopError(`GET /trace?path= não respondeu (${error.message})`);
   }
 
-  const line = (payload.linha_do_tempo || []).find((entry) => JSON.stringify(entry).includes('subtitle.status'));
-  if (!line) {
-    throw new HopError(`o hub não registrou subtitle.status para ${file.split('/').pop()} (${(payload.linha_do_tempo || []).length} linhas no trace)`);
+  const name = file.split('/').pop();
+  const entries = (payload.linha_do_tempo || []).filter((entry) => JSON.stringify(entry).includes('subtitle.status'));
+  const stamped = entries
+    .map((entry) => ({ entry, at: Date.parse(String(entry.quando || '')) }))
+    .filter((item) => Number.isFinite(item.at));
+
+  if (stamped.length === 0) {
+    throw new HopError(`o hub não registrou subtitle.status para ${name} (${(payload.linha_do_tempo || []).length} linhas no trace, nenhuma com data legível)`);
   }
-  const when = line.quando ? String(line.quando).replace('T', ' ').slice(0, 19) : 'sem data';
-  return `subtitle.status em ${when} · ${payload.do_entregas ?? '?'} entregas no trace`;
+
+  const fresh = stamped.filter((item) => item.at >= since).sort((a, b) => a.at - b.at);
+  if (fresh.length === 0) {
+    const newest = stamped.sort((a, b) => b.at - a.at)[0];
+    const age = Math.round((since - newest.at) / 1000);
+    throw new HopError(
+      `o único subtitle.status de ${name} é de ${stamp(newest.entry.quando)}, ${age}s antes do boot deste run (${stamp(windowStart)}) — evento de outro run${runId ? ` (este é ${runId})` : ''}`,
+    );
+  }
+
+  const hit = fresh.at(-1);
+  state.event = { at: hit.at, entries: fresh.length, runId };
+  return `subtitle.status em ${stamp(hit.entry.quando)} · dentro da janela deste run (boot ${stamp(windowStart)}) · ${payload.do_entregas ?? '?'} entregas no trace`;
 }
 
 export const hops = [

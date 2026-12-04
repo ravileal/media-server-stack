@@ -981,23 +981,37 @@ real e para no primeiro elo quebrado, com o nome dele:
 Salto a salto: série aberta → `/playback` respondeu com `playerUrl` → player montou e o `<video>`
 tem metadata → `currentTime` avançou → faixa de legenda listada → o cue na tela está em português
 (faixa `Português (auto)` **e** texto — o rótulo sozinho não serve, ele existe mesmo com o
-translator fora) → o hub registrou `subtitle.status` para o arquivo (`GET /trace?path=`). Exit 0 só
-com 7/7; qualquer falha sai ≠0 e nomeia o hop.
+translator fora) → o hub registrou `subtitle.status` para o arquivo **nesta execução**
+(`GET /trace?path=`, aceitando só carimbo ≥ `JOURNEY_RUN_STARTED_AT`). Exit 0 só com 7/7; qualquer
+falha sai ≠0 e nomeia o hop.
 
-O script **não sobe stack**: recebe `JOURNEY_BASE_URL`, `JOURNEY_SERIES_ID`, `JOURNEY_HUB_URL` e
-`STACK_DIR` por ambiente e não sabe quem orquestra (Testcontainers/`DockerComposeEnvironment` é
-quem garante o isolamento por execução). `STACK_DIR=/opt/stacks/plex` é recusado com
-`JOURNEY FAIL: refusing to drive prod` e exit 2, salvo `JOURNEY_ALLOW_PROD=1`.
+O hop 7 é o único que olha para fora do navegador, e o `/trace` responde "o que já aconteceu com
+este arquivo", não "o que aconteceu agora": num hub reaproveitado o `subtitle.status` do run anterior
+está lá, e aceitá-lo fecharia a jornada sem tradução nenhuma. Por isso a correlação é a **janela
+desta execução** (o instante em que ela subiu, passado em `JOURNEY_RUN_STARTED_AT`): evento mais
+antigo reprova com o carimbo dele na mensagem; sem a janela o hop falha em vez de adivinhar.
+
+O script **não sobe stack**: recebe `JOURNEY_BASE_URL`, `JOURNEY_SERIES_ID`, `JOURNEY_HUB_URL`,
+`JOURNEY_RUN_STARTED_AT` e `STACK_DIR` por ambiente e não sabe quem orquestra
+(Testcontainers/`DockerComposeEnvironment` é quem garante o isolamento por execução).
+`STACK_DIR=/opt/stacks/plex` é recusado com `JOURNEY FAIL: refusing to drive prod` e exit 2, salvo
+`JOURNEY_ALLOW_PROD=1`.
 
 Atalho sem node/playwright no host (não é a via oficial):
 
     docker compose -f docker-compose.yml -f docker-compose.journey.yml --profile journey run --rm journey
-    # translated stack quente: JOURNEY_BASE_URL, JOURNEY_SERIES_ID, JOURNEY_EPISODE=S04E01
+    # translated stack quente: JOURNEY_BASE_URL, JOURNEY_SERIES_ID, JOURNEY_EPISODE=S04E01,
+    # JOURNEY_RUN_STARTED_AT="$(date -u +%FT%TZ)" — sem a janela o hop 7 reprova de propósito
 
-Duas pegadinhas medidas: o chromium do Playwright **não tem H.264/AAC** (use
-`JOURNEY_BROWSER=firefox` numa stack que serve MP4 sem transcodificar); e o player guarda os
-fragmentos traduzidos em `/tmp/hls` — para treinar a falha do translator, limpe esse diretório
-antes da rodada, senão o cache responde no lugar dele.
+Navegador: `JOURNEY_BROWSER=auto` (default) mede o que cada engine da imagem decodifica antes do
+primeiro hop e usa o que serve para o vídeo. Medido na `playwright:v1.56.0-noble`: o **chromium não
+decodifica H.264/AAC** (`avc1.42E01E=não mp4a.40.2=não`; a jornada para no hop 3 com
+`readyState 0`), o **firefox decodifica por MSE** (`avc1=mse mp4a=mse`) e o hop 4 passa com
+`currentTime` avançando. O workflow fixa `JOURNEY_BROWSER=firefox` (mesma imagem, mesmos bits) e deixa
+o `auto` para máquinas onde exista um canal `chrome`.
+
+Outra pegadinha medida: o player guarda os fragmentos traduzidos em `/tmp/hls` — para treinar a
+falha do translator, limpe esse diretório antes da rodada, senão o cache responde no lugar dele.
 
 #### Stack isolada por execução (`scripts/journey-run.mjs`)
 
@@ -1030,6 +1044,11 @@ Loop local (segundos, com o estado preservado):
     node scripts/journey-run.mjs --keep   # sobe, prova, DEIXA a stack de pé
     node scripts/journey-run.mjs --reuse  # só os hops, contra a stack que ficou de pé
     node scripts/journey-run.mjs --down   # derruba a stack do --keep (containers + volumes + dir)
+
+O `--reuse` reanuncia o arquivo do fixture no hub do run antes dos hops: o hub reaproveitado já tem o
+`subtitle.status` do run anterior, e hop 7 só aceita evento **desta** execução. Duas lanes na mesma
+máquina (o runner hospeda vários jobs) separam também o ponteiro com
+`JOURNEY_STATE_FILE=/tmp/journey-<lane>.json` — sem isso a lane B reaproveita a stack da lane A.
 
 #### Antes do push, com o uid do runner (`scripts/ci-local.sh` + pre-push)
 

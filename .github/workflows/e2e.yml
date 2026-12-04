@@ -111,6 +111,11 @@ jobs:
       GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
       JOURNEY_API_IMAGE: ghcr.io/ravileal/anime-tracker-api:latest
       JOURNEY_PLAYER_IMAGE: ghcr.io/ravileal/liveplay
+      # Medido na imagem `playwright:v1.56.0-noble` (a mesma deste job): o chromium nao decodifica
+      # H.264/AAC (`avc1.42E01E=não`, `mp4a.40.2=não`) e o hop 3 fica em `readyState 0`; o firefox
+      # decodifica por MSE e o hop 4 passa com `currentTime` avancando. `auto` mede isso a cada run,
+      # mas a lane fixa o engine para o log ser comparavel entre execucoes.
+      JOURNEY_BROWSER: firefox
     steps:
       - uses: actions/checkout@v4
 

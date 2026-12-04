@@ -28,8 +28,18 @@ as_ci() {
 }
 
 run_journey() {
+  # As imagens que este repo NAO constroi (api do tracker, hub, player) vem do ambiente, como na
+  # lane do CI, que as fixa no `env:` do job. JOURNEY_BROWSER vazio deixa o driver medir (`auto`).
+  #
+  # Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../anime-tracker` — num
+  # clone sem o repo vizinho isso falha antes de subir nada. Nesse caso a lane usa a imagem publicada,
+  # a MESMA que o CI fixa, e o comando funciona sem env nenhum.
+  local journey_image="${JOURNEY_API_IMAGE:-}"
+  if [ -z "$journey_image" ] && [ ! -d "$REPO/../anime-tracker" ]; then
+    journey_image="ghcr.io/ravileal/anime-tracker-api:latest"
+  fi
   echo "== journey (uid $CI_UID) =="
-  as_ci "node scripts/journey-run.mjs --fresh"
+  as_ci "JOURNEY_API_IMAGE='$journey_image' HUB_IMAGE='${HUB_IMAGE:-}' JOURNEY_PLAYER_IMAGE='${JOURNEY_PLAYER_IMAGE:-}' JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-run.mjs --fresh"
 }
 
 run_anime() {
@@ -37,9 +47,13 @@ run_anime() {
   # HEAD, roda o setup e sobe/derruba o stack. `ANIME_DIR` sai do HOME do usuario (o as_ci roda com
   # HOME=/tmp e, com tag local, a imagem e' buildada desse checkout); com ANIME_IMAGE de registro
   # ele nem e' tocado.
+  #
+  # E2E_NO_VPN/E2E_KEEP tambem passam: o primeiro tira a dependencia de um gluetun com wireguard no
+  # runner, o segundo deixa o stack de pe' (inspecao e a prova de que o assert de ingress denuncia
+  # vhost quebrado).
   local anime_dir="${ANIME_DIR:-$HOME/projects/anime-tracker}"
   echo "== e2e-tc (uid $CI_UID) =="
-  as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' node scripts/e2e-tc.mjs"
+  as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_KEEP='${E2E_KEEP:-}' node scripts/e2e-tc.mjs"
 }
 
 case "$WHAT" in

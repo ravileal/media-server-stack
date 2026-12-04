@@ -21,6 +21,9 @@
  *                      `/opt/stacks/plex` is refused unless JOURNEY_ALLOW_PROD=1.
  *   JOURNEY_RUN_ID     pin the run id (default: timestamp + 4 random chars)
  *   JOURNEY_TMP        parent of `/tmp/journey-<id>` (default: /tmp)
+ *   JOURNEY_STATE_FILE state file that names the stack `--reuse`/`--down` resolves (default:
+ *                      `$JOURNEY_TMP/journey-current.json`). Two lanes on one machine set their
+ *                      own: a shared pointer makes lane B reuse lane A's stack.
  *   JOURNEY_EDGE_HOST  service name of the ingress inside the network (default: nginx)
  *   JOURNEY_ALL_SERVICES  1 boots the whole flavor instead of JOURNEY_SERVICES (measurement only)
  *   JOURNEY_API_IMAGE  image of the tracker api when it is not local (a published tag); the source
@@ -128,6 +131,19 @@ function freePort() {
   });
 }
 
+/**
+ * Re-copies the files the browser executes (and the journey compose file that feeds it) into the
+ * run's copy. Fresh boots do it as part of the deploy; `reuse` does it too, so the fast loop runs
+ * the checkout's CURRENT driver — a stack preserved for the loop is state, the driver is not.
+ */
+async function refreshDriver(sourceDir, stackDir) {
+  await mkdir(path.join(stackDir, 'scripts/journey-lib'), { recursive: true });
+  for (const file of ['journey-watch.mjs', 'journey-lib/hops.mjs', 'journey-lib/report.mjs']) {
+    await cp(path.join(sourceDir, 'scripts', file), path.join(stackDir, 'scripts', file));
+  }
+  await cp(path.join(sourceDir, 'docker-compose.journey.yml'), path.join(stackDir, 'docker-compose.journey.yml'));
+}
+
 /** Copies the deploy (compose files + bind sources) into the run directory. */
 async function copyStack(sourceDir, stackDir) {
   await mkdir(stackDir, { recursive: true });
@@ -154,10 +170,7 @@ async function copyStack(sourceDir, stackDir) {
 
   // The browser runs from the copy (`./:/work` in docker-compose.journey.yml), so the driver it
   // executes is the one of this checkout, frozen for the run.
-  await mkdir(path.join(stackDir, 'scripts/journey-lib'), { recursive: true });
-  for (const file of ['journey-watch.mjs', 'journey-lib/hops.mjs', 'journey-lib/report.mjs']) {
-    await cp(path.join(sourceDir, 'scripts', file), path.join(stackDir, 'scripts', file));
-  }
+  await refreshDriver(sourceDir, stackDir);
 
   // What setup.sh renders at deploy time, rendered here for the same flavor (plex + anime + player +
   // translator). The nginx conf already carries the player route, so the generated artifact is the
@@ -207,6 +220,17 @@ function composeEnvironment(values) {
   return Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]));
 }
 
+/**
+ * The state file naming the stack a `--reuse` or `--down` resolves.
+ *
+ * `JOURNEY_STATE_FILE` pins it per lane: two runs on the same machine (a CI runner hosts several
+ * jobs) would otherwise share one pointer, and lane B's `--reuse` would drive lane A's stack.
+ */
+function statePointer(tmpRoot) {
+  const pinned = (process.env.JOURNEY_STATE_FILE || '').trim();
+  return pinned !== '' ? path.resolve(pinned) : path.join(tmpRoot, 'journey-current.json');
+}
+
 /** The state a `reuse` run (and a later `fresh` run reporting its predecessor) reads back. */
 async function readState(stateFile) {
   try {
@@ -221,7 +245,7 @@ export async function startStack({ fresh = true, reuse = false, keep = false } =
   if (fresh === reuse) throw new Error('startStack precisa de exatamente um modo: fresh ou reuse');
   const sourceDir = resolveStackDir();
   const tmpRoot = (process.env.JOURNEY_TMP || '/tmp').replace(/\/+$/, '');
-  const pointer = path.join(tmpRoot, 'journey-current.json');
+  const pointer = statePointer(tmpRoot);
   const pointerState = await readState(pointer);
 
   if (reuse) return reuseStack(pointerState);
@@ -243,6 +267,9 @@ async function reuseStack(state) {
   if (listing === '') {
     throw new Error(`o ambiente ${state.project} não está de pé — rode sem --reuse para subir outro`);
   }
+  // The driver (and its compose file) come from the checkout as it is NOW: the loop exists to run
+  // the current code against a stack that is already warm.
+  await refreshDriver(resolveStackDir(), state.stackDir).catch(() => {});
   const health = await request(baseUrl, { pathname: '/health' }).catch((error) => ({ status: 0, text: error.message }));
   if (health.status !== 200) {
     throw new Error(`${baseUrl} (Host: anime.localhost) respondeu ${health.status}${health.text ? ` (${String(health.text).slice(0, 120)})` : ''}`);
@@ -262,6 +289,13 @@ async function reuseStack(state) {
     ingressUrl: 'http://anime.localhost',
     edgeIp: await containerIp(state.project, 'nginx'),
     seriesId: state.seriesId,
+    seriesTitle: state.seriesTitle,
+    // What a reuse run has to announce again: the same file, season and download row the seed
+    // created. Without them the run could not produce a `subtitle.status` of its own.
+    file: state.file,
+    season: state.season,
+    episodeNumber: state.episodeNumber,
+    downloadId: state.downloadId,
     services: state.services || JOURNEY_SERVICES,
     containers: names,
     environment: state.environment || {},
@@ -445,7 +479,8 @@ async function removeRunDir(runDir) {
 
 /** Persists what a later `--reuse` needs (the seeded series), in both the run dir and the pointer. */
 export async function saveState(patch) {
-  for (const file of [path.join(patch.runDir, 'state.json'), path.join((process.env.JOURNEY_TMP || '/tmp').replace(/\/+$/, ''), 'journey-current.json')]) {
+  const tmpRoot = (process.env.JOURNEY_TMP || '/tmp').replace(/\/+$/, '');
+  for (const file of [path.join(patch.runDir, 'state.json'), statePointer(tmpRoot)]) {
     const current = (await readState(file)) || {};
     await writeFile(file, `${JSON.stringify({ ...current, ...patch }, null, 2)}\n`);
   }
@@ -454,7 +489,7 @@ export async function saveState(patch) {
 /** Tears down the stack `--reuse` would resolve, and its directory. `--down` is the closing move. */
 export async function dropStack() {
   const tmpRoot = (process.env.JOURNEY_TMP || '/tmp').replace(/\/+$/, '');
-  const pointer = path.join(tmpRoot, 'journey-current.json');
+  const pointer = statePointer(tmpRoot);
   const state = await readState(pointer);
   // Idempotent on purpose: `--down` runs in the `always()` step of CI, where a green run has
   // already torn itself down and there is nothing left to drop.

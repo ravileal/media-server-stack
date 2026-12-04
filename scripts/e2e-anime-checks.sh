@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# e2e-anime-checks.sh — a bateria de checagens do flavor ANIME=1 (32 asserts), SEM ciclo de vida.
+# e2e-anime-checks.sh — a bateria de checagens do flavor ANIME=1 (33 asserts), SEM ciclo de vida.
 #
 # Nao sobe e nao derruba nada: recebe do driver (scripts/e2e-tc.mjs) o stack que ele subiu por
-# Testcontainers e mede o MESMO contrato de antes — os mesmos 32 asserts, as mesmas mensagens.
+# Testcontainers e mede o MESMO contrato de antes — os 32 asserts de sempre mais o do ingress
+# pelo nome, com as mesmas mensagens.
 # O driver e' quem copia o repo para /tmp/e2e-<id>, roda o setup, sobe/derruba os containers e
 # garante o teardown; aqui ficou so' o que prova comportamento:
 #
@@ -148,6 +149,19 @@ C_SON="$(code_rota sonarr.localhost)"
 [ "$C_SON" = 502 ] && ok "rota sonarr.localhost -> 502 (estacionado)" || failure "sonarr.localhost respondeu $C_SON (esperado 502)"
 C_SEERR="$(code_rota seerr.localhost)"
 [ "$C_SEERR" = 502 ] && ok "rota seerr.localhost -> 502 (estacionado)" || failure "seerr.localhost respondeu $C_SEERR (esperado 502)"
+
+# 3c2. O INGRESS PELO NOME. As rotas acima mandam o Host na mao para a porta publicada, o que prova o
+# vhost mas nao o nome: nada la' resolve `anime.localhost`. Aqui a requisicao e' feita pelo NOME, nos
+# dois caminhos que a stack real usa — host (`--resolve anime.localhost:<porta>:127.0.0.1`, o Host sai
+# da URL) e rede do run (`http://nginx:80`, o nome do servico do ingress, com Host: anime.localhost).
+# O probe e' um script proprio: a prova de que ele denuncia um vhost quebrado roda ELE, nao uma copia.
+INGRESS_OUT="$(bash "$(dirname "${BASH_SOURCE[0]}")/e2e-ingress-probe.sh" "$BASE" "$PRE" 2>&1)"
+INGRESS_RC=$?
+if [ "$INGRESS_RC" -eq 0 ]; then
+  ok "ingress por nome: anime.localhost:${BASE##*:} e http://nginx/health -> 200"
+else
+  failure "ingress por nome falhou ($INGRESS_OUT; esperado host=200 net=200)"
+fi
 
 # 3d. events.json do deploy: download.* dentro, commands do Sonarr fora.
 EV_CHECK="$(python3 - ./events.json <<'PY'

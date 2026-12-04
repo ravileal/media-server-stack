@@ -9,7 +9,14 @@
  * resolves the stack, seeds nothing and stops nothing — state is preserved on purpose.
  *
  * The driver keeps its contract: it receives `JOURNEY_BASE_URL`, `JOURNEY_SERIES_ID`,
- * `JOURNEY_HUB_URL` and `STACK_DIR` by environment and does not know who booted the stack.
+ * `JOURNEY_HUB_URL`, `JOURNEY_RUN_STARTED_AT` and `STACK_DIR` by environment and does not know who
+ * booted the stack. `JOURNEY_RUN_STARTED_AT` is this execution's window: hop 7 only accepts a
+ * `subtitle.status` at or after it, so an event a previous run left on the same hub can never close
+ * this journey. `--reuse` re-announces the seeded file for the same reason (a reused hub already
+ * carries the previous run's event).
+ *
+ * `JOURNEY_INJECT_STALE=1` is the fault injection behind that check: the run does NOT announce the
+ * file, so the only `subtitle.status` the hub has is the previous run's — hop 7 must go red.
  *
  * Usage:
  *   node scripts/journey-run.mjs            # fresh: isolated, torn down at the end
@@ -37,7 +44,7 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
 const say = (line = '') => console.log(line);
 
 /** Runs the browser inside the stack's own network: compose owns the recipe, the driver owns hops. */
-function runHops({ stack, seriesId }) {
+function runHops({ stack, seriesId, windowStart }) {
   return new Promise((resolve) => {
     const child = spawn(
       'docker',
@@ -54,7 +61,13 @@ function runHops({ stack, seriesId }) {
           JOURNEY_HUB_URL: 'http://hub:8095',
           JOURNEY_EDGE_HOST: 'nginx',
           JOURNEY_EDGE_IP: stack.edgeIp,
-          JOURNEY_BROWSER: process.env.JOURNEY_BROWSER || 'firefox',
+          // hop 7 correlates against this run: the browser only accepts a `subtitle.status` that
+          // arrived at or after the boot instant it is told here.
+          JOURNEY_RUN_STARTED_AT: windowStart,
+          JOURNEY_RUN_ID: stack.id,
+          // `auto` measures H.264/AAC on the engines the image ships and uses the one that can
+          // decode; CI pins the measured engine in the workflow.
+          JOURNEY_BROWSER: process.env.JOURNEY_BROWSER || 'auto',
           // A cold stack pays the first transcode; the scale only widens per-hop budgets.
           JOURNEY_TIMEOUT_SCALE: process.env.JOURNEY_TIMEOUT_SCALE || '2',
           // The stack this browser drives is the run's copy, never prod: the guard agrees.
@@ -87,10 +100,17 @@ async function readJournalLast() {
 
 /** Everything between "the stack is up" and "the stack is gone", with the cleanup on any thrown error. */
 async function runJourney(stack, startedAt) {
+  // This execution's window: hop 7 only accepts a `subtitle.status` that arrived at or after it, so
+  // an event another run left behind can never close this run's journey. The driver announces the
+  // file (fresh seed, or re-announce on `--reuse`) to produce one of its own inside the window.
+  const windowStart = new Date(startedAt).toISOString();
+  const staleProof = (process.env.JOURNEY_INJECT_STALE || '').trim() === '1';
+
   say(`== Journey Watch · run ${stack.id} (${reuse ? 'reuse' : 'fresh'}) ==`);
   say(`stack ${stack.stackDir}`);
   say(`projeto ${stack.project} · nginx :${stack.port} · ingress ${stack.ingressUrl}`);
   if (!reuse) say(`boot das duas esperas (nginx + hub): ${seconds(stack.bootMs)}`);
+  say(`janela deste run: eventos a partir de ${windowStart}`);
 
   // 1. The isolation claim, before anything writes: this DB was created by this run's api.
   const before = await readCounts(stack.dbPath);
@@ -105,7 +125,14 @@ async function runJourney(stack, startedAt) {
   let fixture;
   if (reuse) {
     if (!stack.seriesId) throw new Error('o ambiente reaproveitado não tem série — rode uma vez sem --reuse');
-    fixture = { seriesId: stack.seriesId, title: `Journey Run ${stack.id}`, file: '', bytes: 0, scan: null };
+    fixture = {
+      seriesId: stack.seriesId,
+      title: stack.seriesTitle || `Journey Run ${stack.id}`,
+      file: stack.file || '',
+      season: stack.season || 1,
+      episodeNumber: stack.episodeNumber || 1,
+      downloadId: stack.downloadId || `journey-${stack.id}`,
+    };
     say(`série reaproveitada: id ${fixture.seriesId} · estado preservado entre runs`);
   } else {
     fixture = await seedFixture({
@@ -119,11 +146,24 @@ async function runJourney(stack, startedAt) {
     say(`fixture: "${fixture.title}" (id ${fixture.seriesId}) · ${mb} MB · scan registrou ${path.basename(fixture.file)}`);
     const after = await readCounts(stack.dbPath);
     say(`banco depois da fixture: series=${after.series} episodes=${after.episodes} files=${after.files} queue=${after.queue}`);
-    await saveState({ runDir: stack.runDir, seriesId: fixture.seriesId, seriesTitle: fixture.title });
+    await saveState({
+      runDir: stack.runDir,
+      seriesId: fixture.seriesId,
+      seriesTitle: fixture.title,
+      file: fixture.file,
+      season: fixture.season,
+      episodeNumber: fixture.episodeNumber,
+      downloadId: fixture.downloadId,
+    });
+  }
 
-    // The translator is a hub subscriber: the import event is what makes it translate THIS run's
-    // file, and `subtitle.status` is the delivery hop 7 correlates. Waiting here keeps the hops
-    // deterministic instead of hoping the translation wins a race with the browser.
+  // 2b. The translation request of THIS run. The translator is a hub subscriber: the import event
+  // is what makes it translate this run's file, and `subtitle.status` is the delivery hop 7
+  // correlates. A `reuse` run re-announces the same file on the same hub — the seed's event is
+  // already there, and without a new one the only `subtitle.status` would be the previous run's.
+  if (staleProof) {
+    say('injeção (JOURNEY_INJECT_STALE=1): este run NÃO anuncia o arquivo — o hub fica só com o evento do run anterior');
+  } else {
     const announced = await publishImported({
       baseUrl: stack.baseUrl,
       file: fixture.file,
@@ -134,15 +174,23 @@ async function runJourney(stack, startedAt) {
       downloadId: fixture.downloadId,
     });
     say(`hub: media.imported aceito (evento ${announced && announced.id !== undefined ? announced.id : '?'}) · aguardando subtitle.status`);
-    const translated = await waitForSubtitleStatus({ baseUrl: stack.baseUrl, file: fixture.file });
+    // Waiting here keeps the hops deterministic instead of hoping the translation wins a race with
+    // the browser. The window is this run's: a `subtitle.status` from before it does not settle.
+    const translated = await waitForSubtitleStatus({
+      baseUrl: stack.baseUrl,
+      file: fixture.file,
+      since: Date.parse(windowStart),
+      timeoutMs: reuse ? 120_000 : 180_000,
+    });
     if (!translated.ok) {
-      throw new Error('o translator não publicou subtitle.status para o fixture — hop 7 não teria o que correlacionar');
+      throw new Error('o translator não publicou subtitle.status para o fixture dentro da janela deste run — hop 7 não teria o que correlacionar');
     }
-    say(`tradução: subtitle.status no trace (${(translated.trace.do_entregas ?? '?')} entregas correlatas)`);
+    say(`tradução: subtitle.status dentro da janela deste run (${(translated.trace.do_entregas ?? '?')} entregas correlatas)`);
   }
 
   // 3. The hops, in a real browser, inside the stack's network.
-  const code = await runHops({ stack, seriesId: fixture.seriesId });
+  const code = await runHops({ stack, seriesId: fixture.seriesId, windowStart });
+
   const elapsed = Date.now() - startedAt;
 
   // 4. Tear down. Default fresh drops everything (containers, volumes, directory); `--keep` leaves

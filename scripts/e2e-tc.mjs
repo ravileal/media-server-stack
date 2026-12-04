@@ -13,7 +13,8 @@
  * nginx + hub + api e derruba tudo no `finally` — inclusive quando uma checagem falha.
  *
  * A bateria de checagens NAO mora aqui: `scripts/e2e-anime-checks.sh` recebe por env o stack que
- * este driver subiu e roda os mesmos 32 asserts, com as mesmas mensagens. O que o bash fazia de
+ * este driver subiu e roda os mesmos 32 asserts (mais o do ingress pelo nome), com as mesmas
+ * mensagens. O que o bash fazia de
  * ciclo de vida (clone, setup, ports, subnet, down) saiu de la'.
  *
  * Isolamento (o mesmo desenho de `scripts/journey-lib/env.mjs`, que e' a base):
@@ -572,7 +573,7 @@ async function main() {
       log(`  ${victim} parado — as checagens que dependem dele tem de falhar nomeando o que quebrou`);
     }
 
-    step('a bateria de checagens (32 asserts) contra o stack que este driver subiu');
+    step('a bateria de checagens (33 asserts) contra o stack que este driver subiu');
     exitCode = await runChecks({
       env: {
         ...process.env,

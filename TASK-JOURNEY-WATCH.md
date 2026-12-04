@@ -29,7 +29,17 @@
 | 4 | Vídeo toca | `currentTime` avançou > 0.4 s sem `error` no elemento |
 | 5 | Legenda existe | trilha de legenda presente no player para o stream |
 | 6 | Legenda é PT-BR | o cue renderizado está em português (faixa `por`/título `PT-BR` ou texto traduzido) |
-| 7 | Evento publicado | o hub registrou a entrega correlata (`subtitle.status`), quando aplicável |
+| 7 | Evento publicado | o hub registrou a entrega correlata (`subtitle.status`) **desta execução**: carimbo ≥ o boot do run (`JOURNEY_RUN_STARTED_AT`); evento de run anterior reprova nomeando o carimbo dele |
+
+### Browser and codecs (measured in `playwright:v1.56.0-noble`)
+
+| engine | `MediaSource.isTypeSupported` | hop do vídeo |
+| --- | --- | --- |
+| chromium | `avc1.42E01E=não`, `mp4a.40.2=não` | para no hop 3 (`readyState 0`: o MSE não recebe o init) |
+| firefox | `avc1.42E01E=mse`, `mp4a.40.2=mse` | hop 4 verde, `currentTime` avança ~1.5 s em 1.5 s |
+
+`JOURNEY_BROWSER=auto` (default) mede os dois antes do primeiro hop e usa o que decodifica; o
+workflow fixa `firefox`, que é o engine medido no CI.
 
 ## File Structure
 
