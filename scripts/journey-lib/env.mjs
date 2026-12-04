@@ -72,6 +72,9 @@ export const COMPOSE_FILES = [
 /** Directories copied whole: they are the compose's relative bind sources and the build contexts. */
 const STACK_DIRS = ['nginx', 'translator', 'transmission'];
 
+/** Tool caches inside the bind sources: unreadable to another uid and never used by the stack. */
+const CACHE_SEGMENTS = ['.ruff_cache', '__pycache__', '.pytest_cache', '.mypy_cache', 'node_modules'];
+
 /** Raised before anything is created; the caller turns it into exit code 2. */
 export class ProdRefusalError extends Error {
   constructor(stackDir) {
@@ -127,7 +130,13 @@ async function copyStack(sourceDir, stackDir) {
     await cp(path.join(sourceDir, file), path.join(stackDir, file));
   }
   for (const dir of STACK_DIRS) {
-    await cp(path.join(sourceDir, dir), path.join(stackDir, dir), { recursive: true });
+    // Only what compose needs: local caches (`.ruff_cache`, `__pycache__`) are owned by whoever ran
+    // the tools and are unreadable to another uid — the CI runner runs as 1001 and the checkout is
+    // 1000, so copying them fails the run before it starts.
+    await cp(path.join(sourceDir, dir), path.join(stackDir, dir), {
+      recursive: true,
+      filter: (source) => !CACHE_SEGMENTS.some((segment) => source.split(path.sep).includes(segment)),
+    });
   }
   await mkdir(path.join(stackDir, 'transmission/config'), { recursive: true });
   await cp(
