@@ -96,6 +96,10 @@ async function encodeVideo({ mediaDir, fixtureDir, relative }) {
     'docker',
     [
       'run', '--rm',
+      // The image runs as its own uid; writing into a bind owned by the caller (uid 1000 here,
+      // 1001 on the CI runner) would fail with EACCES. Running as the caller keeps the file's
+      // owner equal to the tree that the stack later mounts.
+      '--user', `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
       '-v', `${mediaDir}:/out`,
       '-v', `${fixtureDir}:/fixture:ro`,
       'translator:latest',
