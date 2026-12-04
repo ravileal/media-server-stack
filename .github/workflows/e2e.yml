@@ -44,8 +44,16 @@ jobs:
     if: vars.ANIME_IMAGE != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # The tracker repo is private, so the api image lives in GHCR as a private package. The
+      # token only needs read:packages; the step is skipped when the secret is absent.
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Log in to GHCR (private api image)
+        if: env.GHCR_TOKEN != ''
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
       # O RUN 4 constroi o fixture com ffmpeg e seeda a release pelo sqlite3 (o tracker nao tem
       # endpoint de criacao de release). Nao confiar no que vem na imagem do runner.
