@@ -14,6 +14,12 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP
   biblioteca apontando pra `/animes` (path DENTRO do container).
   Inclui o **Seerr** (pedidos de mídia, fork do Overseerr p/ Jellyfin) —
   route `seerr.localhost`, já linkado com Jellyfin + Sonarr pelo setup.
+- `headless`: `STACK=headless ./setup.sh` — o flavor **sem media server**: anime-tracker +
+  hub + transmission + player + translator + nginx, e nada de Plex, Jellyfin, Sonarr ou
+  Seerr. Os quatro nomes de media server vão para o profile `media` do compose
+  (`docker-compose.headless.yml`), então o `up` não os cria; `ANIME=1` e `HUB=1` são
+  implicados (sem media server, a biblioteca é a do anime-tracker). Detalhes na seção
+  [Flavor headless](#flavor-headless-stackheadless).
 
 ## Bugs conhecidos
 
@@ -1054,3 +1060,67 @@ Notas medidas: o hub não publica porta, então a espera dele roda `curl` **dent
 para um tracker vivo. Navegador e ingress: os browsers mandam `*.localhost` para loopback antes do
 DNS, então o chromium usa `--host-resolver-rules` e o firefox `network.dns.forceResolve` com o IP do
 nginx (`JOURNEY_EDGE_IP`, preenchido pelo orquestrador).
+
+## Flavor headless (`STACK=headless`)
+
+O flavor sem media server: **anime-tracker + hub + transmission + player + translator + nginx** e
+nada mais. Não sobe Plex, Jellyfin, Sonarr nem Seerr — os quatro nomes de media server vão para o
+profile `media` do compose (`docker-compose.headless.yml`), e o `up` sem `--profile media` não os
+cria (nem o `ps` os lista). O base continua sendo o `docker-compose.yml` (o do plex), porque é ele
+que define transmission/nginx; o Jellyfin entra no overlay por `extends` do
+`docker-compose.jellyfin.yml` — assim o profile cobre os quatro nomes com uma definição só, sem uma
+segunda cópia que envelheceria em silêncio.
+
+    STACK=headless HUB=1 ANIME=1 ./setup.sh
+
+- `ANIME=1` e `HUB=1` são **implicados** pelo flavor (como o `HUB=1` do jellyfin): sem media server
+  a única biblioteca do deploy é a do anime-tracker — é o importer dele que publica
+  `media.imported`, e é dali que o player lê. Transmission + nginx sem tracker seriam um cliente de
+  torrent sem UI nem import.
+- O setup **pula toda a seção de media server**: sem `PLEX_CLAIM`, sem senha de admin do Jellyfin,
+  sem provisioning do Plex, sem wizard do Jellyfin, sem `seerr-setup.py` e sem a verificação de
+  claim. O que sobra de pós-up é o `translator` (com `PTBR_SUBS=1`).
+- O `events.json` renderizado sai **sem os commands de media server**: `jellyfin-refresh` e
+  `plex-refresh` caem porque o serviço que eles precisam não existe (`--stack headless` no
+  `scripts/events-render.py`), e `license-br`/`prioritize-episodes`/`progressive-import` caem junto
+  com o Sonarr. Ficam `transmission-add`, `transmission-remove`, `transmission-select-files` e
+  `anime-download-progress`, além dos webhooks do tracker e do translator.
+- O conf do nginx sai com o `default_server` **movido para o bloco do anime-tracker**
+  (`scripts/headless-render-conf.py`): no conf base o default é o Plex, que aqui não existe — o
+  IP:porta sem Host cairia num `plex:32400` que nunca resolve (502). Com o movimento, o primeiro
+  acesso por IP cai na UI do tracker.
+- Escape hatch: `docker compose --profile media up -d` traz Plex + Jellyfin + Sonarr + Seerr de
+  volta (mesmos configs e volumes, nada apagado). O resumo do setup diz, em uma linha, que o deploy
+  não tem media server.
+- Trocar um deploy **já existente** para headless remove os containers de media server que estavam
+  de pé: o `--remove-orphans` do compose não toca num service que só está desabilitado por
+  `profiles` (ele conhece o service, apenas não o habilita), então o setup roda
+  `docker compose --profile media rm -sf plex jellyfin sonarr seerr` — idempotente, e sem container
+  não há o que remover. A porta publicada do media server (ex.: 8098 do Jellyfin) é liberada junto.
+
+## Instância secundária e a rede `ingress` (alias automático)
+
+O nginx de **produção** serve `anime2.localhost` (e `anime2.<LAN_DOMAIN>`/`anime2.<VPN_DOMAIN>`)
+com `proxy_pass http://anime2-tracker:8481` na rede docker externa `ingress`. Esse nome só resolve
+se o tracker da instância secundária estiver nessa rede **com o alias `anime2-tracker`**.
+
+O setup faz isso sozinho quando o deploy é uma instância secundária — `NAME_PREFIX` não vazio e
+`ANIME=1`:
+
+- depois do `up`, ele lê os aliases que o container já tem na rede e, se o alias pedido não está lá,
+  reconecta o `anime-tracker` à `ingress` com o alias `<prefixo sem hífen>-tracker` (`anime2-` →
+  `anime2-tracker`) e o `nginx` da instância com `<prefixo>-nginx`;
+- é idempotente por **estado**: na segunda rodada o alias já está lá e nada é tocado; um container
+  recriado pelo `up` perde a conexão e o próximo setup a refaz;
+- a rede `ingress` é criada pelo próprio setup (passo 7, idempotente), antes do `up`;
+- não há mais `docker network connect --alias ...` digitado à mão.
+
+**Por que não um overlay do compose:** anexar o service a uma rede pelo compose leva junto o alias
+do **nome do service** — o container ficaria com `anime-tracker` na `ingress`, e o nginx de produção
+(que está nas duas redes) passaria a resolver `anime-tracker` para o tracker da *instância*: o
+`anime.localhost` do prod responderia 200 com o banco errado, sem nenhum erro visível. O
+`docker network connect --alias` publica só o alias pedido.
+
+No prod (`NAME_PREFIX` vazio) nada acontece: nenhum alias, nenhuma conexão nova, o compose intocado.
+Os aliases publicados ficam no `.env` (`INGRESS_TRACKER_ALIAS`/`INGRESS_NGINX_ALIAS`, vazios no
+prod), para o operador ver o que o setup publicou.

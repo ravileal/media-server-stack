@@ -17,8 +17,8 @@ anime-tracker nao cita `download.*` nem o producer do hook do transmission — o
 sai byte a byte igual ao de antes do bloco existir.
 
 uso:
-  scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin [--with translator] [--anime]
-                           [--without sonarr]
+  scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
+                           [--anime] [--without sonarr]
 
 example:
   scripts/events-render.py scripts/events.json ./events.json --stack plex
@@ -77,6 +77,16 @@ COMMAND_SERVICE = {
 
 # servicos que todo deploy do stack tem, qualquer flavor.
 BASE_SERVICES = {"sonarr", "transmission", "nginx", "hub"}
+
+# O que cada STACK acrescenta de media server. `headless` nao acrescenta nada e ainda TIRA o
+# Sonarr: o flavor e' definido por nao ter media server nenhum (nem Plex, nem Jellyfin) nem o
+# fluxo de serie que vive do Sonarr — o unico caminho de import que sobra e' o anime-tracker.
+STACK_SERVICES = {
+    "plex": {"plex"},
+    "jellyfin": {"jellyfin"},
+    "headless": set(),
+}
+HEADLESS_ABSENT = {"sonarr"}
 
 # url que aciona uma atividade: POST /activities/<slug>/resume|run|pause. Casa o PATH inteiro —
 # substring frouxa confundiria `/activities/x/resume` com qualquer url que cite "activities".
@@ -193,12 +203,14 @@ def prune_activity_hooks(data, slugs, dropped):
 
 def main(argv):
     positional, stack, extras, absent, anime_flag = parse_args(argv[1:])
-    if len(positional) != 2 or stack not in ("plex", "jellyfin"):
+    if len(positional) != 2 or stack not in STACK_SERVICES:
         print(__doc__)
         return 2
     src, dst = positional
 
-    present = (set(BASE_SERVICES) | {stack} | set(extras)) - set(absent)
+    if stack == "headless":
+        absent = sorted(set(absent) | HEADLESS_ABSENT)
+    present = (set(BASE_SERVICES) | STACK_SERVICES[stack] | set(extras)) - set(absent)
     data = json.loads(pathlib.Path(src).read_text())
 
     # o bloco anime NUNCA vai cru para o output (o hub recusa config com secao unknown):

@@ -1,0 +1,40 @@
+# Overlay do flavor HEADLESS (STACK=headless): o stack SEM media server.
+#
+# Aplicado pelo setup.sh SO' com STACK=headless, sempre em cima do docker-compose.yml (o base do
+# flavor plex). O deploy que sobra e' o fluxo de anime completo — anime-tracker + hub + transmission
+# + player + translator + nginx — sem Plex, sem Jellyfin, sem Sonarr e sem Seerr.
+#
+# Como os quatro saem: `profiles`. `profiles` e' o mecanismo do compose para um service existir no
+# arquivo e NAO ser criado pelo `up` — os quatro continuam declarados (com imagem, volumes e
+# configs intocados), mas o `up` sem `--profile media` nao os cria e o `ps` nao os lista. O escape
+# hatch e' explicito: `docker compose --profile media up -d` traz o conjunto de media server de
+# volta (o base do flavor headless e' o plex, entao o que volta e' o Plex + Sonarr + Seerr; o
+# Jellyfin volta porque este file o declara, via `extends`, com o mesmo config do flavor jellyfin).
+#
+# Sem ANIME=1 este flavor nao faz sentido (nao haveria UI de biblioteca nenhuma) e o setup o
+# implica: STACK=headless forca ANIME=1 + HUB=1.
+#
+# `docker-compose.anime.yml` tambem da' profiles (["series"]) a sonarr/seerr quando ANIME=1. Os
+# dois nomes de profile param os mesmos services; a diferenca e' o rotulo: `media` e' o conjunto
+# de media server que este flavor NAO tem, `series` e' o fluxo de serie que o ANIME estaciona.
+
+services:
+  # base do flavor headless = docker-compose.yml (o do plex): os tres abaixo existem la'.
+  plex:
+    profiles: ["media"]
+
+  sonarr:
+    profiles: ["media"]
+
+  seerr:
+    profiles: ["media"]
+
+  # o Jellyfin so' existe no docker-compose.jellyfin.yml, e o base do headless e' o do plex: sem
+  # esta declaracao o profile `media` cobriria so' tres dos quatro nomes e um `--profile media`
+  # prometeria um conjunto que nao existe. `extends` pega a definicao de LA' (imagem, portas,
+  # volumes, `${JELLYFIN_*}`) em vez de uma segunda copia que envelheceria em silencio.
+  jellyfin:
+    extends:
+      file: docker-compose.jellyfin.yml
+      service: jellyfin
+    profiles: ["media"]

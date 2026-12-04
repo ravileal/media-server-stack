@@ -119,13 +119,13 @@ PLEX_TOKEN="${PLEX_TOKEN:-}"
 if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
-ask STACK "Media server (plex|jellyfin)" "${STACK:-plex}"
+ask STACK "Media server (plex|jellyfin|headless)" "${STACK:-plex}"
 # STACK invalido NAO pode passar: todo o resto do script testa `= "plex"` e cai no ramo jellyfin,
 # entao um typo (STACK=emby) subiria o media server errado sem nenhum aviso.
 case "$STACK" in
-  plex | jellyfin) ;;
+  plex | jellyfin | headless) ;;
   *)
-    echo "!! STACK invalido: '$STACK' — use 'plex' ou 'jellyfin'." >&2
+    echo "!! STACK invalido: '$STACK' — use 'plex', 'jellyfin' ou 'headless'." >&2
     exit 1
     ;;
 esac
@@ -199,6 +199,18 @@ if [ "$STACK" = "jellyfin" ]; then
   ask_app LITEFIN_PLUGIN "Plugin Litefin no Jellyfin?" "$LITEFIN_PLUGIN"
 else
   LITEFIN_PLUGIN=0
+fi
+# STACK=headless: sem media server, a UNICA biblioteca do deploy e' a do anime-tracker (e' o
+# importer dele que publica media.imported, e o player le dali). Transmission + nginx sem tracker
+# seriam um cliente de torrent sem UI nem import — nao e' o flavor que este nome promete. Como o
+# HUB=1 implicado do jellyfin, aqui a decisao e' deterministica: IMPLICA em vez de perguntar, e o
+# aviso fica no log (responder "n" em 'Anime-tracker' nao pode deixar um headless sem nada dentro).
+if [ "$STACK" = "headless" ]; then
+  if [ "$ANIME" != "1" ] || [ "$HUB" != "1" ]; then
+    echo "   STACK=headless: ANIME=1 e HUB=1 implicados (sem media server, o anime-tracker e' a biblioteca)"
+  fi
+  ANIME=1
+  HUB=1
 fi
 # ANIME_INPLACE (in-place): com ANIME=1 o torrent do anime baixa DIRETO na pasta final da
 # biblioteca (o `dir` que o proprio event carrega), sem passar por /downloads/incomplete e sem
@@ -699,12 +711,38 @@ fi
 VPN_CONF_FILE="/vpn/$(basename "$VPN_CONF")"
 export VPN VPN_CONF VPN_CONF_FILE VPN_ORIGEM
 
+# Isolamento opcional de nomes e portas. Vazio = comportamento do prod (default
+# vem do proprio compose). O e2e usa NAME_PREFIX=e2e- e as portas alternativas
+# pra nao colidir com os containers/portas de producao na mesma maquina.
+# Resolvido AQUI (antes da cadeia do compose) porque o overlay de ingress da instancia secundaria
+# depende do NAME_PREFIX — o alias `<prefixo>-tracker` que o nginx de producao procura na rede
+# `ingress` sai deste valor.
+for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT; do
+  if [ -z "${!v:-}" ] && [ -f .env ]; then
+    # ".env tem a chave" e' uma DECISAO gravada: NAME_PREFIX vazio ali significa "sem prefixo"
+    # e nao pode ser re-derivado depois. Sem esta marca, um clone sem COMPOSE_PROJECT_NAME
+    # explicito rodava a 1a vez sem prefixo e a 2a com `<projeto>-`, renomeando todos os
+    # containers (e recriando-os) na segunda execucao.
+    grep -q "^$v=" .env && [ "$v" = "NAME_PREFIX" ] && NAME_PREFIX_RECORDED=1
+    printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
+  fi
+  # garante que existe mesmo vazia: cada flavor usa so' parte destes portos, e o heredoc do
+  # .env expande todos — com set -u, um indefinido derruba o setup
+  printf -v "$v" '%s' "${!v:-}"
+  export "${v?}"
+done
+
 # The stack file is ALWAYS named explicitly: `-f` replaces compose's default file list, so
 # adding any other file (the VPN provider) to a plex install would silently drop
 # docker-compose.yml — and compose then fails with "service transmission has neither an image
 # nor a build context".
 COMPOSE_F="-f docker-compose.yml"
 [ "$STACK" = "jellyfin" ] && COMPOSE_F="-f docker-compose.jellyfin.yml"
+# STACK=headless: o base continua sendo o docker-compose.yml (o do plex) e este overlay manda os
+# quatro nomes de media server para o profile `media` — o `up` sem `--profile media` nao cria nem
+# `plex`, nem `jellyfin`, nem `sonarr`, nem `seerr` (o ANIME=1 ja' estaciona os dois ultimos por
+# outro profile; aqui o motivo e' o flavor, nao o fluxo de serie).
+[ "$STACK" = "headless" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.headless.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
 [ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$HUB" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.hub.yml"
@@ -712,6 +750,30 @@ COMPOSE_F="-f docker-compose.yml"
 # depois do hub (e' o par dele) e antes do proxy. Com ANIME=0 o file nem e' passado, entao o
 # compose renderizado fica identico ao de antes da task.
 [ "$ANIME" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.anime.yml"
+# INSTANCIA SECUNDARIA (NAME_PREFIX nao vazio): o nginx de PRODUCAO tem um bloco
+# `server_name anime2.*` que faz `proxy_pass http://anime2-tracker:8481` na rede EXTERNA `ingress`.
+# Esse nome so' resolve se o tracker DESTA instancia estiver na `ingress` com o alias
+# `<prefixo sem hifen>-tracker` — era o `docker network connect --alias` digitado a mao, que sumia
+# a cada container recriado. O setup passa a faze-lo sozinho (bloco depois do `up`).
+#
+# POR QUE NAO UM OVERLAY DO COMPOSE: anexar o service a uma rede pelo compose leva junto o ALIAS DO
+# NOME DO SERVICO — o container ficaria com `anime-tracker` na `ingress`, e o nginx de producao
+# (que esta' nas duas redes) passaria a resolver `anime-tracker` para o tracker da INSTANCIA: o
+# `anime.localhost` do prod responderia com o banco da instancia, 200 e silencioso. O
+# `docker network connect --alias` publica SO' o alias pedido.
+#
+# Vale so' com prefixo E ANIME=1 (sem tracker nao ha' o que publicar). No prod (NAME_PREFIX vazio)
+# nada acontece: nenhum alias, nenhuma conexao nova, o compose intocado.
+INGRESS_TRACKER_ALIAS=""
+INGRESS_NGINX_ALIAS=""
+if [ -n "${NAME_PREFIX:-}" ] && [ "$ANIME" = "1" ]; then
+  _ingress_base="${NAME_PREFIX%/}"
+  _ingress_base="${_ingress_base%-}"          # "anime2-" -> "anime2"
+  INGRESS_TRACKER_ALIAS="$(printf '%s' "$_ingress_base" | tr -d '-')-tracker"
+  INGRESS_NGINX_ALIAS="${_ingress_base}-nginx"
+  unset _ingress_base
+fi
+export INGRESS_TRACKER_ALIAS INGRESS_NGINX_ALIAS
 # o proxy vive DENTRO do hub, entao entra depois do -f do hub
 [ "$PROXY" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.proxy.yml"
 # DNS=1: resolver dos nomes de LAN (wildcard -> ingress). Servico proprio, independente do resto;
@@ -817,6 +879,13 @@ if [ "$STACK" = "plex" ]; then
   echo "https://plex.tv/claim e cole abaixo (expira em ~4 minutos)."
   open_url https://plex.tv/claim
   ask PLEX_CLAIM "PLEX_CLAIM" ""
+elif [ "$STACK" = "headless" ]; then
+  # Sem media server: nao ha' claim a pedir nem senha de admin do Jellyfin a escolher. Os dois
+  # ficam vazios (o .env os grava assim, entao uma troca de flavor de volta pergunta de new).
+  echo ""
+  echo "Headless: sem Plex e sem Jellyfin — nada de claim nem de senha de admin."
+  PLEX_CLAIM=""
+  JELLYFIN_PASSWORD=""
 else
   echo ""
   echo "Jellyfin: sem claim — o setup configura o admin e a biblioteca via API."
@@ -837,23 +906,8 @@ export LITEFIN_PLUGIN
 PTBR_SUBS="${PTBR_SUBS:-0}"
 export PTBR_SUBS
 
-# Isolamento opcional de nomes e portas. Vazio = comportamento do prod (default
-# vem do proprio compose). O e2e usa NAME_PREFIX=e2e- e as portas alternativas
-# pra nao colidir com os containers/portas de producao na mesma maquina.
-for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT; do
-  if [ -z "${!v:-}" ] && [ -f .env ]; then
-    # ".env tem a chave" e' uma DECISAO gravada: NAME_PREFIX vazio ali significa "sem prefixo"
-    # e nao pode ser re-derivado depois. Sem esta marca, um clone sem COMPOSE_PROJECT_NAME
-    # explicito rodava a 1a vez sem prefixo e a 2a com `<projeto>-`, renomeando todos os
-    # containers (e recriando-os) na segunda execucao.
-    grep -q "^$v=" .env && [ "$v" = "NAME_PREFIX" ] && NAME_PREFIX_RECORDED=1
-    printf -v "$v" '%s' "$(sed -n "s/^$v=//p" .env | head -1)"
-  fi
-  # garante que existe mesmo vazia: cada flavor usa so' parte destes portos, e o heredoc do
-  # .env expande todos — com set -u, um indefinido derruba o setup
-  printf -v "$v" '%s' "${!v:-}"
-  export "${v?}"
-done
+# Isolamento opcional de nomes e portas (resolvido acima, antes da cadeia do compose, porque o
+# alias de ingress depende do NAME_PREFIX). Esta secao termina com os BINDs publicados.
 
 # BINDs publicados (lado HOST da porta do media server). Default 0.0.0.0 = comportamento de antes.
 # 127.0.0.1 restringe a UI ao proprio host (quem chega de fora passa pelo nginx). Mesmas regras dos
@@ -1262,6 +1316,12 @@ TRANSMISSION_HOST=$TRANSMISSION_HOST
 SONARR_BASE=$SONARR_BASE
 COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME
 HUB_EXECUTOR_NETWORK=$HUB_EXECUTOR_NETWORK
+# rede "ingress" (instancia secundaria): aliases PUBLICADOS nela pelo tracker e pelo nginx. Vazio =
+# esta instancia nao entra na rede (o caso do prod). Ficam no .env para o operador ver o que o
+# setup publicou; quem (re)conecta e' o setup, nao o compose — pelo compose o service levaria junto
+# o alias do proprio nome e sombrearia o tracker do prod.
+INGRESS_TRACKER_ALIAS=$INGRESS_TRACKER_ALIAS
+INGRESS_NGINX_ALIAS=$INGRESS_NGINX_ALIAS
 LAN_DOMAIN=$LAN_DOMAIN
 # sufixo dos nomes servidos pelo DNS do NetBird (vazio = so' LAN/avahi)
 VPN_DOMAIN=$VPN_DOMAIN
@@ -1301,7 +1361,8 @@ fi
 #   0. player — scripts/player-render-conf.py, quando PLAYER=1 (a rota player.localhost)
 #   1. nomes de LAN (celular) — scripts/lan-domain-render.py, quando ha' LAN_DOMAIN
 #   2. Sablier — scripts/sablier-render-conf.py, quando SABLIER=1
-#   3. netns — o upstream do transmission passa a ser a vpn
+#   3. headless — scripts/headless-render-conf.py, quando STACK=headless (default_server -> anime)
+#   4. netns — o upstream do transmission passa a ser a vpn
 # Antes cada opt-in montava o proprio conf no mesmo target, e o compose deixava vencer o ULTIMO
 # -f: bastava a ordem mudar (ou um opt-in novo entrar) pra montar um conf intermediario, sem os
 # ajustes do outro — foi o que deixou o seerr em 502 no e2e (conf sem o wasm do Sablier).
@@ -1332,6 +1393,16 @@ if [ "$SABLIER" = "1" ]; then
   SRC="nginx/nginx.sablier.conf"
 else
   rm -f nginx/nginx.sablier.conf
+fi
+# headless (STACK=headless): o conf base marca `default_server` no bloco do Plex, que neste flavor
+# nao existe — o IP:porta sem Host cairia num upstream `plex:32400` que nunca resolve (502). O
+# passo MOVE o default para o bloco do anime-tracker; e' o unico ajuste que o flavor precisa no
+# conf, por isso vem depois dos renders e antes do sed do netns.
+if [ "$STACK" = "headless" ]; then
+  python3 scripts/headless-render-conf.py "$SRC" nginx/nginx.headless.conf
+  SRC="nginx/nginx.headless.conf"
+else
+  rm -f nginx/nginx.headless.conf
 fi
 if [ -n "$NETNS" ]; then
   sed 's|set \$tr_upstream transmission:9091;|set $tr_upstream vpn:9091;|' "$SRC" > nginx/nginx.generated.conf
@@ -1604,14 +1675,18 @@ fi
 # ignora regra repetida. Sem `sudo -n` (senha) o setup nao trava — avisa e segue.
 if [ -n "$VPN_CIDR" ]; then
   if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
-    for _r in "53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
-              "${NGINX_HTTP_PORT:-80}:tcp:media stack nginx (vpn)" \
-              "${PLEX_PORT:-32400}:tcp:plex direto (vpn)"; do
+    _rules=("53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
+            "${NGINX_HTTP_PORT:-80}:tcp:media stack nginx (vpn)")
+    # headless nao tem Plex: a regra da porta dele seria uma abertura para um service que nao existe
+    # neste deploy (o flavor e' literalmente a ausencia do media server).
+    [ "$STACK" = "headless" ] || _rules+=("${PLEX_PORT:-32400}:tcp:plex direto (vpn)")
+    for _r in "${_rules[@]}"; do
       _port="${_r%%:*}"; _rest="${_r#*:}"; _proto="${_rest%%:*}"; _comment="${_rest#*:}"
       sudo -n ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
         || echo "  AVISO: ufw recusou a regra ${_port}/${_proto} para $VPN_CIDR"
     done
-    echo "Firewall: $VPN_CIDR liberado em ${NGINX_HTTP_PORT:-80}/tcp, ${PLEX_PORT:-32400}/tcp e 53/udp+tcp"
+    unset _rules _r _port _rest _proto _comment
+    echo "Firewall: $VPN_CIDR liberado em ${NGINX_HTTP_PORT:-80}/tcp e 53/udp+tcp$([ "$STACK" = headless ] || echo " e ${PLEX_PORT:-32400}/tcp")"
   else
     echo "!! VPN_CIDR=$VPN_CIDR definido, mas o ufw nao esta' ativo ou o sudo pede senha:"
     echo "   sudo ufw allow from $VPN_CIDR to any port ${NGINX_HTTP_PORT:-80} proto tcp   # e 32400/tcp, 53/udp, 53/tcp"
@@ -1787,6 +1862,19 @@ if [ "${PLAYER:-0}" = "1" ] && [ "${PLAYER_FROM_SOURCE:-0}" = "1" ]; then
 fi
 docker compose $COMPOSE_F up -d --remove-orphans
 
+# STACK=headless: container de um service que saiu do projeto por PROFILE nao e' orfao para o
+# compose — ele conhece o service (o overlay o declara), so' nao o habilita —, entao o
+# `--remove-orphans` acima NAO o remove e um `jellyfin` de um flavor anterior continuaria de pe'
+# (porta publicada, RAM, e o `ps` mostrando media server num deploy que promete nao ter nenhum).
+# Remove os quatro explicitamente: no headless eles nao existem, e sem container o `rm` nao faz
+# nada (idempotente). `--profile media` e' o que os traz para o modelo do compose; o `-f` (force)
+# evita o prompt interativo do rm.
+if [ "$STACK" = "headless" ]; then
+  docker compose $COMPOSE_F --profile media rm -sf plex jellyfin sonarr seerr >/dev/null 2>&1 \
+    && echo "   headless: nenhum container de media server (plex/jellyfin/sonarr/seerr)" \
+    || echo "   AVISO: nao removi containers de media server — veja 'docker compose ps -a --profile media'"
+fi
+
 # O compose monta a conf do nginx como ARQUIVO unico, e bind-mount de arquivo fica preso ao
 # inode: reescrever a conf no host pode nao chegar no container, e nem `restart` resolve (o mount
 # e' do container, nao do processo). So' recriar. Por isso a checagem compara o que o container
@@ -1802,6 +1890,35 @@ if docker inspect "${NAME_PREFIX:-}nginx" >/dev/null 2>&1; then
     docker compose $COMPOSE_F up -d --force-recreate nginx
   fi
 fi
+# INSTANCIA SECUNDARIA: publica os aliases na rede `ingress` (ver o bloco do NAME_PREFIX).
+# Idempotente por ESTADO, nao por "tentar e ignorar o erro": le' os aliases que o container ja'
+# tem na rede e so' age quando o alias pedido nao esta' la' (container recem-criado pelo `up`,
+# primeira rodada, ou conectado a mao com outro nome). Reconecta em vez de so' `connect` porque
+# connect de um container que ja' esta' na rede falha com "already exists" e NAO corrige o alias.
+# Roda DEPOIS do `up` e do recreate do nginx: um container recriado depois perderia a conexao.
+ingress_publish_alias() { # ingress_publish_alias <container-name> <alias>
+  local ctr="$1" alias="$2" cur=""
+  if ! docker inspect "$ctr" >/dev/null 2>&1; then
+    echo "   AVISO: container '$ctr' ausente — alias $alias nao publicado" >&2
+    return 0
+  fi
+  cur="$(docker inspect -f '{{with index .NetworkSettings.Networks "ingress"}}{{json .Aliases}}{{end}}' "$ctr" 2>/dev/null || true)"
+  if printf '%s' "$cur" | grep -q "\"$alias\""; then
+    echo "   ingress: $ctr -> $alias (ja' publicado)"
+    return 0
+  fi
+  docker network disconnect -f ingress "$ctr" >/dev/null 2>&1 || true
+  if docker network connect --alias "$alias" ingress "$ctr" >/dev/null 2>&1; then
+    echo "   ingress: $ctr -> $alias"
+  else
+    echo "   AVISO: nao consegui ligar $ctr na rede 'ingress' (alias $alias)" >&2
+  fi
+}
+if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
+  ingress_publish_alias "${NAME_PREFIX:-}anime-tracker" "$INGRESS_TRACKER_ALIAS"
+  ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
+fi
+
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
@@ -1979,6 +2096,32 @@ if [ -z "${PLEX_CONFIG_DIR:-}" ]; then
 fi
 export PLEX_CONFIG_DIR
 
+# translator (opt-in PTBR_SUBS=1): traduz a subtitle embutida EN->PT-BR no import. O build baixa
+# ffmpeg estatico + modelo Argos (~100 MB) e roda um smoke test de traducao, entao o service e'
+# construido aqui, de proposito, e nao no `up` generico. Virou funcao porque o flavor headless
+# tambem precisa dele e antes o bloco vivia DENTRO do ramo jellyfin (o plex contava com o `up`).
+postup_translator() {
+  [ "${PTBR_SUBS:-0}" = "1" ] || return 0
+  echo ""
+  echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
+  echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
+  docker compose $COMPOSE_F up -d --build translator \
+    || echo "  falhou — rode depois: docker compose $COMPOSE_F up -d --build translator"
+  local cid pt_st
+  cid="$(docker compose $COMPOSE_F ps -q translator 2>/dev/null || true)"
+  pt_st=""
+  for i in $(seq 1 60); do  # ate ~3min
+    pt_st="$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)"
+    [ "$pt_st" = "healthy" ] && break
+    sleep 3
+  done
+  if [ "$pt_st" = "healthy" ]; then
+    echo "  translator no ar (healthcheck ok) — translate so quando falta PT e existe EN"
+  else
+    echo "  AVISO: translator ainda sem healthcheck ok (veja: docker logs translator)"
+  fi
+}
+
 if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
   echo ""
   echo "== Provisionando o Plex (claim, biblioteca, prefs e token) =="
@@ -2082,25 +2225,13 @@ elif [ "$STACK" = "jellyfin" ] && command -v python3 >/dev/null 2>&1; then
   # O build baixa ffmpeg estatico + modelo Argos (~100 MB) e roda um smoke test de
   # translation — por isso so e construido quando pedido. A notification que dispara
   # isso no Sonarr e criada pelo sonarr-customize.py (mesma flag).
-  if [ "${PTBR_SUBS:-0}" = "1" ]; then
-    echo ""
-    echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
-    echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
-    docker compose $COMPOSE_F up -d --build translator \
-      || echo "  falhou — rode depois: docker compose $COMPOSE_F up -d --build translator"
-    CID="$(docker compose $COMPOSE_F ps -q translator 2>/dev/null || true)"
-    PT_ST=""
-    for i in $(seq 1 60); do  # ate ~3min
-      PT_ST="$(docker inspect -f '{{.State.Health.Status}}' "$CID" 2>/dev/null || true)"
-      [ "$PT_ST" = "healthy" ] && break
-      sleep 3
-    done
-    if [ "$PT_ST" = "healthy" ]; then
-      echo "  translator no ar (healthcheck ok) — translate so quando falta PT e existe EN"
-    else
-      echo "  AVISO: translator ainda sem healthcheck ok (veja: docker logs translator)"
-    fi
-  fi
+  postup_translator
+elif [ "$STACK" = "headless" ]; then
+  # Sem media server nao ha' claim do Plex nem wizard do Jellyfin: o que sobra de pos-up e' o
+  # translator (quando PTBR_SUBS=1), que neste flavor e' o mesmo service do resto do stack.
+  echo ""
+  echo "== headless: sem media server — claim do Plex e wizard do Jellyfin fora deste flavor =="
+  postup_translator
 fi
 
 echo ""
@@ -2188,6 +2319,15 @@ if [ "$STACK" = "plex" ]; then
     echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
     echo "                    (login com a conta Plex; Watchlist do Plex vira pedido sozinho)"
   fi
+elif [ "$STACK" = "headless" ]; then
+  # O resumo e' o lugar onde a ausencia TEM de aparecer: quem le' a saida e nao sabe do flavor
+  # nao pode procurar um Plex/Jellyfin que nao existe. Reforca tambem o que NAO tem refresh.
+  echo "  Media server: NENHUM (STACK=headless) — sem Plex, sem Jellyfin, sem Sonarr, sem Seerr"
+  if [ "${HUB:-0}" = "1" ]; then
+    echo "  Refresh de biblioteca: nao existe — o importer do anime-tracker escreve direto em /animes;"
+    echo "        sem media server nao ha' scan a pedir (os commands jellyfin-refresh/plex-refresh saem do events.json)"
+  fi
+  echo "  Seerr/Sonarr: fora do flavor headless; voltam com 'docker compose --profile media up -d'"
 else
   echo "  Jellyfin: configurado automaticamente — user '${JELLYFIN_USER:-default}' SEM password"
   echo "            (so digita o name); admin p/ configurar: admin / ${JELLYFIN_PASSWORD:-admin123}"
@@ -2206,7 +2346,7 @@ else
 fi
 if [ "$ANIME" = "1" ]; then
   echo "  Anime: tracker (UI + API no mesmo processo) — Host: anime.localhost"
-  echo "  UIs: http://localhost:32560 (Host: anime.localhost / transmission.localhost) — ver README"
+  echo "  UIs: http://localhost:${NGINX_ALT_PORT:-32560} (Host: anime.localhost / transmission.localhost) — ver README"
 else
   echo "  UIs: http://localhost:32560 (Host: sonarr.localhost / transmission.localhost) — ver README"
 fi
