@@ -26,3 +26,6 @@
 /anime-data/
 __pycache__/
 *.pyc
+
+# deps do orquestrador do journey (npm install --prefix scripts/journey-lib)
+/scripts/journey-lib/node_modules/

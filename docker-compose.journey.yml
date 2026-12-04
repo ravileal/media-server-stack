@@ -28,6 +28,10 @@ services:
       - JOURNEY_HUB_URL=${JOURNEY_HUB_URL:-http://hub:8095}
       - JOURNEY_BROWSER=${JOURNEY_BROWSER:-chromium}
       - JOURNEY_EDGE_HOST=${JOURNEY_EDGE_HOST:-nginx}
+      # IP do ingress na media_net: o chromium mapeia os nomes *.localhost com
+      # --host-resolver-rules; o firefox nao tem essa flag e recebe o mesmo mapa por
+      # network.dns.forceResolve (a pagina so fala com o ingress). Vazio = sem mapa.
+      - JOURNEY_EDGE_IP=${JOURNEY_EDGE_IP:-}
       # guarda de prod: STACK_DIR=/opt/stacks/plex é recusado sem JOURNEY_ALLOW_PROD=1
       - STACK_DIR=${STACK_DIR:-}
       - JOURNEY_ALLOW_PROD=${JOURNEY_ALLOW_PROD:-}

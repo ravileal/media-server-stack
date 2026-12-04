@@ -978,3 +978,50 @@ Duas pegadinhas medidas: o chromium do Playwright **não tem H.264/AAC** (use
 `JOURNEY_BROWSER=firefox` numa stack que serve MP4 sem transcodificar); e o player guarda os
 fragmentos traduzidos em `/tmp/hls` — para treinar a falha do translator, limpe esse diretório
 antes da rodada, senão o cache responde no lugar dele.
+
+#### Stack isolada por execução (`scripts/journey-run.mjs`)
+
+O caminho oficial sobe a stack sozinho, com `DockerComposeEnvironment` (pacote `testcontainers`), e
+derruba no fim — nada fica residente. Precisa de node e python3 **só no host que orquestra** (o
+`events.json` é renderizado pelo mesmo `scripts/events-render.py` do setup); o navegador continua
+rodando na imagem do Playwright, dentro da rede do stack:
+
+    npm ci --prefix scripts/journey-lib     # uma vez: fixa o testcontainers
+    node scripts/journey-run.mjs            # fresh: sobe, prova os 7 hops, derruba
+
+Cada execução cria `/tmp/journey-<id>/` com `stack/` (cópia dos compose files do flavor anime),
+`media/`, `downloads/`, `hub-data/` e `anime-data/` — biblioteca, SQLite, dados do hub e downloads
+moram todos ali, e o projeto do compose (`journey-<id>`), o `NAME_PREFIX` (`journey-<id>-`), as
+portas do nginx e a sub-rede são próprios. É por isso que o run é isolado: o banco do tracker nasce
+vazio (`series=0 episodes=0 files=0 queue=0`), a série do fixture carrega o id do run no título e no
+nome do arquivo, e nenhum item de um run anterior pode aparecer.
+
+O `fresh` também prepara o estado que o clique precisa, porque um banco recém-criado não tem série:
+semeia uma série + episódio + fila e gera o vídeo (H.264/AAC com UMA faixa de legenda em inglês) com
+o ffmpeg da imagem do translator, sob `/tmp/journey-<id>/media` — nunca `/mnt/hdd`. O arquivo entra
+pela rota real da api (`POST /api/v1/library/scan`) e o `media.imported` é publicado no hub como o
+importer faria; o translator do próprio run traduz esse arquivo e publica `subtitle.status`, que é
+o que o hop 7 correlaciona. Consequência a saber: no run isolado os hops 5/6 observam a faixa
+`Português (PT-BR)` **embutida** (traduzida neste run), não a rendição ao vivo `Português (auto)`;
+essa continua sendo exercitada pelo driver e foi provada na stack real.
+
+Loop local (segundos, com o estado preservado):
+
+    node scripts/journey-run.mjs --keep   # sobe, prova, DEIXA a stack de pé
+    node scripts/journey-run.mjs --reuse  # só os hops, contra a stack que ficou de pé
+    node scripts/journey-run.mjs --down   # derruba a stack do --keep (containers + volumes + dir)
+
+O `--reuse` **preserva o estado entre runs** de propósito (é o loop rápido): o banco, o cache do
+player e as entregas do hub continuam lá. Para provar isolamento, rode sem `--reuse`.
+
+`STACK_DIR=/opt/stacks/plex` é recusado com `JOURNEY FAIL: refusing to drive prod` e exit 2 antes de
+criar qualquer coisa; `JOURNEY_ALLOW_PROD=1` é o override explícito. `STACK_DIR` aponta para o
+checkout de onde saem os compose files (default: este repo), e o navegador recebe `STACK_DIR=/work`
+(a cópia do run), então a guarda do driver concorda com a do orquestrador.
+
+Notas medidas: o hub não publica porta, então a espera dele roda `curl` **dentro** do container
+(`Wait.forSuccessfulCommand`) — `Wait.forHttp` só enxerga porta publicada; a espera do nginx é
+`GET /health` com `Host: anime.localhost`, ou seja, ela só resolve quando o ingress está roteando
+para um tracker vivo. Navegador e ingress: os browsers mandam `*.localhost` para loopback antes do
+DNS, então o chromium usa `--host-resolver-rules` e o firefox `network.dns.forceResolve` com o IP do
+nginx (`JOURNEY_EDGE_IP`, preenchido pelo orquestrador).

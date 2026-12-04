@@ -1,0 +1,9 @@
+{
+  "name": "journey-lib",
+  "private": true,
+  "type": "module",
+  "description": "Deps of the host-side journey orchestrator (scripts/journey-run.mjs). The browser and the stack images come from Docker; this manifest only pins testcontainers.",
+  "dependencies": {
+    "testcontainers": "11.14.0"
+  }
+}

@@ -13,6 +13,7 @@
  *   JOURNEY_EPISODE      optional pin, e.g. S04E01, when the first row is not the one to prove
  *   JOURNEY_HUB_URL      event hub origin for hop 7 (default http://hub:8095, empty disables it)
  *   JOURNEY_EDGE_HOST    host the *.localhost names resolve to inside the container (default nginx)
+ *   JOURNEY_EDGE_IP      ingress IP for the firefox resolver (net::ERR at loopback without it)
  *   JOURNEY_PLAYER_HOST  player hostname when it is not `player.<base>` (default derived)
  *   JOURNEY_TIMEOUT_SCALE  multiplies every hop budget (default 1; 2 for a cold stack)
  *   JOURNEY_BROWSER      chromium (default) · firefox · chrome. The Playwright chromium build has
@@ -128,6 +129,12 @@ async function main() {
     launch.args = ['--autoplay-policy=no-user-gesture-required', '--disable-background-timer-throttling', ...resolverArgs()];
   } else if (browserName === 'chrome') {
     launch.args = ['--autoplay-policy=no-user-gesture-required', ...resolverArgs()];
+  } else if (browserName === 'firefox') {
+    // Firefox has no --host-resolver-rules. Browsers send every *.localhost to loopback before DNS
+    // (measured), so the only hook left is forcing the name resolution to the ingress IP — safe here
+    // because the page only talks to the ingress (anime/player.localhost), never to anything else.
+    const edgeIp = env('JOURNEY_EDGE_IP');
+    if (edgeIp !== '') launch.firefoxUserPrefs = { 'network.dns.forceResolve': edgeIp };
   }
   const browser = await engine.launch(launch);
   const context = { page: null, baseUrl, seriesId, episode, hub: hubUrl, state: {} };
