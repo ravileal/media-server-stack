@@ -933,7 +933,8 @@ Testcontainers**: `scripts/e2e-tc.mjs` copia o HEAD para `/tmp/e2e-<id>/stack`, 
 fases (`--no-up` para as configs, `--up-external` para o pós-up, sem subir nada), sobe o stack com
 `DockerComposeEnvironment` nos mesmos compose files que o flavor grava no `.env`, espera nginx + hub
 + api e derruba no `finally` — inclusive quando uma checagem falha ou o processo leva SIGINT. A
-bateria de checagens (32 asserts, mesmas mensagens) mora em `scripts/e2e-anime-checks.sh` e recebe o
+bateria de checagens (33 asserts: os 32 de sempre mais o ingress pelo nome, mesmas mensagens) mora em
+`scripts/e2e-anime-checks.sh` e recebe o
 stack por env; `scripts/e2e-anime.sh` ficou como atalho que delega.
 
     node scripts/e2e-tc.mjs                  # RUN 1 deploy do zero, RUN 2 re-run, RUN 3 estado, RUN 4 fluxo
@@ -1050,6 +1051,50 @@ O `--reuse` reanuncia o arquivo do fixture no hub do run antes dos hops: o hub r
 máquina (o runner hospeda vários jobs) separam também o ponteiro com
 `JOURNEY_STATE_FILE=/tmp/journey-<lane>.json` — sem isso a lane B reaproveita a stack da lane A.
 
+A prova de que a janela do hop 7 não é decorativa: `JOURNEY_INJECT_STALE=1` num `--reuse` **não**
+reanuncia o fixture, então o hub fica só com o evento do run anterior e a jornada falha no hop 7
+citando a idade do carimbo; um `--reuse` normal logo depois volta a 7/7.
+
+#### Dívidas fechadas nesta rodada
+
+- **hop 7 correlacionado com a execução:** `JOURNEY_RUN_STARTED_AT` e só `subtitle.status` com carimbo
+  ≥ o boot do run; evento mais antigo reprova nomeando a idade, e sem a janela o hop falha em vez de
+  adivinhar.
+- **ponteiro de estado por lane:** `JOURNEY_STATE_FILE` — duas lanes na mesma máquina não
+  reaproveitam a stack uma da outra.
+- **navegador que decodifica:** `JOURNEY_BROWSER=auto` mede H.264/AAC em cada engine e, no firefox,
+  `network.dns.forceResolve` aponta o ingress por IP sem editar `/etc/hosts`.
+- **ingress provado pelo nome:** o E2E ganhou o 33º assert (`scripts/e2e-ingress-probe.sh`), que pede
+  `anime.localhost` por nome no host e `http://nginx` na rede do run.
+
+#### Casos negativos — a jornada denuncia a falha certa (`scripts/journey-cases.mjs`)
+
+O run feliz prova que o clique chega ao cue traduzido; ele não prova que a jornada **falha** quando um
+elo cai. Cada caso sobe uma stack isolada (o mesmo `DockerComposeEnvironment` do `--fresh`), injeta
+uma falha só, roda os mesmos sete hops e assere três coisas: exit code 1, o hop que quebrou e um
+trecho da mensagem que nomeia a causa — mais o que veio antes dele (os hops anteriores têm de passar)
+e nada depois:
+
+| caso              | falha injetada                                        | espera                                          |
+| ----------------- | ----------------------------------------------------- | ----------------------------------------------- |
+| `translator-down` | translator parado antes do import                     | `hop 6 (legenda-ptbr)` · cue em inglês          |
+| `player-down`     | player parado com o modal abrindo                     | `hop 3 (player-abre)` · stream do player 502    |
+| `hub-down`        | hub parado depois da tradução                         | `hop 7` · `GET /trace` sem resposta, 1-6 ok     |
+| `no-subtitle`     | fixture sem faixa `eng`                               | `hop 5 (legenda-existe)` · sem faixa de origem  |
+
+    node scripts/journey-cases.mjs                 # os quatro, uma stack por caso
+    node scripts/journey-cases.mjs --case hub-down # um caso (repetível)
+    node scripts/journey-cases.mjs --list          # o que cada um prova
+
+Duas escolhas que o teste não esconde: `player-down` não pode ser injetado antes da página — sem
+player no boot a fileira não pinta `▶ Assistir` e a falha seria no hop 1, outro elo. O driver então
+estaciona a run depois do hop 1 (`JOURNEY_PAUSE_AFTER`), derruba o player e só então libera o clique:
+a resposta de playback da fileira já está em cache (30 s, por mtime), o modal abre e encontra um
+player que não serve o stream. E o hop 5, quando o player está vivo e o menu vem vazio, diz que o
+arquivo **não tem faixa de origem** em vez de "nenhuma faixa" — os hops 3 e 4 já provaram o player.
+O teardown é `finally`: containers, volumes e o diretório do run saem mesmo quando a asserção falha,
+e o caso confere o resíduo antes de se dizer verde.
+
 #### Antes do push, com o uid do runner (`scripts/ci-local.sh` + pre-push)
 
 O runner do GitHub roda como **uid 1001**; aqui o checkout é **1000**. Os defeitos que mais custaram
@@ -1058,8 +1103,9 @@ diferença. Por isso a jornada roda **como o uid do runner**, e o push só sai d
 
     scripts/install-hooks.sh          # uma vez por clone: liga o pre-push versionado
     scripts/ci-local.sh journey       # manual: jornada como uid 1001 (~30 s)
+    scripts/ci-local.sh cases         # manual: os casos negativos como uid 1001 (~5 min)
     scripts/ci-local.sh anime         # manual: e2e-anime com a imagem publicada
-    scripts/ci-local.sh all           # os dois
+    scripts/ci-local.sh all           # os três
     SKIP_CI_LOCAL=1 git push          # escape explícito para wip/docs
 
 Se o uid 1001 não existir na máquina, o script recusa com a linha de comando para criar um

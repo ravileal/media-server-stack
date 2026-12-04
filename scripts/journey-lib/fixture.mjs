@@ -82,16 +82,28 @@ async function writeCues(file) {
 }
 
 /**
- * Encodes a ~30 MB H.264/AAC MKV with one English subtitle track.
+ * Encodes a ~30 MB H.264/AAC MKV, with one English subtitle track unless `subtitles` is false.
  *
  * CBR on purpose: the scan only registers files above 20 MB, and a test pattern is too compressible
  * to reach that by accident. ffmpeg comes from the translator image (the stack's own binary), so the
- * host needs nothing installed.
+ * host needs nothing installed. `subtitles:false` is the negative case's file: the same episode with
+ * no source track at all, which is what makes hop 5 (legenda-existe) fail for its own reason.
  */
-async function encodeVideo({ mediaDir, fixtureDir, relative }) {
+async function encodeVideo({ mediaDir, fixtureDir, relative, subtitles = true }) {
   const target = path.join(mediaDir, relative);
   await mkdir(path.dirname(target), { recursive: true });
-  await writeCues(path.join(fixtureDir, 'en.srt'));
+  const inputs = [
+    '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25:duration=24',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=24',
+  ];
+  const maps = ['-map', '0:v', '-map', '1:a'];
+  const subtitlesOut = [];
+  if (subtitles) {
+    await writeCues(path.join(fixtureDir, 'en.srt'));
+    inputs.push('-i', '/fixture/en.srt');
+    maps.push('-map', '2:s');
+    subtitlesOut.push('-c:s', 'srt', '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English');
+  }
   await exec(
     'docker',
     [
@@ -104,14 +116,12 @@ async function encodeVideo({ mediaDir, fixtureDir, relative }) {
       '-v', `${fixtureDir}:/fixture:ro`,
       'translator:latest',
       'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
-      '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=25:duration=24',
-      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=24',
-      '-i', '/fixture/en.srt',
-      '-map', '0:v', '-map', '1:a', '-map', '2:s',
+      ...inputs,
+      ...maps,
       '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
       '-b:v', '10M', '-minrate', '10M', '-maxrate', '10M', '-bufsize', '20M', '-x264-params', 'nal-hrd=cbr',
-      '-g', '50', '-c:a', 'aac', '-b:a', '128k', '-c:s', 'srt',
-      '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=English',
+      '-g', '50', '-c:a', 'aac', '-b:a', '128k',
+      ...subtitlesOut,
       `/out/${relative}`,
     ],
     { timeout: 300_000 },
@@ -186,13 +196,13 @@ export async function waitForSubtitleStatus({ baseUrl, file, since = Number.NEGA
  * Seeds the run's single series and registers its file through the api's library scan.
  * Returns what the journey driver needs to address it.
  */
-export async function seedFixture({ runId, mediaDir, dbPath, baseUrl, fixtureDir }) {
+export async function seedFixture({ runId, mediaDir, dbPath, baseUrl, fixtureDir, subtitles = true }) {
   const title = `Journey Run ${runId}`;
   const fileName = `${title} - S01E01 - The Click.mkv`;
   const relative = `/animes/${title}/${fileName}`;
   await mkdir(fixtureDir, { recursive: true });
 
-  const video = await encodeVideo({ mediaDir, fixtureDir, relative: `${title}/${fileName}` });
+  const video = await encodeVideo({ mediaDir, fixtureDir, relative: `${title}/${fileName}`, subtitles });
 
   // The api is the writer of its own DB: give it a moment to have created/migrated the file.
   const db = new DatabaseSync(dbPath);

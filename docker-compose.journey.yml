@@ -42,6 +42,9 @@ services:
       # guarda de prod: STACK_DIR=/opt/stacks/plex é recusado sem JOURNEY_ALLOW_PROD=1
       - STACK_DIR=${STACK_DIR:-}
       - JOURNEY_ALLOW_PROD=${JOURNEY_ALLOW_PROD:-}
+      # Casos negativos: hops depois dos quais a run para e espera uma linha no stdin, para o driver
+      # injetar a falha (derrubar um container) entre dois hops. Vazio = a run nunca para.
+      - JOURNEY_PAUSE_AFTER=${JOURNEY_PAUSE_AFTER:-}
       - PLAYWRIGHT_NODE_MODULES=/modules/node_modules
     volumes:
       - ./:/work:ro

@@ -5,7 +5,7 @@
 # checkout (1000) e o runner (1001) — bind do SQLite sem permissão e cache ilegível na cópia do
 # stack. Rodando como 1000 o teste passa e mente; como 1001 ele reproduz o runner.
 #
-# Uso: scripts/ci-local.sh [journey|anime|all]
+# Uso: scripts/ci-local.sh [journey|cases|anime|all]
 set -euo pipefail
 
 CI_UID="${CI_UID:-1001}"
@@ -27,19 +27,35 @@ as_ci() {
     bash -c "cd $(printf '%q' "$REPO") && $*"
 }
 
+# O sudo zera o ambiente: as imagens que o job do CI nomeia no `env:` (as duas privadas do GHCR e o
+# que mais for sobrescrito) vao explicitas para o uid do runner. Sem isso o compose tentaria buildar
+# IMAGE=/checkout que o runner nao tem, e a jornada morreria antes do primeiro hop.
+# `JOURNEY_API_IMAGE` fica fora daqui: a lane do journey resolve o fallback e sempre a passa.
+IMAGE_ENV="ANIME_IMAGE='${ANIME_IMAGE:-}' JOURNEY_PLAYER_IMAGE='${JOURNEY_PLAYER_IMAGE:-}' JOURNEY_PLAYER_VERSION='${JOURNEY_PLAYER_VERSION:-}' HUB_IMAGE='${HUB_IMAGE:-}' HUB_EXECUTOR_IMAGE='${HUB_EXECUTOR_IMAGE:-}'"
+
 run_journey() {
   # As imagens que este repo NAO constroi (api do tracker, hub, player) vem do ambiente, como na
   # lane do CI, que as fixa no `env:` do job. JOURNEY_BROWSER vazio deixa o driver medir (`auto`).
-  #
-  # Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../anime-tracker` — num
-  # clone sem o repo vizinho isso falha antes de subir nada. Nesse caso a lane usa a imagem publicada,
-  # a MESMA que o CI fixa, e o comando funciona sem env nenhum.
-  local journey_image="${JOURNEY_API_IMAGE:-}"
-  if [ -z "$journey_image" ] && [ ! -d "$REPO/../anime-tracker" ]; then
-    journey_image="ghcr.io/ravileal/anime-tracker-api:latest"
-  fi
   echo "== journey (uid $CI_UID) =="
-  as_ci "JOURNEY_API_IMAGE='$journey_image' HUB_IMAGE='${HUB_IMAGE:-}' JOURNEY_PLAYER_IMAGE='${JOURNEY_PLAYER_IMAGE:-}' JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-run.mjs --fresh"
+  as_ci "JOURNEY_API_IMAGE='$(resolve_journey_image)' $IMAGE_ENV JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-run.mjs --fresh"
+}
+
+# Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../anime-tracker` — num
+# clone sem o repo vizinho isso falha antes de subir nada. Nesse caso as lanes usam a imagem
+# publicada, a MESMA que o CI fixa, e o comando funciona sem env nenhum.
+resolve_journey_image() {
+  local image="${JOURNEY_API_IMAGE:-}"
+  if [ -z "$image" ] && [ ! -d "$REPO/../anime-tracker" ]; then
+    image="ghcr.io/ravileal/anime-tracker-api:latest"
+  fi
+  printf '%s' "$image"
+}
+
+# Os casos negativos: cada falha injetada tem de derrubar o hop certo. Mesmo uid e mesmas imagens,
+# uma stack isolada por caso (o driver derruba cada uma no finally).
+run_cases() {
+  echo "== journey-cases (uid $CI_UID) =="
+  as_ci "JOURNEY_API_IMAGE='$(resolve_journey_image)' $IMAGE_ENV JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-cases.mjs"
 }
 
 run_anime() {
@@ -58,9 +74,10 @@ run_anime() {
 
 case "$WHAT" in
   journey) run_journey ;;
+  cases) run_cases ;;
   anime) run_anime ;;
-  all) run_journey; run_anime ;;
-  *) echo "uso: $0 [journey|anime|all]" >&2; exit 2 ;;
+  all) run_journey; run_cases; run_anime ;;
+  *) echo "uso: $0 [journey|cases|anime|all]" >&2; exit 2 ;;
 esac
 
 echo "== ok: passou com o uid do runner =="

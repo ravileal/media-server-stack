@@ -26,6 +26,8 @@
  *                        build ships no proprietary codecs, so a stack that serves MP4/HLS without
  *                        transcoding only plays on firefox. An explicit name skips the choice (and
  *                        fails at hop 4, with the engine's own error, when it cannot decode).
+ *   JOURNEY_PAUSE_AFTER  comma-separated hops after which the run parks and waits for a line on
+ *                        stdin (the host driver injects a fault there; nothing happens when unset)
  *   JOURNEY_HEADFUL=1    show the browser (needs a display)
  *   JOURNEY_SHOT_DIR     where the failure screenshot goes (default /tmp/journey-shots)
  *   STACK_DIR            the stack the run drives; `/opt/stacks/plex` is refused (prod)
@@ -55,6 +57,12 @@ const timeoutScale = Number(env('JOURNEY_TIMEOUT_SCALE', '1')) || 1;
 const browserName = env('JOURNEY_BROWSER', 'auto').toLowerCase();
 const runStartedAt = env('JOURNEY_RUN_STARTED_AT');
 const runId = env('JOURNEY_RUN_ID');
+const pauseAfter = new Set(
+  env('JOURNEY_PAUSE_AFTER')
+    .split(',')
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value > 0),
+);
 const headful = env('JOURNEY_HEADFUL') === '1';
 const shotDir = env('JOURNEY_SHOT_DIR', '/tmp/journey-shots');
 const stackDir = env('STACK_DIR');
@@ -212,6 +220,36 @@ async function pickBrowser(playwright) {
   );
 }
 
+/**
+ * Parks the run between two hops when the host driver asked for it (`JOURNEY_PAUSE_AFTER`).
+ *
+ * The fault belongs to whoever booted the stack — this script still starts and stops nothing. It
+ * only prints that it is parked and waits for one line on stdin, so the driver can stop a container
+ * and resume knowing the fault is in place before the next hop is observed. A stdin without a
+ * writer (a bare `compose run` from a terminal) ends the pause instead of hanging the run.
+ */
+function pauseForInjection(hop) {
+  return new Promise((resolve) => {
+    console.log(`JOURNEY PAUSED after hop ${hop}`);
+    const stdin = process.stdin;
+    if (!stdin || typeof stdin.once !== 'function') {
+      resolve();
+      return;
+    }
+    const done = () => {
+      stdin.removeListener('data', done);
+      stdin.removeListener('end', done);
+      stdin.removeListener('error', done);
+      stdin.pause();
+      resolve();
+    };
+    stdin.once('data', done);
+    stdin.once('end', done);
+    stdin.once('error', done);
+    stdin.resume();
+  });
+}
+
 /** Runs the hops in order; the first failure ends the run. */
 async function runHops(page, list, context) {
   const results = [];
@@ -223,6 +261,7 @@ async function runHops(page, list, context) {
       const result = { hop: hop.n, name: hop.name, ok: true, detail: String(detail || ''), ms: Date.now() - started };
       results.push(result);
       console.log(formatHop(result, list.length));
+      if (pauseAfter.has(hop.n)) await pauseForInjection(hop.n);
     } catch (error) {
       const detail = error instanceof HopError ? error.message : `erro inesperado: ${error.message}`;
       const result = { hop: hop.n, name: hop.name, ok: false, detail, ms: Date.now() - started };
@@ -257,6 +296,8 @@ async function main() {
     seriesId,
     episode,
     hub: hubUrl,
+    // neg's hop 3 explains a player that did not open by asking the ingress for the HLS master.
+    edgeIp: env('JOURNEY_EDGE_IP'),
     // hop 7's window: only an event at or after this execution's boot can be this run's
     windowStart: runStartedAt,
     runId,

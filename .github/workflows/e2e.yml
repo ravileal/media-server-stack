@@ -104,7 +104,7 @@ jobs:
   # tendo rodado. Translator e executor sao construidos deste checkout.
   journey:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     env:
@@ -197,6 +197,12 @@ jobs:
 
       - name: Journey (stack isolada, 7 hops)
         run: node scripts/journey-run.mjs --fresh
+
+      # A jornada feliz prova que o clique chega ao cue; estes quatro provam que ela FALHA no hop
+      # certo quando um elo cai (translator, player, hub, faixa de origem). Cada caso sobe e derruba
+      # a propria stack; as imagens ja' estao quentes do passo acima.
+      - name: Casos negativos (falha injetada, hop nomeado)
+        run: node scripts/journey-cases.mjs
 
       # `--fresh` derruba a si mesmo; este passo e' a rede para o run que morreu no meio (compose
       # up falho, hop que estourou o timeout). Idempotente: sem ambiente no ponteiro, sai 0.
