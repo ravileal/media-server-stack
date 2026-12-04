@@ -1031,6 +1031,34 @@ Loop local (segundos, com o estado preservado):
     node scripts/journey-run.mjs --reuse  # só os hops, contra a stack que ficou de pé
     node scripts/journey-run.mjs --down   # derruba a stack do --keep (containers + volumes + dir)
 
+#### Casos negativos — a jornada denuncia a falha certa (`scripts/journey-cases.mjs`)
+
+O run feliz prova que o clique chega ao cue traduzido; ele não prova que a jornada **falha** quando um
+elo cai. Cada caso sobe uma stack isolada (o mesmo `DockerComposeEnvironment` do `--fresh`), injeta
+uma falha só, roda os mesmos sete hops e assere três coisas: exit code 1, o hop que quebrou e um
+trecho da mensagem que nomeia a causa — mais o que veio antes dele (os hops anteriores têm de passar)
+e nada depois:
+
+| caso              | falha injetada                                        | espera                                          |
+| ----------------- | ----------------------------------------------------- | ----------------------------------------------- |
+| `translator-down` | translator parado antes do import                     | `hop 6 (legenda-ptbr)` · cue em inglês          |
+| `player-down`     | player parado com o modal abrindo                     | `hop 3 (player-abre)` · stream do player 502    |
+| `hub-down`        | hub parado depois da tradução                         | `hop 7` · `GET /trace` sem resposta, 1-6 ok     |
+| `no-subtitle`     | fixture sem faixa `eng`                               | `hop 5 (legenda-existe)` · sem faixa de origem  |
+
+    node scripts/journey-cases.mjs                 # os quatro, uma stack por caso
+    node scripts/journey-cases.mjs --case hub-down # um caso (repetível)
+    node scripts/journey-cases.mjs --list          # o que cada um prova
+
+Duas escolhas que o teste não esconde: `player-down` não pode ser injetado antes da página — sem
+player no boot a fileira não pinta `▶ Assistir` e a falha seria no hop 1, outro elo. O driver então
+estaciona a run depois do hop 1 (`JOURNEY_PAUSE_AFTER`), derruba o player e só então libera o clique:
+a resposta de playback da fileira já está em cache (30 s, por mtime), o modal abre e encontra um
+player que não serve o stream. E o hop 5, quando o player está vivo e o menu vem vazio, diz que o
+arquivo **não tem faixa de origem** em vez de "nenhuma faixa" — os hops 3 e 4 já provaram o player.
+O teardown é `finally`: containers, volumes e o diretório do run saem mesmo quando a asserção falha,
+e o caso confere o resíduo antes de se dizer verde.
+
 #### Antes do push, com o uid do runner (`scripts/ci-local.sh` + pre-push)
 
 O runner do GitHub roda como **uid 1001**; aqui o checkout é **1000**. Os defeitos que mais custaram
@@ -1039,8 +1067,9 @@ diferença. Por isso a jornada roda **como o uid do runner**, e o push só sai d
 
     scripts/install-hooks.sh          # uma vez por clone: liga o pre-push versionado
     scripts/ci-local.sh journey       # manual: jornada como uid 1001 (~30 s)
+    scripts/ci-local.sh cases         # manual: os casos negativos como uid 1001 (~5 min)
     scripts/ci-local.sh anime         # manual: e2e-anime com a imagem publicada
-    scripts/ci-local.sh all           # os dois
+    scripts/ci-local.sh all           # os três
     SKIP_CI_LOCAL=1 git push          # escape explícito para wip/docs
 
 Se o uid 1001 não existir na máquina, o script recusa com a linha de comando para criar um

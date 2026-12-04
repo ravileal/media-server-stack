@@ -21,11 +21,11 @@
  * prerequisites), before touching anything.
  */
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 import { ProdRefusalError, dropStack, saveState, startStack } from './journey-lib/env.mjs';
 import { publishImported, readCounts, seedFixture, waitForSubtitleStatus } from './journey-lib/fixture.mjs';
+import { runBrowser } from './journey-lib/run.mjs';
 
 const args = new Set(process.argv.slice(2));
 const reuse = args.has('--reuse');
@@ -37,36 +37,9 @@ const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
 const say = (line = '') => console.log(line);
 
 /** Runs the browser inside the stack's own network: compose owns the recipe, the driver owns hops. */
-function runHops({ stack, seriesId }) {
-  return new Promise((resolve) => {
-    const child = spawn(
-      'docker',
-      ['compose', ...stack.composeArgs, '--profile', 'journey', 'run', '--rm', '--no-deps', 'journey'],
-      {
-        env: {
-          ...process.env,
-          // Compose interpolates the whole file set even for `run`: without the run's own values the
-          // base services render `:/animes` and compose refuses to start anything.
-          ...stack.environment,
-          // Inside the network the ingress names are the real ones; the launch hook maps them.
-          JOURNEY_BASE_URL: stack.ingressUrl,
-          JOURNEY_SERIES_ID: String(seriesId),
-          JOURNEY_HUB_URL: 'http://hub:8095',
-          JOURNEY_EDGE_HOST: 'nginx',
-          JOURNEY_EDGE_IP: stack.edgeIp,
-          JOURNEY_BROWSER: process.env.JOURNEY_BROWSER || 'firefox',
-          // A cold stack pays the first transcode; the scale only widens per-hop budgets.
-          JOURNEY_TIMEOUT_SCALE: process.env.JOURNEY_TIMEOUT_SCALE || '2',
-          // The stack this browser drives is the run's copy, never prod: the guard agrees.
-          STACK_DIR: '/work',
-          PLAYWRIGHT_NODE_MODULES: '/modules/node_modules',
-        },
-        stdio: 'inherit',
-      },
-    );
-    child.on('exit', (code) => resolve(code === null ? 1 : code));
-    child.on('error', () => resolve(1));
-  });
+async function runHops({ stack, seriesId }) {
+  const result = await runBrowser({ stack, seriesId });
+  return result.code;
 }
 
 /** Records the run so the next one can show what it did NOT inherit. */

@@ -16,6 +16,8 @@
  *   JOURNEY_EDGE_IP      ingress IP for the firefox resolver (net::ERR at loopback without it)
  *   JOURNEY_PLAYER_HOST  player hostname when it is not `player.<base>` (default derived)
  *   JOURNEY_TIMEOUT_SCALE  multiplies every hop budget (default 1; 2 for a cold stack)
+ *   JOURNEY_PAUSE_AFTER  comma-separated hops after which the run parks and waits for a line on
+ *                        stdin (the host driver injects a fault there; nothing happens when unset)
  *   JOURNEY_BROWSER      chromium (default) · firefox · chrome. The Playwright chromium build has
  *                        no H.264/AAC, so a stack that serves MP4/HLS without transcoding needs
  *                        firefox (or a chrome channel installed in the image)
@@ -44,6 +46,12 @@ const episode = env('JOURNEY_EPISODE');
 const hubUrl = env('JOURNEY_HUB_URL', 'http://hub:8095').replace(/\/+$/, '');
 const edgeHost = env('JOURNEY_EDGE_HOST', 'nginx');
 const timeoutScale = Number(env('JOURNEY_TIMEOUT_SCALE', '1')) || 1;
+const pauseAfter = new Set(
+  env('JOURNEY_PAUSE_AFTER')
+    .split(',')
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value > 0),
+);
 const browserName = env('JOURNEY_BROWSER', 'chromium');
 const headful = env('JOURNEY_HEADFUL') === '1';
 const shotDir = env('JOURNEY_SHOT_DIR', '/tmp/journey-shots');
@@ -83,6 +91,36 @@ function resolverArgs() {
   return [`--host-resolver-rules=${rules.join(',')}`];
 }
 
+/**
+ * Parks the run between two hops when the host driver asked for it (`JOURNEY_PAUSE_AFTER`).
+ *
+ * The fault belongs to whoever booted the stack — this script still starts and stops nothing. It
+ * only prints that it is parked and waits for one line on stdin, so the driver can stop a container
+ * and resume knowing the fault is in place before the next hop is observed. A stdin without a
+ * writer (a bare `compose run` from a terminal) ends the pause instead of hanging the run.
+ */
+function pauseForInjection(hop) {
+  return new Promise((resolve) => {
+    console.log(`JOURNEY PAUSED after hop ${hop}`);
+    const stdin = process.stdin;
+    if (!stdin || typeof stdin.once !== 'function') {
+      resolve();
+      return;
+    }
+    const done = () => {
+      stdin.removeListener('data', done);
+      stdin.removeListener('end', done);
+      stdin.removeListener('error', done);
+      stdin.pause();
+      resolve();
+    };
+    stdin.once('data', done);
+    stdin.once('end', done);
+    stdin.once('error', done);
+    stdin.resume();
+  });
+}
+
 /** Runs the hops in order; the first failure ends the run. */
 async function runHops(page, list, context) {
   const results = [];
@@ -94,6 +132,7 @@ async function runHops(page, list, context) {
       const result = { hop: hop.n, name: hop.name, ok: true, detail: String(detail || ''), ms: Date.now() - started };
       results.push(result);
       console.log(formatHop(result, list.length));
+      if (pauseAfter.has(hop.n)) await pauseForInjection(hop.n);
     } catch (error) {
       const detail = error instanceof HopError ? error.message : `erro inesperado: ${error.message}`;
       const result = { hop: hop.n, name: hop.name, ok: false, detail, ms: Date.now() - started };
@@ -137,7 +176,7 @@ async function main() {
     if (edgeIp !== '') launch.firefoxUserPrefs = { 'network.dns.forceResolve': edgeIp };
   }
   const browser = await engine.launch(launch);
-  const context = { page: null, baseUrl, seriesId, episode, hub: hubUrl, state: {} };
+  const context = { page: null, baseUrl, seriesId, episode, hub: hubUrl, edgeIp: env('JOURNEY_EDGE_IP'), state: {} };
   let results;
   try {
     context.page = await browser.newPage({ viewport: { width: 1280, height: 800 } });

@@ -9,6 +9,7 @@
  * and the driver stops at the first failure, because a later hop observed after a broken link says
  * nothing about the journey.
  */
+import path from 'node:path';
 
 export class HopError extends Error {
   constructor(detail) {
@@ -17,13 +18,19 @@ export class HopError extends Error {
   }
 }
 
-/** Reads the state of the player's <video> and its caption layer. */
+/** Reads the state of the player's <video>, its caption layer and what the mount refused with. */
 const PLAYER_PROBE = () => {
   const video = document.querySelector('video');
   const captions = document.querySelector('.pl-captions');
   const note = document.querySelector('.pl-captions-note');
+  const hint = document.querySelector('.pl-hint');
+  // The modal's own refusal (`PlayerSurface`'s Alert): the api's sentence when it could not answer
+  // a playback for this file. Scoped to the dialog — the page behind it may carry its own alerts.
+  const dialog = document.querySelector('[role="dialog"]');
+  const alert = dialog ? dialog.querySelector('.ui-alert, [role="alert"]') : null;
   return {
     present: video !== null,
+    mounted: document.querySelector('.lp-root') !== null,
     readyState: video ? video.readyState : -1,
     paused: video ? video.paused : true,
     ended: video ? video.ended : false,
@@ -33,6 +40,8 @@ const PLAYER_PROBE = () => {
     height: video ? video.videoHeight : 0,
     captions: captions ? captions.textContent.trim() : '',
     note: note ? note.textContent.trim() : '',
+    hint: hint ? hint.textContent.trim() : '',
+    alert: alert ? alert.textContent.trim().replace(/\s+/g, ' ').slice(0, 160) : '',
   };
 };
 
@@ -106,7 +115,7 @@ function playbackFacts(body) {
     const match = /\/hls\/local\/([^/?#]+)\//.exec(String(body.hls_url));
     if (match) file = Buffer.from(match[1], 'base64url').toString('utf8');
   }
-  return { playerUrl, file, mode: body.mode || 'unknown', enabled: body.enabled === true };
+  return { playerUrl, file, mode: body.mode || 'unknown', enabled: body.enabled === true, hls: String(body.hls_url || '') };
 }
 
 /* ------------------------------------------------------------------ hops */
@@ -192,24 +201,70 @@ async function clicarAssistir({ page, episode, budget, state }) {
   return `episódio ${episodeId} · modo ${facts.mode} · playerUrl ${new URL(facts.playerUrl).host}`;
 }
 
-async function playerAbre({ page, budget, state }) {
-  const mounted = await waitFor(async () => (await page.locator('.lp-root').count()) > 0, {
-    timeoutMs: budget(3),
-    what: 'o player não montou (.lp-root ausente) — a biblioteca do modal não subiu',
-  });
-  if (!mounted) throw new HopError('o player não montou');
-  const probe = await waitFor(
-    async () => {
-      const value = await page.evaluate(PLAYER_PROBE);
-      return value.present && value.readyState >= 1 ? value : null;
-    },
-    {
-      timeoutMs: budget(3),
-      what: 'o <video> não ficou pronto — readyState 0 (nenhum metadata do HLS; o MSE não recebeu o init)',
-    },
+/**
+ * Asks the ingress for the player's HLS master from the host side of the browser.
+ *
+ * Not a `page.fetch`: the player is another origin and its CORS policy answers the same for "down"
+ * and "refused". Playwright's own request context has no CORS, and the ingress is addressed by IP
+ * with the player's Host header because the container's resolver (not the browser) cannot resolve
+ * `*.localhost`. Used only to explain a player that did not open — never on the way to a green run.
+ */
+async function probeStream(page, state, edgeIp) {
+  const hls = state.playback ? state.playback.hls : '';
+  if (!hls || !edgeIp) return null;
+  let url;
+  try {
+    url = new URL(hls);
+  } catch {
+    return null;
+  }
+  const shown = `${url.host}${url.pathname.replace(/^\/hls\/local\/[^/]+\//, `/hls/local/${encodeURIComponent(path.basename((state.playback && state.playback.file) || 'arquivo'))}/`)}`;
+  try {
+    const response = await page.request.get(`http://${edgeIp}${url.pathname}${url.search}`, {
+      headers: { Host: url.host },
+      timeout: 4000,
+      failOnStatusCode: false,
+    });
+    return { url: shown, status: response.status(), error: '' };
+  } catch (error) {
+    return { url: shown, status: 0, error: error.message.split('\n')[0] };
+  }
+}
+
+async function playerAbre({ page, budget, state, edgeIp }) {
+  const deadline = Date.now() + budget(3);
+  let last = await page.evaluate(PLAYER_PROBE);
+  let stream = null;
+  let nextProbe = 0;
+  while (Date.now() < deadline) {
+    last = await page.evaluate(PLAYER_PROBE);
+    // The modal painted a refusal: the api's sentence is the failure, not a missing `.lp-root`.
+    if (last.alert) throw new HopError(`o player não abriu: ${last.alert}`);
+    // The player painted its own error (manifest/segments refused): the mount worked, the stream did not.
+    if (last.hint) throw new HopError(`o player não abriu o stream ("${last.hint}")`);
+    if (last.mounted && last.present && last.readyState >= 1) {
+      state.video = last;
+      return `player montado · readyState ${last.readyState} · ${last.width}x${last.height}`;
+    }
+    // A player that is not there answers 502/504 (or nothing at all): conclusive, and the hop says
+    // so with the player's own answer instead of waiting out the budget for a video that will never
+    // get an init segment. A 503 is the player segmenting and is left to the budget.
+    if (Date.now() >= nextProbe) {
+      nextProbe = Date.now() + 2500;
+      stream = await probeStream(page, state, edgeIp);
+      if (stream && (stream.status === 502 || stream.status === 504 || stream.status === 0)) {
+        throw new HopError(`o player não abriu o stream — GET ${stream.url} respondeu ${stream.error || `HTTP ${stream.status}`}`);
+      }
+    }
+    await sleep(150);
+  }
+  if (!last.mounted) {
+    throw new HopError('o player não montou (.lp-root ausente) — a biblioteca do modal não subiu');
+  }
+  const served = stream ? ` · GET ${stream.url} respondeu HTTP ${stream.status}` : '';
+  throw new HopError(
+    `o <video> não ficou pronto — readyState ${last.readyState} (nenhum metadata do HLS; o MSE não recebeu o init)${served}`,
   );
-  state.video = probe;
-  return `player montado · readyState ${probe.readyState} · ${probe.width}x${probe.height}`;
 }
 
 async function videoToca({ page, budget, state }) {
@@ -255,7 +310,10 @@ async function legendaExiste({ page, budget }) {
     },
     {
       timeoutMs: budget(5),
-      what: 'o player não listou nenhuma faixa de legenda para este stream',
+      // A live player (hops 3-4 already passed) with an empty menu has exactly one cause: the file
+      // carries no source track and no rendition was published for it. The sentence names the
+      // missing origin track — "no track at all" would leave the operator guessing which side broke.
+      what: 'o player não listou nenhuma faixa de legenda — o arquivo não tem faixa de origem (eng) e nenhuma tradução foi publicada',
     },
   );
   const labels = tracks.rows.filter((row) => row.id !== '').map((row) => row.label);
