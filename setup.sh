@@ -887,15 +887,25 @@ export LAN_DOMAIN
 # `.local` nao serve para isso em cliente movel (mDNS intercepta antes do DNS). Sem o nome,
 # o pedido chega no nginx sem `server_name` casando e cai no servidor DEFAULT (UI errada).
 # Default: o FQDN que o `netbird status` reporta; `VPN_DOMAIN=-` desliga.
-if [ -z "${VPN_DOMAIN:-}" ] && [ -f .env ]; then
+#
+# A variavel NASCE DEFINIDA (mesmo que vazia). Num clone limpo — sem .env — rodando num host sem
+# netbird (o runner do CI), nenhuma das duas fontes existe, e o heredoc que grava o .env a expande
+# com `set -u`: o setup morria em "VPN_DOMAIN: unbound variable" na PRIMEIRA linha do heredoc, ou
+# seja depois de truncar o .env e antes de gravar qualquer coisa (o clone ficava com um .env de
+# 0 byte e o re-run caia no flavor default). Variavel opcional tem de ter default explicito.
+VPN_DOMAIN="${VPN_DOMAIN:-}"
+if [ -z "$VPN_DOMAIN" ] && [ -f .env ]; then
   VPN_DOMAIN="$(sed -n 's/^VPN_DOMAIN=//p' .env | head -1)"
 fi
-if [ -z "${VPN_DOMAIN:-}" ] && command -v netbird >/dev/null 2>&1; then
-  NB_FQDN="$(netbird status 2>/dev/null | sed -n 's/^FQDN: *//p' | head -1)"
+if [ -z "$VPN_DOMAIN" ] && command -v netbird >/dev/null 2>&1; then
+  # netbird instalado com o daemon fora (ou sem FQDN) nao pode derrubar o setup: com `set -e` +
+  # pipefail um `netbird status` que sai != 0 matava o script nesta atribuicao, sem mensagem.
+  # Sem FQDN o sufixo simplesmente fica vazio (= so' LAN/avahi), como num host sem netbird.
+  NB_FQDN="$(netbird status 2>/dev/null | sed -n 's/^FQDN: *//p' | head -1)" || NB_FQDN=""
   # so' o dominio que o cliente resolve: <label>.<dns_domain> -> usa o FQDN inteiro
-  [ -n "$NB_FQDN" ] && VPN_DOMAIN="$NB_FQDN"
+  if [ -n "$NB_FQDN" ]; then VPN_DOMAIN="$NB_FQDN"; fi
 fi
-[ "${VPN_DOMAIN:-}" = "-" ] && VPN_DOMAIN=""
+[ "$VPN_DOMAIN" = "-" ] && VPN_DOMAIN=""
 export VPN_DOMAIN
 
 # DNS=1 (opt-in): resolver proprio para os nomes de LAN. O avahi publica so' o nome do HOST, entao
@@ -1118,6 +1128,11 @@ PY
 # verdade — backticks e $( ) viram command substitution. Por isso, comentarios aqui dentro NAO
 # podem conter backticks: use texto puro. (a linha do $(date ...) e' intencional e fica.)
 # O guard a seguir verifica isso antes de escrever o .env.
+#
+# Escreve em .env.tmp e so' promove com mv: o heredoc expande dezenas de variaveis e, se UMA delas
+# estiver indefinida (set -u), o bash aborta o `cat` no meio — com o redirect direto em .env o
+# clone ficava com um .env de 0 byte, e o proximo run (sem flags no ambiente) caia no flavor
+# default com o stack inteiro diferente. Arquivo pela metade nunca e' o .env do deploy.
 if ! python3 - "$0" <<'PY'
 import re, sys
 caminho = sys.argv[1] if len(sys.argv) > 1 else "setup.sh"
@@ -1125,7 +1140,7 @@ linhas = open(caminho, encoding="utf-8").read().splitlines()
 no_bloco = False
 for linha in linhas:
     if not no_bloco:
-        if re.match(r"^cat > \.env <<EOF$", linha):
+        if re.match(r"^cat > \.env(\.tmp)? <<EOF$", linha):
             no_bloco = True
         continue
     if linha == "EOF":
@@ -1184,7 +1199,7 @@ if [ "${PLAYER:-0}" = "1" ]; then
   )"
 fi
 
-cat > .env <<EOF
+cat > .env.tmp <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
 PGID=$PGID
@@ -1259,6 +1274,7 @@ MDNS_SUFFIX_AUTO=$MDNS_SUFFIX_AUTO
 # rede da VPN autorizada no firewall do host (vazio = nao mexe em firewall)
 VPN_CIDR=$VPN_CIDR
 EOF
+mv .env.tmp .env
 echo ""
 echo ".env gerado:"
 sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' .env | sed 's/^/  /'

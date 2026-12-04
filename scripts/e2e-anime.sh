@@ -71,6 +71,10 @@ PY
 export NGINX_HTTP_PORT="${NGINX_HTTP_PORT:-$(porta_livre 8083)}"
 export NGINX_ALT_PORT="${NGINX_ALT_PORT:-$(porta_livre 32572)}"
 export JELLYFIN_HTTP_PORT="${JELLYFIN_HTTP_PORT:-$(porta_livre 8091)}"
+# PLEX_PORT junto dos outros: este lane nao sobe o flavor Plex, mas se o RUN 1 falhar o RUN 2 cai
+# no flavor default (sem flags no .env) e tentaria o 32400 — a porta do Plex de PRODUCAO. Com porta
+# livre, uma falha de setup vira uma falha, nunca um segundo Plex em cima do stack vivo.
+export PLEX_PORT="${PLEX_PORT:-$(porta_livre 32402)}"
 export JELLYFIN_PORT=8096
 export JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-admin123}"
 export PROXY_SUBNET="${PROXY_SUBNET:-$(subnet_livre)}"
@@ -117,6 +121,23 @@ trap cleanup EXIT
 
 echo "== E2E ANIME=1 em $WORK (projeto $COMPOSE_PROJECT_NAME, stack $STACK) =="
 echo "  portas: nginx=$NGINX_HTTP_PORT/$NGINX_ALT_PORT jellyfin=$JELLYFIN_HTTP_PORT"
+
+# Ambiente LIMPO, como o do runner. O setup le' o host em dois pontos que existem nesta maquina e
+# nao no CI, e ler os dois aqui ja' custou uma lane inteira: num clone sem .env e sem netbird o
+# VPN_DOMAIN ficava indefinido e o heredoc do .env matava o setup ("unbound variable") — o verde
+# local nao reproduzia porque o netbird do host preenchia a variavel. Mascarar os helpers do host
+# e' o que faz este lane medir o ambiente do CI (e nao o do dono da maquina); nada mais do PATH
+# muda, e o resto do isolamento (projeto, portas, subnet) continua como antes.
+#   netbird        -> sai 0 sem output (= host sem netbird: nenhum sufixo de DNS da VPN)
+#   avahi-resolve  -> sai != 0      (= host sem avahi: o setup so' avisa e segue)
+SHIM="$WORK/host-livre"
+mkdir -p "$SHIM"
+printf '#!/bin/sh\nexit 0\n' > "$SHIM/netbird"
+printf '#!/bin/sh\nexit 1\n' > "$SHIM/avahi-resolve"
+chmod +x "$SHIM/netbird" "$SHIM/avahi-resolve"
+export PATH="$SHIM:$PATH"
+echo "  PATH do setup: netbird/avahi-resolve mascarados (helpers do host nao entram no teste)"
+
 git clone -q "$ROOT" "$WORK/stack" || { echo "ERRO: git clone"; exit 1; }
 mkdir -p "$WORK/animes" "$WORK/dl"
 
