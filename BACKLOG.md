@@ -1328,6 +1328,31 @@ sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** �
 limite, não como promessa.
 
 ## Feito (histórico recente — pode remover daqui quando perder valor)
+- **E2E do flavor `ANIME=1` passou a subir por Testcontainers (04/12/2026)** — o `scripts/e2e-anime.sh`
+  orquestrava o ciclo de vida na mão (`git clone` em `/tmp`, `setup.sh --yes` que subia o stack,
+  `docker compose down` no trap) e um run que morria no meio deixava container e volume para trás.
+  Agora há **um dono só**: `scripts/e2e-tc.mjs` copia o HEAD para `/tmp/e2e-<id>/stack`, roda o setup
+  em duas fases (`--no-up` = configs; `--up-external` = imagens + pós-up, **sem** `compose up`), sobe
+  com `DockerComposeEnvironment` nos mesmos compose files que o flavor grava no `.env`, espera
+  `nginx` (HTTP pela rota `anime.localhost`), `hub` (curl dentro do container — ele não publica porta)
+  e `anime-tracker` (`forHealthCheck`, o healthcheck declarado no compose) e derruba no `finally`,
+  inclusive em falha e em SIGINT/SIGTERM. A bateria de checagens saiu do harness e virou
+  `scripts/e2e-anime-checks.sh`: **os mesmos 32 asserts, as mesmas mensagens**, nenhum trecho de
+  subir/derrubar (o `--up-external` do setup existe exatamente para isso). `scripts/e2e-anime.sh`
+  ficou como atalho que delega; CI e `ci-local.sh` chamam o driver.
+  **Medido:** duas execuções seguidas com a imagem publicada do tracker, **32/0 nas duas**, a segunda
+  criando a série com `201` (banco vazio — `409` seria herança) e `anime-data` com 0 entradas antes
+  do `up`; teardown em todas: **0 containers, 0 volumes, `/tmp/e2e-<id>` removido**. Falha injetada
+  (`E2E_TC_STOP_AFTER_BOOT=anime-tracker` para o container depois do boot): **20 passaram, 12
+  falharam**, com as checagens nomeadas (`container ... nao esta' running (estado: 'exited')`,
+  `anime.localhost respondeu 502 (esperado 200)`, `POST /api/v1/series -> 502`) e o teardown completo
+  mesmo assim.
+  **Dois pitfalls que custaram:** (1) o Testcontainers casa a wait strategy pelo nome do container
+  **depois** de tirar `<projeto>-`, então projeto e prefixo têm de ser o mesmo id (`e2e-<id>` e
+  `e2e-<id>-`) — com prefixo diferente a strategy some com um `warn`; (2) `git clone` de um
+  **worktree** clona o repo (branch default `main`), não o branch em teste, então o driver usa
+  `git archive HEAD` — é o único caminho que testa o commit atual.
+
 - **Resolver sempre no ar para o domínio da LAN, num peer do servidor OCI (08/11/2026)** — o resolver
   do stack mora na máquina da LAN: se ela está desligada, ou se a rota `192.168.1.0/24`/masquerade do
   peer que roteia a LAN não está de pé, o nome `plex.<domínio>` não resolve para um cliente da VPN.

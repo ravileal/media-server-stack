@@ -32,8 +32,10 @@ jobs:
         # plex.tv/claim momentos antes do run (expira em ~4 min):
         #   E2E_PLEX_CLAIM: "claim-XXXX"
 
-  # Lane do flavor ANIME=1 (scripts/e2e-anime.sh): deploy do zero + re-run + estado + o fluxo
-  # real (release -> queue -> transmission -> hook -> hub -> importer -> biblioteca -> refresh).
+  # Lane do flavor ANIME=1: deploy do zero + re-run + estado + o fluxo real (release -> queue ->
+  # transmission -> hook -> hub -> importer -> biblioteca -> refresh), com o ciclo de vida do stack
+  # nas maos do Testcontainers (scripts/e2e-tc.mjs): o driver sobe por DockerComposeEnvironment e
+  # derruba no finally, entao um step que morre no meio nao deixa container nem volume para tras.
   #
   # Depende de uma IMAGEM PUBLICADA do tracker: o repo do anime-tracker e' PRIVADO e o runner nao
   # tem credencial, entao a api nao pode ser buildada do fonte aqui. A lane roda com a repository
@@ -48,8 +50,19 @@ jobs:
       # The tracker repo is private, so the api image lives in GHCR as a private package. The
       # token only needs read:packages; the step is skipped when the secret is absent.
       GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      ANIME_IMAGE: ${{ vars.ANIME_IMAGE }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: scripts/journey-lib/package-lock.json
+
+      # O driver sobe o stack por Testcontainers — a MESMA arvore de dependencias da jornada.
+      - name: Dependencias do orquestrador (testcontainers)
+        run: npm ci --prefix scripts/journey-lib
 
       - name: Log in to GHCR (private api image)
         if: env.GHCR_TOKEN != ''
@@ -62,10 +75,20 @@ jobs:
           command -v ffmpeg >/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq ffmpeg; }
           command -v sqlite3 >/dev/null || sudo apt-get install -y -qq sqlite3
 
-      - name: E2E ANIME=1 (deploy + fluxo real)
-        env:
-          ANIME_IMAGE: ${{ vars.ANIME_IMAGE }}
-        run: scripts/e2e-anime.sh
+      - name: "E2E ANIME=1 (Testcontainers: sobe, mede, derruba)"
+        run: node scripts/e2e-tc.mjs
+
+      # O driver derruba no finally; este step e' a rede para o processo que morreu sem rodar o
+      # finally (SIGKILL, timeout do job). Idempotente: sem ponteiro, sai 0 sem carregar o
+      # testcontainers.
+      - name: Derrubar o ambiente (sempre)
+        if: always()
+        run: |
+          if [ -f "${E2E_TC_TMP:-/tmp}/e2e-current.json" ]; then
+            node scripts/e2e-tc.mjs --down
+          else
+            echo "nada para derrubar: nenhum ambiente foi criado"
+          fi
 
   # Lane da jornada (clique em Assistir -> player toca -> cue em PT-BR -> evento no hub),
   # isolada por execucao: `scripts/journey-run.mjs --fresh` sobe a stack sob /tmp, prova os 7 hops

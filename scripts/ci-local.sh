@@ -33,8 +33,13 @@ run_journey() {
 }
 
 run_anime() {
-  echo "== e2e-anime (uid $CI_UID, imagem publicada) =="
-  as_ci "./scripts/e2e-anime.sh"
+  # O E2E do flavor ANIME=1 agora e' o driver de Testcontainers (scripts/e2e-tc.mjs): ele copia o
+  # HEAD, roda o setup e sobe/derruba o stack. `ANIME_DIR` sai do HOME do usuario (o as_ci roda com
+  # HOME=/tmp e, com tag local, a imagem e' buildada desse checkout); com ANIME_IMAGE de registro
+  # ele nem e' tocado.
+  local anime_dir="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+  echo "== e2e-tc (uid $CI_UID) =="
+  as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' node scripts/e2e-tc.mjs"
 }
 
 case "$WHAT" in

@@ -925,14 +925,27 @@ Pegadinhas: o hub é **at-least-once** e o Transmission pode reexecutar o hook �
 estado, então rodar de novo só republica o mesmo evento (o consumidor deduplica por `hash`); e o log
 é **append**, nunca truncado.
 
-### E2E do flavor (`scripts/e2e-anime.sh`)
+### E2E do flavor (`scripts/e2e-tc.mjs`)
 
-O caminho `ANIME=1` tem lane própria, isolada como o `e2e-rerun.sh` (clone temporário, projeto,
-portas e subnet próprios — nada toca o stack vivo):
+O caminho `ANIME=1` tem lane própria, isolada como a jornada (projeto, portas e subnet próprios,
+mídia em `/tmp/e2e-<id>/` — nada toca o stack vivo) e com o **ciclo de vida nas mãos do
+Testcontainers**: `scripts/e2e-tc.mjs` copia o HEAD para `/tmp/e2e-<id>/stack`, roda o setup em duas
+fases (`--no-up` para as configs, `--up-external` para o pós-up, sem subir nada), sobe o stack com
+`DockerComposeEnvironment` nos mesmos compose files que o flavor grava no `.env`, espera nginx + hub
++ api e derruba no `finally` — inclusive quando uma checagem falha ou o processo leva SIGINT. A
+bateria de checagens (32 asserts, mesmas mensagens) mora em `scripts/e2e-anime-checks.sh` e recebe o
+stack por env; `scripts/e2e-anime.sh` ficou como atalho que delega.
 
-    scripts/e2e-anime.sh            # RUN 1 deploy do zero, RUN 2 re-run, RUN 3 estado, RUN 4 fluxo
-    E2E_KEEP=1 scripts/e2e-anime.sh # preserva o stack para inspeção
+    node scripts/e2e-tc.mjs                  # RUN 1 deploy do zero, RUN 2 re-run, RUN 3 estado, RUN 4 fluxo
+    E2E_KEEP=1 node scripts/e2e-tc.mjs       # preserva o stack para inspeção
+    node scripts/e2e-tc.mjs --down           # derruba o que sobrou de um run morto
+    E2E_TC_STOP_AFTER_BOOT=anime-tracker node scripts/e2e-tc.mjs   # prova o teardown no caminho de falha
 
+- **Dono do ciclo de vida:** `setup.sh --up-external` faz imagens + pós-up e **não** roda
+  `docker compose up`; quem sobe e desce é o driver. `--no-up` continua sendo "só configs".
+- **Estado por execução:** `/tmp/e2e-<id>` existe só durante o run (o id entra no projeto, no
+  prefixo dos containers e na subnet); a biblioteca e os downloads da execução vivem nele, então
+  duas rodadas seguidas não compartilham banco nem arquivo.
 - **RUN 3 (estado):** `sonarr`/`seerr` ausentes do modelo do compose **e** sem container; o mesmo par
   volta com `--profile series`; `anime-tracker`/`hub`/`transmission`/`nginx`/media server de pé;
   `anime.localhost` → 200 e `sonarr.localhost`/`seerr.localhost` → 502; `events.json` com os tópicos

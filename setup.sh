@@ -10,6 +10,8 @@
 #   ./setup.sh                 # interativo: pergunta e oferece subir o stack
 #   ./setup.sh --yes           # aceita defaults, sobe e configura (1 command)
 #   ./setup.sh --no-up         # so gera configs, nao sobe o stack
+#   ./setup.sh --up-external   # idem --yes, mas o CICLO DE VIDA e' de quem chamou: nao roda
+#                              # `docker compose up` (imagens e pos-up continuam aqui)
 #   MEDIA_DIR=/x DOWNLOAD_DIR=/y ./setup.sh --yes
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -21,6 +23,7 @@ for a in "$@"; do
     --yes) AUTOYES=1 ;;
     --up)  DO_UP=yes ;;
     --no-up) DO_UP=no ;;
+    --up-external) DO_UP=external ;;
     *) echo "option desconhecida: $a" >&2; exit 2 ;;
   esac
 done
@@ -1778,15 +1781,22 @@ fi
 
 echo ""
 echo "== Subindo o stack (STACK=$STACK) =="
+# --up-external: o chamador (o driver de e2e) e' o dono do ciclo de vida E da preparacao das
+# imagens — ele puxa/builda o que o `up` nao resolve antes de subir. Repetir pull/build aqui
+# duplicaria o trabalho e falharia numa maquina sem credencial do registro (o compose que ele
+# sobe usa a copia local). O bloco do EXECUTOR continua nos dois modos: ele nao e' servico do
+# compose e o guard dos commands e' barato.
+PREPARE_IMAGES=1
+[ "$DO_UP" = "external" ] && PREPARE_IMAGES=0
 # com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
-[ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
+[ "$PREPARE_IMAGES" = "1" ] && [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com HUB=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 # HUB_IMAGE com "/" e' referencia de registro/namespace (ex.: ghcr.io/owner/img:tag):
 # nesse caso a image ja' esta publicada e so' fazemos o pull. Sem "/" (ex.: event-hub:local)
 # mantemos o build local a partir de HUB_DIR.
 # CARGO_BUILD_JOBS limita os jobs paralelos do cargo: sem isso o build do hub
 # dentro do Docker pega todos os nucleos e trava o uso interativo da maquina.
-if [ "$HUB" = "1" ]; then
+if [ "$HUB" = "1" ] && [ "$PREPARE_IMAGES" = "1" ]; then
   case "$HUB_IMAGE" in
     */*)
       docker pull "$HUB_IMAGE" \
@@ -1852,7 +1862,7 @@ fi
 # quando ausente, fetch quando existe). ANIME_IMAGE com "/" e' referencia de registro (ex.:
 # ghcr.io/owner/img:tag) e vira pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o
 # service entra em create-failed e o `download.completed` fica em retry contra um container que nao existe.
-if [ "$ANIME" = "1" ]; then
+if [ "$ANIME" = "1" ] && [ "$PREPARE_IMAGES" = "1" ]; then
   case "$ANIME_IMAGE" in
     */*)
       docker pull "$ANIME_IMAGE" \
@@ -1871,11 +1881,16 @@ fi
 # pull futuro de ghcr.io/ravileal/liveplay:<tag> viraria no-op e o build local responderia pela
 # release. `up -d` nao rebuilda tag existente, entao o build e' explicito: com a flag em 1, o que sobe
 # e' sempre este source tree.
-if [ "${PLAYER:-0}" = "1" ] && [ "${PLAYER_FROM_SOURCE:-0}" = "1" ]; then
+if [ "$PREPARE_IMAGES" = "1" ] && [ "${PLAYER:-0}" = "1" ] && [ "${PLAYER_FROM_SOURCE:-0}" = "1" ]; then
   echo "   player: build do checkout ${PLAYER_BUILD_CONTEXT} (PLAYER_FROM_SOURCE=1)"
   docker compose $COMPOSE_F build player \
     || { echo "ERRO: build do player falhou — com PLAYER_FROM_SOURCE=1 a imagem publicada NAO e' usada. Verifique ${PLAYER_BUILD_CONTEXT}/app/Dockerfile ou volte com PLAYER_FROM_SOURCE=0." >&2; exit 1; }
 fi
+if [ "$DO_UP" = "external" ]; then
+  echo ""
+  echo "== ciclo de vida EXTERNO: os containers sao de quem chamou (sem 'compose up' aqui) =="
+  echo "   imagens ja' preparadas pelo chamador; o pos-up abaixo assume o stack no ar (o chamador sobe ANTES deste ponto)."
+else
 docker compose $COMPOSE_F up -d --remove-orphans
 
 # STACK=headless: container de um service que saiu do projeto por PROFILE nao e' orfao para o
@@ -1906,6 +1921,7 @@ if docker inspect "${NAME_PREFIX:-}nginx" >/dev/null 2>&1; then
     docker compose $COMPOSE_F up -d --force-recreate nginx
   fi
 fi
+<<<<<<< HEAD
 # INSTANCIA SECUNDARIA: publica os aliases na rede `ingress` (ver o bloco do NAME_PREFIX).
 # Idempotente por ESTADO, nao por "tentar e ignorar o erro": le' os aliases que o container ja'
 # tem na rede e so' age quando o alias pedido nao esta' la' (container recem-criado pelo `up`,
@@ -1935,6 +1951,9 @@ if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
   ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
 fi
 
+=======
+fi
+>>>>>>> e2etc
 if [ "$SABLIER" = "1" ]; then
   echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
   echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."

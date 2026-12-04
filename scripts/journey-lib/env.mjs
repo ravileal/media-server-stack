@@ -36,6 +36,11 @@ import { DockerComposeEnvironment, Wait } from 'testcontainers';
 
 import { request } from './http.mjs';
 
+// Reexportado para o outro driver do repo (`scripts/e2e-tc.mjs`): ele sobe o stack do E2E pelo
+// MESMO Testcontainers, na MESMA versao e na MESMA arvore de dependencias (um `npm ci` so'). Sem
+// isto o E2E precisaria de um segundo node_modules com a mesma versao pinada, que divergiria.
+export { DockerComposeEnvironment, Wait };
+
 const exec = promisify(execFile);
 
 /** The prod stack. Never booted, driven or edited from here. */
