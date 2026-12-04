@@ -1012,6 +1012,21 @@ Loop local (segundos, com o estado preservado):
     node scripts/journey-run.mjs --reuse  # só os hops, contra a stack que ficou de pé
     node scripts/journey-run.mjs --down   # derruba a stack do --keep (containers + volumes + dir)
 
+#### Antes do push, com o uid do runner (`scripts/ci-local.sh` + pre-push)
+
+O runner do GitHub roda como **uid 1001**; aqui o checkout é **1000**. Os defeitos que mais custaram
+rodada vermelha (bind do SQLite sem permissão, cache ilegível na cópia do stack) só aparecem nessa
+diferença. Por isso a jornada roda **como o uid do runner**, e o push só sai depois disso:
+
+    scripts/install-hooks.sh          # uma vez por clone: liga o pre-push versionado
+    scripts/ci-local.sh journey       # manual: jornada como uid 1001 (~30 s)
+    scripts/ci-local.sh anime         # manual: e2e-anime com a imagem publicada
+    scripts/ci-local.sh all           # os dois
+    SKIP_CI_LOCAL=1 git push          # escape explícito para wip/docs
+
+Se o uid 1001 não existir na máquina, o script recusa com a linha de comando para criar um
+equivalente (`sudo useradd -u 1001 -M -s /bin/bash ci`) — o runner tem esse usuário, você não.
+
 O `--reuse` **preserva o estado entre runs** de propósito (é o loop rápido): o banco, o cache do
 player e as entregas do hub continuam lá. Para provar isolamento, rode sem `--reuse`.
 
