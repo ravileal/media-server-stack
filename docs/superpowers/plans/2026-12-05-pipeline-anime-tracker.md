@@ -412,6 +412,25 @@ git commit -m "feat(pipeline): wire the capture stage into DEPLOY_AUTO"
 - Consumes: tudo das Tasks 1–4.
 - Produces: stack `anime2` rodando a cadeia; prova `unchanged` sem tocar nos outros containers.
 
+- [ ] **Step 0: Sincronizar os arquivos revisados no stack**
+
+O diretório `/opt/stacks/anime2` é um clone antigo do repo, com modificações locais não commitadas em
+`executor/scripts/anime-download-progress.sh`, `executor/scripts/lib/anime-filter.jq` e
+`executor/scripts/transmission-add.sh`. Copiar **só** os arquivos desta feature, nunca o repo inteiro,
+e nunca tocar nos três arquivos acima:
+
+```bash
+SRC=/home/ravi/projects/media-stack-wt/m1
+DST=/opt/stacks/anime2
+for f in setup.sh docker-compose.hub.yml scripts/events.json scripts/events-render.py \
+         executor/scripts/pipeline-capture.sh executor/scripts/deploy.sh executor/README.md TODO.md; do
+  cp "$SRC/$f" "$DST/$f"
+done
+chmod +x "$DST/executor/scripts/pipeline-capture.sh"
+bash -n "$DST/setup.sh"
+git -C "$DST" status --short   # deve listar só os arquivos desta feature + os 3 locais já modificados
+```
+
 - [ ] **Step 1: Registrar o estado de partida**
 
 Run:
@@ -434,6 +453,10 @@ DEPLOY_REGISTRY_TOKEN='<PAT read:packages>' \
 bash setup.sh
 ```
 Expected: exit 0; `.env` com as quatro chaves; `events.json` com `pipeline.requested`/`pipeline.deployable`; hub recriado.
+
+O PAT pode ser um novo `read:packages` ou o que já está salvo em `~/.docker/config.json` (extraia para uma
+variável sem imprimir: `AUTH=$(jq -r '.auths["ghcr.io"].auth' ~/.docker/config.json)` e decodifique em
+`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN`). O setup grava o token no `.env` e o mascara no print.
 
 - [ ] **Step 3: Acionar a activity uma vez**
 
