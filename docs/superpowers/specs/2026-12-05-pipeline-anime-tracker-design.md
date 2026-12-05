@@ -57,8 +57,12 @@ Não builda. O build fica para o M2, quando o motor genérico existir.
   O M2 troca isso por secret por etapa.
 - O hub **1.13.1 publicado está velho**: a imagem no GHCR foi construída em 2026-11-08 e não
   conhece `--executor-stack-dir`, embora o código/tag já o tenham. O M1 exige
-  `HUB_IMAGE=event-hub:local` (build do fonte) até existir um release novo; o setup precisa ler
-  `HUB_IMAGE` do `.env` e falhar cedo se a imagem não suportar a flag.
+  `HUB_IMAGE=event-hub:local` (build do fonte) até existir um release novo; o fonte obrigatório é
+  o repo `event-hub`, commit `d856e52`, branch `feat/front-react`, buildado com
+  `HUB_IMAGE=event-hub:local HUB_DIR=/home/ravi/projects/event-hub`. O setup lê `HUB_IMAGE` do
+  `.env` só quando o valor é uma tag local (sem `/`), para que um bump de `HUB_VERSION` não fique
+  preso a uma referência de registry antiga, e falha cedo se a imagem não suportar a flag. Um
+  release publicado futuro deve substituir esse build.
 - O `deploy` roda `docker compose` com `--project-directory` no caminho do **HOST** e
   `--env-file /stack/.env`: com `/stack` como project dir, binds relativos (`./anime-data`)
   resolvem para um diretório vazio dentro do host e o tracker quebra (`SQLITE_CANTOPEN`).
@@ -184,13 +188,16 @@ acima não mudam.
 - **Concorrência**: duas execuções sobrepostas (poll de 15 min + execução manual) podem correr
   juntas; o `compose up` é idempotente e o `pull` é serializado pelo daemon. O M2 resolve com
   lock por pipeline.
-- **Primeiro deploy após um setup recria o serviço uma vez**: o container criado pelo setup e o
-  criado pelo `deploy` têm hashes de config do compose diferentes (o setup resolve caminhos
-  relativos a partir do project dir, o deploy reescreve os `-f` para caminhos do host); a imagem
-  não muda e o segundo deploy fica estável. Custo: um restart curto por setup.
+- **Primeiro deploy após um setup recria o serviço uma vez**: setup e executor não interpolam o
+  compose no mesmo ambiente, e os dois configs resultantes têm hashes diferentes. O rewrite dos
+  `-f` para caminhos do host **não** mudou o hash medido, então ele não é a causa; a causa exata
+  não foi isolada. O que se sabe é que a imagem não muda e os deploys seguintes ficam estáveis.
+  Custo: um restart curto por setup.
 - **Hub local**: até existir um release publicado com `--executor-stack-dir`, o stack roda
-  `HUB_IMAGE=event-hub:local`; o setup lê essa chave do `.env` e falha cedo se a imagem não
-  suportar a flag.
+  `HUB_IMAGE=event-hub:local`; o setup preserva essa tag local do `.env`, ignora referências de
+  registry (para seguir `HUB_VERSION`) e falha cedo se a imagem não suportar a flag. Com
+  `DEPLOY_AUTO=1`, um checkout do `HUB_DIR` com mudanças não commitadas gera aviso (a imagem não
+  corresponde a um commit).
 
 ## Migração para o M2
 

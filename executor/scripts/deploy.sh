@@ -42,8 +42,12 @@
 # those files (`./anime-data`, ...) against the HOST path the daemon will see. Pointing
 # --project-directory at /stack turned `./anime-data` into a host path under /stack and
 # mounted an empty directory, so the service crash-looped on SQLITE_CANTOPEN. Hence
-# --project-directory "$DEPLOY_STACK_DIR" and `--env-file /stack/.env` explicitly, so the
-# vars come from the mounted file and never from whatever cwd the container starts in.
+# --project-directory "$DEPLOY_STACK_DIR" and `--env-file "$HOST_DIR/.env"` explicitly, so the
+# vars come from that file and never from whatever cwd the container starts in.
+#
+# `--env-file "$HOST_DIR/.env"` REQUIRES a setup-produced .env in the stack dir: compose
+# interpolates HUB_PROXY/PROXY_* from it, and a missing file would silently drop those vars.
+# The deploy command assumes setup already ran against this stack directory.
 #
 # The host path itself must also EXIST inside this container: compose reads client-side
 # files relative to the project directory, and the headless flavor does
@@ -65,14 +69,15 @@
 # credentials are used once for this pull and die with the container. The token comes
 # from the environment and is written to `docker login`'s stdin, never to argv or disk.
 #
-# Flow (all through the same compose invocation):
-#   docker compose -p "$DEPLOY_PROJECT" --project-directory "$DEPLOY_STACK_DIR" \
-#     --env-file "$DEPLOY_STACK_DIR/.env" -f <host-path entry> ... ...
-#   1. current container of the service (`ps -q`) and its image id;
-#   2. `pull "$DEPLOY_SERVICE"`;
-#   3. `up -d --no-deps "$DEPLOY_SERVICE"`;
-#   4. new container and its image id;
-#   5. compare the two image ids.
+# Flow:
+#   1. `docker login` when DEPLOY_REGISTRY_USER and DEPLOY_REGISTRY_TOKEN are both set
+#      (token on stdin, ephemeral container);
+#   then, all through the same compose invocation:
+#   2. current container of the service (`ps -q`) and its image id;
+#   3. `pull "$DEPLOY_SERVICE"`;
+#   4. `up -d --no-deps "$DEPLOY_SERVICE"`;
+#   5. new container and its image id;
+#   6. compare the two image ids.
 #
 # Output: log lines go to stderr; stdout ends with exactly one state line:
 #   deploy: unchanged            (the service still runs the same image)
@@ -82,7 +87,7 @@
 #   0  success (updated or already current)
 #   64 invalid invocation: DEPLOY_PROJECT, DEPLOY_SERVICE or DEPLOY_STACK_DIR missing;
 #      nothing touched
-#   1  docker/compose failure (pull, up or inspect) — the hub retries
+#   1  docker/compose failure (login, pull, up or inspect) — the hub retries
 # ============================================================
 set -euo pipefail
 

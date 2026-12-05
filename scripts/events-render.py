@@ -79,11 +79,9 @@ COMMAND_SERVICE = {
     "transmission-remove": "transmission",
     # sampler de progresso: pergunta o retrato ao MESMO Transmission
     "anime-download-progress": "transmission",
-    # captura do pipeline: fala com o registry, nao com um servico do stack; mapeado para `hub`
-    # (sempre presente) para o filtro por servico nunca dropar o command.
+    # captura e deploy: falam com o registry e com o daemon do Docker, nao com um servico do
+    # stack; mapeados para `hub` (sempre presente) para o filtro por servico nunca dropar.
     "pipeline-capture": "hub",
-    # deploy: fala com o daemon do Docker, nao com um servico do stack; mapeado para `hub`
-    # (sempre presente) so' para o filtro por servico nunca dropar o command.
     "deploy": "hub",
     "echo": "",
 }
