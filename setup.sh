@@ -358,9 +358,10 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   exit 1
 fi
 
-# DEPLOY_AUTO=1 (opt-in): agenda a activity `deploy-poll` (a cada 15 min), que publica
-# `deploy.poll` e aciona o command `deploy` num container descartavel: `docker compose pull` +
-# `up -d --no-deps` de UM servico, a partir da imagem ja publicada. Preserva a flag do .env
+# DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que publica
+# `pipeline.requested`; o command `pipeline-capture` resolve o digest da imagem publicada no
+# registry e publica `pipeline.deployable`, que aciona o command `deploy` num container
+# descartavel: `docker compose pull` + `up -d --no-deps` de UM servico. Preserva a flag do .env
 # anterior, como ANIME/SABLIER. Sem HUB=1 o bloco nem chega ao events.json (o render so' roda no
 # fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor que nao muda nada no deploy atual.
 if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
@@ -591,8 +592,9 @@ if [ "$HUB" = "1" ]; then
   if [ "$ANIME" = "1" ]; then
     _events_extra+=(--with anime-tracker --anime --without sonarr)
   fi
-  # DEPLOY_AUTO=1 acrescenta o topico `deploy.poll`, a activity `deploy-poll` e o subscriber
-  # `deploy` (docker: true). Sem a flag o render descarta o bloco e o events.json sai identico.
+  # DEPLOY_AUTO=1 acrescenta a cadeia `pipeline.requested` -> `pipeline.deployable`, a activity
+  # `pipeline-poll` e os subscribers `pipeline-capture` e `deploy` (docker: true). Sem a flag o
+  # render descarta o bloco e o events.json sai identico.
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy)
   fi
@@ -693,7 +695,7 @@ else
 fi
 export COMPOSE_PROJECT_NAME
 
-# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a activity `deploy-poll`
+# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a activity `pipeline-poll`
 # atualiza, e o directory do stack que o hub monta READ-ONLY em /stack no container do command.
 # DEPLOY_PROJECT default = o projeto deste proprio compose; DEPLOY_SERVICE default vazio (o
 # command sai 64 sem tocar em nada ate o operador escolher o servico); DEPLOY_STACK_DIR e' sempre
@@ -939,6 +941,35 @@ export COMPOSE_FILE
 # the services declared only in an override (anime, hub, ...).
 DEPLOY_FILES="$(printf '%s' "$COMPOSE_FILE" | sed 's|^|/stack/|; s|:|:/stack/|g')"
 export DEPLOY_FILES
+
+# pipeline (DEPLOY_AUTO=1): a captura usa a MESMA imagem publicada que o deploy puxa. Registry
+# sai da propria referencia (ghcr.io/owner/img:tag -> ghcr.io); imagem local (sem "/") e' erro
+# explicito quando o pipeline esta ligado. Credenciais sao opcionais: registry publico nao usa.
+if [ -z "${PIPELINE_IMAGE:-}" ] && [ -f .env ]; then
+  PIPELINE_IMAGE="$(sed -n 's/^PIPELINE_IMAGE=//p' .env | head -1)"
+fi
+PIPELINE_IMAGE="${PIPELINE_IMAGE:-$ANIME_IMAGE}"
+if [ -z "${DEPLOY_REGISTRY:-}" ] && [ -f .env ]; then
+  DEPLOY_REGISTRY="$(sed -n 's/^DEPLOY_REGISTRY=//p' .env | head -1)"
+fi
+if [ -z "${DEPLOY_REGISTRY:-}" ]; then
+  case "$PIPELINE_IMAGE" in
+    */*) DEPLOY_REGISTRY="${PIPELINE_IMAGE%%/*}" ;;
+    *) DEPLOY_REGISTRY="" ;;
+  esac
+fi
+if [ -z "${DEPLOY_REGISTRY_USER:-}" ] && [ -f .env ]; then
+  DEPLOY_REGISTRY_USER="$(sed -n 's/^DEPLOY_REGISTRY_USER=//p' .env | head -1)"
+fi
+if [ -z "${DEPLOY_REGISTRY_TOKEN:-}" ] && [ -f .env ]; then
+  DEPLOY_REGISTRY_TOKEN="$(sed -n 's/^DEPLOY_REGISTRY_TOKEN=//p' .env | head -1)"
+fi
+if [ "$DEPLOY_AUTO" = "1" ] && [ -z "$DEPLOY_REGISTRY" ]; then
+  echo "!! DEPLOY_AUTO=1 exige PIPELINE_IMAGE de registry (com '/'); recebido '$PIPELINE_IMAGE'." >&2
+  exit 1
+fi
+export PIPELINE_IMAGE DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
+
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
@@ -1375,15 +1406,23 @@ HUB_IMAGE=$HUB_IMAGE
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
-# deploy (opt-in DEPLOY_AUTO=1): a activity deploy-poll publica de 15 em 15 min e o command
-# deploy faz docker compose pull + up -d --no-deps de UM servico, a partir da imagem publicada.
-# PROJECT default = o projeto do compose acima; SERVICE vazio = o command sai 64 sem tocar em
-# nada; STACK_DIR e' o caminho do HOST montado ro em /stack no container DESSE command.
+# deploy (opt-in DEPLOY_AUTO=1): a activity pipeline-poll publica de 15 em 15 min; o command
+# pipeline-capture resolve o digest no registry e o command deploy faz docker compose pull +
+# up -d --no-deps de UM servico, a partir da imagem publicada. PROJECT default = o projeto do
+# compose acima; SERVICE vazio = o command sai 64 sem tocar em nada; STACK_DIR e' o caminho do
+# HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
+# print abaixo o mascara) e so' chega ao executor por --executor-env.
 DEPLOY_AUTO=$DEPLOY_AUTO
 DEPLOY_PROJECT=$DEPLOY_PROJECT
 DEPLOY_SERVICE=$DEPLOY_SERVICE
 DEPLOY_STACK_DIR=$DEPLOY_STACK_DIR
 DEPLOY_FILES=$DEPLOY_FILES
+# pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
+# usa no login. PIPELINE_IMAGE default = ANIME_IMAGE; DEPLOY_REGISTRY derivado do prefixo.
+PIPELINE_IMAGE=$PIPELINE_IMAGE
+DEPLOY_REGISTRY=$DEPLOY_REGISTRY
+DEPLOY_REGISTRY_USER=$DEPLOY_REGISTRY_USER
+DEPLOY_REGISTRY_TOKEN=$DEPLOY_REGISTRY_TOKEN
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
@@ -1419,7 +1458,7 @@ EOF
 mv .env.tmp .env
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' .env | sed 's/^/  /'
 
 # Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
 # --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o

@@ -78,7 +78,14 @@ services:
               "--executor-env", "DEPLOY_DIR",
               # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
               # command so' veria o base e nao acharia servico declarado num override
-              "--executor-env", "DEPLOY_FILES"]
+              "--executor-env", "DEPLOY_FILES",
+              # pipeline (DEPLOY_AUTO=1): a imagem que a captura resolve, o registry do login e
+              # as credenciais opcionais (registry publico nao usa). O token e' SEGREDO e fica no
+              # .env do host; aqui so' o name viaja, o valor vem do environment abaixo.
+              "--executor-env", "PIPELINE_IMAGE",
+              "--executor-env", "DEPLOY_REGISTRY",
+              "--executor-env", "DEPLOY_REGISTRY_USER",
+              "--executor-env", "DEPLOY_REGISTRY_TOKEN"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
@@ -136,6 +143,13 @@ services:
       - DEPLOY_DIR=${DEPLOY_DIR:-/stack}
       # lista dos -f do compose em /stack, na ordem do setup (o último override vence)
       - DEPLOY_FILES=${DEPLOY_FILES:-}
+      # pipeline (DEPLOY_AUTO=1): image capturada, registry e credenciais do login efêmero do
+      # deploy. O token e' SEGREDO (setup.sh o grava no .env e mascara no print); vazio = registry
+      # publico, sem login.
+      - PIPELINE_IMAGE=${PIPELINE_IMAGE:-}
+      - DEPLOY_REGISTRY=${DEPLOY_REGISTRY:-}
+      - DEPLOY_REGISTRY_USER=${DEPLOY_REGISTRY_USER:-}
+      - DEPLOY_REGISTRY_TOKEN=${DEPLOY_REGISTRY_TOKEN:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)
