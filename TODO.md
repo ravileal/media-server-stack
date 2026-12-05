@@ -45,5 +45,10 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
   - [x] Step 4 — done — GREEN medido: capture 45/45, local 39/39, deploy 59/59; `bash -n` nos quatro arquivos sem erro
   - [x] Step 5 — done — commit com paths explícitos; relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-2-report.md`
 - [ ] Task 3 — conector GitHub (media-stack)
+  - [x] Step 1 — done — teste com `git` falso: `ls-remote` → `commit`, `SOURCE_CHECKOUT=1` clona em temp, artefato `kind=source` com `ref/commit/path`, ref inválida → exit 1, token nunca em argv; prova: `bash executor/tests/pipeline-source-github.test.sh` com fake git, argv/env do git e saídas capturadas
+  - [x] Step 2 — done — RED medido: `bash executor/tests/pipeline-source-github.test.sh` → exit 1, `FAIL - .../scripts/pipeline-source-github.sh missing or not executable`; `bash -n` sem saída
+  - [x] Step 3 — done — `executor/scripts/pipeline-source-github.sh` implementado (token via `GIT_CONFIG_*` env, nunca argv; `ls-remote` → commit; clone opcional em temp; artefato `source` com 7 chaves)
+  - [x] Step 4 — done — GREEN medido: `pipeline-source-github.test.sh` 57/57; sem regressão `pipeline-capture.test.sh` 45/45, `pipeline-capture-local.test.sh` 39/39, `deploy.test.sh` 59/59; `bash -n` e `git diff --check` sem saída
+  - [x] Step 5 — done — commit com paths explícitos + relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-3-report.md`
 - [ ] Task 4 — build e consumo pelo deploy (media-stack)
 - [ ] Task 5 — declaração no render e prova (media-stack)
