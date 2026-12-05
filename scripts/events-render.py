@@ -16,14 +16,19 @@ no output com `--anime`. Sem a flag ele e' descartado, entao um deploy que nao r
 anime-tracker nao cita `download.*` nem o producer do hook do transmission — o resto do arquivo
 sai byte a byte igual ao de antes do bloco existir.
 
+O bloco `deploy` (topico `deploy.poll` + activity `deploy-poll`) segue a mesma regra: e' OPT-IN
+com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado e o output e' identico ao de
+antes do bloco existir.
+
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
-                           [--anime] [--without sonarr]
+                           [--anime] [--deploy] [--without sonarr]
 
 example:
   scripts/events-render.py scripts/events.json ./events.json --stack plex
   scripts/events-render.py scripts/events.json ./events.json --stack jellyfin --with translator
   scripts/events-render.py scripts/events.json ./events.json --stack plex --anime
+  scripts/events-render.py scripts/events.json ./events.json --stack plex --deploy
   scripts/events-render.py scripts/events.json ./events.json --stack plex --anime --without sonarr
 
 `--without <servico>` tira um servico do flavor mesmo ele estando em BASE_SERVICES: e' o caso do
@@ -72,6 +77,9 @@ COMMAND_SERVICE = {
     "transmission-remove": "transmission",
     # sampler de progresso: pergunta o retrato ao MESMO Transmission
     "anime-download-progress": "transmission",
+    # deploy: fala com o daemon do Docker, nao com um servico do stack; mapeado para `hub`
+    # (sempre presente) so' para o filtro por servico nunca dropar o command.
+    "deploy": "hub",
     "echo": "",
 }
 
@@ -111,6 +119,7 @@ def parse_args(argv):
     absent = []
     positional = []
     anime = False
+    deploy = False
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -126,29 +135,31 @@ def parse_args(argv):
             continue
         elif arg == "--anime":
             anime = True
+        elif arg == "--deploy":
+            deploy = True
         else:
             positional.append(arg)
         i += 1
-    return positional, stack, extras, absent, anime
+    return positional, stack, extras, absent, anime, deploy
 
 
-def merge_anime(data, anime):
-    """Acrescenta os topicos/producers/activities do bloco `anime` (so' com --anime)."""
+def merge_block(data, block):
+    """Acrescenta os topicos/producers/activities de um bloco opt-in (`anime` ou `deploy`)."""
     topics = data.setdefault("topics", {})
     producers = data.setdefault("producers", {})
-    for name, body in (anime.get("topics") or {}).items():
+    for name, body in (block.get("topics") or {}).items():
         if name in topics:
             print(f"   AVISO: topico {name} existe nos dois blocos — mantido o do bloco base")
             continue
         topics[name] = body
-    for name, body in (anime.get("producers") or {}).items():
+    for name, body in (block.get("producers") or {}).items():
         if name in producers:
             print(f"   AVISO: producer {name} existe nos dois blocos — mantido o do bloco base")
             continue
         producers[name] = body
-    # A agenda do bloco anime (o tick do sampler de progresso) entra como qualquer outra
-    # atividade: o hub reconcilia a chave `activities` no boot, nao no cliente.
-    activities = anime.get("activities") or []
+    # A agenda do bloco (o tick do sampler de progresso, o poll do deploy) entra como qualquer
+    # outra atividade: o hub reconcilia a chave `activities` no boot, nao no cliente.
+    activities = block.get("activities") or []
     if activities:
         destino = data.setdefault("activities", [])
         existentes = {a.get("slug") for a in destino}
@@ -202,7 +213,7 @@ def prune_activity_hooks(data, slugs, dropped):
 
 
 def main(argv):
-    positional, stack, extras, absent, anime_flag = parse_args(argv[1:])
+    positional, stack, extras, absent, anime_flag, deploy_flag = parse_args(argv[1:])
     if len(positional) != 2 or stack not in STACK_SERVICES:
         print(__doc__)
         return 2
@@ -213,14 +224,20 @@ def main(argv):
     present = (set(BASE_SERVICES) | STACK_SERVICES[stack] | set(extras)) - set(absent)
     data = json.loads(pathlib.Path(src).read_text())
 
-    # o bloco anime NUNCA vai cru para o output (o hub recusa config com secao unknown):
-    # ele e' descartado e, com --anime, fundido em topics/producers.
+    # os blocos opt-in NUNCA vao crus para o output (o hub recusa config com secao unknown):
+    # eles sao descartados e, com a flag, fundidos em topics/producers/activities.
     anime = data.pop("anime", None) or {}
+    deploy = data.pop("deploy", None) or {}
     if anime_flag:
         if anime:
-            merge_anime(data, anime)
+            merge_block(data, anime)
         else:
             print("   AVISO: --anime sem bloco `anime` no arquivo de entrada")
+    if deploy_flag:
+        if deploy:
+            merge_block(data, deploy)
+        else:
+            print("   AVISO: --deploy sem bloco `deploy` no arquivo de entrada")
 
     dropped = []
     for topic, body in (data.get("topics") or {}).items():
@@ -244,7 +261,7 @@ def main(argv):
 
     pathlib.Path(dst).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     print(f"== events: {dst} gerado (stack={stack}, servicos={' '.join(sorted(present))}"
-          f"{', anime=1' if anime_flag else ''})")
+          f"{', anime=1' if anime_flag else ''}{', deploy=1' if deploy_flag else ''})")
     if dropped:
         print(f"   {len(dropped)} subscriber(s) fora do flavor: " + ", ".join(dropped))
     else:

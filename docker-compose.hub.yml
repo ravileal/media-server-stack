@@ -64,7 +64,21 @@ services:
               # o torrent pra nao ressuscitar linha `cancelled` (T31.2-A). Vazio = gate DESLIGADO
               # e calado, que e' o caso de qualquer deploy sem ANIME=1 — o valor entra pelo
               # docker-compose.anime.yml, que aponta pro service irmao na media_net.
-              "--executor-env", "ANIME_API_URL"]
+              "--executor-env", "ANIME_API_URL",
+              # deploy (DEPLOY_AUTO=1): o directory do HOST do stack sobe READ-ONLY em /stack no
+              # container do command `deploy` — o script le o docker-compose.yml e o .env, nunca
+              # escreve no stack. O hub so' monta isso (e o socket) no container do subscriber
+              # que declara `docker: true`; nenhum outro command recebe esses dois mounts.
+              "--executor-stack-dir", "${DEPLOY_STACK_DIR:-}",
+              # projeto/servico/directory que o command usa no `docker compose`. O socket do
+              # daemon vai rw no container DESSE command porque e' ele que roda pull/up; o
+              # diretorio sobe ro porque e' entrada, nao destino.
+              "--executor-env", "DEPLOY_PROJECT",
+              "--executor-env", "DEPLOY_SERVICE",
+              "--executor-env", "DEPLOY_DIR",
+              # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
+              # command so' veria o base e nao acharia servico declarado num override
+              "--executor-env", "DEPLOY_FILES"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
@@ -113,6 +127,15 @@ services:
       # Vai por VARIAVEL e nao por flag de proposito — uma image antiga do hub ignora o que nao
       # conhece e continua subindo; uma flag desconhecida a derrubaria no boot.
       - HUB_EXECUTOR_SCRIPTS=${HUB_SCRIPTS_DIR:-}
+      # deploy (DEPLOY_AUTO=1): parametros do `docker compose` que o command `deploy` roda.
+      # DEPLOY_DIR e' o caminho DENTRO do container (o stack inteiro aparece em /stack); o
+      # DEPLOY_PROJECT/SERVICE dizem qual projeto e qual servico, e sao repassados ao executor
+      # por --executor-env. Vazio = o command sai 64 sem tocar em nada.
+      - DEPLOY_PROJECT=${DEPLOY_PROJECT:-}
+      - DEPLOY_SERVICE=${DEPLOY_SERVICE:-}
+      - DEPLOY_DIR=${DEPLOY_DIR:-/stack}
+      # lista dos -f do compose em /stack, na ordem do setup (o último override vence)
+      - DEPLOY_FILES=${DEPLOY_FILES:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # a config de events (versionada no repo, copiada pro directory do stack)

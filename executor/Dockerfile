@@ -23,8 +23,13 @@ FROM python:3.12-slim
 
 COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
 
+# docker CLI + compose plugin: the `deploy` command drives the host daemon through the
+# socket the hub mounts for subscribers that declare `docker: true`. They have to be in the
+# SAME apt layer as the rest — a separate RUN would add a layer for no reason. The base is
+# Debian (not Alpine), so the package names are the Debian ones: `docker-cli` ships the
+# client and `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash curl jq ca-certificates \
+ && apt-get install -y --no-install-recommends bash curl jq ca-certificates docker-cli docker-compose \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py

@@ -357,5 +357,40 @@
       }
     }
   },
+  "deploy": {
+    "topics": {
+      "deploy.poll": {
+        "description": "Clock of the auto-deploy: the activity `deploy-poll` publishes here every 15 min; the subscriber pulls the published image of one service and recreates only it",
+        "subscribers": [
+          {
+            "name": "deploy",
+            "kind": "command",
+            "command": "deploy",
+            "docker": true,
+            "timeout_ms": 900000
+          }
+        ]
+      }
+    },
+    "activities": [
+      {
+        "slug": "deploy-poll",
+        "name": "Deploy poll",
+        "topic": "deploy.poll",
+        "description": "Every 15 min: pulls the published image of DEPLOY_SERVICE and recreates only that container (up -d --no-deps); unchanged when the digest did not move",
+        "action": "publish_event",
+        "payload": {
+          "reason": "schedule"
+        },
+        "tags": [
+          "deploy"
+        ],
+        "schedule": {
+          "kind": "interval",
+          "interval_minutes": 15
+        }
+      }
+    ]
+  },
   "default_topic": "unclassified"
 }

@@ -3,9 +3,9 @@
 Image disposable que o [event-hub] usa para run **um** script por event.
 O container nasce, roda e morre — sem estado e com **um** mount: o directory de commands, que
 o hub monta read-only em `/scripts`. A network e definida pelo hub (`--executor-network`); a
-image traz `bash`, `python3`, `node`, `curl` e `jq` para os commands falarem com as APIs do
-stack — e **nenhum script**: escrever um command e' escrever um file no directory montado, nao
-reconstruir a image.
+image traz `bash`, `python3`, `node`, `curl`, `jq`, `docker` e o plugin `compose` — os dois
+ultimos existem para o command `deploy` falar com o daemon do host — e **nenhum script**: escrever
+um command e' escrever um file no directory montado, nao reconstruir a image.
 
 ## Como o hub chama
 
@@ -68,6 +68,7 @@ Variaveis opcionais de cada command:
 | `transmission-remove` | `ANIME_INPLACE` (`0`; `1` mantem o dado no `remove` — o payload e' o arquivo da biblioteca), `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_API_URL` (vazio = sem o criterio de hash da fila), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 | `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
+| `deploy` | `DEPLOY_PROJECT` (obrigatoria), `DEPLOY_SERVICE` (obrigatoria), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (`/stack/docker-compose.yml`; lista `:`-separada dos `-f` do compose, na ordem do setup) |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
 grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
@@ -96,6 +97,11 @@ foi feita, sai 0 com uma line explicando.
 | `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados (com `ANIME_INPLACE=1` mantém o dado, que é o arquivo da biblioteca); campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 | `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
+| `deploy` | `deploy.poll` (atividade `deploy-poll`, 15 min) | faz `docker compose pull` da imagem publicada de **um** servico e `up -d --no-deps` so' dele; termina com `deploy: unchanged` ou `deploy: recreated <id>`. Env: `DEPLOY_PROJECT` e `DEPLOY_SERVICE` (obrigatorias), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (lista `:`-separada dos `-f` do compose, na ordem do setup; default `/stack/docker-compose.yml`) |
+
+O command `deploy` e' o unico que precisa do Docker: o hub monta o socket (rw) e o directory do
+stack (ro, em `/stack`) **so'** no container descartavel do subscriber que declara `docker: true`.
+Por isso a image carrega `docker` + `compose`, e nenhum outro command herda esses mounts.
 
 ### `transmission-add`
 

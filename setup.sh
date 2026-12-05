@@ -357,6 +357,22 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   echo "   importer do anime-tracker e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
   exit 1
 fi
+
+# DEPLOY_AUTO=1 (opt-in): agenda a activity `deploy-poll` (a cada 15 min), que publica
+# `deploy.poll` e aciona o command `deploy` num container descartavel: `docker compose pull` +
+# `up -d --no-deps` de UM servico, a partir da imagem ja publicada. Preserva a flag do .env
+# anterior, como ANIME/SABLIER. Sem HUB=1 o bloco nem chega ao events.json (o render so' roda no
+# fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor que nao muda nada no deploy atual.
+if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
+  DEPLOY_AUTO="$(sed -n 's/^DEPLOY_AUTO=//p' .env | head -1)"
+fi
+DEPLOY_AUTO="${DEPLOY_AUTO:-0}"
+case "$DEPLOY_AUTO" in
+  0|1) ;;
+  *) echo "!! DEPLOY_AUTO must be 0 or 1 (got '$DEPLOY_AUTO')" >&2; exit 1 ;;
+esac
+export DEPLOY_AUTO
+
 # ANIME=1 estaciona o seerr (o tracker faz a busca/fila dele) e o Sablier existe para escalar
 # justamente esse servico para zero: as duas flags se contradizem. Falha aqui, com a saida na mao,
 # em vez de subir um Sablier com grupo vazio — ninguem percebe isso olhando o `up`.
@@ -575,6 +591,11 @@ if [ "$HUB" = "1" ]; then
   if [ "$ANIME" = "1" ]; then
     _events_extra+=(--with anime-tracker --anime --without sonarr)
   fi
+  # DEPLOY_AUTO=1 acrescenta o topico `deploy.poll`, a activity `deploy-poll` e o subscriber
+  # `deploy` (docker: true). Sem a flag o render descarta o bloco e o events.json sai identico.
+  if [ "$DEPLOY_AUTO" = "1" ]; then
+    _events_extra+=(--deploy)
+  fi
   python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
 
@@ -671,6 +692,25 @@ else
   PROJECT_NAMED=0
 fi
 export COMPOSE_PROJECT_NAME
+
+# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a activity `deploy-poll`
+# atualiza, e o directory do stack que o hub monta READ-ONLY em /stack no container do command.
+# DEPLOY_PROJECT default = o projeto deste proprio compose; DEPLOY_SERVICE default vazio (o
+# command sai 64 sem tocar em nada ate o operador escolher o servico); DEPLOY_STACK_DIR e' sempre
+# o directory absoluto de onde o setup roda (e' o caminho do HOST que o daemon resolve no mount).
+if [ -z "${DEPLOY_SERVICE:-}" ] && [ -f .env ]; then
+  DEPLOY_SERVICE="$(sed -n 's/^DEPLOY_SERVICE=//p' .env | head -1)"
+fi
+DEPLOY_PROJECT="${DEPLOY_PROJECT:-$COMPOSE_PROJECT_NAME}"
+DEPLOY_SERVICE="${DEPLOY_SERVICE:-}"
+DEPLOY_STACK_DIR="${DEPLOY_STACK_DIR:-$(pwd)}"
+case "$DEPLOY_STACK_DIR" in
+  /*) ;;
+  *) DEPLOY_STACK_DIR="$(pwd)/${DEPLOY_STACK_DIR#./}" ;;
+esac
+# DEPLOY_FILES (os -f do compose em /stack) e' derivado do COMPOSE_F mais abaixo, depois da
+# cadeia de overrides fechar.
+export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES
 
 # O executor do hub roda `docker run --network <nome>`: precisa do nome COMPLETO da rede, que o
 # Docker prefixa com o projeto. O default antigo era "media_net" cru, que so' existe se o projeto
@@ -892,6 +932,13 @@ export PLAYER PLAYER_BUILD_CONTEXT PLAYER_TRANSMISSION_URL PLAYER_TRANSLATOR_URL
 # heredoc `$( )` and backticks are expanded (and break the file's syntax).
 COMPOSE_FILE="$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')"
 export COMPOSE_FILE
+# DEPLOY_FILES: the SAME `-f` chain as paths INSIDE the executor container, where the stack
+# directory is mounted at /stack. `:`-separated and in the same order as COMPOSE_F — the last
+# override wins in compose, so reordering here would silently change the rendered stack. The
+# `deploy` command uses this instead of assuming docker-compose.yml alone, which does not know
+# the services declared only in an override (anime, hub, ...).
+DEPLOY_FILES="$(printf '%s' "$COMPOSE_FILE" | sed 's|^|/stack/|; s|:|:/stack/|g')"
+export DEPLOY_FILES
 if [ "$STACK" = "plex" ]; then
   echo ""
   echo "Plex: se ja tem servidor, deixe empty. Se for new, gere um codigo em"
@@ -1045,6 +1092,8 @@ case " $COMPOSE_F " in
       COMPOSE_F="$(printf '%s' "$COMPOSE_F" | sed 's| -f docker-compose\.mdns\.yml||')"
       COMPOSE_FILE="$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')"
       export COMPOSE_FILE
+      DEPLOY_FILES="$(printf '%s' "$COMPOSE_FILE" | sed 's|^|/stack/|; s|:|:/stack/|g')"
+      export DEPLOY_FILES
     fi
     ;;
 esac
@@ -1326,6 +1375,15 @@ HUB_IMAGE=$HUB_IMAGE
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
+# deploy (opt-in DEPLOY_AUTO=1): a activity deploy-poll publica de 15 em 15 min e o command
+# deploy faz docker compose pull + up -d --no-deps de UM servico, a partir da imagem publicada.
+# PROJECT default = o projeto do compose acima; SERVICE vazio = o command sai 64 sem tocar em
+# nada; STACK_DIR e' o caminho do HOST montado ro em /stack no container DESSE command.
+DEPLOY_AUTO=$DEPLOY_AUTO
+DEPLOY_PROJECT=$DEPLOY_PROJECT
+DEPLOY_SERVICE=$DEPLOY_SERVICE
+DEPLOY_STACK_DIR=$DEPLOY_STACK_DIR
+DEPLOY_FILES=$DEPLOY_FILES
 VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
