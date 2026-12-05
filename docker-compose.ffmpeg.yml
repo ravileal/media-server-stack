@@ -1,0 +1,42 @@
+# ffmpeg externo: overlay opt-in, ligado por PTBR_SUBS=1 ou PLAYER=1 no setup.sh.
+#
+# `ffmpeg-tools` e' one-shot: copia os binarios do build da imagem para o volume
+# nomeado `ffmpeg-bin` e sai 0. Player e translator so' iniciam depois
+# (service_completed_successfully) e montam o volume SOMENTE-LEITURA em
+# /opt/ffmpeg — os caminhos vem das env FFMPEG_BIN / FFPROBE_BIN geradas no .env.
+services:
+  ffmpeg-tools:
+    build:
+      context: .
+      dockerfile: ffmpeg-tools/Dockerfile
+    image: ffmpeg-tools:local
+    container_name: ${NAME_PREFIX:-}ffmpeg-tools
+    entrypoint: ["sh", "-c", "cp /opt/tools/* /opt/ffmpeg/ && chmod +x /opt/ffmpeg/ffmpeg /opt/ffmpeg/ffprobe && ls -l /opt/ffmpeg/"]
+    volumes:
+      - ffmpeg-bin:/opt/ffmpeg
+    networks:
+      - media_net
+    restart: "no"
+
+  player:
+    environment:
+      - FFMPEG_BIN=${FFMPEG_BIN:-/opt/ffmpeg/ffmpeg}
+      - FFPROBE_BIN=${FFPROBE_BIN:-/opt/ffmpeg/ffprobe}
+    volumes:
+      - ffmpeg-bin:/opt/ffmpeg:ro
+    depends_on:
+      ffmpeg-tools:
+        condition: service_completed_successfully
+
+  translator:
+    environment:
+      - FFMPEG_BIN=${FFMPEG_BIN:-/opt/ffmpeg/ffmpeg}
+      - FFPROBE_BIN=${FFPROBE_BIN:-/opt/ffmpeg/ffprobe}
+    volumes:
+      - ffmpeg-bin:/opt/ffmpeg:ro
+    depends_on:
+      ffmpeg-tools:
+        condition: service_completed_successfully
+
+volumes:
+  ffmpeg-bin:

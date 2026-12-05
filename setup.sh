@@ -881,6 +881,12 @@ export INGRESS_TRACKER_ALIAS INGRESS_NGINX_ALIAS
 [ "${MDNS:-1}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.mdns.yml"
 # PTBR_SUBS=1: overlay do translator (traduz a subtitle embutida EN->PT-BR no import). Vale nos
 # dois flavors: antes o service vivia no overlay do jellyfin e nao existia em stack Plex.
+# ffmpeg externo: so' entra na cadeia quando ha' algum consumer (translator ou player); o service
+# one-shot popula o volume e os dois leem /opt/ffmpeg somente-leitura. Entra ANTES dos overlays
+# dos consumers para que o depends_on deles referencie um service ja' declarado.
+if [ "${PTBR_SUBS:-0}" = "1" ] || [ "${PLAYER:-0}" = "1" ]; then
+  COMPOSE_F="$COMPOSE_F -f docker-compose.ffmpeg.yml"
+fi
 [ "${PTBR_SUBS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"
 # PLAYER=1: overlay do player (HLS atras do ingress, sem porta publicada). Entra depois do
 # translator porque o `depends_on` dele aponta para o service `translator`, que o overlay acima
@@ -1411,6 +1417,10 @@ PLEX_CLAIM=$PLEX_CLAIM
 JELLYFIN_PASSWORD=$JELLYFIN_PASSWORD
 LITEFIN_PLUGIN=$LITEFIN_PLUGIN
 PTBR_SUBS=$PTBR_SUBS
+# ffmpeg externo: os paths absolutos dentro do volume ffmpeg-bin, montado :ro nos consumers.
+# Ficam no .env (gerado) para um docker compose up avulso interpolar os mesmos valores do setup.
+FFMPEG_BIN=/opt/ffmpeg/ffmpeg
+FFPROBE_BIN=/opt/ffmpeg/ffprobe
 # player do torrent (opt-in PLAYER=1): exige PTBR_SUBS=1; vem com o TOKEN e as vars do service
 PLAYER=$PLAYER$_player_env
 NAME_PREFIX=$NAME_PREFIX
