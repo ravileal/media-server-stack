@@ -1,9 +1,9 @@
 #!/bin/bash
 # ============================================================
-# deploy.sh — hub-executor command (topic deploy.poll)
+# deploy.sh — hub-executor command (topic pipeline.deployable)
 #
 # Updates ONE service of this stack from its already-published image. The
-# activity `deploy-poll` publishes `deploy.poll` on an interval; the hub runs
+# activity `pipeline-poll` publishes `pipeline.deployable` on an interval; the hub runs
 # this command in the disposable executor container, which for subscribers
 # that declare `docker: true` gets:
 #   - the Docker socket, read-write (so compose can act on the host daemon);
@@ -26,20 +26,31 @@
 # Env (never hardcoded):
 #   DEPLOY_PROJECT  (required) compose project name (`docker compose -p`)
 #   DEPLOY_SERVICE  (required) service to pull and recreate
-#   DEPLOY_DIR      (default /stack) stack directory INSIDE the container
+#   DEPLOY_STACK_DIR (required) stack directory ON THE HOST — compose resolves relative
+#                   binds in the files against it, so it must be the host path even though
+#                   this container cannot see that directory
+#   DEPLOY_DIR      (default /stack) stack directory INSIDE the container (compose files)
 #   DEPLOY_FILES    (default "$DEPLOY_DIR/docker-compose.yml") compose files INSIDE the
 #                   container, `:`-separated, in the same order the setup passes to compose
 #   DEPLOY_REGISTRY      registry host for `docker login` (required with credentials)
 #   DEPLOY_REGISTRY_USER registry user; log in only when user AND token are both set
 #   DEPLOY_REGISTRY_TOKEN registry token, piped to `docker login --password-stdin`
 #
+# Why two directories: the executor container reads the compose files and the .env from
+# /stack (read-only mount), but compose still has to resolve the relative binds inside
+# those files (`./anime-data`, ...) against the HOST path the daemon will see. Pointing
+# --project-directory at /stack turned `./anime-data` into a host path under /stack and
+# mounted an empty directory, so the service crash-looped on SQLITE_CANTOPEN. Hence
+# --project-directory "$DEPLOY_STACK_DIR" and `--env-file /stack/.env` explicitly, so the
+# vars come from the mounted file and never from whatever cwd the container starts in.
+#
 # Registry login is ephemeral by design: the executor container is disposable, so the
 # credentials are used once for this pull and die with the container. The token comes
 # from the environment and is written to `docker login`'s stdin, never to argv or disk.
 #
 # Flow (all through the same compose invocation):
-#   docker compose -p "$DEPLOY_PROJECT" --project-directory "$DEPLOY_DIR" \
-#     -f <entry> [-f <entry> ...] ...
+#   docker compose -p "$DEPLOY_PROJECT" --project-directory "$DEPLOY_STACK_DIR" \
+#     --env-file "$DEPLOY_DIR/.env" -f <entry> [-f <entry> ...] ...
 #   1. current container of the service (`ps -q`) and its image id;
 #   2. `pull "$DEPLOY_SERVICE"`;
 #   3. `up -d --no-deps "$DEPLOY_SERVICE"`;
@@ -52,7 +63,8 @@
 #
 # Exit codes:
 #   0  success (updated or already current)
-#   64 invalid invocation: DEPLOY_PROJECT or DEPLOY_SERVICE missing; nothing touched
+#   64 invalid invocation: DEPLOY_PROJECT, DEPLOY_SERVICE or DEPLOY_STACK_DIR missing;
+#      nothing touched
 #   1  docker/compose failure (pull, up or inspect) — the hub retries
 # ============================================================
 set -euo pipefail
@@ -60,6 +72,7 @@ set -euo pipefail
 PROJECT="${DEPLOY_PROJECT:-}"
 SERVICE="${DEPLOY_SERVICE:-}"
 DIR="${DEPLOY_DIR:-/stack}"
+HOST_DIR="${DEPLOY_STACK_DIR:-}"
 
 missing=""
 if [ -z "$PROJECT" ]; then
@@ -72,13 +85,21 @@ if [ -z "$SERVICE" ]; then
     missing="DEPLOY_SERVICE"
   fi
 fi
+if [ -z "$HOST_DIR" ]; then
+  if [ -n "$missing" ]; then
+    missing="$missing, DEPLOY_STACK_DIR"
+  else
+    missing="DEPLOY_STACK_DIR"
+  fi
+fi
 if [ -n "$missing" ]; then
   echo "deploy: missing $missing (nothing touched)" >&2
   exit 64
 fi
 
-# Every compose call goes through here: one project, one directory, every file the setup used.
-# The `-f` order is preserved: compose applies them left to right and the last override wins.
+# Every compose call goes through here: one project, the HOST directory for path
+# resolution, the mounted env file, every file the setup used. The `-f` order is
+# preserved: compose applies them left to right and the last override wins.
 FILES="${DEPLOY_FILES:-$DIR/docker-compose.yml}"
 compose_files=()
 IFS=':' read -r -a _files <<< "$FILES"
@@ -88,7 +109,8 @@ for _f in "${_files[@]}"; do
   fi
 done
 compose() {
-  docker compose -p "$PROJECT" --project-directory "$DIR" "${compose_files[@]}" "$@"
+  docker compose -p "$PROJECT" --project-directory "$HOST_DIR" --env-file "$DIR/.env" \
+    "${compose_files[@]}" "$@"
 }
 
 image_id_of() { # image_id_of <container-id>
@@ -100,7 +122,7 @@ short_id() { # short_id <image-id> — strip the sha256: prefix, keep the 12 hex
   printf '%s' "${id:0:12}"
 }
 
-echo "deploy: project=$PROJECT service=$SERVICE dir=$DIR" >&2
+echo "deploy: project=$PROJECT service=$SERVICE dir=$DIR host=$HOST_DIR" >&2
 
 before_container="$(compose ps -q "$SERVICE")"
 before_image=""

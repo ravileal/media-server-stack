@@ -19,7 +19,10 @@
 #   unchanged        same image before/after: rc 0, stdout `deploy: unchanged`
 #   recreated        new image after up: rc 0, stdout `deploy: recreated <12 hex>`
 #   order            login -> pull -> up; every up has --no-deps and the service
+#   paths            every compose call uses --project-directory <host dir> and
+#                    --env-file /stack/.env (relative binds resolve on the host)
 #   no-service       DEPLOY_SERVICE empty: rc 64, docker never invoked
+#   no-stack-dir     DEPLOY_STACK_DIR empty: rc 64, docker never invoked
 #   token-stdin      the token is in the login stdin, never in any argv
 #   no-credentials   neither registry user nor token: no login, pull/up still run
 #   partial-creds    only the user: still no login
@@ -34,6 +37,8 @@ SCRIPT="$HERE/../scripts/deploy.sh"
 
 SERVICE="anime-tracker-api"
 PROJECT="media"
+DIR="/stack"
+HOST_DIR="/host/stack"
 REGISTRY="ghcr.io"
 USER="ravileal"
 TOKEN="s3cr3t-registry-token"
@@ -143,8 +148,11 @@ run_deploy() { # run_deploy <VAR=value>...
   RC=0
   (
     # Clean slate per case: no variable leaks from the caller or a prior run.
-    unset DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_DIR DEPLOY_FILES \
+    unset DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_DIR DEPLOY_STACK_DIR DEPLOY_FILES \
       DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
+    # The host stack dir is required by the script; cases that need it missing
+    # override this default with an empty assignment.
+    export DEPLOY_STACK_DIR="$HOST_DIR"
     for assignment in "$@"; do
       export "$assignment"
     done
@@ -239,6 +247,25 @@ else
   ok "order: every up carries --no-deps and the named service"
 fi
 
+# The project directory must be the HOST path: compose resolves relative binds
+# in the files against it. The files themselves stay inside the container (/stack).
+compose_calls=$(grep '^argv compose ' "$STATE/argv.log")
+if [ -n "$compose_calls" ] && [ -z "$(printf '%s\n' "$compose_calls" | grep -v -- "--project-directory $HOST_DIR ")" ]; then
+  ok "paths: every compose call uses --project-directory $HOST_DIR"
+else
+  fail "paths: a compose call lacks '--project-directory $HOST_DIR'"
+fi
+if [ -n "$compose_calls" ] && [ -z "$(printf '%s\n' "$compose_calls" | grep -v -- "--env-file $DIR/.env ")" ]; then
+  ok "paths: every compose call uses --env-file $DIR/.env"
+else
+  fail "paths: a compose call lacks '--env-file $DIR/.env'"
+fi
+if printf '%s\n' "$compose_calls" | grep -q -- "--project-directory $DIR "; then
+  fail "paths: the container dir was used as project-directory"
+else
+  ok "paths: the container dir is not the project-directory"
+fi
+
 # ---------- 4. missing service: invalid invocation, docker untouched ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
@@ -254,7 +281,29 @@ else
   ok "no-service: docker never invoked"
 fi
 
-# ---------- 5. the token reaches login on stdin, never argv ----------
+# ---------- 5. missing host stack dir: invalid invocation, docker untouched ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_STACK_DIR= \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "no-stack-dir" 64
+expect_empty_stdout "no-stack-dir"
+if grep -q "DEPLOY_STACK_DIR" "$ERR"; then
+  ok "no-stack-dir: stderr names DEPLOY_STACK_DIR"
+else
+  fail "no-stack-dir: stderr does not name DEPLOY_STACK_DIR"
+fi
+if [ -s "$STATE/argv.log" ]; then
+  fail "no-stack-dir: docker was invoked: $(cat "$STATE/argv.log")"
+else
+  ok "no-stack-dir: docker never invoked"
+fi
+
+# ---------- 6. the token reaches login on stdin, never argv ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -283,7 +332,7 @@ else
   ok "token-stdin: the token is in no argv, stdout or stderr"
 fi
 
-# ---------- 6. no credentials: no login, pull/up still run ----------
+# ---------- 7. no credentials: no login, pull/up still run ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -302,7 +351,7 @@ else
   fail "no-credentials: pull/up missing ('$(calls | tr '\n' ' ')')"
 fi
 
-# ---------- 7. only the user: still no login ----------
+# ---------- 8. only the user: still no login ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -316,7 +365,7 @@ else
   ok "partial-creds: no login"
 fi
 
-# ---------- 8. pull failure: rc 1, no state line, no up ----------
+# ---------- 9. pull failure: rc 1, no state line, no up ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 touch "$STATE/fail-pull"
 run_deploy \
