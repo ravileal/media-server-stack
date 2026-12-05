@@ -18,6 +18,12 @@
 #   success            digest parsed, run_id from EVENT_HUB_EVENT_ID, registry
 #                      and image echoed back, DEFAULT pipeline name
 #   custom-name        PIPELINE_NAME and DEPLOY_REGISTRY are honoured
+#   anonymous          no credentials: anonymous token request, success contract,
+#                      token GET carries NO Authorization header
+#   anonymous-401      no credentials and the registry refuses anonymous: 1,
+#                      empty stdout, no manifest request
+#   partial-user       only DEPLOY_REGISTRY_USER: 1 before any request
+#   partial-token      only DEPLOY_REGISTRY_TOKEN: 1 before any request
 #   no-image           PIPELINE_IMAGE empty: 64, empty stdout
 #   no-run-id          EVENT_HUB_EVENT_ID empty: 64, empty stdout
 #   local-tag          image without "/": 64, empty stdout
@@ -75,9 +81,9 @@ trap cleanup EXIT
 
 # Pick a free loopback port, then start the fake registry on it.
 PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
-write_config() { # write_config <user> <token> [fail]
-  printf '{"user":"%s","token":"%s","bearer":"%s","digest":"%s","fail":%s}\n' \
-    "$1" "$2" "$BEARER" "$DIGEST" "${3:-0}" >"$STATE/config.json"
+write_config() { # write_config <user> <token> [fail] [allow_anonymous]
+  printf '{"user":"%s","token":"%s","bearer":"%s","digest":"%s","fail":%s,"allow_anonymous":%s}\n' \
+    "$1" "$2" "$BEARER" "$DIGEST" "${3:-0}" "${4:-0}" >"$STATE/config.json"
 }
 write_config "$USER" "$TOKEN"
 : >"$STATE/requests.jsonl"
@@ -213,7 +219,90 @@ check_json "custom-name: PIPELINE_NAME and DEPLOY_REGISTRY are honoured" "$(cat 
   '.pipeline == $name and .registry == $registry' \
   --arg name "my-pipeline" --arg registry "$REGISTRY"
 
-# ---------- 3. missing image ----------
+# ---------- 3. anonymous success: no credentials, public registry ----------
+write_config "$USER" "$TOKEN" 0 1
+: >"$STATE/requests.jsonl"
+run_capture \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  PIPELINE_IMAGE="$IMAGE" \
+  PIPELINE_REGISTRY_URL="http://127.0.0.1:$PORT" \
+  PIPELINE_CURL="$STATE/curl"
+expect_rc "anonymous" 0
+if [ "$(wc -l <"$OUT")" = "1" ]; then
+  ok "anonymous: exactly one stdout line"
+else
+  fail "anonymous: stdout has $(wc -l <"$OUT") lines"
+fi
+check_json "anonymous: same capture contract with no credentials" "$(cat "$OUT")" \
+  '. as $o
+   | $o.run_id == $run_id and $o.pipeline == "anime-tracker"
+     and $o.stage == "capture" and $o.image == $image
+     and $o.registry == $registry and $o.digest == $digest
+     and $o.status == "found"' \
+  --arg run_id "$RUN_ID" --arg image "$IMAGE" \
+  --arg registry "$REGISTRY" --arg digest "$DIGEST"
+anon_token_req=$(jq -c 'select(.method == "GET" and (.path | startswith("/token")))' "$STATE/requests.jsonl" | tail -n1)
+anon_manifest_req=$(jq -c 'select(.method == "HEAD")' "$STATE/requests.jsonl" | tail -n1)
+check_json "anonymous: token GET carries NO Authorization header" "$anon_token_req" \
+  '.headers.authorization == ""'
+check_json "anonymous: manifest HEAD still carries the Bearer token" "$anon_manifest_req" \
+  '.headers.authorization == $want' --arg want "Bearer $BEARER"
+
+# ---------- 4. anonymous refused: 401, no event ----------
+write_config "$USER" "$TOKEN" 0 0
+: >"$STATE/requests.jsonl"
+run_capture \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  PIPELINE_IMAGE="$IMAGE" \
+  PIPELINE_REGISTRY_URL="http://127.0.0.1:$PORT" \
+  PIPELINE_CURL="$STATE/curl"
+expect_rc "anonymous-401" 1
+expect_empty_stdout "anonymous-401"
+expect_stderr "anonymous-401"
+check_json "anonymous-401: token endpoint answered 401" \
+  "$(jq -c 'select(.method == "GET" and (.path | startswith("/token")))' "$STATE/requests.jsonl" | tail -n1)" \
+  '.status == 401'
+if jq -e 'select(.method == "HEAD")' "$STATE/requests.jsonl" >/dev/null 2>&1; then
+  fail "anonymous-401: no manifest request after the failed token"
+else
+  ok "anonymous-401: no manifest request after the failed token"
+fi
+
+# ---------- 5. half a credential: ambiguous, rejected before any request ----------
+: >"$STATE/requests.jsonl"
+run_capture \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  PIPELINE_IMAGE="$IMAGE" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  PIPELINE_REGISTRY_URL="http://127.0.0.1:$PORT" \
+  PIPELINE_CURL="$STATE/curl"
+expect_rc "partial-user" 1
+expect_empty_stdout "partial-user"
+expect_stderr "partial-user"
+if [ -s "$STATE/requests.jsonl" ]; then
+  fail "partial-user: no registry request before rejecting"
+else
+  ok "partial-user: no registry request before rejecting"
+fi
+
+: >"$STATE/requests.jsonl"
+run_capture \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  PIPELINE_IMAGE="$IMAGE" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN" \
+  PIPELINE_REGISTRY_URL="http://127.0.0.1:$PORT" \
+  PIPELINE_CURL="$STATE/curl"
+expect_rc "partial-token" 1
+expect_empty_stdout "partial-token"
+expect_stderr "partial-token"
+if [ -s "$STATE/requests.jsonl" ]; then
+  fail "partial-token: no registry request before rejecting"
+else
+  ok "partial-token: no registry request before rejecting"
+fi
+write_config "$USER" "$TOKEN"
+
+# ---------- 6. missing image ----------
 run_capture \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
   PIPELINE_REGISTRY_URL="http://127.0.0.1:$PORT" \
@@ -221,7 +310,7 @@ run_capture \
 expect_rc "no-image" 64
 expect_empty_stdout "no-image"
 
-# ---------- 4. missing run id ----------
+# ---------- 7. missing run id ----------
 run_capture \
   PIPELINE_IMAGE="$IMAGE" \
   DEPLOY_REGISTRY_USER="$USER" \
@@ -231,7 +320,7 @@ run_capture \
 expect_rc "no-run-id" 64
 expect_empty_stdout "no-run-id"
 
-# ---------- 5. local tag, no "/" ----------
+# ---------- 8. local tag, no "/" ----------
 run_capture \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
   PIPELINE_IMAGE="anime-tracker-api:latest" \
@@ -242,7 +331,7 @@ run_capture \
 expect_rc "local-tag" 64
 expect_empty_stdout "local-tag"
 
-# ---------- 6. wrong credential ----------
+# ---------- 9. wrong credential ----------
 : >"$STATE/requests.jsonl"
 run_capture \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
@@ -263,7 +352,7 @@ else
   ok "bad-credential: no manifest request after the failed token"
 fi
 
-# ---------- 7. manifest 401 with good credentials ----------
+# ---------- 10. manifest 401 with good credentials ----------
 write_config "$USER" "$TOKEN" 1
 run_capture \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
@@ -277,14 +366,14 @@ expect_empty_stdout "registry-fail"
 expect_stderr "registry-fail"
 write_config "$USER" "$TOKEN"
 
-# ---------- 8. the token is in no argv, stdout or stderr of ANY run ----------
+# ---------- 11. the token is in no argv, stdout or stderr of ANY run ----------
 if grep -Fq -- "$TOKEN" "$STATE/curl-argv.log" "$STATE/all-output.log"; then
   fail "token-absent: the token leaked into argv/stdout/stderr"
 else
   ok "token-absent: not in any curl argv, stdout or stderr"
 fi
 
-# ---------- 9. request shape ----------
+# ---------- 12. request shape ----------
 : >"$STATE/requests.jsonl"
 run_capture \
   EVENT_HUB_EVENT_ID="$RUN_ID" \

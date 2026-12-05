@@ -7,7 +7,7 @@
 # Reads <state-dir>/config.json on EVERY request, so a test case flips a knob
 # by rewriting the file:
 #   {"user": "...", "token": "...", "bearer": "test-bearer",
-#    "digest": "sha256:<64 hex>", "fail": 0}
+#    "digest": "sha256:<64 hex>", "fail": 0, "allow_anonymous": 0}
 #
 # Appends one JSON line per request to <state-dir>/requests.jsonl, with the
 # method, the path and the two headers the capture contract turns on:
@@ -15,8 +15,9 @@
 #    "headers":{"accept":"...","authorization":"Bearer ..."}}
 #
 # Routes, just enough for the capture flow:
-#   GET  /token?...   requires Authorization: Basic <user:token>; 401 without it,
-#                     200 {"token": <bearer>} with it.
+#   GET  /token?...   requires Authorization: Basic <user:token>, or no header
+#                     at all when allow_anonymous=1; 401 otherwise, 200
+#                     {"token": <bearer>} when accepted.
 #   HEAD /v2/<owner>/<repo>/manifests/<tag>
 #                     requires Authorization: Bearer <bearer>; 200 with
 #                     Docker-Content-Digest: <digest>, or 401 when the state file
@@ -84,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {})
             return
         cfg = config()
-        if not self.basic_ok(cfg):
+        if not (cfg.get("allow_anonymous") or self.basic_ok(cfg)):
             self.reply(401, {"WWW-Authenticate": 'Basic realm="registry"'})
             return
         body = json.dumps({"token": cfg.get("bearer", "test-bearer")}).encode()

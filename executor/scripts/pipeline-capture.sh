@@ -7,25 +7,30 @@
 # asks the registry for the manifest of the tag the deploy will pull. The
 # output object becomes the `pipeline.deployable` event that `deploy` consumes.
 #
-# The command only resolves the artifact and validates the credential; it does
-# not decide whether anything changed. `deploy.sh` compares the container image
-# id before and after, so an unchanged tag is detected there.
+# The command only resolves the artifact (and validates the credential when one
+# is configured); it does not decide whether anything changed. `deploy.sh`
+# compares the container image id before and after, so an unchanged tag is
+# detected there.
 #
 # Env (never hardcoded):
 #   PIPELINE_IMAGE         (required) image ref, registry/owner/repo[:tag]
 #   EVENT_HUB_EVENT_ID     (required) id of the pipeline.requested event = run_id
 #   PIPELINE_NAME          (default anime-tracker) pipeline field of the output
 #   DEPLOY_REGISTRY        (default: first path segment of PIPELINE_IMAGE)
-#   DEPLOY_REGISTRY_USER   (required) registry user for Basic auth
-#   DEPLOY_REGISTRY_TOKEN  (required) registry token; only ever written to the
-#                          curl config on STDIN, never to argv, stdout or stderr
+#   DEPLOY_REGISTRY_USER   (optional) registry user for Basic auth; set it
+#   DEPLOY_REGISTRY_TOKEN  (optional) together with the token. Both set ->
+#                          Basic auth; neither -> anonymous token request; only
+#                          one of the two -> exit 1. The token is only ever
+#                          written to the curl config on STDIN, never to argv,
+#                          stdout or stderr
 #   PIPELINE_REGISTRY_URL  (default https://<registry>) base URL; tests point
 #                          this at a fake registry
 #   PIPELINE_CURL          (default curl) curl binary/stand-in
 #
 # Flow:
 #   1. GET  <base>/token?service=<registry>&scope=repository:<repo>:pull with
-#      Basic auth via `curl --config -` (credential on stdin);
+#      Basic auth when credentials are set, anonymously when they are not, via
+#      `curl --config -` (any credential stays on stdin);
 #   2. HEAD <base>/v2/<repo>/manifests/<tag> with Bearer auth and Accept for
 #      BOTH the OCI index and the docker manifest list/v2 manifests, also via
 #      `curl --config -`; the digest comes from the `Docker-Content-Digest`
@@ -40,8 +45,9 @@
 #   64 invalid env: no PIPELINE_IMAGE or no EVENT_HUB_EVENT_ID, or an image
 #      without a registry/owner part (a bare local tag is not deployable);
 #      nothing is published and no request is made
-#   1  auth/network/parse failure (token endpoint, manifest request, missing or
-#      malformed digest); nothing is published
+#   1  auth/network/parse failure (token endpoint refused, manifest request,
+#      half-configured credentials, missing or malformed digest); nothing is
+#      published
 # ============================================================
 set -euo pipefail
 
@@ -100,19 +106,15 @@ if [ -z "$REPO" ] || [ -z "$TAG" ]; then
   exit 64
 fi
 
-missing=""
-if [ -z "$REGISTRY_USER" ]; then
-  missing="DEPLOY_REGISTRY_USER"
+# Credentials are optional: a public registry answers the token endpoint
+# anonymously. Half a credential is ambiguous, so it is rejected before any
+# request instead of silently falling back to anonymous.
+if [ -n "$REGISTRY_USER" ] && [ -z "$REGISTRY_TOKEN" ]; then
+  log "DEPLOY_REGISTRY_USER is set but DEPLOY_REGISTRY_TOKEN is empty (set both or neither); nothing published"
+  exit 1
 fi
-if [ -z "$REGISTRY_TOKEN" ]; then
-  if [ -n "$missing" ]; then
-    missing="$missing, DEPLOY_REGISTRY_TOKEN"
-  else
-    missing="DEPLOY_REGISTRY_TOKEN"
-  fi
-fi
-if [ -n "$missing" ]; then
-  log "missing $missing (registry auth is required; nothing published)"
+if [ -z "$REGISTRY_USER" ] && [ -n "$REGISTRY_TOKEN" ]; then
+  log "DEPLOY_REGISTRY_TOKEN is set but DEPLOY_REGISTRY_USER is empty (set both or neither); nothing published"
   exit 1
 fi
 
@@ -130,12 +132,23 @@ cfg_escape() { # cfg_escape <value>
 }
 
 TOKEN_URL="$BASE/token?service=$REGISTRY&scope=repository:$REPO:pull"
-TOKEN_CFG=$(printf 'user = "%s"\nurl = "%s"\nsilent\nshow-error\nfail\n' \
-  "$(cfg_escape "$REGISTRY_USER:$REGISTRY_TOKEN")" \
-  "$(cfg_escape "$TOKEN_URL")")
+if [ -n "$REGISTRY_USER" ]; then
+  TOKEN_CFG=$(printf 'user = "%s"\nurl = "%s"\nsilent\nshow-error\nfail\n' \
+    "$(cfg_escape "$REGISTRY_USER:$REGISTRY_TOKEN")" \
+    "$(cfg_escape "$TOKEN_URL")")
+else
+  # No user line at all: curl sends no Authorization header, which is what a
+  # public registry expects from an anonymous pull.
+  TOKEN_CFG=$(printf 'url = "%s"\nsilent\nshow-error\nfail\n' \
+    "$(cfg_escape "$TOKEN_URL")")
+fi
 
 if ! token_json=$(printf '%s' "$TOKEN_CFG" | "$CURL" --config -); then
-  log "token request failed for $REGISTRY (check DEPLOY_REGISTRY_USER/DEPLOY_REGISTRY_TOKEN)"
+  if [ -n "$REGISTRY_USER" ]; then
+    log "token request failed for $REGISTRY (check DEPLOY_REGISTRY_USER/DEPLOY_REGISTRY_TOKEN)"
+  else
+    log "token request failed for $REGISTRY (anonymous access refused; set DEPLOY_REGISTRY_USER/DEPLOY_REGISTRY_TOKEN for a private image)"
+  fi
   exit 1
 fi
 if ! TOKEN=$(printf '%s' "$token_json" | jq -r '.token // empty' 2>/dev/null); then
