@@ -54,4 +54,6 @@ class EventsRenderTest(unittest.TestCase):
                 cwd=ROOT, check=True, capture_output=True, text=True)
             data = json.loads(out.read_text())
         self.assertIn("pipeline-capture", data["topics"]["pipeline.requested"]["subscribers"][0]["name"])
-        self.assertIsNotNone([a for a in data["activities"] if a["slug"] == "pipeline-poll"])
+        polls = [a for a in data["activities"] if a["slug"] == "pipeline-poll"]
+        self.assertEqual(len(polls), 1)
+        self.assertEqual(polls[0]["topic"], "pipeline.requested")
