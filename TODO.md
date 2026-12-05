@@ -21,7 +21,7 @@ Plano M2a: `docs/superpowers/plans/2026-12-05-pipeline-engine-m2a.md`
 - [ ] Task 3 — worker do motor com retry/outputs/recovery (event-hub)
 - [ ] Task 4 — gatilho por activity e API manual (event-hub)
 - [ ] Task 5 — API de leitura de pipelines/runs (event-hub)
-- [ ] Task 6 — render do media-stack com `pipelines`
+- [x] Task 6 — done — render do media-stack com `pipelines` — prova: teste vermelho antes (4 falhas/erro, 2 ok), depois `python3 -m unittest scripts/tests/test_events_render.py` 6/6 OK; `--deploy` gera 14 tópicos (11 base + 3 observáveis), pipeline `anime-tracker` com `capture`/`deploy` e env exato, `pipeline-poll` sem tópico sobrevive ao prune, nenhum subscriber estático; sem `--deploy` byte-idêntico; `bash executor/tests/deploy.test.sh` 59/59, `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash scripts/tests/pipeline-env.test.sh` 20/20; boot do hub com config renderizada aceito (14 tópicos, 1 pipeline)
 - [ ] Task 7 — rollout no anime2 e prova
 
 Depois: M2b UI, M2c build/conectores, M2d secret por etapa. Blue/green no backlog P2 #18.

@@ -16,11 +16,12 @@ no output com `--anime`. Sem a flag ele e' descartado, entao um deploy que nao r
 anime-tracker nao cita `download.*` nem o producer do hook do transmission — o resto do arquivo
 sai byte a byte igual ao de antes do bloco existir.
 
-O bloco `deploy` (topicos `pipeline.requested`/`pipeline.deployable` + activity `pipeline-poll`)
-segue a mesma regra: e' OPT-IN com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado
-e o output e' identico ao de antes do bloco existir. A cadeia e' o poll publicando em
-`pipeline.requested`, o `pipeline-capture` capturando o digest e publicando em `pipeline.deployable`,
-e o `deploy` recriando so' o servico que mudou.
+O bloco `deploy` (topicos observaveis `pipeline.requested`/`pipeline.deployable`/
+`pipeline.run.finished`, o pipeline `anime-tracker` e a activity `pipeline-poll`) segue a mesma
+regra: e' OPT-IN com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado e o output
+e' identico ao de antes do bloco existir. Com a flag as etapas do pipeline (captura do digest e
+recriacao do servico) rodam no motor do hub; os topicos existem so' para observabilidade, sem
+subscriber estatico — dois donos da cadeia fariam capture/deploy rodarem duas vezes.
 
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
@@ -47,9 +48,11 @@ Servico exigido por subscriber:
 Depois do filtro por servico, duas regras cuidam da AGENDA (chave `activities`) e de quem a
 aciona — sao o mesmo problema do flavor ANIME=1, que estaciona o Sonarr:
 
-  1. Atividade cujo topico ficou sem subscriber sai. Publicar num topico sem ninguem e' trabalho
-     sem efeito: o relogio bateria uma vez por minuto numa entrega inexistente. Topico vazio por
-     desenho (ex.: `download.progress`) continua legitimo — a regra vale so' para atividade.
+  1. Atividade `publish_event` cujo topico ficou sem subscriber sai. Publicar num topico sem
+     ninguem e' trabalho sem efeito: o relogio bateria uma vez por minuto numa entrega inexistente.
+     Topico vazio por desenho (ex.: `download.progress`) continua legitimo — a regra vale so' para
+     atividade. Atividade `run_pipeline` nao publica e nao tem topico: sobrevive ao prune (o hub
+     valida o slug da pipeline e o action no boot).
   2. Subscriber `webhook` que aponta para uma atividade ausente sai. A url e' parseada e casa
      `/activities/<slug>/(resume|run|pause)`; se `<slug>` nao esta' mais na agenda, o POST viraria
      404 + retry a cada grab. Sem atividade declarada nao ha' o que acionar.
@@ -81,6 +84,8 @@ COMMAND_SERVICE = {
     "anime-download-progress": "transmission",
     # captura e deploy: falam com o registry e com o daemon do Docker, nao com um servico do
     # stack; mapeados para `hub` (sempre presente) para o filtro por servico nunca dropar.
+    # No M2a sao commands das etapas do pipeline, nao subscribers — a entrada fica para
+    # configuracoes antigas que ainda os declarem como subscriber.
     "pipeline-capture": "hub",
     "deploy": "hub",
     "echo": "",
@@ -147,7 +152,7 @@ def parse_args(argv):
 
 
 def merge_block(data, block):
-    """Acrescenta os topicos/producers/activities de um bloco opt-in (`anime` ou `deploy`)."""
+    """Acrescenta topicos/producers/pipelines/activities de um bloco opt-in (`anime` ou `deploy`)."""
     topics = data.setdefault("topics", {})
     producers = data.setdefault("producers", {})
     for name, body in (block.get("topics") or {}).items():
@@ -160,7 +165,18 @@ def merge_block(data, block):
             print(f"   AVISO: producer {name} existe nos dois blocos — mantido o do bloco base")
             continue
         producers[name] = body
-    # A agenda do bloco (o tick do sampler de progresso, o poll do deploy) entra como qualquer
+    # Pipelines tem `slug` como identidade (o hub reconcilia a secao `pipelines` por slug), entao
+    # entram como lista — o mesmo contrato de `EventsConfig.pipelines` no boot do hub.
+    pipelines = block.get("pipelines") or []
+    if pipelines:
+        destino = data.setdefault("pipelines", [])
+        existentes = {p.get("slug") for p in destino}
+        for pipeline in pipelines:
+            if pipeline.get("slug") in existentes:
+                print(f"   AVISO: pipeline {pipeline.get('slug')} existe nos dois blocos — mantido o do bloco base")
+                continue
+            destino.append(pipeline)
+    # A agenda do bloco (o tick do sampler de progresso, o poll do pipeline) entra como qualquer
     # outra atividade: o hub reconcilia a chave `activities` no boot, nao no cliente.
     activities = block.get("activities") or []
     if activities:
@@ -174,15 +190,20 @@ def merge_block(data, block):
 
 
 def prune_activities(data):
-    """Regra 1: atividade cujo topico ficou sem subscriber sai da agenda.
+    """Regra 1: atividade `publish_event` cujo topico ficou sem subscriber sai da agenda.
 
-    Devolve o conjunto de slugs que sobraram (a regra 2 depende dele).
+    `run_pipeline` nao publica nada e nao declara topico: o prune nao tem o que verificar e a
+    atividade fica (o hub valida `action`/`pipeline` no boot). Devolve o conjunto de slugs que
+    sobraram (a regra 2 depende dele).
     """
     activities = data.get("activities") or []
     topics = data.get("topics") or {}
     kept = []
     for act in activities:
         topic = act.get("topic")
+        if act.get("action") == "run_pipeline" and not topic:
+            kept.append(act)
+            continue
         body = topics.get(topic)
         if body is not None and not (body.get("subscribers") or []):
             print(f"   atividade {act.get('slug')} fora do flavor: topico {topic} sem subscriber")

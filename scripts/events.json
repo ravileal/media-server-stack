@@ -360,44 +360,62 @@
   "deploy": {
     "topics": {
       "pipeline.requested": {
-        "description": "Clock of the deploy pipeline: the activity `pipeline-poll` publishes here every 15 min",
-        "subscribers": [
+        "description": "Observability only: the pipeline engine publishes the run input here; no subscriber consumes it"
+      },
+      "pipeline.deployable": {
+        "description": "Observability only: the capture stage publishes the artifact here and the deploy stage consumes it inside the pipeline; no static subscriber"
+      },
+      "pipeline.run.finished": {
+        "description": "Observability only: the pipeline engine publishes the final status/error here; no subscriber consumes it"
+      }
+    },
+    "pipelines": [
+      {
+        "slug": "anime-tracker",
+        "name": "Anime tracker",
+        "description": "Captura a imagem publicada e atualiza um serviço",
+        "stages": [
           {
-            "name": "pipeline-capture",
-            "kind": "command",
+            "name": "capture",
             "command": "pipeline-capture",
             "timeout_ms": 60000,
+            "docker": false,
             "outputs": [
               {
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
             ]
-          }
-        ]
-      },
-      "pipeline.deployable": {
-        "description": "Captured artifact ready to deploy: the subscriber pulls the published image of one service and recreates only it",
-        "subscribers": [
+          },
           {
             "name": "deploy",
-            "kind": "command",
             "command": "deploy",
+            "timeout_ms": 900000,
             "docker": true,
-            "timeout_ms": 900000
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK"
+            ]
           }
         ]
       }
-    },
+    ],
     "activities": [
       {
         "slug": "pipeline-poll",
         "name": "Pipeline poll",
-        "topic": "pipeline.requested",
-        "description": "Every 15 min: captures the published image digest and deploys the named service if it changed",
-        "action": "publish_event",
+        "description": "Every 15 min: the pipeline engine runs the anime-tracker stages in order (capture, then deploy)",
+        "action": "run_pipeline",
+        "pipeline": "anime-tracker",
         "payload": {
-          "pipeline": "anime-tracker",
           "reason": "schedule"
         },
         "tags": [

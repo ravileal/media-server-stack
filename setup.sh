@@ -375,12 +375,14 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   exit 1
 fi
 
-# DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que publica
-# `pipeline.requested`; o command `pipeline-capture` resolve o digest da imagem publicada no
-# registry e publica `pipeline.deployable`, que aciona o command `deploy` num container
-# descartavel: `docker compose pull` + `up -d --no-deps` de UM servico. Preserva a flag do .env
-# anterior, como ANIME/SABLIER. Sem HUB=1 o bloco nem chega ao events.json (o render so' roda no
-# fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor que nao muda nada no deploy atual.
+# DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que dispara o
+# pipeline `anime-tracker` no motor do hub; as etapas `capture` e `deploy` rodam em sequencia no
+# executor: a captura resolve o digest da imagem publicada no registry e o deploy faz
+# `docker compose pull` + `up -d --no-deps` de UM servico. Os topicos
+# `pipeline.requested`/`pipeline.deployable`/`pipeline.run.finished` sao so' observabilidade, sem
+# subscriber estatico. Preserva a flag do .env anterior, como ANIME/SABLIER. Sem HUB=1 o bloco nem
+# chega ao events.json (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor
+# que nao muda nada no deploy atual.
 if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
   DEPLOY_AUTO="$(sed -n 's/^DEPLOY_AUTO=//p' .env | head -1)"
 fi
@@ -625,9 +627,10 @@ if [ "$HUB" = "1" ]; then
   if [ "$ANIME" = "1" ]; then
     _events_extra+=(--with anime-tracker --anime --without sonarr)
   fi
-  # DEPLOY_AUTO=1 acrescenta a cadeia `pipeline.requested` -> `pipeline.deployable`, a activity
-  # `pipeline-poll` e os subscribers `pipeline-capture` e `deploy` (docker: true). Sem a flag o
-  # render descarta o bloco e o events.json sai identico.
+  # DEPLOY_AUTO=1 acrescenta o pipeline `anime-tracker` (etapas `capture` e `deploy`), os topicos
+  # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
+  # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
+  # events.json sai identico.
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy)
   fi
@@ -1446,9 +1449,10 @@ HUB_IMAGE=$HUB_IMAGE
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
-# deploy (opt-in DEPLOY_AUTO=1): a activity pipeline-poll publica de 15 em 15 min; o command
-# pipeline-capture resolve o digest no registry e o command deploy faz docker compose pull +
-# up -d --no-deps de UM servico, a partir da imagem publicada. PROJECT default = o projeto do
+# deploy (opt-in DEPLOY_AUTO=1): a activity pipeline-poll dispara o pipeline de 15 em 15 min; a
+# etapa capture (command pipeline-capture) resolve o digest no registry e a etapa deploy (command
+# deploy) faz docker compose pull + up -d --no-deps de UM servico, a partir da imagem publicada.
+# PROJECT default = o projeto do
 # compose acima; SERVICE vazio = o command sai 64 sem tocar em nada; STACK_DIR e' o caminho do
 # HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
 # print abaixo o mascara) e so' chega ao executor por --executor-env.
@@ -1994,7 +1998,7 @@ PY
       *) echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1 ;;
     esac
   fi
-  # DEPLOY_AUTO=1: a cadeia do pipeline passa pelo `--executor-stack-dir` (o hub entrega ao
+  # DEPLOY_AUTO=1: a etapa deploy do pipeline passa pelo `--executor-stack-dir` (o hub entrega ao
   # executor o caminho do HOST que o deploy usa como --project-directory). Uma imagem publicada
   # antiga rejeita a flag e o hub entra em restart loop; falha aqui, antes do `compose up`.
   if [ "$DEPLOY_AUTO" = "1" ]; then
