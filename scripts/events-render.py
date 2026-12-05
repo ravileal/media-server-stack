@@ -16,9 +16,11 @@ no output com `--anime`. Sem a flag ele e' descartado, entao um deploy que nao r
 anime-tracker nao cita `download.*` nem o producer do hook do transmission — o resto do arquivo
 sai byte a byte igual ao de antes do bloco existir.
 
-O bloco `deploy` (topico `deploy.poll` + activity `deploy-poll`) segue a mesma regra: e' OPT-IN
-com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado e o output e' identico ao de
-antes do bloco existir.
+O bloco `deploy` (topicos `pipeline.requested`/`pipeline.deployable` + activity `pipeline-poll`)
+segue a mesma regra: e' OPT-IN com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado
+e o output e' identico ao de antes do bloco existir. A cadeia e' o poll publicando em
+`pipeline.requested`, o `pipeline-capture` capturando o digest e publicando em `pipeline.deployable`,
+e o `deploy` recriando so' o servico que mudou.
 
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
@@ -77,6 +79,9 @@ COMMAND_SERVICE = {
     "transmission-remove": "transmission",
     # sampler de progresso: pergunta o retrato ao MESMO Transmission
     "anime-download-progress": "transmission",
+    # captura do pipeline: fala com o registry, nao com um servico do stack; mapeado para `hub`
+    # (sempre presente) para o filtro por servico nunca dropar o command.
+    "pipeline-capture": "hub",
     # deploy: fala com o daemon do Docker, nao com um servico do stack; mapeado para `hub`
     # (sempre presente) so' para o filtro por servico nunca dropar o command.
     "deploy": "hub",

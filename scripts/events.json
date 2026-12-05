@@ -359,8 +359,25 @@
   },
   "deploy": {
     "topics": {
-      "deploy.poll": {
-        "description": "Clock of the auto-deploy: the activity `deploy-poll` publishes here every 15 min; the subscriber pulls the published image of one service and recreates only it",
+      "pipeline.requested": {
+        "description": "Clock of the deploy pipeline: the activity `pipeline-poll` publishes here every 15 min",
+        "subscribers": [
+          {
+            "name": "pipeline-capture",
+            "kind": "command",
+            "command": "pipeline-capture",
+            "timeout_ms": 60000,
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          }
+        ]
+      },
+      "pipeline.deployable": {
+        "description": "Captured artifact ready to deploy: the subscriber pulls the published image of one service and recreates only it",
         "subscribers": [
           {
             "name": "deploy",
@@ -374,12 +391,13 @@
     },
     "activities": [
       {
-        "slug": "deploy-poll",
-        "name": "Deploy poll",
-        "topic": "deploy.poll",
-        "description": "Every 15 min: pulls the published image of DEPLOY_SERVICE and recreates only that container (up -d --no-deps); unchanged when the digest did not move",
+        "slug": "pipeline-poll",
+        "name": "Pipeline poll",
+        "topic": "pipeline.requested",
+        "description": "Every 15 min: captures the published image digest and deploys the named service if it changed",
         "action": "publish_event",
         "payload": {
+          "pipeline": "anime-tracker",
           "reason": "schedule"
         },
         "tags": [
