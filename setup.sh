@@ -893,8 +893,16 @@ COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
 if [ -f .env ]; then
   [ -n "$COMPOSE_PROFILES" ] || COMPOSE_PROFILES="$(sed -n 's/^COMPOSE_PROFILES=//p' .env | head -1)"
 fi
-if [ "${PLAYER:-0}" = "1" ] && [[ ",${COMPOSE_PROFILES}," != *,ffmpeg-player,* ]]; then
-  COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}ffmpeg-player"
+if [ "${PLAYER:-0}" = "1" ]; then
+  [[ ",${COMPOSE_PROFILES}," == *,ffmpeg-player,* ]] \
+    || COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}ffmpeg-player"
+else
+  # re-run: um .env de deploy com player nao pode ressuscitar o profile quando PLAYER=0
+  # (sem o overlay do player, o player do overlay ffmpeg ficaria sem image/build).
+  if [[ ",${COMPOSE_PROFILES}," == *,ffmpeg-player,* ]]; then
+    COMPOSE_PROFILES="$(printf '%s\n' "$COMPOSE_PROFILES" | tr ',' '\n' \
+      | grep -vx 'ffmpeg-player' | paste -sd, - || true)"
+  fi
 fi
 export COMPOSE_PROFILES
 [ "${PTBR_SUBS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"

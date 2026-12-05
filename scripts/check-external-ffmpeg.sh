@@ -78,8 +78,10 @@ else
 fi
 grep_um 'compose: player do ffmpeg so com profile ffmpeg-player' "$COMPOSE" \
   '^[[:space:]]*profiles: \[ffmpeg-player\]$'
-grep_um 'setup.sh: profile ffmpeg-player ligado com PLAYER=1' "$SETUP" \
-  'ffmpeg-player' 2
+grep_um 'setup.sh: profile ffmpeg-player adicionado com PLAYER=1' "$SETUP" \
+  'COMPOSE_PROFILES=.*ffmpeg-player'
+grep_um 'setup.sh: profile ffmpeg-player removido com PLAYER=0' "$SETUP" \
+  "grep -vx 'ffmpeg-player'"
 grep_um 'setup.sh: COMPOSE_PROFILES no .env gerado' "$SETUP" \
   '^COMPOSE_PROFILES=\$COMPOSE_PROFILES$'
 if [ -f "$SETUP" ]; then
@@ -175,6 +177,77 @@ compose_profile_state 'compose: PLAYER=0 nao declara player ativo' '' ausente \
 compose_profile_state 'compose: PLAYER=1 declara player com imagem' ffmpeg-player presente \
   -f docker-compose.yml -f docker-compose.translator.yml -f docker-compose.ffmpeg.yml \
   -f docker-compose.player.yml
+
+# --- regressao de RE-RUN: .env antigo nao pode ressuscitar o profile do player ---
+# O setup le COMPOSE_PROFILES do .env anterior. Se um deploy anterior tinha PLAYER=1, um
+# re-run com PLAYER=0 herdava `ffmpeg-player`, ativava o player sem imagem e o compose
+# recusava o projeto. Nao usar `env` do host (wrapper que engole argumentos).
+rerun_case() { # rerun_case <desc> <PLAYER> <espera ffmpeg-player: sim|nao>
+  local desc="$1" play="$2" want="$3"
+  local dir setup_out setup_rc profiles cfg_out cfg_rc
+  if ! command -v docker >/dev/null 2>&1; then
+    fail "$desc (docker indisponivel)"
+    return
+  fi
+  dir="$(mktemp -d /tmp/opencode/ffmpeg-rerun.XXXXXX)"
+  cp -a "$ROOT/." "$dir/"
+  printf '%s\n' 'COMPOSE_PROFILES=ffmpeg-player,outros' > "$dir/.env"
+  mkdir -p "$dir/bin"
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$dir/bin/docker"
+  chmod +x "$dir/bin/docker"
+
+  setup_out="$(
+    cd "$dir"
+    PATH="$dir/bin:$PATH" MEDIA_DIR="$dir/animes" DOWNLOAD_DIR="$dir/downloads" \
+      PTBR_SUBS=1 PLAYER="$play" ANIME_INPLACE=1 MDNS=0 VPN=none STACK=headless \
+      HUB=0 SABLIER=0 ANIME=0 PROXY=0 \
+      DEPLOY_REGISTRY_USER='' DEPLOY_REGISTRY_TOKEN='' \
+      ./setup.sh --yes --no-up 2>&1
+  )"
+  setup_rc=$?
+  if [ "$setup_rc" -eq 0 ]; then
+    ok "$desc: setup --yes --no-up (rc=0)"
+  else
+    fail "$desc: setup --yes --no-up (rc=$setup_rc: $(printf '%s' "$setup_out" | tr '\n' ' ' | cut -c1-140))"
+    rm -rf "$dir"
+    return
+  fi
+
+  profiles="$(sed -n 's/^COMPOSE_PROFILES=//p' "$dir/.env" | head -1)"
+  if [ "$want" = sim ]; then
+    case ",$profiles," in
+      *,ffmpeg-player,*) ok "$desc: ffmpeg-player preservado ($profiles)" ;;
+      *) fail "$desc: ffmpeg-player ausente ($profiles)" ;;
+    esac
+  else
+    case ",$profiles," in
+      *,ffmpeg-player,*) fail "$desc: ffmpeg-player vazou do .env antigo ($profiles)" ;;
+      *) ok "$desc: ffmpeg-player removido ($profiles)" ;;
+    esac
+  fi
+  case ",$profiles," in
+    *,outros,*) ok "$desc: perfil outros preservado ($profiles)" ;;
+    *) fail "$desc: perfil outros perdido ($profiles)" ;;
+  esac
+
+  cfg_out="$(
+    cd "$dir"
+    set -a
+    . ./.env
+    set +a
+    /usr/bin/docker compose config --quiet 2>&1
+  )"
+  cfg_rc=$?
+  if [ "$cfg_rc" -eq 0 ]; then
+    ok "$desc: compose config --quiet (rc=0)"
+  else
+    fail "$desc: compose config --quiet (rc=$cfg_rc: $(printf '%s' "$cfg_out" | tr '\n' ' ' | cut -c1-140))"
+  fi
+  rm -rf "$dir"
+}
+
+rerun_case 're-run PTBR_SUBS=1, PLAYER=0 com .env de player' 0 nao
+rerun_case 're-run PTBR_SUBS=1, PLAYER=1 com .env de player' 1 sim
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ]
