@@ -36,6 +36,9 @@
 #   DEPLOY_REGISTRY      registry host for `docker login` (required with credentials)
 #   DEPLOY_REGISTRY_USER registry user; log in only when user AND token are both set
 #   DEPLOY_REGISTRY_TOKEN registry token, piped to `docker login --password-stdin`
+#   INGRESS_TRACKER_ALIAS (optional) alias that must exist on the ingress network; set on
+#                   secondary stacks whose proxy resolves the service by container alias
+#   INGRESS_NETWORK (default ingress) network that alias lives on
 #
 # Why two directories: the executor container reads the compose files and the .env from
 # /stack (read-only mount), but compose still has to resolve the relative binds inside
@@ -69,6 +72,15 @@
 # credentials are used once for this pull and die with the container. The token comes
 # from the environment and is written to `docker login`'s stdin, never to argv or disk.
 #
+# Ingress alias: on secondary stacks the production proxy reaches the service through the
+# shared `ingress` network by container alias (`<stack>-tracker:8481`, for example). A
+# recreated container starts with only its compose networks and loses that extra
+# attachment, so the proxy cannot resolve the alias and answers 502. Setup reattaches the
+# alias after its own `up`; this script does the same after its `up -d --no-deps`, only
+# when INGRESS_TRACKER_ALIAS is set, and idempotently: if the alias is already present it
+# does nothing, otherwise it forces a fresh attach (disconnect, then
+# `network connect --alias ... <network> <container>`). A failed connect is fatal.
+#
 # Flow:
 #   1. `docker login` when DEPLOY_REGISTRY_USER and DEPLOY_REGISTRY_TOKEN are both set
 #      (token on stdin, ephemeral container);
@@ -77,7 +89,8 @@
 #   3. `pull "$DEPLOY_SERVICE"`;
 #   4. `up -d --no-deps "$DEPLOY_SERVICE"`;
 #   5. new container and its image id;
-#   6. compare the two image ids.
+#   6. reattach the ingress alias when INGRESS_TRACKER_ALIAS is set;
+#   7. compare the two image ids.
 #
 # Output: log lines go to stderr; stdout ends with exactly one state line:
 #   deploy: unchanged            (the service still runs the same image)
@@ -87,7 +100,7 @@
 #   0  success (updated or already current)
 #   64 invalid invocation: DEPLOY_PROJECT, DEPLOY_SERVICE or DEPLOY_STACK_DIR missing;
 #      nothing touched
-#   1  docker/compose failure (login, pull, up or inspect) — the hub retries
+#   1  docker/compose failure (login, pull, up, inspect or ingress connect) — the hub retries
 # ============================================================
 set -euo pipefail
 
@@ -190,6 +203,22 @@ if [ -z "$after_container" ]; then
   exit 1
 fi
 after_image="$(image_id_of "$after_container")"
+
+# The recreate dropped the extra ingress attachment; restore the alias before reporting
+# success, so the proxy's `<alias>:<port>` lookup works the moment this script returns.
+if [ -n "${INGRESS_TRACKER_ALIAS:-}" ]; then
+  ingress_network="${INGRESS_NETWORK:-ingress}"
+  aliases="$(docker inspect -f \
+    "{{with index .NetworkSettings.Networks \"$ingress_network\"}}{{json .Aliases}}{{end}}" \
+    "$after_container")"
+  if printf '%s' "$aliases" | grep -Fq "\"$INGRESS_TRACKER_ALIAS\""; then
+    echo "ingress: $after_container already has alias $INGRESS_TRACKER_ALIAS" >&2
+  else
+    docker network disconnect -f "$ingress_network" "$after_container" >&2 || true
+    docker network connect --alias "$INGRESS_TRACKER_ALIAS" "$ingress_network" "$after_container" >&2
+    echo "ingress: $after_container -> $INGRESS_TRACKER_ALIAS" >&2
+  fi
+fi
 
 if [ -n "$before_image" ] && [ "$before_image" = "$after_image" ]; then
   echo "deploy: unchanged"
