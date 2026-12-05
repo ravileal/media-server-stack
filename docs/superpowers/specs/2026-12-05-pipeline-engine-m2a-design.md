@@ -155,7 +155,7 @@ Status: run `queued|running|succeeded|failed|interrupted`; step `pending|running
 
 ## Marcos seguintes
 
-- **M2b**: aba Pipelines no front (lista/detalhe, reusando padrões do `Schedules`/`ListView`),
-  consumindo a API nova.
 - **M2c**: etapa de build e conectores (GitHub, registry, Docker local), workspace e timeouts.
 - **M2d**: secret/env por etapa, eliminando o env global.
+- **M2b (por último)**: aba Pipelines no front (lista/detalhe, reusando padrões do `Schedules`/`ListView`),
+  consumindo a API nova.
