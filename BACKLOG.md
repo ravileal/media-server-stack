@@ -300,6 +300,40 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
   na leitura. Teste: entrada com `?apikey=X` não pode aparecer com `X` nem no DB nem em `/proxied`.
 - **Bloqueia**: ligar o proxy em produção (fase 1 do media-stack, `PROXY=1`).
 
+### 18. Deploy blue/green no pipeline (depende do motor M2)
+
+**Onde:** pipeline de deploy (`events.json`/`deploy.sh`, evoluído para o motor M2) + nginx do stack.
+
+**Objetivo:** subir uma segunda instância do serviço (green) ao lado da atual (blue), esperar o
+healthcheck, trocar o upstream do nginx e manter a blue viva para rollback; só remover a antiga
+depois de estabilizar.
+
+**Estado atual (M1, 05/12/2026):** o deploy é in-place (`up -d --no-deps`), uma instância só;
+recriar o container derruba a URL por alguns segundos e não há rollback. O deploy já reata o alias
+de ingress da instância secundária; `http://anime2.ravipc-cachy.local/tv/series/1` responde 200.
+
+**O que parece necessário:**
+- dois containers com nomes estáveis (`anime-tracker-blue`/`green`) e o upstream do nginx
+  parametrizado (`ANIME_UPSTREAM`) com reload atômico;
+- healthcheck real (`/health`) antes do switch e uma janela curta de observação;
+- rollback: se o green falhar, manter o blue e apontar o upstream de volta;
+- etapas `promote` e `cleanup` no motor (run/step), com estado; o deploy atual vira o caso N=1.
+
+**Perguntas abertas (bloqueiam o desenho):**
+1. SQLite: as duas instâncias compartilham o mesmo `/data` ou cada uma tem o seu? Dois writers no
+   mesmo SQLite é risco; separar exige cópia/migração e consistência.
+2. Hub e player falam com o serviço pelo nome do compose; o switch do nginx cobre essas chamadas
+   internas ou elas precisam de um alias estável também?
+3. Cabe manter duas instâncias (tracker/player) em RAM/CPU no host?
+4. Rollback é automático por health ou manual pelo operador no M2?
+
+**Risco:** com banco stateful, blue/green sem resolver o item 1 vira só "menos downtime no
+restart", não zero-downtime.
+
+**Prioridade:** P2, depois do motor M2.
+
+---
+
 ## Estudos (pesquisa antes de decidir)
 
 ### E1. Tradutor efêmero — **estudado em 17/09/2026, ENCAMINHADO (item 12 / P2)**
