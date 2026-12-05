@@ -116,7 +116,7 @@ fi
 if [ -n "${DEPLOY_REGISTRY_USER:-}" ] && [ -n "${DEPLOY_REGISTRY_TOKEN:-}" ]; then
   printf '%s' "$DEPLOY_REGISTRY_TOKEN" \
     | docker login "${DEPLOY_REGISTRY:?DEPLOY_REGISTRY required with credentials}" \
-        --username "$DEPLOY_REGISTRY_USER" --password-stdin
+        --username "$DEPLOY_REGISTRY_USER" --password-stdin >&2
 fi
 
 compose pull "$SERVICE"

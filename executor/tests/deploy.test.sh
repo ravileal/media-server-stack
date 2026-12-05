@@ -8,7 +8,7 @@
 #   inspect --format {{.Image}} <id>     -> the image id from the state
 #   compose ... pull <service>           -> recorded, state untouched
 #   compose ... up -d --no-deps <service>-> recorded, state adopts next-image
-#   login <registry> --username --password-stdin -> reads stdin, recorded
+#   login <registry> --username --password-stdin -> reads stdin, prints "Login Succeeded"
 #
 # Contract under test:
 #   stdout  exactly ONE state line: `deploy: unchanged` or `deploy: recreated <id12>`
@@ -79,6 +79,7 @@ case "${1:-}" in
   login)
     cat >"$state/login.stdin"
     echo login >>"$state/calls.log"
+    echo "Login Succeeded"
     ;;
   inspect)
     id="${!#}"
@@ -208,6 +209,7 @@ run_deploy \
   DEPLOY_REGISTRY_USER="$USER" \
   DEPLOY_REGISTRY_TOKEN="$TOKEN"
 expect_rc "order" 0
+expect_stdout "order" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
 if [ "$(calls | tr '\n' ' ')" = "login pull up " ]; then
   ok "order: login -> pull -> up"
 else
@@ -269,6 +271,11 @@ if grep -Fq -- "login $REGISTRY --username $USER --password-stdin" "$STATE/argv.
   ok "token-stdin: login argv is registry, username and --password-stdin"
 else
   fail "token-stdin: login argv shape not found"
+fi
+if grep -Fq "Login Succeeded" "$ERR"; then
+  ok "token-stdin: login banner went to stderr"
+else
+  fail "token-stdin: login banner missing from stderr"
 fi
 if grep -Fq -- "$TOKEN" "$STATE/argv.log" "$OUT" "$ERR"; then
   fail "token-stdin: the token leaked into argv/stdout/stderr"
