@@ -267,10 +267,6 @@ export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 if [ -f .env ]; then
   [ -z "${HUB:-}" ] && HUB="$(sed -n 's/^HUB=//p' .env | head -1)"
   [ -z "${HUB_EXECUTOR_IMAGE:-}" ] && HUB_EXECUTOR_IMAGE="$(sed -n 's/^HUB_EXECUTOR_IMAGE=//p' .env | head -1)"
-  # HUB_IMAGE tambem volta do .env: uma rodada com HUB_IMAGE=event-hub:local (build do fonte)
-  # seria silenciosamente perdida na seguinte, voltando para a tag publicada — e o hub cairia em
-  # restart loop no DEPLOY_AUTO=1 se essa tag nao conhecesse --executor-stack-dir.
-  [ -z "${HUB_IMAGE:-}" ] && HUB_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
 fi
 HUB="${HUB:-0}"
 # STACK=jellyfin exige HUB=1: o refresh da biblioteca no import e' o command `jellyfin-refresh`,
@@ -307,9 +303,22 @@ esac
 # `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
 # preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
 # HUB_IMAGE=event-hub:local (o .env preserva a escolha entre rodadas).
+# >>> hub-image-env >>>
 HUB_VERSION="${HUB_VERSION:-1.13.1}"
+# HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
+# `event-hub:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
+# referencia de registro (com "/", ex.: ghcr.io/ravileal/event-hub:1.13.1) NAO e' lida de volta,
+# senao bumpar HUB_VERSION aqui no script nunca teria efeito.
+if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
+  _hub_image_env="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
+  case "$_hub_image_env" in
+    */*) ;;
+    *) HUB_IMAGE="$_hub_image_env" ;;
+  esac
+fi
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
+# <<< hub-image-env <<<
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
 
 # ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
@@ -381,6 +390,22 @@ case "$DEPLOY_AUTO" in
   *) echo "!! DEPLOY_AUTO must be 0 or 1 (got '$DEPLOY_AUTO')" >&2; exit 1 ;;
 esac
 export DEPLOY_AUTO
+
+# O stack ao vivo usa HUB_IMAGE=event-hub:local (build do fonte) enquanto o release publicado
+# nao tiver --executor-stack-dir. Um build local feito de um checkout com mudancas nao commitadas
+# nao corresponde a commit nenhum; avisa (nao falha) para a imagem nao virar um artefato sem
+# origem quando o pipeline esta ligado.
+if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
+  case "$HUB_IMAGE" in
+    */*) ;;
+    *)
+      if [ "$(git -C "$HUB_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ] \
+        && [ -n "$(git -C "$HUB_DIR" status --porcelain 2>/dev/null)" ]; then
+        echo "   AVISO: HUB_IMAGE=$HUB_IMAGE e' build local de $HUB_DIR, que tem mudancas nao commitadas — a imagem nao corresponde a um commit." >&2
+      fi
+      ;;
+  esac
+fi
 
 # ANIME=1 estaciona o seerr (o tracker faz a busca/fila dele) e o Sablier existe para escalar
 # justamente esse servico para zero: as duas flags se contradizem. Falha aqui, com a saida na mao,
@@ -955,6 +980,7 @@ export DEPLOY_FILES
 # lados juntos, em vez de deixar a captura presa na imagem antiga. Registry sai da propria
 # referencia (ghcr.io/owner/img:tag -> ghcr.io); imagem local (sem "/") e' erro explicito quando
 # o pipeline esta ligado. Credenciais sao opcionais e ficam no .env: registry publico nao usa.
+# >>> pipeline-env >>>
 PIPELINE_IMAGE="${PIPELINE_IMAGE:-$ANIME_IMAGE}"
 if [ -z "${DEPLOY_REGISTRY:-}" ]; then
   case "$PIPELINE_IMAGE" in
@@ -979,6 +1005,7 @@ case "$PIPELINE_IMAGE" in
     fi
     ;;
 esac
+# <<< pipeline-env <<<
 export PIPELINE_IMAGE DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
 
 if [ "$STACK" = "plex" ]; then
@@ -1412,7 +1439,9 @@ HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
 # image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default event-hub:local
 # para quando roda avulso, e sem esta linha um docker compose up -d depois do setup subiria por
 # engano uma image local antiga — hub sem --executor-scripts, entrega em 64. O setup reescreve
-# esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta.
+# esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta — EXCECAO: quando o
+# .env guarda uma tag LOCAL (sem "/", ex.: event-hub:local), ela e' preservada de proposito
+# (build do fonte entre rodadas) e o bump de versao nao a substitui.
 HUB_IMAGE=$HUB_IMAGE
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
