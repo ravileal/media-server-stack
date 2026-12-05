@@ -37,8 +37,11 @@
 #      response header (case-insensitive);
 #   3. print ONE JSON object on stdout; every human log line goes to stderr.
 #
-# Output (stdout, exactly one object):
-#   {"run_id","pipeline","stage":"capture","image","registry","digest","status":"found"}
+# Output (stdout, exactly one object) — the M2c image artifact. The old fields
+# are kept for the M1/M2a consumers; `kind`/`ref`/`digest`/`status` are the
+# contract the pipeline engine stores and hands to later stages:
+#   {"run_id","pipeline","stage":"capture","image","registry","digest","status":"found",
+#    "kind":"image","ref":<image>}
 #
 # Exit codes:
 #   0  digest resolved and the event printed
@@ -195,4 +198,5 @@ jq -nc \
   --arg digest "$DIGEST" \
   --arg status found \
   '{run_id: $run_id, pipeline: $pipeline, stage: $stage, image: $image,
-    registry: $registry, digest: $digest, status: $status}'
+    registry: $registry, digest: $digest, status: $status,
+    kind: "image", ref: $image}'

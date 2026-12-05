@@ -9,7 +9,8 @@
 #
 # Contract under test:
 #   stdout  exactly ONE JSON object
-#           {"run_id","pipeline","stage","image","registry","digest","status"}
+#           {"run_id","pipeline","stage","image","registry","digest","status",
+#            "kind":"image","ref":<image>}
 #   stderr  human logs only
 #   exit    0 found, 64 invalid env (no image / no run id / local tag), 1
 #           auth or registry failure
@@ -196,9 +197,10 @@ else
 fi
 check_json "success: one JSON object with the exact capture contract" "$success_json" \
   '. as $o
-   | (keys | sort) == ["digest","image","pipeline","registry","run_id","stage","status"]
+   | (keys | sort) == ["digest","image","kind","pipeline","ref","registry","run_id","stage","status"]
      and $o.run_id == $run_id and $o.pipeline == "anime-tracker"
      and $o.stage == "capture" and $o.image == $image
+     and $o.kind == "image" and $o.ref == $image
      and $o.registry == $registry and $o.digest == $digest
      and $o.status == "found"' \
   --arg run_id "$RUN_ID" --arg image "$IMAGE" \
@@ -237,6 +239,7 @@ check_json "anonymous: same capture contract with no credentials" "$(cat "$OUT")
   '. as $o
    | $o.run_id == $run_id and $o.pipeline == "anime-tracker"
      and $o.stage == "capture" and $o.image == $image
+     and $o.kind == "image" and $o.ref == $image
      and $o.registry == $registry and $o.digest == $digest
      and $o.status == "found"' \
   --arg run_id "$RUN_ID" --arg image "$IMAGE" \

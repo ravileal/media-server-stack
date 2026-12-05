@@ -37,8 +37,13 @@ Depois: M2c build/conectores, M2d secret por etapa, M2b UI por último. Blue/gre
 Spec: `docs/superpowers/specs/2026-12-05-pipeline-connectors-m2c-design.md`
 Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
 
-- [x] Task 1 — done — contrato de artefato no hub (event-hub) — prova: `cargo test --test pipelines_artifact` 4/4 (RED por compilação, depois GREEN), artefato gravado na step e repassado como `EVENT_HUB_ARTIFACT`, API expõe `artifact`, suíte completa 311
-- [x] Task 2 — done — conectores registry e Docker local (media-stack) — prova: `pipeline-capture.test.sh` 45/45, `pipeline-capture-local.test.sh` 39/39, contrato `image` exato nos dois, token ausente de argv/stdout/stderr, candidato local por `Created` mais recente, sem imagem → exit 1
-- [x] Task 3 — done — conector GitHub (media-stack) — prova: `pipeline-source-github.test.sh` 82/82 (fake git + negativos: no-ref, empty-remote, bad-commit, clone-fail, token leak), commit determinístico via `rev-parse HEAD` após clone, peeled tags, token scoped por URL
-- [x] Task 4 — done — build e consumo pelo deploy (media-stack) — prova: `pipeline-build.test.sh` 19/19, `deploy.test.sh` 68/68 (override com artefato, comportamento anterior sem override, falha), `pipeline-capture.test.sh` 45/45, `pipeline-capture-local.test.sh` 39/39, `pipeline-source-github.test.sh` 82/82
-- [x] Task 5 — done — declaração no render e provas (media-stack) — prova: `python3 -m unittest scripts/tests/test_events_render.py` 9/9 OK; `--deploy` declara os pipelines `anime-tracker`, `anime-tracker-source` e `anime-tracker-local` com stages e envs exatos; `--pipelines` filtra; `DEPLOY_AUTO=0` byte-idêntico; `bash executor/tests/deploy.test.sh` 68/68, `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash executor/tests/pipeline-capture-local.test.sh` 39/39, `bash executor/tests/pipeline-source-github.test.sh` 82/82, `bash executor/tests/pipeline-build.test.sh` 19/19, `bash scripts/tests/pipeline-env.test.sh` 20/20; `bash -n setup.sh` sem saída
+- [ ] Task 1 — contrato de artefato no hub (event-hub)
+- [x] Task 2 — done — conectores registry e Docker local (media-stack) — prova: `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash executor/tests/pipeline-capture-local.test.sh` 39/39, `bash executor/tests/deploy.test.sh` 59/59; commit `feat(pipeline): capture images from registry and local docker`
+  - [x] Step 1 — done — testes com registry falso e docker falso (`kind`/`ref` no capture; local escolhe `DEPLOY_IMAGE`/tag mais recente; sem imagem → exit 1; token fora de argv/stdout/stderr)
+  - [x] Step 2 — done — RED medido: `pipeline-capture.test.sh` 43/45 (2 falhas no contrato exato), `pipeline-capture-local.test.sh` falha com script ausente
+  - [x] Step 3 — done — `pipeline-capture.sh` emite `kind/ref` mantendo os campos antigos; `pipeline-capture-local.sh` inspeciona o daemon, escolhe `DEPLOY_IMAGE`/mais recente e nunca trata credenciais
+  - [x] Step 4 — done — GREEN medido: capture 45/45, local 39/39, deploy 59/59; `bash -n` nos quatro arquivos sem erro
+  - [x] Step 5 — done — commit com paths explícitos; relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-2-report.md`
+- [ ] Task 3 — conector GitHub (media-stack)
+- [ ] Task 4 — build e consumo pelo deploy (media-stack)
+- [ ] Task 5 — declaração no render e prova (media-stack)
