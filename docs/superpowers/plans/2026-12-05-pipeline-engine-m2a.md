@@ -145,7 +145,7 @@
 - Bloco `deploy` passa a conter `topics` (`pipeline.requested`, `pipeline.deployable`, `pipeline.run.finished`, sem subscribers), `pipelines.anime-tracker` e activity `pipeline-poll` com `action: run_pipeline`.
 - Render funde `pipelines`; `prune_activities` não derruba activity `run_pipeline` sem tópico; `DEPLOY_AUTO=0` segue idêntico.
 
-- [ ] **Step 1: Teste falhando**: sem `--deploy` idêntico ao arquivo sem o bloco; com `--deploy`, 13 tópicos no plex, `pipelines.anime-tracker` com 2 etapas, activity `run_pipeline` sem tópico sobrevive ao prune, e **nenhum** subscriber `pipeline-capture`/`deploy` na cadeia.
+- [ ] **Step 1: Teste falhando**: sem `--deploy` idêntico ao arquivo sem o bloco; com `--deploy`, 14 tópicos no plex, `pipelines.anime-tracker` com 2 etapas, activity `run_pipeline` sem tópico sobrevive ao prune, e **nenhum** subscriber `pipeline-capture`/`deploy` na cadeia.
 - [ ] **Step 2: Rodar** `python3 -m unittest scripts/tests/test_events_render.py` → falha.
 - [ ] **Step 3: Implementar** bloco, merge e prune.
 - [ ] **Step 4: Verde** o teste e `bash executor/tests/deploy.test.sh` (inalterado).

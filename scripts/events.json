@@ -363,7 +363,7 @@
         "description": "Observability only: the pipeline engine publishes the run input here; no subscriber consumes it"
       },
       "pipeline.deployable": {
-        "description": "Observability only: the capture stage publishes the artifact here and the deploy stage consumes it inside the pipeline; no static subscriber"
+        "description": "Observability only: the capture stage publishes the artifact here; the engine runs the deploy stage; no static subscriber"
       },
       "pipeline.run.finished": {
         "description": "Observability only: the pipeline engine publishes the final status/error here; no subscriber consumes it"
