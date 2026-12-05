@@ -44,6 +44,15 @@
 # --project-directory "$DEPLOY_STACK_DIR" and `--env-file /stack/.env` explicitly, so the
 # vars come from the mounted file and never from whatever cwd the container starts in.
 #
+# The host path itself must also EXIST inside this container: compose reads client-side
+# files relative to the project directory, and the headless flavor does
+# `include: file: docker-compose.jellyfin.yml`, which compose opens as
+# $DEPLOY_STACK_DIR/docker-compose.jellyfin.yml before talking to the daemon. The host
+# tree is not mounted here, but the same stack IS at $DEPLOY_DIR, so when the two paths
+# differ the script links the host path to the container path (mkdir -p its parent, then
+# `ln -s "$DEPLOY_DIR" "$DEPLOY_STACK_DIR"` if absent). Compose then resolves includes and
+# relative binds on the host path while still reading every file from /stack.
+#
 # Registry login is ephemeral by design: the executor container is disposable, so the
 # credentials are used once for this pull and die with the container. The token comes
 # from the environment and is written to `docker login`'s stdin, never to argv or disk.
@@ -95,6 +104,18 @@ fi
 if [ -n "$missing" ]; then
   echo "deploy: missing $missing (nothing touched)" >&2
   exit 64
+fi
+
+# Compose reads client-side files (include:, extends:, build contexts) relative to
+# --project-directory, so the HOST path must exist inside this container. Mounting the host
+# tree here is not possible; the same stack is at $DIR, so link the host path to it. Existing
+# paths are left alone (a real mount or a prior run made them usable already).
+if [ "$HOST_DIR" != "$DIR" ]; then
+  mkdir -p "$(dirname "$HOST_DIR")"
+  if [ ! -e "$HOST_DIR" ]; then
+    ln -s "$DIR" "$HOST_DIR"
+    echo "deploy: host project dir $HOST_DIR -> $DIR" >&2
+  fi
 fi
 
 # Every compose call goes through here: one project, the HOST directory for path

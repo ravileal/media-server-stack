@@ -21,6 +21,8 @@
 #   order            login -> pull -> up; every up has --no-deps and the service
 #   paths            every compose call uses --project-directory <host dir> and
 #                    --env-file /stack/.env (relative binds resolve on the host)
+#   host-link        the host project dir becomes a symlink to the container stack dir,
+#                    so compose can read include:/client-side files at the host path
 #   no-service       DEPLOY_SERVICE empty: rc 64, docker never invoked
 #   no-stack-dir     DEPLOY_STACK_DIR empty: rc 64, docker never invoked
 #   token-stdin      the token is in the login stdin, never in any argv
@@ -37,8 +39,6 @@ SCRIPT="$HERE/../scripts/deploy.sh"
 
 SERVICE="anime-tracker-api"
 PROJECT="media"
-DIR="/stack"
-HOST_DIR="/host/stack"
 REGISTRY="ghcr.io"
 USER="ravileal"
 TOKEN="s3cr3t-registry-token"
@@ -65,6 +65,11 @@ fail() {
 }
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")
+# Two real temp dirs stand in for the container mount and the host path; both are
+# absolute, as in the executor container.
+DIR="$STATE/ctr/stack"
+HOST_DIR="$STATE/host/stack"
+mkdir -p "$DIR" "$(dirname "$HOST_DIR")"
 cleanup() { rm -rf "$STATE"; }
 trap cleanup EXIT
 
@@ -145,13 +150,16 @@ run_deploy() { # run_deploy <VAR=value>...
   : >"$STATE/argv.log"
   : >"$STATE/calls.log"
   : >"$STATE/login.stdin"
+  # Each run starts with the host path absent so link creation is observable.
+  rm -rf "$HOST_DIR"
   RC=0
   (
     # Clean slate per case: no variable leaks from the caller or a prior run.
     unset DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_DIR DEPLOY_STACK_DIR DEPLOY_FILES \
       DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
-    # The host stack dir is required by the script; cases that need it missing
-    # override this default with an empty assignment.
+    # The directories are required/define where the files live; cases that need one
+    # missing override it with an empty assignment.
+    export DEPLOY_DIR="$DIR"
     export DEPLOY_STACK_DIR="$HOST_DIR"
     for assignment in "$@"; do
       export "$assignment"
@@ -266,7 +274,32 @@ else
   ok "paths: the container dir is not the project-directory"
 fi
 
-# ---------- 4. missing service: invalid invocation, docker untouched ----------
+# ---------- 4. host project dir linked to the in-container stack dir ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "host-link" 0
+if [ -L "$HOST_DIR" ]; then
+  ok "host-link: the host project dir is a symlink"
+else
+  fail "host-link: the host project dir is not a symlink"
+fi
+if [ "$(readlink "$HOST_DIR" 2>/dev/null)" = "$DIR" ]; then
+  ok "host-link: it points at the in-container stack dir"
+else
+  fail "host-link: it points at '$(readlink "$HOST_DIR" 2>/dev/null)' (wanted $DIR)"
+fi
+if grep -Fq "host project dir $HOST_DIR -> $DIR" "$ERR"; then
+  ok "host-link: stderr reports the link"
+else
+  fail "host-link: stderr does not report the link"
+fi
+
+# ---------- 5. missing service: invalid invocation, docker untouched ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -281,7 +314,7 @@ else
   ok "no-service: docker never invoked"
 fi
 
-# ---------- 5. missing host stack dir: invalid invocation, docker untouched ----------
+# ---------- 6. missing host stack dir: invalid invocation, docker untouched ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -303,7 +336,7 @@ else
   ok "no-stack-dir: docker never invoked"
 fi
 
-# ---------- 6. the token reaches login on stdin, never argv ----------
+# ---------- 7. the token reaches login on stdin, never argv ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -332,7 +365,7 @@ else
   ok "token-stdin: the token is in no argv, stdout or stderr"
 fi
 
-# ---------- 7. no credentials: no login, pull/up still run ----------
+# ---------- 8. no credentials: no login, pull/up still run ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -351,7 +384,7 @@ else
   fail "no-credentials: pull/up missing ('$(calls | tr '\n' ' ')')"
 fi
 
-# ---------- 8. only the user: still no login ----------
+# ---------- 9. only the user: still no login ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -365,7 +398,7 @@ else
   ok "partial-creds: no login"
 fi
 
-# ---------- 9. pull failure: rc 1, no state line, no up ----------
+# ---------- 10. pull failure: rc 1, no state line, no up ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 touch "$STATE/fail-pull"
 run_deploy \
