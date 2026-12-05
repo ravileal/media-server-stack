@@ -15,8 +15,10 @@ Não builda. O build fica para o M2, quando o motor genérico existir.
 
 - O `anime-tracker` já publica `ghcr.io/ravileal/anime-tracker-api:latest` a cada push na main
   (`image.yml`), e a imagem que roda no `anime2` é exatamente essa.
-- O hub 1.13.1 já tem tudo o que o funil precisa: subscribers `command` com `docker: true`,
-  mount do stack em `/stack`, `outputs` do tipo `event` e encadeamento por tópico.
+- O código do hub 1.13.1 já tem tudo o que o funil precisa: subscribers `command` com
+  `docker: true`, mount do stack em `/stack`, `outputs` do tipo `event` e encadeamento por
+  tópico. A imagem publicada dessa tag, porém, foi buildada antes de `--executor-stack-dir`
+  existir (ver Restrições): até um release novo, o funil exige `HUB_IMAGE=event-hub:local`.
 - Não é preciso release novo do hub nem tabela nova.
 
 ## Objetivos
@@ -53,8 +55,16 @@ Não builda. O build fica para o M2, quando o motor genérico existir.
 - O `--executor-env` do hub é **global**: não existe env por subscriber. Decisão do M1: aceitar o
   token no ambiente do hub e de todos os containers de command, mantendo-o fora de logs e argv.
   O M2 troca isso por secret por etapa.
-- A imagem do executor (`hub-executor:local`) já tem `docker`, `docker compose`, `curl` e `jq`.
-  Não precisa de `git` no M1.
+- O hub **1.13.1 publicado está velho**: a imagem no GHCR foi construída em 2026-11-08 e não
+  conhece `--executor-stack-dir`, embora o código/tag já o tenham. O M1 exige
+  `HUB_IMAGE=event-hub:local` (build do fonte) até existir um release novo; o setup precisa ler
+  `HUB_IMAGE` do `.env` e falhar cedo se a imagem não suportar a flag.
+- O `deploy` roda `docker compose` com `--project-directory` no caminho do **HOST** e
+  `--env-file /stack/.env`: com `/stack` como project dir, binds relativos (`./anime-data`)
+  resolvem para um diretório vazio dentro do host e o tracker quebra (`SQLITE_CANTOPEN`).
+- A imagem do executor (`hub-executor:local`) só tem `docker`/`compose` se for buildada do
+  `executor/Dockerfile` deste repo; o setup rebuilda a imagem a cada run, então o Dockerfile
+  novo precisa estar no diretório do stack.
 - O `ANIME_IMAGE` do stack `anime2` está hoje no digest local `sha256:6029…`. Para o deploy por
   tag funcionar, ele passa a ser `ghcr.io/ravileal/anime-tracker-api:latest` (uma vez).
 - O repositório local do anime-tracker está 3 commits à frente do `origin/main`; esses commits

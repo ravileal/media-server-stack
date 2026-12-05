@@ -267,6 +267,10 @@ export SABLIER SABLIER_GRUPO SABLIER_SESSAO
 if [ -f .env ]; then
   [ -z "${HUB:-}" ] && HUB="$(sed -n 's/^HUB=//p' .env | head -1)"
   [ -z "${HUB_EXECUTOR_IMAGE:-}" ] && HUB_EXECUTOR_IMAGE="$(sed -n 's/^HUB_EXECUTOR_IMAGE=//p' .env | head -1)"
+  # HUB_IMAGE tambem volta do .env: uma rodada com HUB_IMAGE=event-hub:local (build do fonte)
+  # seria silenciosamente perdida na seguinte, voltando para a tag publicada — e o hub cairia em
+  # restart loop no DEPLOY_AUTO=1 se essa tag nao conhecesse --executor-stack-dir.
+  [ -z "${HUB_IMAGE:-}" ] && HUB_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
 fi
 HUB="${HUB:-0}"
 # STACK=jellyfin exige HUB=1: o refresh da biblioteca no import e' o command `jellyfin-refresh`,
@@ -299,6 +303,10 @@ esac
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
+# 1.13.1 e' a ultima tag do CODIGO, mas a imagem publicada no GHCR foi buildada antes de
+# `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
+# preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
+# HUB_IMAGE=event-hub:local (o .env preserva a escolha entre rodadas).
 HUB_VERSION="${HUB_VERSION:-1.13.1}"
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
@@ -1955,6 +1963,16 @@ PY
     case "$hub_help" in
       *--executor-scripts*) ;;
       *) echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1 ;;
+    esac
+  fi
+  # DEPLOY_AUTO=1: a cadeia do pipeline passa pelo `--executor-stack-dir` (o hub entrega ao
+  # executor o caminho do HOST que o deploy usa como --project-directory). Uma imagem publicada
+  # antiga rejeita a flag e o hub entra em restart loop; falha aqui, antes do `compose up`.
+  if [ "$DEPLOY_AUTO" = "1" ]; then
+    hub_help="${hub_help:-$(docker run --rm "$HUB_IMAGE" --help 2>/dev/null || true)}"
+    case "$hub_help" in
+      *--executor-stack-dir*) ;;
+      *) echo "ERRO: a image do hub '$HUB_IMAGE' e' antiga demais para o pipeline de deploy (nao conhece --executor-stack-dir) e entraria em restart loop. Use HUB_IMAGE=event-hub:local (build do fonte) ou um release publicado mais novo." >&2; exit 1 ;;
     esac
   fi
 fi

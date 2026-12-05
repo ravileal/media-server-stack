@@ -76,6 +76,10 @@ services:
               "--executor-env", "DEPLOY_PROJECT",
               "--executor-env", "DEPLOY_SERVICE",
               "--executor-env", "DEPLOY_DIR",
+              # caminho do stack NO HOST: o deploy o passa de --project-directory (e le o .env
+              # real por --env-file) para resolver binds relativos como ./anime-data, que em
+              # /stack apontariam para um diretorio vazio dentro do host
+              "--executor-env", "DEPLOY_STACK_DIR",
               # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
               # command so' veria o base e nao acharia servico declarado num override
               "--executor-env", "DEPLOY_FILES",
@@ -136,11 +140,13 @@ services:
       - HUB_EXECUTOR_SCRIPTS=${HUB_SCRIPTS_DIR:-}
       # deploy (DEPLOY_AUTO=1): parametros do `docker compose` que o command `deploy` roda.
       # DEPLOY_DIR e' o caminho DENTRO do container (o stack inteiro aparece em /stack); o
-      # DEPLOY_PROJECT/SERVICE dizem qual projeto e qual servico, e sao repassados ao executor
-      # por --executor-env. Vazio = o command sai 64 sem tocar em nada.
+      # DEPLOY_PROJECT/SERVICE dizem qual projeto e qual servico, e DEPLOY_STACK_DIR e' o caminho
+      # do HOST usado de --project-directory (binds relativos) — os quatro sao repassados ao
+      # executor por --executor-env. Qualquer um vazio = o command sai 64 sem tocar em nada.
       - DEPLOY_PROJECT=${DEPLOY_PROJECT:-}
       - DEPLOY_SERVICE=${DEPLOY_SERVICE:-}
       - DEPLOY_DIR=${DEPLOY_DIR:-/stack}
+      - DEPLOY_STACK_DIR=${DEPLOY_STACK_DIR:-}
       # lista dos -f do compose em /stack, na ordem do setup (o último override vence)
       - DEPLOY_FILES=${DEPLOY_FILES:-}
       # pipeline (DEPLOY_AUTO=1): image capturada, registry e credenciais do login efêmero do
