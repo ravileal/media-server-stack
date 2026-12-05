@@ -1,0 +1,330 @@
+#!/bin/bash
+# ============================================================
+# deploy.test.sh — contract of scripts/deploy.sh, no real docker.
+#
+# A fake `docker`, earlier in PATH, records the argv of every call and the
+# stdin of `login`, and keeps the container/image state in files:
+#   compose ... ps -q <service>          -> the container id from the state
+#   inspect --format {{.Image}} <id>     -> the image id from the state
+#   compose ... pull <service>           -> recorded, state untouched
+#   compose ... up -d --no-deps <service>-> recorded, state adopts next-image
+#   login <registry> --username --password-stdin -> reads stdin, recorded
+#
+# Contract under test:
+#   stdout  exactly ONE state line: `deploy: unchanged` or `deploy: recreated <id12>`
+#   stderr  human logs only
+#   exit    0 success, 64 invalid invocation, 1 docker/compose failure
+#
+# Cases:
+#   unchanged        same image before/after: rc 0, stdout `deploy: unchanged`
+#   recreated        new image after up: rc 0, stdout `deploy: recreated <12 hex>`
+#   order            login -> pull -> up; every up has --no-deps and the service
+#   no-service       DEPLOY_SERVICE empty: rc 64, docker never invoked
+#   token-stdin      the token is in the login stdin, never in any argv
+#   no-credentials   neither registry user nor token: no login, pull/up still run
+#   partial-creds    only the user: still no login
+#   pull-fail        pull exits 1: rc 1, empty stdout, no up
+#
+# Prints ok/FAIL per assertion and exits 1 when any case fails.
+# ============================================================
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/deploy.sh"
+
+SERVICE="anime-tracker-api"
+PROJECT="media"
+REGISTRY="ghcr.io"
+USER="ravileal"
+TOKEN="s3cr3t-registry-token"
+# 64 hex chars, distinct per image so the 12-char prefix is unambiguous.
+IMG_BEFORE="sha256:$(printf 'a%.0s' {1..64})"
+IMG_AFTER="sha256:$(printf 'b%.0s' {1..64})"
+CONTAINER="c0ffee123456"
+
+FAILS=0
+CHECKS=0
+ok() {
+  CHECKS=$((CHECKS + 1))
+  printf 'ok - %s\n' "$1"
+}
+fail() {
+  CHECKS=$((CHECKS + 1))
+  FAILS=$((FAILS + 1))
+  printf 'FAIL - %s\n' "$1"
+}
+
+[ -x "$SCRIPT" ] || {
+  printf 'FAIL - %s missing or not executable\n' "$SCRIPT"
+  exit 1
+}
+
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")
+cleanup() { rm -rf "$STATE"; }
+trap cleanup EXIT
+
+mkdir -p "$STATE/bin"
+export FAKE_STATE="$STATE"
+
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/argv.log"
+
+case "${1:-}" in
+  login)
+    cat >"$state/login.stdin"
+    echo login >>"$state/calls.log"
+    ;;
+  inspect)
+    id="${!#}"
+    if [ "$id" != "$(cat "$state/container")" ]; then
+      echo "fake docker: inspect on unknown container '$id'" >&2
+      exit 1
+    fi
+    cat "$state/image"
+    ;;
+  compose)
+    shift
+    sub=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        ps|pull|up) sub="$1"; shift; break ;;
+      esac
+      shift
+    done
+    case "$sub" in
+      ps) cat "$state/container" ;;
+      pull)
+        if [ -e "$state/fail-pull" ]; then
+          echo "fake docker: pull failed" >&2
+          exit 1
+        fi
+        echo pull >>"$state/calls.log"
+        ;;
+      up)
+        echo up >>"$state/calls.log"
+        cp "$state/next-image" "$state/image"
+        ;;
+      *)
+        echo "fake docker: unsupported compose subcommand '$sub'" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    echo "fake docker: unsupported command $*" >&2
+    exit 1
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$STATE/bin/docker"
+
+OUT="$STATE/out"
+ERR="$STATE/err"
+
+set_state() { # set_state <before-image> <after-image>
+  rm -f "$STATE/fail-pull"
+  printf '%s\n' "$CONTAINER" >"$STATE/container"
+  printf '%s\n' "$1" >"$STATE/image"
+  printf '%s\n' "$2" >"$STATE/next-image"
+}
+
+run_deploy() { # run_deploy <VAR=value>...
+  : >"$STATE/argv.log"
+  : >"$STATE/calls.log"
+  : >"$STATE/login.stdin"
+  RC=0
+  (
+    # Clean slate per case: no variable leaks from the caller or a prior run.
+    unset DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_DIR DEPLOY_FILES \
+      DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
+    for assignment in "$@"; do
+      export "$assignment"
+    done
+    PATH="$STATE/bin:$PATH" bash "$SCRIPT"
+  ) >"$OUT" 2>"$ERR" || RC=$?
+}
+
+expect_rc() { # expect_rc <desc> <wanted>
+  if [ "$RC" = "$2" ]; then
+    ok "$1: exit $2"
+  else
+    fail "$1: exit $RC (wanted $2)"
+  fi
+}
+
+expect_stdout() { # expect_stdout <desc> <exact text>
+  if [ "$(cat "$OUT")" = "$2" ] && [ "$(wc -l <"$OUT")" = "1" ]; then
+    ok "$1: stdout is exactly '$2'"
+  else
+    fail "$1: stdout is '$(cat "$OUT")'"
+  fi
+}
+
+expect_empty_stdout() {
+  if [ -s "$OUT" ]; then
+    fail "$1: stdout not empty: $(cat "$OUT")"
+  else
+    ok "$1: stdout empty"
+  fi
+}
+
+calls() { cat "$STATE/calls.log"; }
+
+# ---------- 1. same image before and after ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "unchanged" 0
+expect_stdout "unchanged" "deploy: unchanged"
+
+# ---------- 2. new image after up ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "recreated" 0
+expect_stdout "recreated" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+
+# ---------- 3. login before pull, pull before up; up is named and --no-deps ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "order" 0
+if [ "$(calls | tr '\n' ' ')" = "login pull up " ]; then
+  ok "order: login -> pull -> up"
+else
+  fail "order: calls were '$(calls | tr '\n' ' ')'"
+fi
+if awk '/^argv compose / && / ps -q '"$SERVICE"'$/' "$STATE/argv.log" | grep -q .; then
+  ok "order: ps uses -q and the named service"
+else
+  fail "order: no 'compose ... ps -q $SERVICE' in argv"
+fi
+if awk '/^argv compose / && / pull /' "$STATE/argv.log" | grep -q " pull $SERVICE\$"; then
+  ok "order: pull targets the named service"
+else
+  fail "order: no 'compose ... pull $SERVICE' in argv"
+fi
+if awk '/^argv compose / && / up /' "$STATE/argv.log" | grep -q " up -d --no-deps $SERVICE\$"; then
+  ok "order: up is 'up -d --no-deps $SERVICE'"
+else
+  fail "order: no 'compose ... up -d --no-deps $SERVICE' in argv"
+fi
+up_calls=$(awk '/^argv compose / && / up /' "$STATE/argv.log")
+if [ -n "$up_calls" ] && printf '%s\n' "$up_calls" | grep -qv -- " up -d --no-deps $SERVICE\$"; then
+  fail "order: an up call lacks --no-deps or the named service"
+elif [ -z "$up_calls" ]; then
+  fail "order: no up call at all"
+else
+  ok "order: every up carries --no-deps and the named service"
+fi
+
+# ---------- 4. missing service: invalid invocation, docker untouched ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "no-service" 64
+expect_empty_stdout "no-service"
+if [ -s "$STATE/argv.log" ]; then
+  fail "no-service: docker was invoked: $(cat "$STATE/argv.log")"
+else
+  ok "no-service: docker never invoked"
+fi
+
+# ---------- 5. the token reaches login on stdin, never argv ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+if [ "$(cat "$STATE/login.stdin")" = "$TOKEN" ]; then
+  ok "token-stdin: login stdin is exactly the token"
+else
+  fail "token-stdin: login stdin was '$(cat "$STATE/login.stdin")'"
+fi
+if grep -Fq -- "login $REGISTRY --username $USER --password-stdin" "$STATE/argv.log"; then
+  ok "token-stdin: login argv is registry, username and --password-stdin"
+else
+  fail "token-stdin: login argv shape not found"
+fi
+if grep -Fq -- "$TOKEN" "$STATE/argv.log" "$OUT" "$ERR"; then
+  fail "token-stdin: the token leaked into argv/stdout/stderr"
+else
+  ok "token-stdin: the token is in no argv, stdout or stderr"
+fi
+
+# ---------- 6. no credentials: no login, pull/up still run ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY"
+expect_rc "no-credentials" 0
+expect_stdout "no-credentials" "deploy: unchanged"
+if grep -qx login "$STATE/calls.log"; then
+  fail "no-credentials: a login happened without credentials"
+else
+  ok "no-credentials: no login"
+fi
+if grep -qx pull "$STATE/calls.log" && grep -qx up "$STATE/calls.log"; then
+  ok "no-credentials: pull and up still run"
+else
+  fail "no-credentials: pull/up missing ('$(calls | tr '\n' ' ')')"
+fi
+
+# ---------- 7. only the user: still no login ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER"
+expect_rc "partial-creds" 0
+if grep -qx login "$STATE/calls.log"; then
+  fail "partial-creds: login happened with only DEPLOY_REGISTRY_USER"
+else
+  ok "partial-creds: no login"
+fi
+
+# ---------- 8. pull failure: rc 1, no state line, no up ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+touch "$STATE/fail-pull"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN"
+expect_rc "pull-fail" 1
+expect_empty_stdout "pull-fail"
+if grep -qx up "$STATE/calls.log"; then
+  fail "pull-fail: up ran after a failed pull"
+else
+  ok "pull-fail: no up after the failed pull"
+fi
+
+printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
+[ "$FAILS" -eq 0 ] || exit 1

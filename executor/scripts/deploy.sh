@@ -29,6 +29,13 @@
 #   DEPLOY_DIR      (default /stack) stack directory INSIDE the container
 #   DEPLOY_FILES    (default "$DEPLOY_DIR/docker-compose.yml") compose files INSIDE the
 #                   container, `:`-separated, in the same order the setup passes to compose
+#   DEPLOY_REGISTRY      registry host for `docker login` (required with credentials)
+#   DEPLOY_REGISTRY_USER registry user; log in only when user AND token are both set
+#   DEPLOY_REGISTRY_TOKEN registry token, piped to `docker login --password-stdin`
+#
+# Registry login is ephemeral by design: the executor container is disposable, so the
+# credentials are used once for this pull and die with the container. The token comes
+# from the environment and is written to `docker login`'s stdin, never to argv or disk.
 #
 # Flow (all through the same compose invocation):
 #   docker compose -p "$DEPLOY_PROJECT" --project-directory "$DEPLOY_DIR" \
@@ -102,6 +109,14 @@ if [ -n "$before_container" ]; then
   echo "deploy: current container $before_container image $(short_id "$before_image")" >&2
 else
   echo "deploy: service has no current container" >&2
+fi
+
+# Log in only when both credential halves exist. The token goes to stdin, so it never
+# shows up in `ps`, argv logs or the host's shell history; the container discards it.
+if [ -n "${DEPLOY_REGISTRY_USER:-}" ] && [ -n "${DEPLOY_REGISTRY_TOKEN:-}" ]; then
+  printf '%s' "$DEPLOY_REGISTRY_TOKEN" \
+    | docker login "${DEPLOY_REGISTRY:?DEPLOY_REGISTRY required with credentials}" \
+        --username "$DEPLOY_REGISTRY_USER" --password-stdin
 fi
 
 compose pull "$SERVICE"
