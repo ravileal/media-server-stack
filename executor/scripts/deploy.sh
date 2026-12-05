@@ -46,8 +46,8 @@
 # vars come from that file and never from whatever cwd the container starts in.
 #
 # `--env-file "$HOST_DIR/.env"` REQUIRES a setup-produced .env in the stack dir: compose
-# interpolates HUB_PROXY/PROXY_* from it, and a missing file would silently drop those vars.
-# The deploy command assumes setup already ran against this stack directory.
+# interpolates HUB_PROXY/PROXY_* from it, and a missing file makes compose fail (it does not
+# silently ignore it). The deploy command assumes setup already ran against this stack directory.
 #
 # The host path itself must also EXIST inside this container: compose reads client-side
 # files relative to the project directory, and the headless flavor does
@@ -58,12 +58,12 @@
 # `ln -s "$DEPLOY_DIR" "$DEPLOY_STACK_DIR"` if absent). Compose then resolves includes and
 # relative binds on the host path while still reading every file through that link.
 #
-# The `-f` entries are rewritten from $DEPLOY_DIR/... to $DEPLOY_STACK_DIR/... for the same
-# reason the project dir is the host path: the compose config hash depends on the file
-# paths it is given, and setup computes it with the host paths. Passing /stack/... made the
-# hash differ (ef9f98... vs 4849...), so setup recreated the container deploy had just
-# created. Same paths as setup => same hash => no spurious recreate. The symlink makes the
-# rewritten paths readable inside this container.
+# The `-f` entries are rewritten from $DEPLOY_DIR/... to $DEPLOY_STACK_DIR/... so compose reads
+# the same files setup reads and client-side include resolution uses host paths. The config hash
+# still differs between setup and the executor (their interpolation environments are not
+# identical), so the first deploy after a setup may recreate the service once; later deploys are
+# stable (same image id => `deploy: unchanged`). The symlink makes the rewritten paths readable
+# inside this container.
 #
 # Registry login is ephemeral by design: the executor container is disposable, so the
 # credentials are used once for this pull and die with the container. The token comes

@@ -302,7 +302,7 @@ esac
 # 1.13.1 e' a ultima tag do CODIGO, mas a imagem publicada no GHCR foi buildada antes de
 # `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
 # preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
-# HUB_IMAGE=event-hub:local (o .env preserva a escolha entre rodadas).
+# HUB_IMAGE=event-hub:local (o .env preserva a escolha entre rodadas quando ela e' tag local).
 # >>> hub-image-env >>>
 HUB_VERSION="${HUB_VERSION:-1.13.1}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como

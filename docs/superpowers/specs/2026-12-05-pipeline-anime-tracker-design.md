@@ -64,8 +64,12 @@ Não builda. O build fica para o M2, quando o motor genérico existir.
   preso a uma referência de registry antiga, e falha cedo se a imagem não suportar a flag. Um
   release publicado futuro deve substituir esse build.
 - O `deploy` roda `docker compose` com `--project-directory` no caminho do **HOST** e
-  `--env-file /stack/.env`: com `/stack` como project dir, binds relativos (`./anime-data`)
-  resolvem para um diretório vazio dentro do host e o tracker quebra (`SQLITE_CANTOPEN`).
+  `--env-file "$HOST_DIR/.env"`, com os `-f` reescritos de `/stack/...` para o caminho do host
+  (o link simbólico criado no executor torna esses caminhos legíveis): com `/stack` como project
+  dir, binds relativos (`./anime-data`) resolvem para um diretório vazio dentro do host e o
+  tracker quebra (`SQLITE_CANTOPEN`). O hash de config do compose ainda difere entre o setup e o
+  executor porque os ambientes de interpolação não são idênticos; por isso o primeiro deploy
+  depois de um setup pode recriar o serviço uma vez, e os seguintes ficam estáveis.
 - A imagem do executor (`hub-executor:local`) só tem `docker`/`compose` se for buildada do
   `executor/Dockerfile` deste repo; o setup rebuilda a imagem a cada run, então o Dockerfile
   novo precisa estar no diretório do stack.
