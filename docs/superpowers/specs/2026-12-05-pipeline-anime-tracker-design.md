@@ -93,6 +93,7 @@ activity pipeline-poll (15 min)
            "registry":"ghcr.io","digest":"sha256:…","status":"found"}
   -> deploy (command, docker: true)
        docker login efêmero -> compose pull do serviço -> up -d --no-deps
+       reata o alias de ingress da instância secundária, quando configurado
        imprime `deploy: unchanged` ou `deploy: recreated <id12>`
 ```
 
@@ -192,6 +193,9 @@ acima não mudam.
 - **Concorrência**: duas execuções sobrepostas (poll de 15 min + execução manual) podem correr
   juntas; o `compose up` é idempotente e o `pull` é serializado pelo daemon. O M2 resolve com
   lock por pipeline.
+- **Instância secundária**: o deploy reata o alias `<prefixo>-tracker` na rede `ingress` depois do
+  `up`, quando `INGRESS_TRACKER_ALIAS` está definido. Sem ele (ou se um `compose up` manual
+  recriar o container), a URL `anime2.<LAN_DOMAIN>` responde 502 até o próximo deploy ou setup.
 - **Primeiro deploy após um setup recria o serviço uma vez**: setup e executor não interpolam o
   compose no mesmo ambiente, e os dois configs resultantes têm hashes diferentes. O rewrite dos
   `-f` para caminhos do host **não** mudou o hash medido, então ele não é a causa; a causa exata
