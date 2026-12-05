@@ -19,8 +19,9 @@
 #   unchanged        same image before/after: rc 0, stdout `deploy: unchanged`
 #   recreated        new image after up: rc 0, stdout `deploy: recreated <12 hex>`
 #   order            login -> pull -> up; every up has --no-deps and the service
-#   paths            every compose call uses --project-directory <host dir> and
-#                    --env-file /stack/.env (relative binds resolve on the host)
+#   paths            every compose call uses --project-directory <host dir>,
+#                    --env-file <host>/.env and -f entries rewritten to host paths
+#                    (so the config hash matches setup); non-$DIR entries pass through
 #   host-link        the host project dir becomes a symlink to the container stack dir,
 #                    so compose can read include:/client-side files at the host path
 #   no-service       DEPLOY_SERVICE empty: rc 64, docker never invoked
@@ -69,6 +70,10 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/deploy-test.XXXXXX")
 # absolute, as in the executor container.
 DIR="$STATE/ctr/stack"
 HOST_DIR="$STATE/host/stack"
+# Two files under the in-container dir (rewritten to the host path) and one outside it
+# (passed through unchanged). Both dirs are absolute, as in the executor container.
+FILES="$DIR/docker-compose.yml:$DIR/docker-compose.headless.yml:/shared/extra.yml"
+EXTRA_FILE="/shared/extra.yml"
 mkdir -p "$DIR" "$(dirname "$HOST_DIR")"
 cleanup() { rm -rf "$STATE"; }
 trap cleanup EXIT
@@ -161,6 +166,7 @@ run_deploy() { # run_deploy <VAR=value>...
     # missing override it with an empty assignment.
     export DEPLOY_DIR="$DIR"
     export DEPLOY_STACK_DIR="$HOST_DIR"
+    export DEPLOY_FILES="$FILES"
     for assignment in "$@"; do
       export "$assignment"
     done
@@ -255,23 +261,44 @@ else
   ok "order: every up carries --no-deps and the named service"
 fi
 
-# The project directory must be the HOST path: compose resolves relative binds
-# in the files against it. The files themselves stay inside the container (/stack).
+# The project directory must be the HOST path: compose resolves relative binds and
+# client-side reads (include:) against it. The -f entries are rewritten to the same host
+# paths setup uses, so the config hash matches and setup does not trigger a recreate.
 compose_calls=$(grep '^argv compose ' "$STATE/argv.log")
 if [ -n "$compose_calls" ] && [ -z "$(printf '%s\n' "$compose_calls" | grep -v -- "--project-directory $HOST_DIR ")" ]; then
   ok "paths: every compose call uses --project-directory $HOST_DIR"
 else
   fail "paths: a compose call lacks '--project-directory $HOST_DIR'"
 fi
-if [ -n "$compose_calls" ] && [ -z "$(printf '%s\n' "$compose_calls" | grep -v -- "--env-file $DIR/.env ")" ]; then
-  ok "paths: every compose call uses --env-file $DIR/.env"
+if [ -n "$compose_calls" ] && [ -z "$(printf '%s\n' "$compose_calls" | grep -v -- "--env-file $HOST_DIR/.env ")" ]; then
+  ok "paths: every compose call uses --env-file $HOST_DIR/.env"
 else
-  fail "paths: a compose call lacks '--env-file $DIR/.env'"
+  fail "paths: a compose call lacks '--env-file $HOST_DIR/.env'"
 fi
 if printf '%s\n' "$compose_calls" | grep -q -- "--project-directory $DIR "; then
   fail "paths: the container dir was used as project-directory"
 else
   ok "paths: the container dir is not the project-directory"
+fi
+if printf '%s\n' "$compose_calls" | grep -qF -- "-f $HOST_DIR/docker-compose.yml"; then
+  ok "paths: the base file is passed as $HOST_DIR/docker-compose.yml"
+else
+  fail "paths: the base file was not rewritten to the host path"
+fi
+if printf '%s\n' "$compose_calls" | grep -qF -- "-f $HOST_DIR/docker-compose.headless.yml"; then
+  ok "paths: the override file is passed as $HOST_DIR/docker-compose.headless.yml"
+else
+  fail "paths: the override file was not rewritten to the host path"
+fi
+if printf '%s\n' "$compose_calls" | grep -qF -- "-f $DIR/"; then
+  fail "paths: an -f entry still points inside the container dir"
+else
+  ok "paths: no -f entry points inside the container dir"
+fi
+if printf '%s\n' "$compose_calls" | grep -qF -- "-f $EXTRA_FILE"; then
+  ok "paths: an entry outside both dirs is passed unchanged"
+else
+  fail "paths: an entry outside both dirs was rewritten"
 fi
 
 # ---------- 4. host project dir linked to the in-container stack dir ----------

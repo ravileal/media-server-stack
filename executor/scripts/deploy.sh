@@ -31,7 +31,8 @@
 #                   this container cannot see that directory
 #   DEPLOY_DIR      (default /stack) stack directory INSIDE the container (compose files)
 #   DEPLOY_FILES    (default "$DEPLOY_DIR/docker-compose.yml") compose files INSIDE the
-#                   container, `:`-separated, in the same order the setup passes to compose
+#                   container, `:`-separated, in the same order the setup passes to compose;
+#                   entries under DEPLOY_DIR are rewritten to DEPLOY_STACK_DIR before use
 #   DEPLOY_REGISTRY      registry host for `docker login` (required with credentials)
 #   DEPLOY_REGISTRY_USER registry user; log in only when user AND token are both set
 #   DEPLOY_REGISTRY_TOKEN registry token, piped to `docker login --password-stdin`
@@ -51,7 +52,14 @@
 # tree is not mounted here, but the same stack IS at $DEPLOY_DIR, so when the two paths
 # differ the script links the host path to the container path (mkdir -p its parent, then
 # `ln -s "$DEPLOY_DIR" "$DEPLOY_STACK_DIR"` if absent). Compose then resolves includes and
-# relative binds on the host path while still reading every file from /stack.
+# relative binds on the host path while still reading every file through that link.
+#
+# The `-f` entries are rewritten from $DEPLOY_DIR/... to $DEPLOY_STACK_DIR/... for the same
+# reason the project dir is the host path: the compose config hash depends on the file
+# paths it is given, and setup computes it with the host paths. Passing /stack/... made the
+# hash differ (ef9f98... vs 4849...), so setup recreated the container deploy had just
+# created. Same paths as setup => same hash => no spurious recreate. The symlink makes the
+# rewritten paths readable inside this container.
 #
 # Registry login is ephemeral by design: the executor container is disposable, so the
 # credentials are used once for this pull and die with the container. The token comes
@@ -59,7 +67,7 @@
 #
 # Flow (all through the same compose invocation):
 #   docker compose -p "$DEPLOY_PROJECT" --project-directory "$DEPLOY_STACK_DIR" \
-#     --env-file "$DEPLOY_DIR/.env" -f <entry> [-f <entry> ...] ...
+#     --env-file "$DEPLOY_STACK_DIR/.env" -f <host-path entry> ... ...
 #   1. current container of the service (`ps -q`) and its image id;
 #   2. `pull "$DEPLOY_SERVICE"`;
 #   3. `up -d --no-deps "$DEPLOY_SERVICE"`;
@@ -125,12 +133,18 @@ FILES="${DEPLOY_FILES:-$DIR/docker-compose.yml}"
 compose_files=()
 IFS=':' read -r -a _files <<< "$FILES"
 for _f in "${_files[@]}"; do
-  if [ -n "$_f" ]; then
-    compose_files+=(-f "$_f")
+  if [ -z "$_f" ]; then
+    continue
   fi
+  # Same file paths as setup => same compose config hash => setup does not see a config
+  # change and recreate the container deploy just created.
+  case "$_f" in
+    "$DIR"/*) _f="$HOST_DIR/${_f#"$DIR"/}" ;;
+  esac
+  compose_files+=(-f "$_f")
 done
 compose() {
-  docker compose -p "$PROJECT" --project-directory "$HOST_DIR" --env-file "$DIR/.env" \
+  docker compose -p "$PROJECT" --project-directory "$HOST_DIR" --env-file "$HOST_DIR/.env" \
     "${compose_files[@]}" "$@"
 }
 
