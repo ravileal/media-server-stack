@@ -423,7 +423,8 @@ e nunca tocar nos três arquivos acima:
 SRC=/home/ravi/projects/media-stack-wt/m1
 DST=/opt/stacks/anime2
 for f in setup.sh docker-compose.hub.yml scripts/events.json scripts/events-render.py \
-         executor/scripts/pipeline-capture.sh executor/scripts/deploy.sh executor/README.md TODO.md; do
+         executor/Dockerfile executor/scripts/pipeline-capture.sh executor/scripts/deploy.sh \
+         executor/README.md TODO.md; do
   cp "$SRC/$f" "$DST/$f"
 done
 chmod +x "$DST/executor/scripts/pipeline-capture.sh"
@@ -446,6 +447,7 @@ Run (na pasta do stack; o token pode vir do `~/.docker/config.json` ou de um PAT
 ```bash
 cd /opt/stacks/anime2
 ANIME_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest \
+HUB_IMAGE=event-hub:local \
 DEPLOY_AUTO=1 DEPLOY_SERVICE=anime-tracker \
 PIPELINE_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest \
 DEPLOY_REGISTRY=ghcr.io DEPLOY_REGISTRY_USER=ravileal \

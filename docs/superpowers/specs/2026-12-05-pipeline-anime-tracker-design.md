@@ -184,6 +184,13 @@ acima não mudam.
 - **Concorrência**: duas execuções sobrepostas (poll de 15 min + execução manual) podem correr
   juntas; o `compose up` é idempotente e o `pull` é serializado pelo daemon. O M2 resolve com
   lock por pipeline.
+- **Primeiro deploy após um setup recria o serviço uma vez**: o container criado pelo setup e o
+  criado pelo `deploy` têm hashes de config do compose diferentes (o setup resolve caminhos
+  relativos a partir do project dir, o deploy reescreve os `-f` para caminhos do host); a imagem
+  não muda e o segundo deploy fica estável. Custo: um restart curto por setup.
+- **Hub local**: até existir um release publicado com `--executor-stack-dir`, o stack roda
+  `HUB_IMAGE=event-hub:local`; o setup lê essa chave do `.env` e falha cedo se a imagem não
+  suportar a flag.
 
 ## Migração para o M2
 
