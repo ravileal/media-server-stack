@@ -1,12 +1,18 @@
 # anime-filter.jq — o filtro do retrato de progresso do anime, isolado para poder ser testado.
 #
 # Recebe a resposta do `torrent-get` do Transmission (stdin) e devolve so' os torrents do anime
-# que estao EM ANDAMENTO, no formato que o sampler publica. Dois args:
-#   --arg label <label>   label que o transmission-add escreve no torrent do anime
-#   --arg dir   <dir>     diretorio de download do anime, DENTRO do container
+# que estao EM ANDAMENTO, no formato que o sampler publica. Tres args:
+#   --arg label <label>      label que o transmission-add escreve no torrent do anime
+#   --arg dir   <dir>        diretorio de download do anime, DENTRO do container
+#   --argjson hashes <array> hashes que a FILA do anime-tracker diz estarem em voo (minusculos)
 #
 # Cada criterio so' vale quando o seu arg esta preenchido: diretorio vazio (startswith de string
 # vazia) casaria com a fila inteira, que e' exatamente o que o filtro evita.
+#
+# O terceiro criterio existe porque label e diretorio sao escritos no MOMENTO do add: um torrent
+# que ja' estava no cliente antes do `transmission-add` (add manual, linha antiga, retry de um
+# stack anterior) nao tem nem um nem outro e sumia do retrato mesmo estando baixando. O hash vem
+# da fila do tracker, que e' a fonte da verdade de "isto e' um anime", e a UI ja' junta por ele.
 #
 # O diretorio casa ELE MESMO ou um caminho DENTRO dele ($dir + "/"): startswith puro trataria
 # `/downloads/anime-alt` como filho de `/downloads/anime`, e um segundo diretorio que comece com
@@ -18,6 +24,7 @@
   | select(
       (($label != "") and ((.labels // []) | index($label) != null))
       or (($dir != "") and ((.downloadDir // "") as $d | ($d == $dir or ($d | startswith($dir + "/")))))
+      or (((.hashString // "") | ascii_downcase) as $h | ($hashes | index($h)) != null)
     )
   # somente o que esta em andamento: falta de bytes E status 1..4
   # (1 check-wait, 2 checking, 3 download-wait, 4 downloading). Parado/parado-para-seed

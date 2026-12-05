@@ -18,7 +18,9 @@
 #
 # Input: EVENT_HUB_EVENT (o tick, `{"reason":"schedule"}` — o conteudo nao e' usado),
 #        EVENT_HUB_EVENT_ID (vira a idempotency key do event publicado),
-#        HUB_URL, TRANSMISSION_URL / TRANSMISSION_USER / TRANSMISSION_PASS.
+#        HUB_URL, TRANSMISSION_URL / TRANSMISSION_USER / TRANSMISSION_PASS,
+#        ANIME_API_URL (opcional: a fila do tracker diz quais hashes sao anime em voo; sem ela
+#        o filtro cai no label/diretorio, como antes).
 # Output: o retrato em JSON no stdout. O subscriber declara dois outputs em `download.progress`
 #         — `{"kind":"event"}` (entrega duravel, fan-out normal) e `{"kind":"stream"}` (canal
 #         ao vivo) — e o hub publica o mesmo JSON nos dois. O script nao faz POST: escrever no
@@ -187,6 +189,28 @@ case "$gate_rc" in
   *) exit 1 ;;
 esac
 
+# ---------- hashes em voo na fila do tracker ----------
+# Label e diretorio sao escritos no MOMENTO do add: um torrent que ja' estava no cliente
+# (add manual, linha de um deploy anterior) nao tem nenhum dos dois e sumiria do retrato
+# mesmo baixando. A fila do anime-tracker e' a fonte da verdade de "isto e' um anime" e ja'
+# carrega o `source.infoHash` que a pagina usa no join — os hashes dela entram como terceiro
+# criterio do filtro. ANIME_API_URL vazio (stack sem api) desliga o criterio e nada muda.
+API_URL="${ANIME_API_URL:-}"
+QUEUE_HASHES='[]'
+if [ -n "$API_URL" ]; then
+  if body=$(curl -sS --max-time "$CURL_TIMEOUT" "${API_URL%/}/api/v1/queue" 2>"$WORK_DIR/err"); then
+    QUEUE_HASHES=$(printf '%s' "$body" | jq -c '
+      [ .[]?
+        | select((.phase // "") == "downloading")
+        | (.source.infoHash // "" | ascii_downcase)
+        | select(length > 0) ] | unique' 2>/dev/null) || QUEUE_HASHES='[]'
+  else
+    log "queue: api unreachable at ${API_URL%/}/api/v1/queue ($(tr -d '\n' < "$WORK_DIR/err")) — matching by label/dir only"
+  fi
+  [ -n "$QUEUE_HASHES" ] || QUEUE_HASHES='[]'
+  log "queue: $(printf '%s' "$QUEUE_HASHES" | jq -r 'length') anime hash(es) in flight"
+fi
+
 if ! RESP=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"fields\":$TORRENT_FIELDS}}"); then
   exit 1
 fi
@@ -196,7 +220,8 @@ SAMPLED_AT=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 # testado sem hub nem Transmission (tests/anime-filter.test.sh); os argumentos sao os mesmos.
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TORRENTS=$(printf '%s' "$RESP" | jq -c \
-  --arg label "$LABEL" --arg dir "$ANIME_DIR_PATH" -f "$SCRIPT_DIR/lib/anime-filter.jq" 2>/dev/null) || {
+  --arg label "$LABEL" --arg dir "$ANIME_DIR_PATH" --argjson hashes "$QUEUE_HASHES" \
+  -f "$SCRIPT_DIR/lib/anime-filter.jq" 2>/dev/null) || {
   log "invalid response from $TRANSMISSION_URL: arguments.torrents not parseable"
   exit 1
 }

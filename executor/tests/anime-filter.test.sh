@@ -37,7 +37,21 @@ check() {  # check <descrição> <dir> <label> <expected-csv-de-letras>
   local desc="$1" dir="$2" label="$3" want="$4"
   local got
   got=$(printf '%s' "$FIXTURE" \
-    | jq -r -c --arg label "$label" --arg dir "$dir" -f "$FILTER" \
+    | jq -r -c --arg label "$label" --arg dir "$dir" --argjson hashes '[]' -f "$FILTER" \
+    | jq -r 'map(.info_hash[0:1]) | sort | join(",")')
+  if [ "$got" = "$want" ]; then
+    printf 'ok - %s -> [%s]\n' "$desc" "$got"
+  else
+    printf 'FAIL - %s: esperado [%s], obtido [%s]\n' "$desc" "$want" "$got"
+    FAILS=$((FAILS + 1))
+  fi
+}
+
+check_hashes() {  # check_hashes <descrição> <dir> <label> <hashes-json> <expected-csv-de-letras>
+  local desc="$1" dir="$2" label="$3" hashes="$4" want="$5"
+  local got
+  got=$(printf '%s' "$FIXTURE" \
+    | jq -r -c --arg label "$label" --arg dir "$dir" --argjson hashes "$hashes" -f "$FILTER" \
     | jq -r 'map(.info_hash[0:1]) | sort | join(",")')
   if [ "$got" = "$want" ]; then
     printf 'ok - %s -> [%s]\n' "$desc" "$got"
@@ -68,6 +82,24 @@ FIXTURE_BACKUP=$FIXTURE
 FIXTURE=$FIXTURE_SUB
 check "subdiretorio do anime casa (sem label)" /downloads/anime "" "a"
 FIXTURE=$FIXTURE_BACKUP
+
+# Hash da fila do tracker (terceiro criterio): o torrent adotado — add manual, linha de um
+# deploy anterior — esta' no diretorio default do cliente e sem label, entao label e dir nao o
+# enxergam; so' o hash que a fila publica o identifica. E' o caso medido no anime2 (episodio 6
+# baixando em /downloads, labels [], retrato vazio).
+FIXTURE_ADOPTED=$(jq -nc --argjson e "$(torrent "$(printf 'e%.0s' {1..40})" 'Anime E - 06 [1080p]' '[]' /downloads 4 300000000)" \
+                        '{result: "success", arguments: {torrents: [$e]}}')
+FIXTURE_BACKUP=$FIXTURE
+FIXTURE=$FIXTURE_ADOPTED
+check "torrent adotado sem hash da fila: continua fora" /downloads/anime anime-tracker ""
+check_hashes "torrent adotado entra pelo hash da fila" /downloads/anime anime-tracker \
+  "[\"$(printf 'e%.0s' {1..40})\"]" "e"
+check_hashes "hash que nao casa nao entra" /downloads/anime anime-tracker \
+  "[\"$(printf 'f%.0s' {1..40})\"]" ""
+FIXTURE=$FIXTURE_BACKUP
+# O hash e' criterio A MAIS: nao pode encolher o que label/dir ja' selecionavam.
+check_hashes "hash da fila soma ao label/dir" /downloads/anime anime-tracker \
+  "[\"$(printf 'b%.0s' {1..40})\"]" "a,b"
 
 if [ "$FAILS" -eq 0 ]; then
   echo "== todos os casos passaram"

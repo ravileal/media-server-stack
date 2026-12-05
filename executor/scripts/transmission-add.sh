@@ -53,10 +53,12 @@
 # permanent noise in the hub's attempts output.
 #
 # Idempotent by design: `torrent-get` by hash first; when the torrent is
-# already there it logs `already-added` and STILL applies the narrowing on
-# that path (a retry must not skip it). Transmission itself also answers
-# `duplicate torrent` for a second add of the same hash, treated the same way
-# (the disk never gets two copies).
+# already there it logs `already-added`, STILL applies the narrowing on
+# that path (a retry must not skip it) and stamps ANIME_DOWNLOAD_LABEL on it
+# (an adopted torrent — manual add, row from an older deploy — has no label,
+# and the progress sampler needs it to tell anime from the rest of the queue).
+# Transmission itself also answers `duplicate torrent` for a second add of the
+# same hash, treated the same way (the disk never gets two copies).
 #
 # Narrowing (narrow_to_episodes: true): add paused, obtain the file list from
 # the client, select only the files that name the event's episodes, then start.
@@ -348,6 +350,42 @@ torrent_stop() {  # best effort; "leave it paused" must not fail the exit code
   [ "$result" = "success" ]
 }
 
+# ---------- label de um torrent que ja' estava no cliente (best effort) ----------
+# O sampler identifica o anime pelo label/diretorio ESCRITOS no momento do add. Um torrent que
+# ja' estava no cliente (add manual, linha de um deploy anterior, retry de outro stack) nao tem
+# o label, entao sumia do retrato de progresso mesmo baixando — o sintoma "Sem confirmacao do
+# cliente de download" com percentual nulo. Aplicar o label no caminho `already-added` faz a
+# invariante valer para o que o command ENCONTRA, nao so' para o que ele cria; sem isso o unico
+# conserto seria um add manual no cliente.
+# Best effort: um cliente que recusa `labels` (Transmission < 3) nao pode derrubar a entrega, e
+# o filtro do sampler ainda casa por diretorio e pelo hash da fila do tracker.
+label_torrent() {
+  local resp labels
+  [ -n "$INFO_HASH" ] || return 0
+  if [ "$DRY_RUN" = true ]; then
+    log "dry-run: would torrent-set label=$LABEL on $INFO_HASH"
+    return 0
+  fi
+  resp=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":[\"labels\"]}}") || {
+    log "label: WARN torrent-get labels failed for $INFO_HASH — sampler keeps matching by dir/hash"
+    return 0
+  }
+  labels=$(printf '%s' "$resp" | jq -c --arg label "$LABEL" '
+    (.arguments.torrents[0].labels // []) as $l
+    | if ($l | index($label)) then empty else ($l + [$label]) end' 2>/dev/null) || labels=""
+  if [ -z "$labels" ]; then
+    log "labelled: $INFO_HASH already carries $LABEL"
+    return 0
+  fi
+  if resp=$(rpc "$(jq -nc --arg h "$INFO_HASH" --argjson l "$labels" \
+      '{method:"torrent-set",arguments:{ids:[$h],labels:$l}}')"); then
+    log "labelled: $INFO_HASH labels=$labels (was missing $LABEL)"
+  else
+    log "label: WARN torrent-set labels failed for $INFO_HASH — sampler keeps matching by dir/hash"
+  fi
+  return 0
+}
+
 # The trap path: a kill (TERM of `timeout`), an RPC error or an unexpected
 # `set -e` exit must not leave a torrent running with the whole pack wanted.
 guard_stop() {
@@ -556,6 +594,7 @@ if [ -n "$INFO_HASH" ]; then
     else
       NARROW_STATE=not-requested
     fi
+    label_torrent
     exit 0
   fi
 else
@@ -619,6 +658,7 @@ if [ -n "$dup_hash" ]; then
   else
     NARROW_STATE=not-requested
   fi
+  label_torrent
   exit 0
 fi
 if [ -z "$added_hash" ]; then

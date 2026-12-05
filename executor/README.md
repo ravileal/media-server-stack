@@ -66,12 +66,13 @@ Variaveis opcionais de cada command:
 | `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra; o `dir` do event tem prioridade), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_INPLACE` (`0`; `1` = o `dir` e' a pasta final e o queue-gate remove sem apagar dado), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
 | `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
 | `transmission-remove` | `ANIME_INPLACE` (`0`; `1` mantem o dado no `remove` — o payload e' o arquivo da biblioteca), `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
-| `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
+| `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_API_URL` (vazio = sem o criterio de hash da fila), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 | `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
 grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
-diretorio; variavel vazia desliga o criterio em vez de casar com tudo). Os dois chegam ao executor
+diretorio, OU o hash que a fila do tracker declara em voo; variavel vazia desliga o criterio em vez de
+casar com tudo). Os dois chegam ao executor
 pelo `--executor-env` do `docker-compose.hub.yml`, que le do `.env` — mudar o destino do download e'
 uma variavel so, nunca um `sed` no script. A regra do filtro mora em `scripts/lib/anime-filter.jq`
 (rodada pelo `jq -f`), entao `tests/anime-filter.test.sh` a exercita sem hub nem Transmission.
@@ -268,11 +269,13 @@ para ninguem nao e' erro; amostrar para ninguem e' desperdicio.
 | `left_bytes` / `total_bytes` / `downloaded_bytes` | `leftUntilDone` / `totalSize` / `downloadedEver` |
 | `error` / `error_string` | `error` / `errorString` |
 
-So' entra torrent **do anime** (label `anime-tracker` do `transmission-add` ou `downloadDir` sob
-`/downloads/anime`) **em andamento** (falta de bytes e status 1..4). Terminado, parado ou de outro
-diretorio fica fora: o fim quem anuncia e' o `download.completed` do gancho do Transmission, e um
-torrent abandonado nao pode publicar a cada 15 s. Sem nenhum torrent em andamento o script nao
-publica nada (sai 0).
+So' entra torrent **do anime** (label `anime-tracker` do `transmission-add`, ou `downloadDir` sob
+`/downloads/anime`, ou o hash que a fila do anime-tracker declara em voo) **em andamento** (falta de
+bytes e status 1..4). O hash e' o criterio que cobre o torrent ja' presente no cliente antes do
+`transmission-add` — add manual, linha de outro deploy — que nao tem label nem diretorio do anime e
+sumiria do retrato mesmo baixando. Terminado, parado ou de outro diretorio fica fora: o fim quem
+anuncia e' o `download.completed` do gancho do Transmission, e um torrent abandonado nao pode
+publicar a cada 15 s. Sem nenhum torrent em andamento o script nao publica nada (sai 0).
 
 Prova medida (`/tmp/e2e-progress/run.sh`, hub + Transmission falso descartaveis, 20/20 PASS): gate
 fechado = 0 consultas ao RPC e 0 events; SSE conectado = event publicado e recebido com o torrent

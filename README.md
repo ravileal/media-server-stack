@@ -820,8 +820,13 @@ anime-tracker consumir, declare o webhook dele no `download.progress` (ou abra
 `GET /stream?topic=download.progress`); contrato do payload em `anime-tracker/docs/contracts.md`.
 
 **Filtro do retrato:** o sampler não devolve a fila do Transmission inteira — seleciona o torrent do
-anime pelo **label** que o `transmission-add` escreve *ou* pelo **diretório** de download, e só o que
-está em andamento (falta de bytes com status `1..4`). As duas variáveis são as mesmas dos dois
+anime pelo **label** que o `transmission-add` escreve, pelo **diretório** de download *ou* pelo
+**hash** que a fila do anime-tracker declara em voo (`ANIME_API_URL`), e só o que está em andamento
+(falta de bytes com status `1..4`). O terceiro critério cobre o torrent que já estava no cliente antes
+do `transmission-add` (add manual, linha de um deploy anterior): ele não tem label nem o diretório do
+anime e, sem o hash, sumiria do retrato mesmo baixando — a página então mostra "Sem confirmação do
+cliente". O `transmission-add` também carimba o label num torrent que encontra já presente, para a
+invariante valer sem depender da fila. As duas variáveis de label/diretório são as mesmas dos dois
 commands (`ANIME_DOWNLOAD_LABEL`, `ANIME_DOWNLOAD_DIR`, default `anime-tracker` e
 `/downloads/anime`, caminho **dentro** dos containers) e chegam ao executor pelo `--executor-env` do
 `docker-compose.hub.yml`: override vai no `.env`, nunca no script. Variável vazia desliga o critério

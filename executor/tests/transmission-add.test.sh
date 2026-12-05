@@ -103,6 +103,7 @@ run() {  # run <event-json>
 calls() { awk -F'\t' -v m="$1" '$1 == m' "$STATE/calls.log" | wc -l; }
 handshakes() { awk -F'\t' '$2 == "409"' "$STATE/calls.log" | wc -l; }
 set_body() { awk -F'\t' '$1 == "torrent-set" { print $2 }' "$STATE/bodies.log" | head -1; }
+label_body() { awk -F'\t' '$1 == "torrent-set" && $2 ~ /"labels"/ { print $2 }' "$STATE/bodies.log" | head -1; }
 add_body() { awk -F'\t' '$1 == "torrent-add" { print $2 }' "$STATE/bodies.log" | head -1; }
 
 expect() {  # expect <group> <desc> <cond> | expect <desc> <cond> ; cond 0 = ok
@@ -152,6 +153,10 @@ expect "already-added" "no second torrent-add" "$([ "$(calls torrent-add)" -eq 0
 expect "already-added" "torrent-set wants only S01E01" \
   "$([ "$(set_body | jq -c '.arguments["files-wanted"]')" = "[2]" ] && echo 0 || echo 1)"
 expect "already-added" "exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+# Invariante do sampler: um torrent adotado (sem label) tem de SAIR deste caminho com o label.
+contains "already-added" "stamps the missing label" "labelled:"
+expect "already-added" "torrent-set carries the flow label and the hash" \
+  "$([ "$(label_body | jq -r '.arguments.ids[0] + "=" + (.arguments.labels | join(","))')" = "4e211b4783d3b9cf9ee2cf9be5acedcf2f62fd6c=anime-tracker" ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------- case 3
 # Retry after a metadata timeout: the torrent is present, paused, metadata
