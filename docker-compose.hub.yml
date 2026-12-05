@@ -80,6 +80,10 @@ services:
               # real por --env-file) para resolver binds relativos como ./anime-data, que em
               # /stack apontariam para um diretorio vazio dentro do host
               "--executor-env", "DEPLOY_STACK_DIR",
+              # instancia secundaria: o `up` recria o container sem os aliases publicados na
+              # ingress, entao o deploy reconecta INGRESS_TRACKER_ALIAS (na INGRESS_NETWORK) ao
+              # fim. Vazio = nao reconecta (o caso do prod).
+              "--executor-env", "INGRESS_TRACKER_ALIAS",
               # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
               # command so' veria o base e nao acharia servico declarado num override
               "--executor-env", "DEPLOY_FILES",
@@ -149,6 +153,9 @@ services:
       - DEPLOY_STACK_DIR=${DEPLOY_STACK_DIR:-}
       # lista dos -f do compose em /stack, na ordem do setup (o último override vence)
       - DEPLOY_FILES=${DEPLOY_FILES:-}
+      # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
+      # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
+      - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}
       # pipeline (DEPLOY_AUTO=1): image capturada, registry e credenciais do login efêmero do
       # deploy. O token e' SEGREDO (setup.sh o grava no .env e mascara no print); vazio = registry
       # publico, sem login.
