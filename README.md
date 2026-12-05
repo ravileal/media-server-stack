@@ -1198,6 +1198,11 @@ O setup faz isso sozinho quando o deploy é uma instância secundária — `NAME
 - a rede `ingress` é criada pelo próprio setup (passo 7, idempotente), antes do `up`;
 - não há mais `docker network connect --alias ...` digitado à mão.
 
+O command `deploy` faz a mesma dança depois do próprio `up -d --no-deps`: com
+`INGRESS_TRACKER_ALIAS` definido, confere os aliases na rede (`INGRESS_NETWORK`, default
+`ingress`) e reconecta só se faltarem. Sem isso, um container recriado pelo deploy perde o alias
+e o proxy da instância responde 502 até o próximo setup ou deploy.
+
 **Por que não um overlay do compose:** anexar o service a uma rede pelo compose leva junto o alias
 do **nome do service** — o container ficaria com `anime-tracker` na `ingress`, e o nginx de produção
 (que está nas duas redes) passaria a resolver `anime-tracker` para o tracker da *instância*: o

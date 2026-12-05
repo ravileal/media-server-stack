@@ -84,6 +84,7 @@ services:
               # ingress, entao o deploy reconecta INGRESS_TRACKER_ALIAS (na INGRESS_NETWORK) ao
               # fim. Vazio = nao reconecta (o caso do prod).
               "--executor-env", "INGRESS_TRACKER_ALIAS",
+              "--executor-env", "INGRESS_NETWORK",
               # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
               # command so' veria o base e nao acharia servico declarado num override
               "--executor-env", "DEPLOY_FILES",
@@ -156,6 +157,7 @@ services:
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}
+      - INGRESS_NETWORK=${INGRESS_NETWORK:-}
       # pipeline (DEPLOY_AUTO=1): image capturada, registry e credenciais do login efêmero do
       # deploy. O token e' SEGREDO (setup.sh o grava no .env e mascara no print); vazio = registry
       # publico, sem login.

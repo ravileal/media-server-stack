@@ -102,7 +102,8 @@ activity pipeline-poll (15 min)
 - A captura **não decide** se mudou: ela resolve o artefato e valida a credencial. Quem decide é o
   deploy, comparando o id da imagem do container antes e depois — o `deploy.sh` já faz isso.
 - A captura não recebe socket nem `/stack`. Só o deploy recebe, como hoje.
-- O deploy continua usando `DEPLOY_PROJECT`, `DEPLOY_SERVICE`, `DEPLOY_DIR`, `DEPLOY_FILES`.
+- O deploy continua usando `DEPLOY_PROJECT`, `DEPLOY_SERVICE`, `DEPLOY_DIR`, `DEPLOY_STACK_DIR`,
+  `DEPLOY_FILES`.
 
 ### Contrato congelado (herdado pelo M2)
 
@@ -114,7 +115,7 @@ activity pipeline-poll (15 min)
   `status`.
 - Commands: `pipeline-capture` e `deploy`.
 - Env do deploy: `DEPLOY_*` atuais + `DEPLOY_REGISTRY`, `DEPLOY_REGISTRY_USER`,
-  `DEPLOY_REGISTRY_TOKEN`.
+  `DEPLOY_REGISTRY_TOKEN`, `INGRESS_TRACKER_ALIAS`, `INGRESS_NETWORK`.
 
 O M2 substitui apenas quem monta a cadeia (expansão declarativa) e adiciona tabelas/UI; os nomes
 acima não mudam.
@@ -139,6 +140,10 @@ acima não mudam.
   `docker login "$DEPLOY_REGISTRY" --password-stdin` (token via stdin, nunca em argv).
 - O resto do script não muda: `pull` nomeado, `up -d --no-deps`, comparação de image id, 64 sem
   serviço, 1 em falha.
+- Depois do `up`, quando `INGRESS_TRACKER_ALIAS` está definido, reata o alias na rede
+  `${INGRESS_NETWORK:-ingress}` de forma idempotente (inspect dos aliases; disconnect do que
+  sobrou, quando houver; `network connect --alias`), com log só em stderr. Falha do connect é
+  fatal (1); a falha esperada do disconnect em container recém-criado é silenciosa.
 
 ### Setup e render (media-stack)
 
@@ -172,7 +177,9 @@ acima não mudam.
    falha de auth sai ≠ 0 e não publica; token não aparece em stdout, stderr nem no argv do curl.
 3. **Deploy (teste com `docker` stubado)**: ordem login → pull → up; `unchanged` na segunda
    passada; `recreated` quando o id muda; 64 sem `DEPLOY_SERVICE`; nenhum comando sem
-   `--no-deps` e sem serviço nomeado.
+   `--no-deps` e sem serviço nomeado. Com `INGRESS_TRACKER_ALIAS`: connect com o alias depois do
+   `up`, nenhuma chamada quando o alias já está lá, rc 1 sem linha de estado quando o connect
+   falha.
 4. **Smoke real no anime2**: primeira execução → `deploy: unchanged`; depois de um push novo no
    anime-tracker (CI publica), o poll seguinte → `deploy: recreated <id>` e os outros containers
    do stack continuam com o mesmo `CreatedAt`.

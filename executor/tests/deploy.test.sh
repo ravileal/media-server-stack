@@ -25,8 +25,9 @@
 #   host-link        the host project dir becomes a symlink to the container stack dir,
 #                    so compose can read include:/client-side files at the host path
 #   ingress          INGRESS_TRACKER_ALIAS set: reattach the alias after up, one state line
-#   ingress-present  alias already on the network: no network calls
+#   ingress-present  alias already on INGRESS_NETWORK: no network calls, inspect names it
 #   ingress-off      INGRESS_TRACKER_ALIAS empty: no network calls
+#   ingress-fail     network connect fails: rc 1, empty stdout
 #   no-service       DEPLOY_SERVICE empty: rc 64, docker never invoked
 #   no-stack-dir     DEPLOY_STACK_DIR empty: rc 64, docker never invoked
 #   token-stdin      the token is in the login stdin, never in any argv
@@ -107,9 +108,14 @@ case "${1:-}" in
     fi
     case "${2:-}" in
       -f)
-        # Network aliases: empty output when the container is not attached, as the
-        # real `{{with index ...}}{{json .Aliases}}{{end}}` does.
-        if [ -e "$state/net-attached" ]; then
+        # Alias inspect: record the format and honour only the network the case expects.
+        # A hardcoded/wrong network in the format therefore looks "not attached" and the
+        # present-alias case fails.
+        printf '%s\n' "${3:-}" >>"$state/net-format.log"
+        net="$(printf '%s' "${3:-}" | sed -n 's/.*Networks "\([^"]*\)".*/\1/p')"
+        expected=""
+        [ -e "$state/net-expected" ] && expected="$(cat "$state/net-expected")"
+        if [ -e "$state/net-attached" ] && [ "$net" = "${expected:-$net}" ]; then
           cat "$state/net-aliases"
         fi
         ;;
@@ -123,8 +129,15 @@ case "${1:-}" in
       disconnect)
         echo disconnect >>"$state/calls.log"
         rm -f "$state/net-attached" "$state/net-aliases"
+        # Like the real CLI when the container is not on that network: fail loudly.
+        echo "Error response from daemon: container is not connected to network" >&2
+        exit 1
         ;;
       connect)
+        if [ -e "$state/fail-connect" ]; then
+          echo "Error response from daemon: failed to connect to network" >&2
+          exit 1
+        fi
         echo connect >>"$state/calls.log"
         printf '%s\n' "${!#}" >"$state/net-container"
         printf '["%s"]\n' "${4:-}" >"$state/net-aliases"
@@ -190,12 +203,18 @@ run_deploy() { # run_deploy <VAR=value>...
   # Each run starts with the host path absent so link creation is observable, and with no
   # ingress attachment so a connect is observable.
   rm -rf "$HOST_DIR"
-  rm -f "$STATE/net-attached" "$STATE/net-aliases" "$STATE/net-container"
-  # A case can ask for the alias to be already attached at run start.
+  rm -f "$STATE/net-attached" "$STATE/net-aliases" "$STATE/net-container" \
+    "$STATE/net-expected" "$STATE/net-format.log" "$STATE/fail-connect"
+  # A case can ask for the alias to be already attached at run start, on a given network.
   if [ -e "$STATE/net-preset-alias" ]; then
     printf '["%s"]\n' "$(cat "$STATE/net-preset-alias")" >"$STATE/net-aliases"
     touch "$STATE/net-attached"
-    rm -f "$STATE/net-preset-alias"
+    cat "$STATE/net-preset-network" >"$STATE/net-expected"
+    rm -f "$STATE/net-preset-alias" "$STATE/net-preset-network"
+  fi
+  if [ -e "$STATE/net-preset-fail-connect" ]; then
+    touch "$STATE/fail-connect"
+    rm -f "$STATE/net-preset-fail-connect"
   fi
   RC=0
   (
@@ -393,22 +412,47 @@ if grep -Fq "ingress: $CONTAINER -> anime2-tracker" "$ERR"; then
 else
   fail "ingress: stderr does not report the reattachment"
 fi
+if grep -Fq "container is not connected to network" "$ERR"; then
+  fail "ingress: the expected disconnect failure leaked to stderr"
+else
+  ok "ingress: the expected disconnect failure is silent"
+fi
+up_line=$(grep -n -- '^argv compose .* up -d --no-deps ' "$STATE/argv.log" | tail -n1 | cut -d: -f1)
+connect_line=$(grep -n -- '^argv network connect ' "$STATE/argv.log" | tail -n1 | cut -d: -f1)
+if [ -n "$up_line" ] && [ -n "$connect_line" ] && [ "$connect_line" -gt "$up_line" ]; then
+  ok "ingress: connect happens after up -d --no-deps"
+else
+  fail "ingress: connect is not after up (up line '$up_line', connect line '$connect_line')"
+fi
 
 # ---------- 6. alias already attached: no network calls ----------
 set_state "$IMG_BEFORE" "$IMG_AFTER"
 printf 'anime2-tracker\n' >"$STATE/net-preset-alias"
+printf 'traefik-ingress\n' >"$STATE/net-preset-network"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
   DEPLOY_SERVICE="$SERVICE" \
   DEPLOY_REGISTRY="$REGISTRY" \
   DEPLOY_REGISTRY_USER="$USER" \
   DEPLOY_REGISTRY_TOKEN="$TOKEN" \
-  INGRESS_TRACKER_ALIAS="anime2-tracker"
+  INGRESS_TRACKER_ALIAS="anime2-tracker" \
+  INGRESS_NETWORK="traefik-ingress"
 expect_rc "ingress-present" 0
+expect_stdout "ingress-present" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
 if grep -q -- '^argv network ' "$STATE/argv.log"; then
   fail "ingress-present: docker network was called: $(grep '^argv network ' "$STATE/argv.log")"
 else
   ok "ingress-present: no network calls"
+fi
+if grep -Fq 'Networks "traefik-ingress"' "$STATE/net-format.log"; then
+  ok "ingress-present: the alias inspect targets INGRESS_NETWORK"
+else
+  fail "ingress-present: the alias inspect does not target INGRESS_NETWORK"
+fi
+if grep -Fq "ingress: $CONTAINER already has alias anime2-tracker" "$ERR"; then
+  ok "ingress-present: stderr reports the existing alias"
+else
+  fail "ingress-present: stderr does not report the existing alias"
 fi
 
 # ---------- 7. no alias configured: no network calls ----------
@@ -420,13 +464,27 @@ run_deploy \
   DEPLOY_REGISTRY_USER="$USER" \
   DEPLOY_REGISTRY_TOKEN="$TOKEN"
 expect_rc "ingress-off" 0
+expect_stdout "ingress-off" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
 if grep -q -- '^argv network ' "$STATE/argv.log"; then
   fail "ingress-off: docker network was called: $(grep '^argv network ' "$STATE/argv.log")"
 else
   ok "ingress-off: no network calls"
 fi
 
-# ---------- 8. missing service: invalid invocation, docker untouched ----------
+# ---------- 8. connect failure is fatal: rc 1, no state line ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+touch "$STATE/net-preset-fail-connect"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_REGISTRY="$REGISTRY" \
+  DEPLOY_REGISTRY_USER="$USER" \
+  DEPLOY_REGISTRY_TOKEN="$TOKEN" \
+  INGRESS_TRACKER_ALIAS="anime2-tracker"
+expect_rc "ingress-fail" 1
+expect_empty_stdout "ingress-fail"
+
+# ---------- 9. missing service: invalid invocation, docker untouched ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -441,7 +499,7 @@ else
   ok "no-service: docker never invoked"
 fi
 
-# ---------- 9. missing host stack dir: invalid invocation, docker untouched ----------
+# ---------- 10. missing host stack dir: invalid invocation, docker untouched ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -463,7 +521,7 @@ else
   ok "no-stack-dir: docker never invoked"
 fi
 
-# ---------- 10. the token reaches login on stdin, never argv ----------
+# ---------- 11. the token reaches login on stdin, never argv ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -492,7 +550,7 @@ else
   ok "token-stdin: the token is in no argv, stdout or stderr"
 fi
 
-# ---------- 11. no credentials: no login, pull/up still run ----------
+# ---------- 12. no credentials: no login, pull/up still run ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -511,7 +569,7 @@ else
   fail "no-credentials: pull/up missing ('$(calls | tr '\n' ' ')')"
 fi
 
-# ---------- 12. only the user: still no login ----------
+# ---------- 13. only the user: still no login ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 run_deploy \
   DEPLOY_PROJECT="$PROJECT" \
@@ -525,7 +583,7 @@ else
   ok "partial-creds: no login"
 fi
 
-# ---------- 13. pull failure: rc 1, no state line, no up ----------
+# ---------- 14. pull failure: rc 1, no state line, no up ----------
 set_state "$IMG_BEFORE" "$IMG_BEFORE"
 touch "$STATE/fail-pull"
 run_deploy \

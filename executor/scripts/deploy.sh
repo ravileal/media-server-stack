@@ -211,13 +211,18 @@ if [ -n "${INGRESS_TRACKER_ALIAS:-}" ]; then
   aliases="$(docker inspect -f \
     "{{with index .NetworkSettings.Networks \"$ingress_network\"}}{{json .Aliases}}{{end}}" \
     "$after_container")"
-  if printf '%s' "$aliases" | grep -Fq "\"$INGRESS_TRACKER_ALIAS\""; then
-    echo "ingress: $after_container already has alias $INGRESS_TRACKER_ALIAS" >&2
-  else
-    docker network disconnect -f "$ingress_network" "$after_container" >&2 || true
-    docker network connect --alias "$INGRESS_TRACKER_ALIAS" "$ingress_network" "$after_container" >&2
-    echo "ingress: $after_container -> $INGRESS_TRACKER_ALIAS" >&2
-  fi
+  case "$aliases" in
+    *"\"$INGRESS_TRACKER_ALIAS\""*)
+      echo "ingress: $after_container already has alias $INGRESS_TRACKER_ALIAS" >&2
+      ;;
+    *)
+      # Expected to fail on a freshly recreated container that is not on ingress; keep
+      # its output out of the log. A real connect failure below still aborts.
+      docker network disconnect -f "$ingress_network" "$after_container" >/dev/null 2>&1 || true
+      docker network connect --alias "$INGRESS_TRACKER_ALIAS" "$ingress_network" "$after_container" >&2
+      echo "ingress: $after_container -> $INGRESS_TRACKER_ALIAS" >&2
+      ;;
+  esac
 fi
 
 if [ -n "$before_image" ] && [ "$before_image" = "$after_image" ]; then
