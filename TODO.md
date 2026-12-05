@@ -5,10 +5,10 @@
 Spec: `docs/superpowers/specs/2026-12-05-pipeline-anime-tracker-design.md`
 Plano: `docs/superpowers/plans/2026-12-05-pipeline-anime-tracker.md`
 
-- [x] Task 1 — done — render da cadeia (`pipeline.requested` / `pipeline.deployable`) — prova: `python3 -m unittest scripts/tests/test_events_render.py -v`, 3 PASS; sem `--deploy` 11 tópicos e render byte-idêntico ao arquivo sem o bloco, com `--deploy` 13 tópicos
+- [x] Task 1 — done — render da cadeia (`pipeline.requested` / `pipeline.deployable`) — prova: `python3 -m unittest scripts/tests/test_events_render.py -v`, 3 PASS; no flavor plex sem anime, sem `--deploy` 11 tópicos e render byte-idêntico ao arquivo sem o bloco, com `--deploy` 13 tópicos
 - [x] Task 2 — done — `pipeline-capture` (digest no registry, sem socket) — prova: `bash executor/tests/pipeline-capture.test.sh`, 27/27 checks (sucesso, 64 sem imagem/run_id/tag local, 1 em auth/manifest, token ausente de argv/stdout/stderr, Accept de index+list, Basic/Bearer e scope no request)
 - [x] Task 3 — done — login no `deploy.sh` — prova: `bash executor/tests/deploy.test.sh`, 25/25 checks (ordem login → pull → up, token só no stdin e ausente de argv/stdout/stderr, sem credenciais o fluxo não muda, 64 sem serviço, 1 na falha do pull)
-- [x] Task 4 — done — setup, compose, `.env` e docs — prova: `bash -n setup.sh` e dos dois scripts sem saída; render com `--deploy` exit 0 com `pipeline.requested`/`pipeline.deployable`; `docker compose -f docker-compose.yml -f docker-compose.hub.yml config` (DEPLOY_AUTO=1) exit 0 com os quatro nomes em `--executor-env`; `grep -q 'DEPLOY_REGISTRY_TOKEN=<oculto>' setup.sh` exit 0
+- [x] Task 4 — done — setup, compose, `.env` e docs — prova: `bash -n setup.sh` e dos dois scripts sem saída; render no flavor headless+anime com `--deploy` exit 0 e 18 tópicos, incluindo `pipeline.requested`/`pipeline.deployable`; `docker compose -f docker-compose.yml -f docker-compose.hub.yml config` (DEPLOY_AUTO=1) exit 0 com os quatro nomes em `--executor-env`; `grep -q 'DEPLOY_REGISTRY_TOKEN=<oculto>' setup.sh` exit 0
 - [ ] Task 5 — rollout no `anime2` e provas
 
 ## M2 — motor genérico de CD

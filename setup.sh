@@ -942,16 +942,12 @@ export COMPOSE_FILE
 DEPLOY_FILES="$(printf '%s' "$COMPOSE_FILE" | sed 's|^|/stack/|; s|:|:/stack/|g')"
 export DEPLOY_FILES
 
-# pipeline (DEPLOY_AUTO=1): a captura usa a MESMA imagem publicada que o deploy puxa. Registry
-# sai da propria referencia (ghcr.io/owner/img:tag -> ghcr.io); imagem local (sem "/") e' erro
-# explicito quando o pipeline esta ligado. Credenciais sao opcionais: registry publico nao usa.
-if [ -z "${PIPELINE_IMAGE:-}" ] && [ -f .env ]; then
-  PIPELINE_IMAGE="$(sed -n 's/^PIPELINE_IMAGE=//p' .env | head -1)"
-fi
+# pipeline (DEPLOY_AUTO=1): a captura usa a MESMA imagem publicada que o deploy puxa. Imagem e
+# registry sao re-derivados a cada run (nunca lidos do .env): trocar ANIME_IMAGE move os dois
+# lados juntos, em vez de deixar a captura presa na imagem antiga. Registry sai da propria
+# referencia (ghcr.io/owner/img:tag -> ghcr.io); imagem local (sem "/") e' erro explicito quando
+# o pipeline esta ligado. Credenciais sao opcionais e ficam no .env: registry publico nao usa.
 PIPELINE_IMAGE="${PIPELINE_IMAGE:-$ANIME_IMAGE}"
-if [ -z "${DEPLOY_REGISTRY:-}" ] && [ -f .env ]; then
-  DEPLOY_REGISTRY="$(sed -n 's/^DEPLOY_REGISTRY=//p' .env | head -1)"
-fi
 if [ -z "${DEPLOY_REGISTRY:-}" ]; then
   case "$PIPELINE_IMAGE" in
     */*) DEPLOY_REGISTRY="${PIPELINE_IMAGE%%/*}" ;;
@@ -964,10 +960,17 @@ fi
 if [ -z "${DEPLOY_REGISTRY_TOKEN:-}" ] && [ -f .env ]; then
   DEPLOY_REGISTRY_TOKEN="$(sed -n 's/^DEPLOY_REGISTRY_TOKEN=//p' .env | head -1)"
 fi
-if [ "$DEPLOY_AUTO" = "1" ] && [ -z "$DEPLOY_REGISTRY" ]; then
-  echo "!! DEPLOY_AUTO=1 exige PIPELINE_IMAGE de registry (com '/'); recebido '$PIPELINE_IMAGE'." >&2
-  exit 1
-fi
+# O guard olha a IMAGEM, nao o registry: um DEPLOY_REGISTRY exportado/antigo nao pode mascarar
+# uma tag local, senao a captura passaria e falharia so' na hora de resolver o digest.
+case "$PIPELINE_IMAGE" in
+  */*) ;;
+  *)
+    if [ "$DEPLOY_AUTO" = "1" ]; then
+      echo "!! DEPLOY_AUTO=1 exige PIPELINE_IMAGE de registry (com '/'); recebido '$PIPELINE_IMAGE'." >&2
+      exit 1
+    fi
+    ;;
+esac
 export PIPELINE_IMAGE DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN
 
 if [ "$STACK" = "plex" ]; then
@@ -1418,7 +1421,8 @@ DEPLOY_SERVICE=$DEPLOY_SERVICE
 DEPLOY_STACK_DIR=$DEPLOY_STACK_DIR
 DEPLOY_FILES=$DEPLOY_FILES
 # pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
-# usa no login. PIPELINE_IMAGE default = ANIME_IMAGE; DEPLOY_REGISTRY derivado do prefixo.
+# usa no login. Imagem e registry sao re-derivados a cada run (PIPELINE_IMAGE = ANIME_IMAGE quando
+# ausente); so' as credenciais sao lidas do .env.
 PIPELINE_IMAGE=$PIPELINE_IMAGE
 DEPLOY_REGISTRY=$DEPLOY_REGISTRY
 DEPLOY_REGISTRY_USER=$DEPLOY_REGISTRY_USER
