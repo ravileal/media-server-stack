@@ -19,6 +19,10 @@ services:
     restart: "no"
 
   player:
+    # So' existe quando o player esta' ligado: o setup.sh habilita este profile com PLAYER=1.
+    # Sem o profile, um deploy translator-only nao declares `player` sem image/build (o image
+    # vem de docker-compose.player.yml, que entra na cadeia so' com PLAYER=1).
+    profiles: [ffmpeg-player]
     environment:
       - FFMPEG_BIN=${FFMPEG_BIN:-/opt/ffmpeg/ffmpeg}
       - FFPROBE_BIN=${FFPROBE_BIN:-/opt/ffmpeg/ffprobe}

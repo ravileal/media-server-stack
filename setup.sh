@@ -887,6 +887,16 @@ export INGRESS_TRACKER_ALIAS INGRESS_NGINX_ALIAS
 if [ "${PTBR_SUBS:-0}" = "1" ] || [ "${PLAYER:-0}" = "1" ]; then
   COMPOSE_F="$COMPOSE_F -f docker-compose.ffmpeg.yml"
 fi
+# O bloco `player` do overlay so' e' ativado quando ha' imagem: sem PLAYER=1 ele ficaria
+# sem image/build (o image vem do overlay do player). Preserva perfis ja' escolhidos.
+COMPOSE_PROFILES="${COMPOSE_PROFILES:-}"
+if [ -f .env ]; then
+  [ -n "$COMPOSE_PROFILES" ] || COMPOSE_PROFILES="$(sed -n 's/^COMPOSE_PROFILES=//p' .env | head -1)"
+fi
+if [ "${PLAYER:-0}" = "1" ] && [[ ",${COMPOSE_PROFILES}," != *,ffmpeg-player,* ]]; then
+  COMPOSE_PROFILES="${COMPOSE_PROFILES:+$COMPOSE_PROFILES,}ffmpeg-player"
+fi
+export COMPOSE_PROFILES
 [ "${PTBR_SUBS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"
 # PLAYER=1: overlay do player (HLS atras do ingress, sem porta publicada). Entra depois do
 # translator porque o `depends_on` dele aponta para o service `translator`, que o overlay acima
@@ -1482,6 +1492,8 @@ VPN=$VPN
 VPN_CONF=$VPN_CONF
 VPN_CONF_FILE=$VPN_CONF_FILE
 COMPOSE_FILE=$COMPOSE_FILE
+# perfis ativos (player do ffmpeg externo): um compose avulso precisa do mesmo profile do setup
+COMPOSE_PROFILES=$COMPOSE_PROFILES
 TRANSMISSION_URL=$TRANSMISSION_URL
 TRANSMISSION_HOST=$TRANSMISSION_HOST
 SONARR_BASE=$SONARR_BASE
