@@ -16,12 +16,12 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-anime-tracker.md`
 Spec M2a: `docs/superpowers/specs/2026-12-05-pipeline-engine-m2a-design.md`
 Plano M2a: `docs/superpowers/plans/2026-12-05-pipeline-engine-m2a.md`
 
-- [ ] Task 1 — config/schema/reconcile de pipelines (event-hub)
-- [ ] Task 2 — camada DB de runs/steps/attempts (event-hub)
-- [ ] Task 3 — worker do motor com retry/outputs/recovery (event-hub)
-- [ ] Task 4 — gatilho por activity e API manual (event-hub)
-- [ ] Task 5 — API de leitura de pipelines/runs (event-hub)
+- [x] Task 1 — done — config/schema/reconcile de pipelines (event-hub) — prova: `cargo test --test pipelines_config` 13/13, tabelas + índice parcial testados, upsert idempotente, prune desabilita sem apagar, gate aceita config só com `pipelines`
+- [x] Task 2 — done — camada DB de runs/steps/attempts (event-hub) — prova: `cargo test --test pipelines_db` 10/10, claim atômico, 1 running por pipeline, replay por `trigger_key`, recovery; full suite 280
+- [x] Task 3 — done — worker do motor com retry/outputs/recovery (event-hub) — prova: `cargo test --test pipeline_worker` 15/15, retry→sucesso com output publicado uma vez, timeout, lock e supervisão à prova de panic (run e step fechados); full suite 306
+- [x] Task 4 — done — gatilho por activity e API manual (event-hub) — prova: `cargo test --test pipelines_trigger` 7/7, slot `activity:...` não sequestrável por payload, `publish_event` intacto, POST manual 202/404/400; full suite 301
+- [x] Task 5 — done — API de leitura de pipelines/runs (event-hub) — prova: `cargo test --test pipelines_api` 4/4 com ordens e 404/erros; full suite 305
 - [x] Task 6 — done — render do media-stack com `pipelines` — prova: teste vermelho antes (4 falhas/erro, 2 ok), depois `python3 -m unittest scripts/tests/test_events_render.py` 6/6 OK; `--deploy` gera 14 tópicos (11 base + 3 observáveis), pipeline `anime-tracker` com `capture`/`deploy` e env exato nas duas etapas (incluindo `PIPELINE_IMAGE`/`PIPELINE_NAME`/credenciais na captura, corrigido após o rollout), `pipeline-poll` sem tópico sobrevive ao prune, nenhum subscriber estático; sem `--deploy` byte-idêntico; `bash executor/tests/deploy.test.sh` 59/59, `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash scripts/tests/pipeline-env.test.sh` 20/20; boot do hub com config renderizada aceito (14 tópicos, 1 pipeline)
-- [ ] Task 7 — rollout no anime2 e prova
+- [x] Task 7 — done — rollout no anime2 e prova — hub `event-hub:local` rebuilt do fonte com o motor, subscribers M1 aposentados (`active=0`), `pipeline-poll` com `action=run_pipeline`; run 2 `succeeded` com `capture`+`deploy` (1 tentativa cada, `deploy: unchanged`), run 3 manual `succeeded`; `CreatedAt`/imagem do tracker = `sha256:27ca9cd1e0…` igual ao `ghcr.io/...:latest`; `http://anime2.ravipc-cachy.local/tv/series/1` → 200; `cargo test` completo verde em 3 rodadas consecutivas. Dois furos achados no rollout fechados: `52d6d85` (env do capture no render) e `e32c036` (`EVENT_HUB_EVENT_ID` no worker).
 
 Depois: M2b UI, M2c build/conectores, M2d secret por etapa. Blue/green no backlog P2 #18.
