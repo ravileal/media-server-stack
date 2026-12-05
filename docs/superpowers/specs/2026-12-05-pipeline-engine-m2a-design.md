@@ -52,6 +52,8 @@ declarativa existir.
       "command": "pipeline-capture",
       "timeout_ms": 60000,
       "docker": false,
+      "env": ["PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN"],
       "outputs": [{"kind": "event", "topic": "pipeline.deployable"}]
     },
     {
@@ -70,7 +72,10 @@ declarativa existir.
 - `name` é único no pipeline; `command` segue a mesma regex do `/run`; `timeout_ms` default do
   executor; `docker` decide socket+`/stack`; `env` é lista de **nomes** resolvidos do ambiente do
   hub (valores globais nesta fase); `outputs` é a lista de sinks do stdout (event/stream), com a
-  mesma validação de tópico do `outputs.rs`.
+  mesma validação de tópico do `outputs.rs`. `EVENT_HUB_EVENT_ID` não entra em `env`: o worker o
+  fornece com o `run_id` (o script `pipeline-capture.sh` usa esse valor como idempotency key).
+  A captura precisa declarar `PIPELINE_IMAGE` e as credenciais do registry — no M1 esses nomes
+  chegavam ao command pelos `--executor-env` do subscriber; no motor só o `env` da etapa é repassado.
 - `max_attempts` (default 5) e `backoff_ms` (default 30000) por etapa; `continue_on_error` fica
   fora do M2a (falha para o run).
 - Reconcile: upsert por slug; pipeline ausente do config vira `enabled=0` (nunca DELETE, para não

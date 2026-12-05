@@ -9,6 +9,10 @@ ENV_PIPELINE = [
     "DEPLOY_STACK_DIR", "DEPLOY_REGISTRY", "DEPLOY_REGISTRY_USER",
     "DEPLOY_REGISTRY_TOKEN", "INGRESS_TRACKER_ALIAS", "INGRESS_NETWORK",
 ]
+ENV_CAPTURE = [
+    "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
+    "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
+]
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 
 
@@ -57,6 +61,7 @@ class EventsRenderTest(unittest.TestCase):
                 "command": "pipeline-capture",
                 "timeout_ms": 60000,
                 "docker": False,
+                "env": ENV_CAPTURE,
                 "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
             },
             {

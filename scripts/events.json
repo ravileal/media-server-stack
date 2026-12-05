@@ -380,6 +380,13 @@
             "command": "pipeline-capture",
             "timeout_ms": 60000,
             "docker": false,
+            "env": [
+              "PIPELINE_IMAGE",
+              "PIPELINE_NAME",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN"
+            ],
             "outputs": [
               {
                 "kind": "event",
