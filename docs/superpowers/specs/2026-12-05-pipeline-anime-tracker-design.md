@@ -138,8 +138,8 @@ acima não mudam.
 
 - Antes do `pull`, se `DEPLOY_REGISTRY_USER` e `DEPLOY_REGISTRY_TOKEN` existirem, faz
   `docker login "$DEPLOY_REGISTRY" --password-stdin` (token via stdin, nunca em argv).
-- O resto do script não muda: `pull` nomeado, `up -d --no-deps`, comparação de image id, 64 sem
-  serviço, 1 em falha.
+- O resto do script não muda além dos dois pontos acima: `pull` nomeado, `up -d --no-deps`,
+  comparação de image id, 64 sem serviço, 1 em falha.
 - Depois do `up`, quando `INGRESS_TRACKER_ALIAS` está definido, reata o alias na rede
   `${INGRESS_NETWORK:-ingress}` de forma idempotente (inspect dos aliases; disconnect do que
   sobrou, quando houver; `network connect --alias`), com log só em stderr. Falha do connect é
@@ -200,7 +200,8 @@ acima não mudam.
 - **Concorrência**: duas execuções sobrepostas (poll de 15 min + execução manual) podem correr
   juntas; o `compose up` é idempotente e o `pull` é serializado pelo daemon. O M2 resolve com
   lock por pipeline.
-- **Instância secundária**: o deploy reata o alias `<prefixo>-tracker` na rede `ingress` depois do
+- **Instância secundária**: o deploy reata o alias `<prefixo>-tracker` na rede
+  `${INGRESS_NETWORK:-ingress}` depois do
   `up`, quando `INGRESS_TRACKER_ALIAS` está definido. Sem ele (ou se um `compose up` manual
   recriar o container), a URL `anime2.<LAN_DOMAIN>` responde 502 até o próximo deploy ou setup.
 - **Primeiro deploy após um setup recria o serviço uma vez**: setup e executor não interpolam o
