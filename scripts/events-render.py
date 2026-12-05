@@ -82,12 +82,6 @@ COMMAND_SERVICE = {
     "transmission-remove": "transmission",
     # sampler de progresso: pergunta o retrato ao MESMO Transmission
     "anime-download-progress": "transmission",
-    # captura e deploy: falam com o registry e com o daemon do Docker, nao com um servico do
-    # stack; mapeados para `hub` (sempre presente) para o filtro por servico nunca dropar.
-    # No M2a sao commands das etapas do pipeline, nao subscribers — a entrada fica para
-    # configuracoes antigas que ainda os declarem como subscriber.
-    "pipeline-capture": "hub",
-    "deploy": "hub",
     "echo": "",
 }
 
