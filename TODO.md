@@ -13,4 +13,15 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-anime-tracker.md`
 
 ## M2 — motor genérico de CD
 
-- [ ] spec (etapas declarativas, tabelas de run/step, build, conectores, UI)
+Spec M2a: `docs/superpowers/specs/2026-12-05-pipeline-engine-m2a-design.md`
+Plano M2a: `docs/superpowers/plans/2026-12-05-pipeline-engine-m2a.md`
+
+- [ ] Task 1 — config/schema/reconcile de pipelines (event-hub)
+- [ ] Task 2 — camada DB de runs/steps/attempts (event-hub)
+- [ ] Task 3 — worker do motor com retry/outputs/recovery (event-hub)
+- [ ] Task 4 — gatilho por activity e API manual (event-hub)
+- [ ] Task 5 — API de leitura de pipelines/runs (event-hub)
+- [ ] Task 6 — render do media-stack com `pipelines`
+- [ ] Task 7 — rollout no anime2 e prova
+
+Depois: M2b UI, M2c build/conectores, M2d secret por etapa. Blue/green no backlog P2 #18.
