@@ -19,6 +19,7 @@
 #   fallback-registry preferred local fails -> registry (reason=fallback)
 #   no-source         both fail -> 1, empty stdout, "no valid image"
 #   malformed         preferred emits junk -> other source (reason=fallback)
+#   double-object     preferred emits two objects -> rejected, fallback
 #   bad-prefer        CAPTURE_PREFER=wat -> 64, no collector invoked
 #   no-run-id         EVENT_HUB_EVENT_ID unset -> 64
 #   secret-argv       token absent from argv/stdout/stderr
@@ -89,6 +90,11 @@ if [ "\$rc" != "0" ]; then
 fi
 if [ "\${$mode_var:-}" = "malformed" ]; then
   printf 'not-json\n'
+  exit 0
+fi
+if [ "\${$mode_var:-}" = "double" ]; then
+  cat '$artifact'
+  cat '$artifact'
   exit 0
 fi
 cat '$artifact'
@@ -233,6 +239,17 @@ check_json "malformed: registry artifact chosen" "$(cat "$OUT")" \
 expect_stderr_contains "malformed" "source=registry"
 expect_stderr_contains "malformed" "reason=fallback"
 expect_stdout_not_contains "malformed" "$IMG_LOCAL"
+
+# ---------- 6b. preferred emits two JSON objects -> rejected, registry fallback ----------
+: >"$ARGV"
+run_multi EVENT_HUB_EVENT_ID="$RUN_ID" LOCAL_MODE=double "${STUB_ENV[@]}"
+expect_rc "double-object" 0
+expect_one_line "double-object"
+check_json "double-object: registry artifact chosen" "$(cat "$OUT")" \
+  '.image == $img' --arg img "$IMG_REG"
+expect_stderr_contains "double-object" "source=registry"
+expect_stderr_contains "double-object" "reason=fallback"
+expect_stdout_not_contains "double-object" "$IMG_LOCAL"
 
 # ---------- 7. invalid preference -> 64, collectors never invoked ----------
 : >"$ARGV"

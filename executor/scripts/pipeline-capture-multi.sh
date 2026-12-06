@@ -60,9 +60,9 @@ TMP=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-capture-multi.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 valid_artifact() { # valid_artifact <file>
-  jq -e 'type == "object" and .status == "found" and .kind == "image"
+  jq -se 'length == 1 and (.[0] | type == "object" and .status == "found" and .kind == "image"
          and (.image | type == "string" and length > 0)
-         and (.digest | type == "string" and length > 0)' "$1" >/dev/null 2>&1
+         and (.digest | type == "string" and length > 0))' "$1" >/dev/null 2>&1
 }
 
 run_collector() { # run_collector <source> <command> <output-file>
