@@ -31,7 +31,7 @@ cat > "$PROMPT_FILE" <<EOF
 Você é um assistente técnico que resume commits Git para release notes em português do Brasil.
 Regras:
 - Seja conciso, claro e não prolixo. Não invente informações que não estejam nos commits.
-- Comece com um resumo executivo em prosa de 1 a 2 frases curtas.
+- Comece com um resumo executivo em prosa de 1 a 2 frases curtas descrevendo os destaques da release (o que mudou de mais importante), sem contar quantidades de itens.
 - Depois agrupe APENAS nas categorias que tiverem itens: ✨ Novidades, 🐛 Correções, ♻️ Refatoração, 🔧 Infra/CI.
 - Omita categorias vazias.
 - Use no máximo 1 linha curta por item (máximo 8 itens no total).
@@ -65,7 +65,7 @@ generate_with_ollama() {
 Você é um assistente técnico que resume commits Git para release notes em português do Brasil.
 Regras:
 - Seja conciso, claro e não prolixo. Não invente informações que não estejam nos commits.
-- Comece com um resumo executivo em prosa de 1 a 2 frases curtas.
+- Comece com um resumo executivo em prosa de 1 a 2 frases curtas descrevendo os destaques da release (o que mudou de mais importante), sem contar quantidades de itens.
 - Depois agrupe APENAS nas categorias que tiverem itens: ✨ Novidades, 🐛 Correções, ♻️ Refatoração, 🔧 Infra/CI.
 - Omita categorias vazias.
 - Use no máximo 1 linha curta por item (máximo 8 itens no total).
@@ -100,15 +100,19 @@ generate_deterministic() {
   [ "$ninfra" -gt 0 ] && parts+=("$ninfra ajuste(s) de infra/CI")
   [ "$nother" -gt 0 ] && parts+=("$nother outra(s) mudança(s)")
   if [ ${#parts[@]} -gt 0 ]; then
-    local joined main
-    joined=$(IFS=', '; echo "${parts[*]}")
-    main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* feat[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
-    [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* fix[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
-    [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* [a-z]*[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
-    if [ -n "$main" ]; then
-      echo "Esta release traz ${joined}, com destaque para ${main}."
+    local feat_main fix_main
+    feat_main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* feat[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+    fix_main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* fix[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+    if [ -n "$feat_main" ] && [ -n "$fix_main" ]; then
+      echo "Esta release destaca ${feat_main} e inclui correções como ${fix_main}."
+    elif [ -n "$feat_main" ]; then
+      echo "Esta release destaca ${feat_main}."
+    elif [ -n "$fix_main" ]; then
+      echo "Esta release destaca correções como ${fix_main}."
     else
-      echo "Esta release traz ${joined}."
+      local main
+      main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* [a-z]*[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+      echo "Esta release destaca ${main}."
     fi
     echo
   fi
