@@ -37,14 +37,14 @@ Depois: M2c build/conectores, M2d secret por etapa, M2b UI por último. Blue/gre
 Spec: `docs/superpowers/specs/2026-12-05-pipeline-connectors-m2c-design.md`
 Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
 
-- [ ] Task 1 — contrato de artefato no hub (event-hub)
+- [x] Task 1 — done — contrato de artefato no hub (event-hub) — prova: `cargo test --test pipelines_artifact` 4/4, artefato gravado na step e repassado como `EVENT_HUB_ARTIFACT`, API expõe `artifact`, suíte completa 311
 - [x] Task 2 — done — conectores registry e Docker local (media-stack) — prova: `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash executor/tests/pipeline-capture-local.test.sh` 39/39, `bash executor/tests/deploy.test.sh` 59/59; commit `feat(pipeline): capture images from registry and local docker`
   - [x] Step 1 — done — testes com registry falso e docker falso (`kind`/`ref` no capture; local escolhe `DEPLOY_IMAGE`/tag mais recente; sem imagem → exit 1; token fora de argv/stdout/stderr)
   - [x] Step 2 — done — RED medido: `pipeline-capture.test.sh` 43/45 (2 falhas no contrato exato), `pipeline-capture-local.test.sh` falha com script ausente
   - [x] Step 3 — done — `pipeline-capture.sh` emite `kind/ref` mantendo os campos antigos; `pipeline-capture-local.sh` inspeciona o daemon, escolhe `DEPLOY_IMAGE`/mais recente e nunca trata credenciais
   - [x] Step 4 — done — GREEN medido: capture 45/45, local 39/39, deploy 59/59; `bash -n` nos quatro arquivos sem erro
   - [x] Step 5 — done — commit com paths explícitos; relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-2-report.md`
-- [ ] Task 3 — conector GitHub (media-stack)
+- [x] Task 3 — done — conector GitHub (media-stack) — prova: `bash executor/tests/pipeline-source-github.test.sh` 82/82, commit determinístico via `rev-parse HEAD`, peeled tags, token scoped por URL
   - [x] Step 1 — done — teste com `git` falso: `ls-remote` → `commit`, `SOURCE_CHECKOUT=1` clona em temp, artefato `kind=source` com `ref/commit/path`, ref inválida → exit 1, token nunca em argv; prova: `bash executor/tests/pipeline-source-github.test.sh` com fake git, argv/env do git e saídas capturadas
   - [x] Step 2 — done — RED medido: `bash executor/tests/pipeline-source-github.test.sh` → exit 1, `FAIL - .../scripts/pipeline-source-github.sh missing or not executable`; `bash -n` sem saída
   - [x] Step 3 — done — `executor/scripts/pipeline-source-github.sh` implementado (token via `GIT_CONFIG_*` env, nunca argv; `ls-remote` → commit; clone opcional em temp; artefato `source` com 7 chaves)
@@ -54,4 +54,4 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
   - [x] Fix 2 — done — script: `rev-parse HEAD` pós-clone substitui o SHA do `ls-remote` quando há checkout; peeled `refs/tags/<ref>^{}` com matching exato e sem fallback de sufixo; `http.<scheme://host/>.extraheader` escopado ao host
   - [x] Fix 3 — done — GREEN medido: source 82/82, capture 45/45, capture-local 39/39, deploy 59/59, todos exit 0; `bash -n` e `git diff --check` sem saída; relatório de fix e commit com paths explícitos
 - [x] Task 4 — done — build e consumo pelo deploy (media-stack) — prova: `bash executor/tests/pipeline-build.test.sh` 19/19, `bash executor/tests/deploy.test.sh` 68/68, suites de capture/source verdes; commit `feat(pipeline): build from source and deploy the artifact image`
-- [ ] Task 5 — declaração no render e prova (media-stack)
+- [x] Task 5 — done — declaração no render (media-stack) — prova: `python3 -m unittest scripts/tests/test_events_render.py` 9/9, `--deploy` declara `anime-tracker`, `anime-tracker-source`, `anime-tracker-local` com stages/envs exatos; `--pipelines` filtra; `DEPLOY_AUTO=0` byte-idêntico; suítes deploy/capture/local/source/build verdes
