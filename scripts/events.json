@@ -409,7 +409,10 @@
               "DEPLOY_REGISTRY_USER",
               "DEPLOY_REGISTRY_TOKEN",
               "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK"
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY"
             ]
           }
         ]
@@ -465,7 +468,10 @@
               "DEPLOY_REGISTRY_USER",
               "DEPLOY_REGISTRY_TOKEN",
               "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK"
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY"
             ]
           }
         ]
@@ -508,7 +514,10 @@
               "DEPLOY_REGISTRY_USER",
               "DEPLOY_REGISTRY_TOKEN",
               "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK"
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY"
             ]
           }
         ]

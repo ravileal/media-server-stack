@@ -755,7 +755,15 @@ case "$DEPLOY_STACK_DIR" in
 esac
 # DEPLOY_FILES (os -f do compose em /stack) e' derivado do COMPOSE_F mais abaixo, depois da
 # cadeia de overrides fechar.
-export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES
+# Healthcheck do deploy (blue/green): se definido, o deploy so' declara sucesso depois do
+# endpoint responder; se falhar, faz rollback para a imagem anterior.
+DEPLOY_HEALTH_URL="${DEPLOY_HEALTH_URL:-}"
+if [ -z "$DEPLOY_HEALTH_URL" ] && [ "${DEPLOY_SERVICE:-}" = "anime-tracker" ]; then
+  DEPLOY_HEALTH_URL="http://anime-tracker:8481/health"
+fi
+DEPLOY_HEALTH_RETRIES="${DEPLOY_HEALTH_RETRIES:-12}"
+DEPLOY_HEALTH_DELAY="${DEPLOY_HEALTH_DELAY:-5}"
+export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY
 
 # O executor do hub roda `docker run --network <nome>`: precisa do nome COMPLETO da rede, que o
 # Docker prefixa com o projeto. O default antigo era "media_net" cru, que so' existe se o projeto
@@ -1498,6 +1506,9 @@ PIPELINE_FLAVORS=$PIPELINE_FLAVORS
 DEPLOY_PROJECT=$DEPLOY_PROJECT
 DEPLOY_SERVICE=$DEPLOY_SERVICE
 DEPLOY_STACK_DIR=$DEPLOY_STACK_DIR
+DEPLOY_HEALTH_URL=$DEPLOY_HEALTH_URL
+DEPLOY_HEALTH_RETRIES=$DEPLOY_HEALTH_RETRIES
+DEPLOY_HEALTH_DELAY=$DEPLOY_HEALTH_DELAY
 DEPLOY_FILES=$DEPLOY_FILES
 # pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
 # usa no login. Imagem e registry sao re-derivados a cada run (PIPELINE_IMAGE = ANIME_IMAGE quando

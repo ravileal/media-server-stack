@@ -197,9 +197,11 @@ fi
 
 before_container="$(compose ps -q "$SERVICE")"
 before_image=""
+before_ref=""
 if [ -n "$before_container" ]; then
   before_image="$(image_id_of "$before_container")"
-  echo "deploy: current container $before_container image $(short_id "$before_image")" >&2
+  before_ref="$(docker inspect --format '{{.Config.Image}}' "$before_container" 2>/dev/null || true)"
+  echo "deploy: current container $before_container image $(short_id "$before_image") ref=${before_ref:-unknown}" >&2
 else
   echo "deploy: service has no current container" >&2
 fi
@@ -241,6 +243,42 @@ if [ -n "${INGRESS_TRACKER_ALIAS:-}" ]; then
       echo "ingress: $after_container -> $INGRESS_TRACKER_ALIAS" >&2
       ;;
   esac
+fi
+
+# Optional blue/green health gate: when DEPLOY_HEALTH_URL is set, wait for the new
+# container to answer before declaring success. On failure, roll back to the previous
+# image ref (when known) so the service returns to the last working version.
+if [ -n "${DEPLOY_HEALTH_URL:-}" ]; then
+  health_retries="${DEPLOY_HEALTH_RETRIES:-12}"
+  health_delay="${DEPLOY_HEALTH_DELAY:-5}"
+  health_ok=0
+  for i in $(seq 1 "$health_retries"); do
+    if curl -fsS --max-time 5 "$DEPLOY_HEALTH_URL" >/dev/null 2>&1 || wget -q -T 5 -O /dev/null "$DEPLOY_HEALTH_URL" >/dev/null 2>&1; then
+      health_ok=1
+      echo "deploy: healthcheck ok ($i/$health_retries) $DEPLOY_HEALTH_URL" >&2
+      break
+    fi
+    echo "deploy: healthcheck wait ($i/$health_retries) $DEPLOY_HEALTH_URL" >&2
+    sleep "$health_delay"
+  done
+  if [ "$health_ok" -ne 1 ]; then
+    echo "deploy: healthcheck failed $DEPLOY_HEALTH_URL" >&2
+    if [ -n "$before_ref" ]; then
+      echo "deploy: rolling back to $before_ref" >&2
+      export ANIME_IMAGE="$before_ref"
+      compose up -d --no-deps "$SERVICE" || true
+      rb_container="$(compose ps -q "$SERVICE")"
+      if [ -n "$rb_container" ] && [ -n "${INGRESS_TRACKER_ALIAS:-}" ]; then
+        ingress_network="${INGRESS_NETWORK:-ingress}"
+        docker network disconnect -f "$ingress_network" "$rb_container" >/dev/null 2>&1 || true
+        docker network connect --alias "$INGRESS_TRACKER_ALIAS" "$ingress_network" "$rb_container" >&2 || true
+      fi
+      echo "deploy: rolled back to $before_ref" >&2
+    else
+      echo "deploy: no previous image ref to roll back to" >&2
+    fi
+    exit 1
+  fi
 fi
 
 if [ -n "$before_image" ] && [ "$before_image" = "$after_image" ]; then

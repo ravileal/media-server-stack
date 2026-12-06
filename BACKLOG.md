@@ -300,7 +300,7 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
   na leitura. Teste: entrada com `?apikey=X` não pode aparecer com `X` nem no DB nem em `/proxied`.
 - **Bloqueia**: ligar o proxy em produção (fase 1 do media-stack, `PROXY=1`).
 
-### 18. Deploy blue/green no pipeline (depende do motor M2)
+### 18. Deploy blue/green no pipeline (depende do motor M2) — **parcial em 06/12/2026**
 
 **Onde:** pipeline de deploy (`events.json`/`deploy.sh`, evoluído para o motor M2) + nginx do stack.
 
@@ -308,29 +308,28 @@ Premium** — ou seja, free tier não serve pra torrent, e port forwarding é s�
 healthcheck, trocar o upstream do nginx e manter a blue viva para rollback; só remover a antiga
 depois de estabilizar.
 
-**Estado atual (M1, 05/12/2026):** o deploy é in-place (`up -d --no-deps`), uma instância só;
-recriar o container derruba a URL por alguns segundos e não há rollback. O deploy já reata o alias
-de ingress da instância secundária; `http://anime2.ravipc-cachy.local/tv/series/1` responde 200.
+**Entregue (06/12/2026):** health gate + rollback automático no `deploy.sh` (opcional por
+`DEPLOY_HEALTH_URL`/`DEPLOY_HEALTH_RETRIES`/`DEPLOY_HEALTH_DELAY`). Após o `up -d` e o reattach do
+alias de ingress, o deploy espera o endpoint responder; se falhar, faz rollback para a imagem/ref
+anterior (`Config.Image` do container antigo) e sai com erro. Sem `DEPLOY_HEALTH_URL` o
+comportamento M1 fica idêntico. Fioado em `scripts/events.json` (env do stage deploy) +
+`docker-compose.hub.yml` + `setup.sh` (default `http://anime-tracker:8481/health` para o tracker).
 
-**O que parece necessário:**
-- dois containers com nomes estáveis (`anime-tracker-blue`/`green`) e o upstream do nginx
-  parametrizado (`ANIME_UPSTREAM`) com reload atômico;
-- healthcheck real (`/health`) antes do switch e uma janela curta de observação;
-- rollback: se o green falhar, manter o blue e apontar o upstream de volta;
-- etapas `promote` e `cleanup` no motor (run/step), com estado; o deploy atual vira o caso N=1.
+**Ainda falta (blue/green completo, bloqueado pelas perguntas):**
+- duas instâncias nomeadas (`blue`/`green`) + switch de upstream nginx atômico (zero-downtime real);
+- etapas `promote`/`cleanup` separadas no pipeline;
+- decisão do item 1 (SQLite compartilhado = dois writers, risco) antes do zero-downtime.
 
-**Perguntas abertas (bloqueiam o desenho):**
+**Perguntas abertas (bloqueiam o zero-downtime):**
 1. SQLite: as duas instâncias compartilham o mesmo `/data` ou cada uma tem o seu? Dois writers no
    mesmo SQLite é risco; separar exige cópia/migração e consistência.
 2. Hub e player falam com o serviço pelo nome do compose; o switch do nginx cobre essas chamadas
    internas ou elas precisam de um alias estável também?
 3. Cabe manter duas instâncias (tracker/player) em RAM/CPU no host?
-4. Rollback é automático por health ou manual pelo operador no M2?
+4. Rollback é automático por health ou manual pelo operador no M2? (health automático já existe no corte atual.)
 
 **Risco:** com banco stateful, blue/green sem resolver o item 1 vira só "menos downtime no
 restart", não zero-downtime.
-
-**Prioridade:** P2, depois do motor M2.
 
 ---
 

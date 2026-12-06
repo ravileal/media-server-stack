@@ -80,6 +80,9 @@ services:
               # real por --env-file) para resolver binds relativos como ./anime-data, que em
               # /stack apontariam para um diretorio vazio dentro do host
               "--executor-env", "DEPLOY_STACK_DIR",
+              "--executor-env", "DEPLOY_HEALTH_URL",
+              "--executor-env", "DEPLOY_HEALTH_RETRIES",
+              "--executor-env", "DEPLOY_HEALTH_DELAY",
               # instancia secundaria: o `up` recria o container sem os aliases publicados na
               # ingress, entao o deploy reconecta INGRESS_TRACKER_ALIAS (na INGRESS_NETWORK) ao
               # fim. Vazio = nao reconecta (o caso do prod).
@@ -153,6 +156,10 @@ services:
       - DEPLOY_STACK_DIR=${DEPLOY_STACK_DIR:-}
       # lista dos -f do compose em /stack, na ordem do setup (o último override vence)
       - DEPLOY_FILES=${DEPLOY_FILES:-}
+      # healthcheck + rollback do deploy blue/green (vazio = sem healthcheck, comportamento M1)
+      - DEPLOY_HEALTH_URL=${DEPLOY_HEALTH_URL:-}
+      - DEPLOY_HEALTH_RETRIES=${DEPLOY_HEALTH_RETRIES:-}
+      - DEPLOY_HEALTH_DELAY=${DEPLOY_HEALTH_DELAY:-}
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}
