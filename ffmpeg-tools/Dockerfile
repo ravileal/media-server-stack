@@ -6,7 +6,7 @@
 
 # ---------- estagio 1: binarios estaticos (descartavel) ----------
 FROM alpine:3.20 AS fetch
-RUN apk add --no-cache curl xz-utils ca-certificates
+RUN apk add --no-cache curl xz ca-certificates
 
 ARG FFMPEG_URL=https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
 RUN mkdir -p /out \
