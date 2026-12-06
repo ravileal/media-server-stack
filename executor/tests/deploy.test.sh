@@ -34,6 +34,11 @@
 #   no-credentials   neither registry user nor token: no login, pull/up still run
 #   partial-creds    only the user: still no login
 #   pull-fail        pull exits 1: rc 1, empty stdout, no up
+#   prune-default    success removes old repo images beyond current+1
+#   prune-off        DEPLOY_PRUNE_OLD_IMAGES=0 removes nothing
+#   prune-keep0      DEPLOY_KEEP_PREVIOUS_IMAGES=0 keeps only the running image
+#   prune-refused    removal refused (in use): deploy still succeeds, image kept
+#   prune-health-fail health gate fails: rollback path, nothing pruned
 #
 # Prints ok/FAIL per assertion and exits 1 when any case fails.
 # ============================================================
@@ -50,6 +55,8 @@ TOKEN="s3cr3t-registry-token"
 # 64 hex chars, distinct per image so the 12-char prefix is unambiguous.
 IMG_BEFORE="sha256:$(printf 'a%.0s' {1..64})"
 IMG_AFTER="sha256:$(printf 'b%.0s' {1..64})"
+IMG_OLD="sha256:$(printf 'c%.0s' {1..64})"
+IMG_OTHER="sha256:$(printf 'd%.0s' {1..64})"
 CONTAINER="c0ffee123456"
 
 FAILS=0
@@ -177,6 +184,17 @@ case "${1:-}" in
         ;;
     esac
     ;;
+  images)
+    [ -f "$state/images-list" ] && cat "$state/images-list"
+    ;;
+  rmi)
+    id="${!#}"
+    printf '%s\n' "$id" >>"$state/rmi.log"
+    if [ -f "$state/rmi-fail" ] && grep -Fxq "$id" "$state/rmi-fail"; then
+      echo "fake docker: image is being used by a container" >&2
+      exit 1
+    fi
+    ;;
   *)
     echo "fake docker: unsupported command $*" >&2
     exit 1
@@ -196,10 +214,45 @@ set_state() { # set_state <before-image> <after-image>
   printf '%s\n' "$2" >"$STATE/next-image"
 }
 
+write_images_preset() {
+  cat >"$STATE/images-preset" <<EOF
+ghcr.io/ravileal/anime-tracker-api $IMG_AFTER 2026-12-06 03:00:00 +0000 UTC
+ghcr.io/ravileal/anime-tracker-api $IMG_BEFORE 2026-12-06 02:00:00 +0000 UTC
+ghcr.io/ravileal/anime-tracker-api $IMG_OLD 2026-12-06 01:00:00 +0000 UTC
+ghcr.io/other/service $IMG_OTHER 2026-12-06 01:30:00 +0000 UTC
+EOF
+}
+
+expect_rmi() { # expect_rmi <desc> <image-id>
+  if grep -Fxq "$2" "$STATE/rmi.log"; then
+    ok "$1: rmi $2"
+  else
+    fail "$1: did not rmi $2"
+  fi
+}
+
+expect_no_rmi() { # expect_no_rmi <desc> <image-id>
+  if grep -Fxq "$2" "$STATE/rmi.log"; then
+    fail "$1: unexpectedly rmi $2"
+  else
+    ok "$1: did not rmi $2"
+  fi
+}
+
 run_deploy() { # run_deploy <VAR=value>...
   : >"$STATE/argv.log"
   : >"$STATE/calls.log"
   : >"$STATE/login.stdin"
+  : >"$STATE/rmi.log"
+  rm -f "$STATE/images-list" "$STATE/rmi-fail"
+  if [ -e "$STATE/images-preset" ]; then
+    cp "$STATE/images-preset" "$STATE/images-list"
+    rm -f "$STATE/images-preset"
+  fi
+  if [ -e "$STATE/rmi-fail-preset" ]; then
+    cp "$STATE/rmi-fail-preset" "$STATE/rmi-fail"
+    rm -f "$STATE/rmi-fail-preset"
+  fi
   # Each run starts with the host path absent so link creation is observable, and with no
   # ingress attachment so a connect is observable.
   rm -rf "$HOST_DIR"
@@ -221,7 +274,9 @@ run_deploy() { # run_deploy <VAR=value>...
     # Clean slate per case: no variable leaks from the caller or a prior run.
     unset DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_DIR DEPLOY_STACK_DIR DEPLOY_FILES \
       DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN \
-      INGRESS_TRACKER_ALIAS INGRESS_NETWORK
+      INGRESS_TRACKER_ALIAS INGRESS_NETWORK \
+      DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY \
+      DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES ANIME_IMAGE
     # The directories are required/define where the files live; cases that need one
     # missing override it with an empty assignment.
     export DEPLOY_DIR="$DIR"
@@ -645,6 +700,75 @@ if grep -Fq "deploy: artifact image" "$ERR"; then
 else
   ok "artifact-source: non-image artifact is ignored"
 fi
+
+# ---------- prune: default keeps current + 1 previous, removes older ----------
+write_images_preset
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  ANIME_IMAGE="ghcr.io/ravileal/anime-tracker-api:latest"
+expect_rc "prune-default" 0
+expect_rmi "prune-default: oldest removed" "$IMG_OLD"
+expect_no_rmi "prune-default: previous kept" "$IMG_BEFORE"
+expect_no_rmi "prune-default: current kept" "$IMG_AFTER"
+expect_no_rmi "prune-default: other repo untouched" "$IMG_OTHER"
+
+# ---------- prune off: DEPLOY_PRUNE_OLD_IMAGES=0 removes nothing ----------
+write_images_preset
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  ANIME_IMAGE="ghcr.io/ravileal/anime-tracker-api:latest" \
+  DEPLOY_PRUNE_OLD_IMAGES=0
+expect_rc "prune-off" 0
+expect_no_rmi "prune-off: oldest kept" "$IMG_OLD"
+expect_no_rmi "prune-off: previous kept" "$IMG_BEFORE"
+
+# ---------- prune keep 0: only the running image survives ----------
+write_images_preset
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  ANIME_IMAGE="ghcr.io/ravileal/anime-tracker-api:latest" \
+  DEPLOY_KEEP_PREVIOUS_IMAGES=0
+expect_rc "prune-keep0" 0
+expect_rmi "prune-keep0: previous removed" "$IMG_BEFORE"
+expect_rmi "prune-keep0: oldest removed" "$IMG_OLD"
+expect_no_rmi "prune-keep0: current kept" "$IMG_AFTER"
+
+# ---------- prune refused: in-use image is kept, deploy still succeeds ----------
+write_images_preset
+printf '%s\n' "$IMG_OLD" >"$STATE/rmi-fail-preset"
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  ANIME_IMAGE="ghcr.io/ravileal/anime-tracker-api:latest"
+expect_rc "prune-refused" 0
+expect_rmi "prune-refused: removal attempted" "$IMG_OLD"
+if grep -Fq "removal refused" "$ERR"; then
+  ok "prune-refused: stderr reports the refused removal"
+else
+  fail "prune-refused: stderr missing removal-refused report"
+fi
+
+# ---------- prune after health failure: rollback path never prunes ----------
+write_images_preset
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  ANIME_IMAGE="ghcr.io/ravileal/anime-tracker-api:latest" \
+  DEPLOY_HEALTH_URL="http://127.0.0.1:9/health" \
+  DEPLOY_HEALTH_RETRIES=1 \
+  DEPLOY_HEALTH_DELAY=0
+expect_rc "prune-health-fail" 1
+expect_empty_stdout "prune-health-fail"
+expect_no_rmi "prune-health-fail: previous kept for rollback" "$IMG_BEFORE"
+expect_no_rmi "prune-health-fail: oldest kept" "$IMG_OLD"
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

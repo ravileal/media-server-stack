@@ -83,6 +83,8 @@ services:
               "--executor-env", "DEPLOY_HEALTH_URL",
               "--executor-env", "DEPLOY_HEALTH_RETRIES",
               "--executor-env", "DEPLOY_HEALTH_DELAY",
+              "--executor-env", "DEPLOY_PRUNE_OLD_IMAGES",
+              "--executor-env", "DEPLOY_KEEP_PREVIOUS_IMAGES",
               # instancia secundaria: o `up` recria o container sem os aliases publicados na
               # ingress, entao o deploy reconecta INGRESS_TRACKER_ALIAS (na INGRESS_NETWORK) ao
               # fim. Vazio = nao reconecta (o caso do prod).
@@ -160,6 +162,8 @@ services:
       - DEPLOY_HEALTH_URL=${DEPLOY_HEALTH_URL:-}
       - DEPLOY_HEALTH_RETRIES=${DEPLOY_HEALTH_RETRIES:-}
       - DEPLOY_HEALTH_DELAY=${DEPLOY_HEALTH_DELAY:-}
+      - DEPLOY_PRUNE_OLD_IMAGES=${DEPLOY_PRUNE_OLD_IMAGES:-}
+      - DEPLOY_KEEP_PREVIOUS_IMAGES=${DEPLOY_KEEP_PREVIOUS_IMAGES:-}
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}

@@ -39,6 +39,10 @@
 #   INGRESS_TRACKER_ALIAS (optional) alias that must exist on the ingress network; set on
 #                   secondary stacks whose proxy resolves the service by container alias
 #   INGRESS_NETWORK (default ingress) network that alias lives on
+#   DEPLOY_PRUNE_OLD_IMAGES (default 1) after a successful deploy, remove old images of
+#                   the service image repository beyond the retention count; 0 disables
+#   DEPLOY_KEEP_PREVIOUS_IMAGES (default 1) previous images of that repository to keep
+#                   (in addition to the running one) for manual rollback
 #
 # Why two directories: the executor container reads the compose files and the .env from
 # /stack (read-only mount), but compose still has to resolve the relative binds inside
@@ -90,7 +94,9 @@
 #   4. `up -d --no-deps "$DEPLOY_SERVICE"`;
 #   5. new container and its image id;
 #   6. reattach the ingress alias when INGRESS_TRACKER_ALIAS is set;
-#   7. compare the two image ids.
+#   7. compare the two image ids;
+#   8. prune old images of the service repository beyond the retention count
+#      (success path only — the health-failure rollback exits before this).
 #
 # Output: log lines go to stderr; stdout ends with exactly one state line:
 #   deploy: unchanged            (the service still runs the same image)
@@ -175,6 +181,74 @@ short_id() { # short_id <image-id> — strip the sha256: prefix, keep the 12 hex
   printf '%s' "${id:0:12}"
 }
 
+repo_of_ref() { # repo_of_ref <ref> — repository part of an image ref (tag/digest stripped)
+  local ref="${1%%@*}"
+  case "${ref##*/}" in
+    *:*)
+      ref="${ref%:*}"
+      ;;
+  esac
+  printf '%s' "$ref"
+}
+
+# Remove old images of the service image repository after a successful deploy.
+# Scope is deliberate: only this repository (never a global `prune -a`, which would
+# take other stacks' images), always keeping the running image plus
+# DEPLOY_KEEP_PREVIOUS_IMAGES predecessors for manual rollback, and never forcing
+# a removal — an image still referenced by a container is refused by the daemon
+# and simply kept. Called only on the success path: the health-gate rollback
+# exits before this point, so a failed deploy never loses its rollback image.
+prune_old_images() {
+  local prune="${DEPLOY_PRUNE_OLD_IMAGES:-1}"
+  local keep="${DEPLOY_KEEP_PREVIOUS_IMAGES:-1}"
+  if [ "$prune" != "1" ]; then
+    echo "deploy: old-image prune disabled" >&2
+    return 0
+  fi
+  case "$keep" in
+    ''|*[!0-9]*)
+      echo "deploy: invalid DEPLOY_KEEP_PREVIOUS_IMAGES=$keep; skipping old-image prune" >&2
+      return 0
+      ;;
+  esac
+  local repo
+  repo="$(repo_of_ref "${ANIME_IMAGE:-${after_ref:-}}")"
+  if [ -z "$repo" ] || [ "$repo" = "sha256" ]; then
+    echo "deploy: cannot determine image repository; skipping old-image prune" >&2
+    return 0
+  fi
+  # Newest first, deduplicated by image id (several tags can point at one image).
+  local list=""
+  list="$(docker images --no-trunc --format '{{.Repository}} {{.ID}} {{.CreatedAt}}' 2>/dev/null \
+    | awk -v r="$repo" '$1 == r {print substr($0, index($0, $3)) "\t" $2}' \
+    | sort -r \
+    | awk -F '\t' '!seen[$2]++ {print $2}' || true)"
+  # The immediate predecessor may be untagged (dangling) after the pull moved the
+  # tag to the new image, so it may no longer appear under the repository;
+  # include it explicitly as the oldest candidate.
+  if [ -n "${before_image:-}" ]; then
+    case " ${list//$'\n'/ } " in
+      *" $before_image "*) ;;
+      *) list="${list} ${before_image}" ;;
+    esac
+  fi
+  local kept=0 id
+  for id in $list; do
+    if [ "$id" = "${after_image:-}" ]; then
+      continue
+    fi
+    if [ "$kept" -lt "$keep" ]; then
+      kept=$((kept + 1))
+      continue
+    fi
+    if docker rmi "$id" >/dev/null 2>&1; then
+      echo "deploy: pruned old image $(short_id "$id") (repo $repo)" >&2
+    else
+      echo "deploy: kept old image $(short_id "$id") (removal refused)" >&2
+    fi
+  done
+}
+
 echo "deploy: project=$PROJECT service=$SERVICE dir=$DIR host=$HOST_DIR" >&2
 
 # Optional artifact override (M2c): when the pipeline publishes an image
@@ -223,6 +297,7 @@ if [ -z "$after_container" ]; then
   exit 1
 fi
 after_image="$(image_id_of "$after_container")"
+after_ref="$(docker inspect --format '{{.Config.Image}}' "$after_container" 2>/dev/null || true)"
 
 # The recreate dropped the extra ingress attachment; restore the alias before reporting
 # success, so the proxy's `<alias>:<port>` lookup works the moment this script returns.
@@ -280,6 +355,11 @@ if [ -n "${DEPLOY_HEALTH_URL:-}" ]; then
     exit 1
   fi
 fi
+
+# Successful deploy (health gate passed when configured; the rollback path
+# above exits before this point): drop old images of this repository beyond
+# the retention count. The running image and the kept predecessors stay.
+prune_old_images
 
 if [ -n "$before_image" ] && [ "$before_image" = "$after_image" ]; then
   echo "deploy: unchanged"

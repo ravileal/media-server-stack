@@ -412,7 +412,9 @@
               "INGRESS_NETWORK",
               "DEPLOY_HEALTH_URL",
               "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY"
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES"
             ]
           }
         ]
@@ -468,7 +470,9 @@
               "INGRESS_NETWORK",
               "DEPLOY_HEALTH_URL",
               "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY"
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES"
             ]
           }
         ]
@@ -527,7 +531,9 @@
               "INGRESS_NETWORK",
               "DEPLOY_HEALTH_URL",
               "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY"
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES"
             ]
           }
         ]
@@ -573,7 +579,9 @@
               "INGRESS_NETWORK",
               "DEPLOY_HEALTH_URL",
               "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY"
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES"
             ]
           }
         ]
