@@ -6,6 +6,7 @@ Plano: `docs/superpowers/plans/2026-12-06-capture-multi.md`
 - [x] Task 1 — done — comando `pipeline-capture-multi` + testes — prova: `bash executor/tests/pipeline-capture-multi.test.sh`, 45/45 checks (preferência local/registry, fallback nos dois sentidos, nenhuma fonte, JSON malformado, dois objetos JSON rejeitados, preferência inválida sem invocar coletores, sem run id, segredo fora de argv/stdout/stderr, forma do artefato)
 - [x] Task 2 — done — pipeline `anime-tracker-any` + README — prova: `jq empty scripts/events.json` OK, env da captura com as 14 variáveis dos dois coletores
 - [x] Task 3 — done — reviewer separado + verificação do gestor + merge/push — prova: reviewer FAIL inicial com B1 (multi-objeto) e B2 (TODO apagado), correções no commit `829fc22`, re-review PASS nos dois bloqueios (probe 2-objetos com fallback, ambas em duplo → exit 1; TODO 0 deleções vs `main`); suíte do comando 45/45
+- [x] Poll agendado multi-fonte — done (local, sem push por instrução) — prova: render padrão `--deploy` traz só a pipeline `anime-tracker-any` com a atividade `pipeline-poll` apontando para ela; atividade `pipeline-poll-local` removida do arquivo (o hub pausa atividade fora da config no boot); `test_events_render` 9/9, `pipeline-capture-multi` 45/45, `pipeline-env` 20/20
 
 # TODO — ffmpeg externo (media-stack)
 

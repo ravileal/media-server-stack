@@ -14,6 +14,14 @@ ENV_CAPTURE = [
     "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
     "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
 ]
+ENV_CAPTURE_MULTI = [
+    "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
+    "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
+    "DEPLOY_IMAGE", "LOCAL_IMAGE", "LOCAL_IMAGE_CANDIDATES",
+    "PIPELINE_REGISTRY_URL", "PIPELINE_CURL", "PIPELINE_DOCKER",
+    "CAPTURE_PREFER", "PIPELINE_CAPTURE_REGISTRY_CMD",
+    "PIPELINE_CAPTURE_LOCAL_CMD",
+]
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 
 
@@ -54,15 +62,15 @@ class EventsRenderTest(unittest.TestCase):
         pipelines = data["pipelines"]
         self.assertEqual(len(pipelines), 1)
         pipeline = pipelines[0]
-        self.assertEqual(pipeline["slug"], "anime-tracker")
-        self.assertEqual(pipeline["name"], "Anime tracker")
+        self.assertEqual(pipeline["slug"], "anime-tracker-any")
+        self.assertEqual(pipeline["name"], "Anime tracker any")
         self.assertEqual(pipeline["stages"], [
             {
                 "name": "capture",
-                "command": "pipeline-capture",
+                "command": "pipeline-capture-multi",
                 "timeout_ms": 60000,
                 "docker": False,
-                "env": ENV_CAPTURE,
+                "env": ENV_CAPTURE_MULTI,
                 "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
             },
             {
@@ -95,7 +103,7 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(len(polls), 1)
         poll = polls[0]
         self.assertEqual(poll["action"], "run_pipeline")
-        self.assertEqual(poll["pipeline"], "anime-tracker")
+        self.assertEqual(poll["pipeline"], "anime-tracker-any")
         self.assertNotIn("topic", poll)
         self.assertEqual(poll["payload"], {"reason": "schedule"})
         self.assertEqual(poll["schedule"], {"kind": "interval", "interval_minutes": 15})
@@ -129,7 +137,7 @@ class EventsRenderTest(unittest.TestCase):
                  "--with", "anime-tracker", "--anime", "--without", "sonarr", "--deploy"],
                 cwd=ROOT, check=True, capture_output=True, text=True)
             data = json.loads(out.read_text())
-        pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker"]
+        pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker-any"]
         self.assertEqual(len(pipelines), 1)
         self.assertEqual([s["name"] for s in pipelines[0]["stages"]], ["capture", "deploy"])
         polls = [a for a in data["activities"] if a["slug"] == "pipeline-poll"]
@@ -142,9 +150,9 @@ class EventsRenderTest(unittest.TestCase):
     def test_pipelines_filter_selects_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker,anime-tracker-source")
+            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker-any,anime-tracker-source")
         pipelines = [p["slug"] for p in data["pipelines"]]
-        self.assertEqual(pipelines, ["anime-tracker", "anime-tracker-source"])
+        self.assertEqual(pipelines, ["anime-tracker-any", "anime-tracker-source"])
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
         self.assertIn("pipeline-poll", polls)
         self.assertIn("pipeline-poll-source", polls)
@@ -159,7 +167,9 @@ class EventsRenderTest(unittest.TestCase):
         pipelines = [p["slug"] for p in data["pipelines"]]
         self.assertEqual(pipelines, ["anime-tracker-local"])
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
-        self.assertEqual(polls, ["pipeline-poll-local"])
+        # A pipeline local existe para disparo manual; o poll agendado dela foi removido
+        # (o agendamento unico e' o pipeline-poll multi-fonte).
+        self.assertEqual(polls, [])
 
     def test_deploy_default_one_pipeline_one_activity(self):
         with tempfile.TemporaryDirectory() as tmp:

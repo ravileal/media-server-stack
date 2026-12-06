@@ -583,9 +583,9 @@
       {
         "slug": "pipeline-poll",
         "name": "Pipeline poll",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker stages in order (capture, then deploy)",
+        "description": "Every 15 min: the pipeline engine runs the anime-tracker-any stages in order (multi-source capture, then deploy)",
         "action": "run_pipeline",
-        "pipeline": "anime-tracker",
+        "pipeline": "anime-tracker-any",
         "payload": {
           "reason": "schedule"
         },
@@ -603,23 +603,6 @@
         "description": "Every 15 min: the pipeline engine runs the anime-tracker-source stages in order (github, build, deploy)",
         "action": "run_pipeline",
         "pipeline": "anime-tracker-source",
-        "payload": {
-          "reason": "schedule"
-        },
-        "tags": [
-          "deploy"
-        ],
-        "schedule": {
-          "kind": "interval",
-          "interval_minutes": 15
-        }
-      },
-      {
-        "slug": "pipeline-poll-local",
-        "name": "Pipeline poll local",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker-local stages in order (capture, deploy)",
-        "action": "run_pipeline",
-        "pipeline": "anime-tracker-local",
         "payload": {
           "reason": "schedule"
         },

@@ -122,7 +122,7 @@ def parse_args(argv):
     positional = []
     anime = False
     deploy = False
-    pipelines = "anime-tracker"
+    pipelines = "anime-tracker-any"
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -150,7 +150,7 @@ def parse_args(argv):
         i += 1
     pipeline_list = [p.strip() for p in pipelines.split(",") if p.strip()]
     if not pipeline_list:
-        pipeline_list = ["anime-tracker"]
+        pipeline_list = ["anime-tracker-any"]
     return positional, stack, extras, absent, anime, deploy, pipeline_list
 
 
