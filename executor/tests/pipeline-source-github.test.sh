@@ -3,9 +3,11 @@
 # pipeline-source-github.test.sh — contract of scripts/pipeline-source-github.sh.
 #
 # Runs the real script against a fake `git` CLI (no network, no real checkout).
-# The stand-in records every argv line and the credential-related environment
-# it received, so the test can prove the token stays in git's config channel:
-# never in argv, stdout or stderr.
+# The stand-in records every argv line, the credential-related environment it
+# received, the SHA it placed in a clone and the SHA rev-parse reads back. That
+# lets the test prove the published commit is the tree actually checked out,
+# that annotated tags are peeled, and that the token stays in git's scoped
+# config channel: never argv, stdout or stderr.
 #
 # Contract under test:
 #   stdout  exactly ONE JSON object with the source artifact:
@@ -13,25 +15,33 @@
 #            "status":"found","pipeline":<name>,"run_id":<id>}
 #   stderr  human logs only
 #   exit    0 resolved, 64 missing env (url / run id), 1 failed/absent/malformed
-#           commit or a failed checkout
+#           commit or a failed checkout / rev-parse
 #
 # Cases:
-#   success         ls-remote resolves the commit, default ref main, path empty
+#   success         ls-remote resolves the commit, default ref main, path empty,
+#                   no loose suffix pattern and no rev-parse without checkout
 #   source-url      SOURCE_URL is accepted when REPO_URL is unset
 #   precedence      REPO_URL wins over SOURCE_URL
 #   custom-ref      SOURCE_REF and PIPELINE_NAME are honoured
 #   run-alias       EVENT_HUB_RUN_ID supplies run_id
 #   checkout        SOURCE_CHECKOUT=1 clones into a temp dir inside $STATE; the
-#                   directory is emitted as `path` and really exists
-#   no-checkout     no clone in argv and `path` is the empty string
-#   clone-fail      failed clone: 1, no artifact, temp dir removed
+#                   path is emitted, rev-parse reads its HEAD and the commit
+#                   equals that HEAD
+#   ref-advance     the ref moves between ls-remote and clone: the artifact
+#                   must publish the NEW checked-out tip, not the old SHA
+#   annotated-tag   refs/tags/<ref>^{} peels the tag object; artifact and HEAD
+#                   both carry the peeled commit
+#   clone-fail      failed clone: 1, no artifact, temp dir removed, no rev-parse
+#   revparse-fail   failed rev-parse: 1, no artifact, temp dir removed
 #   no-ref          fake git cannot resolve the ref: 1, empty stdout
 #   empty-remote    ls-remote succeeds with no lines: 1, empty stdout
 #   bad-commit      malformed sha: 1, empty stdout
 #   no-url          REPO_URL/SOURCE_URL missing: 64, no git call
 #   no-run-id       run id missing: 64, no git call
-#   token-config    GITHUB_TOKEN reaches git via GIT_CONFIG_* env only, never
-#                   argv/stdout/stderr; without a token no config is injected
+#   token-config    GITHUB_TOKEN reaches git via a HOST-SCOPED GIT_CONFIG_* env
+#                   key only, never argv/stdout/stderr
+#   token-scope     the config key follows the repository host, not a hardcode
+#   public-read     without a token no credential config is injected
 #   read-only       no mutating git verb is ever invoked
 #   token-absent    aggregate check across every run and every argv line
 # ============================================================
@@ -42,10 +52,15 @@ SCRIPT="$HERE/../scripts/pipeline-source-github.sh"
 
 URL="https://github.com/ravileal/anime-tracker.git"
 OTHER="https://github.com/ravileal/other-repo.git"
+GITLAB="https://gitlab.example.com/ravileal/repo.git"
 RUN_ID="evt-source-1"
 TOKEN="s3cr3t-github-token"
 SHA="abcdef1234567890abcdef1234567890abcdef12"
 SHA2="0123456789abcdef0123456789abcdef01234567"
+OLD_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+NEW_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+TAG_OBJ="cccccccccccccccccccccccccccccccccccccccc"
+TAG_COMMIT="dddddddddddddddddddddddddddddddddddddddd"
 
 FAILS=0
 CHECKS=0
@@ -68,25 +83,43 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-source-github-test.XXXXXX")
 cleanup() { rm -rf "$STATE"; }
 trap cleanup EXIT
 
-# Remote table: one "<ref>\t<sha>" line per resolvable ref. A sha of "empty"
-# makes ls-remote succeed with no output; "fail" makes it exit non-zero.
+# REMOTES holds what ls-remote advertises, keyed by "<kind>/<ref>" so a branch
+# and a tag with the same name stay distinct. HEADS holds what the clone checks
+# out, keyed by the bare ref. A sha of "empty" suppresses output; "fail" makes
+# ls-remote exit non-zero.
 REMOTES="$STATE/remotes.tsv"
+HEADS="$STATE/heads.tsv"
 ARGV="$STATE/git-argv.log"
 ALL_ARGV="$STATE/all-git-argv.log"
 GITENV="$STATE/git-env.log"
+CLONED_HEAD="$STATE/cloned-head.txt"
 CLONE_FAIL="$STATE/clone.fail"
+REVPARSE_FAIL="$STATE/revparse.fail"
 : >"$REMOTES"
+: >"$HEADS"
 : >"$ARGV"
 : >"$ALL_ARGV"
 : >"$GITENV"
+: >"$CLONED_HEAD"
 : >"$STATE/all-output.log"
 
-set_remote() { # set_remote <ref> <sha>
-  awk -F '\t' -v r="$1" '$1 != r' "$REMOTES" >"$REMOTES.tmp"
+set_remote() { # set_remote <ref> <sha> [kind=heads]
+  local key="${3:-heads}/$1"
+  awk -F '\t' -v k="$key" '$1 != k' "$REMOTES" >"$REMOTES.tmp"
   mv "$REMOTES.tmp" "$REMOTES"
-  printf '%s\t%s\n' "$1" "$2" >>"$REMOTES"
+  printf '%s\t%s\n' "$key" "$2" >>"$REMOTES"
 }
-set_remote main "$SHA"
+set_head() { # set_head <ref> <sha>
+  awk -F '\t' -v r="$1" '$1 != r' "$HEADS" >"$HEADS.tmp"
+  mv "$HEADS.tmp" "$HEADS"
+  printf '%s\t%s\n' "$1" "$2" >>"$HEADS"
+}
+reset_main() {
+  set_remote main "$SHA"
+  set_head main "$SHA"
+  rm -f "$CLONE_FAIL" "$REVPARSE_FAIL"
+}
+reset_main
 
 cat >"$STATE/git" <<'EOF'
 #!/bin/bash
@@ -96,42 +129,44 @@ cat >"$STATE/git" <<'EOF'
   printf '\n'
 } >>"$ARGV_FILE"
 {
-  printf ' %s\n' "$*" >>"$ALL_ARGV_FILE"
-}
+  printf ' %s\n' "$*"
+} >>"$ALL_ARGV_FILE"
 {
   printf 'GIT_CONFIG_COUNT=%s\n' "${GIT_CONFIG_COUNT:-}"
   printf 'GIT_CONFIG_KEY_0=%s\n' "${GIT_CONFIG_KEY_0:-}"
   printf 'GIT_CONFIG_VALUE_0=%s\n' "${GIT_CONFIG_VALUE_0:-}"
 } >>"$GITENV_FILE"
 
+dir=""
 cmd="${1:-}"
+if [ "$cmd" = "-C" ]; then
+  dir="$2"
+  shift 2
+  cmd="${1:-}"
+fi
+
 case "$cmd" in
   ls-remote)
-    ref=""
-    for arg in "${@:3}"; do
-      case "$arg" in
-        refs/heads/*|refs/tags/*) ref="${arg#refs/*/}"; break ;;
+    for pattern in "${@:3}"; do
+      case "$pattern" in
+        refs/heads/*) key="heads/${pattern#refs/heads/}" ;;
+        refs/tags/*) key="tags/${pattern#refs/tags/}" ;;
+        *) continue ;;
       esac
+      line=$(awk -F '\t' -v k="$key" '$1 == k { print; exit }' "$REMOTES_FILE")
+      [ -z "$line" ] && continue
+      sha=$(printf '%s' "$line" | cut -f2)
+      case "$sha" in
+        fail)
+          printf 'fake git: remote refused the request\n' >&2
+          exit 1
+          ;;
+        empty)
+          continue
+          ;;
+      esac
+      printf '%s\t%s\n' "$sha" "$pattern"
     done
-    [ -n "$ref" ] || ref="${3:-}"
-    line=$(awk -F '\t' -v r="$ref" '$1 == r { print; exit }' "$REMOTES_FILE")
-    if [ -z "$line" ]; then
-      printf 'fake git: no such remote ref: %s\n' "$ref" >&2
-      exit 1
-    fi
-    sha=$(printf '%s' "$line" | cut -f2)
-    case "$sha" in
-      fail)
-        printf 'fake git: remote refused the request\n' >&2
-        exit 1
-        ;;
-      empty)
-        exit 0
-        ;;
-      *)
-        printf '%s\trefs/heads/%s\n' "$sha" "$ref"
-        ;;
-    esac
     ;;
   clone)
     dest="${!#}"
@@ -139,8 +174,31 @@ case "$cmd" in
       printf 'fake git: clone rejected\n' >&2
       exit 1
     fi
-    mkdir -p "$dest"
+    branch=""
+    previous=""
+    for arg in "$@"; do
+      if [ "$previous" = "--branch" ]; then branch="$arg"; fi
+      previous="$arg"
+    done
+    head=$(awk -F '\t' -v r="$branch" '$1 == r { print $2; exit }' "$HEADS_FILE")
+    if [ -z "$head" ]; then
+      head=$(awk -F '\t' -v r="heads/$branch" '$1 == r { print $2; exit }' "$REMOTES_FILE")
+    fi
+    mkdir -p "$dest/.git"
+    printf '%s\n' "$head" >"$dest/.git/HEAD-SHA"
+    printf '%s\n' "$head" >"$CLONED_HEAD_FILE"
     printf 'fake checkout\n' >"$dest/README.md"
+    ;;
+  rev-parse)
+    if [ -e "$REVPARSE_FAIL_FILE" ]; then
+      printf 'fake git: cannot resolve HEAD\n' >&2
+      exit 1
+    fi
+    if [ -z "$dir" ] || [ ! -f "$dir/.git/HEAD-SHA" ]; then
+      printf 'fake git: no HEAD in %s\n' "$dir" >&2
+      exit 1
+    fi
+    cat "$dir/.git/HEAD-SHA"
     ;;
   *)
     printf 'fake git: unexpected command: %s\n' "$*" >&2
@@ -166,7 +224,9 @@ run_source() { # run_source <VAR=value>...
       export "$assignment"
     done
     export ARGV_FILE="$ARGV" ALL_ARGV_FILE="$ALL_ARGV" GITENV_FILE="$GITENV"
-    export REMOTES_FILE="$REMOTES" CLONE_FAIL_FILE="$CLONE_FAIL"
+    export REMOTES_FILE="$REMOTES" HEADS_FILE="$HEADS"
+    export CLONED_HEAD_FILE="$CLONED_HEAD"
+    export CLONE_FAIL_FILE="$CLONE_FAIL" REVPARSE_FAIL_FILE="$REVPARSE_FAIL"
     export PIPELINE_SOURCE_TMP="$STATE"
     bash "$SCRIPT"
   ) >"$OUT" 2>"$ERR"
@@ -241,11 +301,20 @@ expect_no_checkout_dirs() {
     ok "$1: no leftover checkout dir"
   fi
 }
+expect_head_matches_artifact() { # <desc> <expected sha>
+  if [ "$(cat "$CLONED_HEAD")" = "$2" ]; then
+    ok "$1: fake clone held the expected HEAD"
+  else
+    fail "$1: fake clone held $(cat "$CLONED_HEAD"), wanted $2"
+  fi
+  check_json "$1: artifact commit equals checked-out HEAD" "$(cat "$OUT")" \
+    '.commit == $sha' --arg sha "$2"
+}
 
 GITENV_BASE="PIPELINE_GIT=$STATE/git"
 
 # ---------- 1. success: exact artifact contract, default ref main ----------
-: >"$ARGV"; : >"$GITENV"; rm -f "$CLONE_FAIL"
+: >"$ARGV"; : >"$GITENV"; reset_main
 run_source \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
   REPO_URL="$URL" \
@@ -262,7 +331,15 @@ check_json "success: exact source artifact contract" "$(cat "$OUT")" \
 expect_argv "success: ls-remote was called" "ls-remote"
 expect_argv "success: the repository URL was passed" "$URL"
 expect_argv "success: default branch main was queried" "refs/heads/main"
+expect_argv "success: peeled tag pattern was queried" 'refs/tags/main^{}'
 expect_no_argv "success: no clone without SOURCE_CHECKOUT" " clone "
+expect_no_argv "success: no rev-parse without checkout" "rev-parse"
+last=$(tail -1 "$ARGV" | awk '{print $NF}')
+if [ "$last" = 'refs/tags/main^{}' ]; then
+  ok "success: no loose suffix pattern follows the exact patterns"
+else
+  fail "success: loose suffix pattern still present (last argv=$last)"
+fi
 if [ -s "$ARGV" ]; then
   ok "success: git stand-in recorded the argv"
 else
@@ -312,9 +389,8 @@ expect_rc "run-alias" 0
 check_json "run-alias: EVENT_HUB_RUN_ID supplies run_id" "$(cat "$OUT")" \
   '.run_id == $run_id' --arg run_id "$RUN_ID"
 
-# ---------- 6. checkout into a temporary directory ----------
-: >"$ARGV"
-rm -f "$CLONE_FAIL"
+# ---------- 6. checkout: commit must be the checked-out HEAD ----------
+: >"$ARGV"; : >"$CLONED_HEAD"; reset_main
 run_source \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
   REPO_URL="$URL" \
@@ -338,18 +414,50 @@ else
 fi
 expect_argv "checkout: clone was called" " clone "
 expect_argv "checkout: clone targeted the requested ref" "--branch main"
-left=$(find "$STATE" -maxdepth 1 -type d -name 'pipeline-source-github.*' 2>/dev/null || true)
-if [ -n "$left" ]; then
-  ok "checkout: checkout directory persists for the next step"
-else
-  fail "checkout: checkout directory vanished before the next step"
-fi
-# Reset the fixture so the next case can prove a FAILED clone leaves nothing.
+expect_argv "checkout: rev-parse read the checkout HEAD" " -C $checkout_path rev-parse HEAD"
+expect_head_matches_artifact "checkout" "$SHA"
 rm -rf "$checkout_path"
 
+# ---------- 6a. ref advances between ls-remote and clone ----------
+set_remote main "$OLD_SHA"
+set_head main "$NEW_SHA"
+: >"$ARGV"; : >"$CLONED_HEAD"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$URL" \
+  SOURCE_CHECKOUT=1 \
+  "$GITENV_BASE"
+expect_rc "ref-advance" 0
+expect_head_matches_artifact "ref-advance" "$NEW_SHA"
+check_json "ref-advance: stale ls-remote sha is not published" "$(cat "$OUT")" \
+  '.commit != $old' --arg old "$OLD_SHA"
+expect_argv "ref-advance: rev-parse was called after clone" "rev-parse HEAD"
+advanced_path=$(jq -r '.path' "$OUT")
+rm -rf "$advanced_path"
+reset_main
+
+# ---------- 6b. annotated tag is peeled ----------
+set_remote v1 "$TAG_OBJ" tags
+set_remote 'v1^{}' "$TAG_COMMIT" tags
+set_head v1 "$TAG_COMMIT"
+: >"$ARGV"; : >"$CLONED_HEAD"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$URL" \
+  SOURCE_REF="v1" \
+  SOURCE_CHECKOUT=1 \
+  "$GITENV_BASE"
+expect_rc "annotated-tag" 0
+expect_argv "annotated-tag: peeled pattern was queried" 'refs/tags/v1^{}'
+expect_head_matches_artifact "annotated-tag" "$TAG_COMMIT"
+check_json "annotated-tag: tag object sha was not published" "$(cat "$OUT")" \
+  '.commit != $obj' --arg obj "$TAG_OBJ"
+tagged_path=$(jq -r '.path' "$OUT")
+rm -rf "$tagged_path"
+reset_main
+
 # ---------- 7. failed clone ----------
-: >"$ARGV"
-: >"$CLONE_FAIL"
+: >"$ARGV"; : >"$CLONED_HEAD"; : >"$CLONE_FAIL"
 run_source \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
   REPO_URL="$URL" \
@@ -359,7 +467,21 @@ expect_rc "clone-fail" 1
 expect_empty_stdout "clone-fail"
 expect_stderr "clone-fail"
 expect_no_checkout_dirs "clone-fail"
+expect_no_argv "clone-fail: no rev-parse after failed clone" "rev-parse"
 rm -f "$CLONE_FAIL"
+
+# ---------- 7a. failed rev-parse ----------
+: >"$ARGV"; : >"$CLONED_HEAD"; : >"$REVPARSE_FAIL"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$URL" \
+  SOURCE_CHECKOUT=1 \
+  "$GITENV_BASE"
+expect_rc "revparse-fail" 1
+expect_empty_stdout "revparse-fail"
+expect_stderr "revparse-fail"
+expect_no_checkout_dirs "revparse-fail"
+rm -f "$REVPARSE_FAIL"
 
 # ---------- 8. ref cannot be resolved ----------
 : >"$ARGV"
@@ -415,7 +537,7 @@ expect_rc "no-run-id" 64
 expect_empty_stdout "no-run-id"
 expect_no_git_call "no-run-id"
 
-# ---------- 13. token travels only through git config env ----------
+# ---------- 13. token travels only through host-scoped git config env ----------
 : >"$ARGV"; : >"$GITENV"
 run_source \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
@@ -433,6 +555,16 @@ if grep -Fq -- 'GIT_CONFIG_COUNT=1' "$GITENV"; then
 else
   fail "token-config: no credential config entry was injected"
 fi
+if grep -Fq -- 'GIT_CONFIG_KEY_0=http.https://github.com/.extraheader' "$GITENV"; then
+  ok "token-config: extraheader key is scoped to https://github.com/"
+else
+  fail "token-config: extraheader key is not scoped to https://github.com/"
+fi
+if grep -Fq -- 'GIT_CONFIG_KEY_0=http.extraheader' "$GITENV"; then
+  fail "token-config: global http.extraheader would leak the token to other hosts"
+else
+  ok "token-config: no global http.extraheader"
+fi
 if grep -Fq -- "$TOKEN" "$ARGV"; then
   fail "token-config: token leaked into git argv"
 else
@@ -449,7 +581,26 @@ else
   ok "token-config: token absent from stderr"
 fi
 
-# ---------- 14. no token -> no credential config ----------
+# ---------- 14. the scope follows the repository host ----------
+: >"$GITENV"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$GITLAB" \
+  GITHUB_TOKEN="$TOKEN" \
+  "$GITENV_BASE"
+expect_rc "token-scope" 0
+if grep -Fq -- 'GIT_CONFIG_KEY_0=http.https://gitlab.example.com/.extraheader' "$GITENV"; then
+  ok "token-scope: key follows the URL host"
+else
+  fail "token-scope: key does not follow the URL host"
+fi
+if grep -Fq -- 'github.com' "$GITENV"; then
+  fail "token-scope: previous host leaked into the key"
+else
+  ok "token-scope: no previous host in the key"
+fi
+
+# ---------- 15. no token -> no credential config ----------
 : >"$GITENV"
 run_source \
   EVENT_HUB_EVENT_ID="$RUN_ID" \
@@ -462,14 +613,14 @@ else
   ok "public-read: no credential config without a token"
 fi
 
-# ---------- 15. read-only git usage ----------
+# ---------- 16. read-only git usage ----------
 if grep -Eqi ' (push|fetch|config|commit|credential) ' "$ALL_ARGV"; then
   fail "read-only: a mutating git verb was invoked"
 else
-  ok "read-only: only ls-remote/clone were invoked"
+  ok "read-only: only read-only git verbs were invoked"
 fi
 
-# ---------- 16. aggregate leak check across all runs ----------
+# ---------- 17. aggregate leak check across all runs ----------
 if grep -Fq -- "$TOKEN" "$STATE/all-output.log" "$ALL_ARGV"; then
   fail "token-absent: token leaked into argv/stdout/stderr of some run"
 else

@@ -50,5 +50,8 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
   - [x] Step 3 — done — `executor/scripts/pipeline-source-github.sh` implementado (token via `GIT_CONFIG_*` env, nunca argv; `ls-remote` → commit; clone opcional em temp; artefato `source` com 7 chaves)
   - [x] Step 4 — done — GREEN medido: `pipeline-source-github.test.sh` 57/57; sem regressão `pipeline-capture.test.sh` 45/45, `pipeline-capture-local.test.sh` 39/39, `deploy.test.sh` 59/59; `bash -n` e `git diff --check` sem saída
   - [x] Step 5 — done — commit com paths explícitos + relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-3-report.md`
+  - [x] Fix 1 — done — teste RED medido: 67/82, 15 falhas nomeadas (peeled pattern, loose pattern, rev-parse ausente, ref avançada, tag anotada, key global, revparse-fail)
+  - [x] Fix 2 — done — script: `rev-parse HEAD` pós-clone substitui o SHA do `ls-remote` quando há checkout; peeled `refs/tags/<ref>^{}` com matching exato e sem fallback de sufixo; `http.<scheme://host/>.extraheader` escopado ao host
+  - [x] Fix 3 — done — GREEN medido: source 82/82, capture 45/45, capture-local 39/39, deploy 59/59, todos exit 0; `bash -n` e `git diff --check` sem saída; relatório de fix e commit com paths explícitos
 - [ ] Task 4 — build e consumo pelo deploy (media-stack)
 - [ ] Task 5 — declaração no render e prova (media-stack)
