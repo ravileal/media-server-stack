@@ -65,7 +65,7 @@ Spec: `docs/superpowers/specs/2026-12-06-pipeline-details-m2e-design.md` (event-
 
 - [x] Task 1 — done — etapa `manual: true` pausa em `waiting`; API `POST /pipeline-runs/{id}/approve|reject`; front mostra botões no detalhe — prova: `cargo test --test pipeline_worker` 17/17 (inclui `manual_stage_waits_for_approval_then_continues`), `cargo test --test dashboard` 4/4, front `pnpm test` 75/75 + `tsc --noEmit` limpo + build 232.4 kB; hub rebuildado/recriado no `anime2`
 - [x] Task 2 — done — ambientes nomeados por pipeline (`environments`) selecionados por `input.environment` e injetados no env da etapa — prova: `cargo test --test pipeline_worker` 18/18 (inclui `environment_selected_in_run_input_is_injected_into_stage_env`), `pipelines_config`+`pipelines_api` 13/13; hub rebuildado/recriado no `anime2`
-- [ ] Matriz de parâmetros (não iniciado)
+- [x] Task 3 — done — matriz de parâmetros no `POST /pipelines/{slug}/run` (`input.matrix` expande produto cartesiano em múltiplos runs com `params`/`matrix_index`) — prova: `cargo test --lib expand_matrix` 2/2, `cargo test --test pipelines_api --test pipeline_worker` 4+18 passando; hub rebuildado/recriado no `anime2`
 
 Depois: M2b UI por último. Blue/green no backlog P2 #18.
 
