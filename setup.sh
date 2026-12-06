@@ -247,8 +247,18 @@ case "$ANIME_INPLACE" in
   0|1) ;;
   *) echo "!! ANIME_INPLACE must be 0 or 1 (got '$ANIME_INPLACE')" >&2; exit 1 ;;
 esac
-export HUB ANIME ANIME_INPLACE PTBR_SUBS SABLIER MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
-echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE ptbr=$PTBR_SUBS player=$PLAYER sablier=$SABLIER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
+# ANIME_DB_CLIENT/ANIME_DB_URL: libsql server mode (sqld) enables true blue/green for anime-tracker.
+# Default keeps better-sqlite3 local. When libsql is selected, anime-db profile is enabled.
+if [ -z "${ANIME_DB_CLIENT:-}" ] && [ -f .env ]; then
+  ANIME_DB_CLIENT="$(sed -n 's/^ANIME_DB_CLIENT=//p' .env | head -1)"
+fi
+ANIME_DB_CLIENT="${ANIME_DB_CLIENT:-better-sqlite3}"
+if [ -z "${ANIME_DB_URL:-}" ] && [ -f .env ]; then
+  ANIME_DB_URL="$(sed -n 's/^ANIME_DB_URL=//p' .env | head -1)"
+fi
+ANIME_DB_URL="${ANIME_DB_URL:-}"
+export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL PTBR_SUBS SABLIER MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
+echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT ptbr=$PTBR_SUBS player=$PLAYER sablier=$SABLIER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
 
 # Sablier (opt-in): escala o seerr para zero — acorda no request e para por inatividade.
 # SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
@@ -862,6 +872,7 @@ COMPOSE_F="-f docker-compose.yml"
 # depois do hub (e' o par dele) e antes do proxy. Com ANIME=0 o file nem e' passado, entao o
 # compose renderizado fica identico ao de antes da task.
 [ "$ANIME" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.anime.yml"
+[ "$ANIME" = "1" ] && [ "$ANIME_DB_CLIENT" = "libsql" ] && COMPOSE_F="$COMPOSE_F --profile anime-db"
 # INSTANCIA SECUNDARIA (NAME_PREFIX nao vazio): o nginx de PRODUCAO tem um bloco
 # `server_name anime2.*` que faz `proxy_pass http://anime2-tracker:8481` na rede EXTERNA `ingress`.
 # Esse nome so' resolve se o tracker DESTA instancia estiver na `ingress` com o alias
