@@ -631,8 +631,15 @@ if [ "$HUB" = "1" ]; then
   # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
   # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
   # events.json sai identico.
+  # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default anime-tracker).
+  # Preserva a flag do .env anterior, como ANIME/SABLIER/DEPLOY_AUTO.
+  if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
+    PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
+  fi
+  PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker}"
+  export PIPELINE_FLAVORS
   if [ "$DEPLOY_AUTO" = "1" ]; then
-    _events_extra+=(--deploy)
+    _events_extra+=(--deploy --pipelines "$PIPELINE_FLAVORS")
   fi
   python3 scripts/events-render.py scripts/events.json ./events.json --stack "$STACK" "${_events_extra[@]}"
 fi
@@ -1485,6 +1492,9 @@ HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
 # HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
 # print abaixo o mascara) e so' chega ao executor por --executor-env.
 DEPLOY_AUTO=$DEPLOY_AUTO
+# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anime-tracker).
+# Opt-in: adicione anime-tracker-source e/ou anime-tracker-local para habilitar os caminhos alternativos.
+PIPELINE_FLAVORS=$PIPELINE_FLAVORS
 DEPLOY_PROJECT=$DEPLOY_PROJECT
 DEPLOY_SERVICE=$DEPLOY_SERVICE
 DEPLOY_STACK_DIR=$DEPLOY_STACK_DIR

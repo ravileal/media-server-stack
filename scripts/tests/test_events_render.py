@@ -137,3 +137,33 @@ class EventsRenderTest(unittest.TestCase):
         self.assertNotIn("topic", polls[0])
         for name in OBSERVABILITY_TOPICS:
             self.assertFalse(data["topics"][name].get("subscribers") or [])
+
+    def test_pipelines_filter_selects_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker,anime-tracker-source")
+        pipelines = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(pipelines, ["anime-tracker", "anime-tracker-source"])
+        polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
+        self.assertIn("pipeline-poll", polls)
+        self.assertIn("pipeline-poll-source", polls)
+        self.assertEqual(len(polls), 2)
+        source = [p for p in data["pipelines"] if p["slug"] == "anime-tracker-source"][0]
+        self.assertEqual([s["command"] for s in source["stages"]], ["pipeline-source-github", "pipeline-build", "deploy"])
+
+    def test_pipelines_filter_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker-local")
+        pipelines = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(pipelines, ["anime-tracker-local"])
+        polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
+        self.assertEqual(polls, ["pipeline-poll-local"])
+
+    def test_deploy_default_one_pipeline_one_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy")
+        self.assertEqual(len(data["pipelines"]), 1)
+        polls = [a for a in data["activities"] if a.get("action") == "run_pipeline"]
+        self.assertEqual(len(polls), 1)

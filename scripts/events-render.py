@@ -122,6 +122,8 @@ def parse_args(argv):
     positional = []
     anime = False
     deploy = False
+    pipelines = "anime-tracker"
+    pipelines_set = False
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -139,14 +141,29 @@ def parse_args(argv):
             anime = True
         elif arg == "--deploy":
             deploy = True
+        elif arg == "--pipelines":
+            i += 1
+            pipelines = argv[i] if i < len(argv) else pipelines
+            pipelines_set = True
+        elif arg.startswith("--pipelines="):
+            pipelines = arg.split("=", 1)[1]
+            pipelines_set = True
         else:
             positional.append(arg)
         i += 1
-    return positional, stack, extras, absent, anime, deploy
+    pipeline_list = [p.strip() for p in pipelines.split(",") if p.strip()]
+    if not pipeline_list:
+        pipeline_list = ["anime-tracker"]
+    return positional, stack, extras, absent, anime, deploy, pipeline_list
 
 
-def merge_block(data, block):
-    """Acrescenta topicos/producers/pipelines/activities de um bloco opt-in (`anime` ou `deploy`)."""
+def merge_block(data, block, pipelines_filter=None):
+    """Acrescenta topicos/producers/pipelines/activities de um bloco opt-in (`anime` ou `deploy`).
+
+    `pipelines_filter`, quando nao for None, e' a lista de slugs de pipeline a manter (so' afeta
+    o bloco `deploy`): pipelines fora da lista nao entram e atividades cujo campo `pipeline`
+    nao aponte para um pipeline mantido tambem saem. Topicos e producers entram como antes.
+    """
     topics = data.setdefault("topics", {})
     producers = data.setdefault("producers", {})
     for name, body in (block.get("topics") or {}).items():
@@ -159,17 +176,25 @@ def merge_block(data, block):
             print(f"   AVISO: producer {name} existe nos dois blocos — mantido o do bloco base")
             continue
         producers[name] = body
+    allowed = set(pipelines_filter) if pipelines_filter is not None else None
     # Pipelines tem `slug` como identidade (o hub reconcilia a secao `pipelines` por slug), entao
     # entram como lista — o mesmo contrato de `EventsConfig.pipelines` no boot do hub.
     pipelines = block.get("pipelines") or []
+    kept_slugs = set()
     if pipelines:
         destino = data.setdefault("pipelines", [])
         existentes = {p.get("slug") for p in destino}
         for pipeline in pipelines:
-            if pipeline.get("slug") in existentes:
-                print(f"   AVISO: pipeline {pipeline.get('slug')} existe nos dois blocos — mantido o do bloco base")
+            slug = pipeline.get("slug")
+            if allowed is not None and slug not in allowed:
+                continue
+            if slug in existentes:
+                print(f"   AVISO: pipeline {slug} existe nos dois blocos — mantido o do bloco base")
                 continue
             destino.append(pipeline)
+            kept_slugs.add(slug)
+    if allowed is None:
+        kept_slugs = {p.get("slug") for p in (block.get("pipelines") or [])}
     # A agenda do bloco (o tick do sampler de progresso, o poll do pipeline) entra como qualquer
     # outra atividade: o hub reconcilia a chave `activities` no boot, nao no cliente.
     activities = block.get("activities") or []
@@ -177,6 +202,11 @@ def merge_block(data, block):
         destino = data.setdefault("activities", [])
         existentes = {a.get("slug") for a in destino}
         for act in activities:
+            pl = act.get("pipeline")
+            if pl is not None and allowed is not None and pl not in allowed:
+                continue
+            if pl is not None and allowed is None and pl not in kept_slugs:
+                continue
             if act.get("slug") in existentes:
                 print(f"   AVISO: atividade {act.get('slug')} existe nos dois blocos — mantida a do bloco base")
                 continue
@@ -231,7 +261,7 @@ def prune_activity_hooks(data, slugs, dropped):
 
 
 def main(argv):
-    positional, stack, extras, absent, anime_flag, deploy_flag = parse_args(argv[1:])
+    positional, stack, extras, absent, anime_flag, deploy_flag, pipeline_list = parse_args(argv[1:])
     if len(positional) != 2 or stack not in STACK_SERVICES:
         print(__doc__)
         return 2
@@ -253,7 +283,7 @@ def main(argv):
             print("   AVISO: --anime sem bloco `anime` no arquivo de entrada")
     if deploy_flag:
         if deploy:
-            merge_block(data, deploy)
+            merge_block(data, deploy, pipelines_filter=pipeline_list)
         else:
             print("   AVISO: --deploy sem bloco `deploy` no arquivo de entrada")
 

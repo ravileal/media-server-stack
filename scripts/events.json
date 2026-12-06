@@ -413,6 +413,105 @@
             ]
           }
         ]
+      },
+      {
+        "slug": "anime-tracker-source",
+        "name": "Anime tracker source",
+        "description": "Resolve codigo no GitHub, builda a imagem e atualiza um servico",
+        "stages": [
+          {
+            "name": "github",
+            "command": "pipeline-source-github",
+            "timeout_ms": 60000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 600000,
+            "docker": true,
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "PIPELINE_NAME"
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "docker": true,
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK"
+            ]
+          }
+        ]
+      },
+      {
+        "slug": "anime-tracker-local",
+        "name": "Anime tracker local",
+        "description": "Usa imagem ja construida no daemon local e atualiza um servico",
+        "stages": [
+          {
+            "name": "capture",
+            "command": "pipeline-capture-local",
+            "timeout_ms": 60000,
+            "docker": true,
+            "env": [
+              "DEPLOY_IMAGE",
+              "LOCAL_IMAGE",
+              "LOCAL_IMAGE_CANDIDATES",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "docker": true,
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK"
+            ]
+          }
+        ]
       }
     ],
     "activities": [
@@ -422,6 +521,40 @@
         "description": "Every 15 min: the pipeline engine runs the anime-tracker stages in order (capture, then deploy)",
         "action": "run_pipeline",
         "pipeline": "anime-tracker",
+        "payload": {
+          "reason": "schedule"
+        },
+        "tags": [
+          "deploy"
+        ],
+        "schedule": {
+          "kind": "interval",
+          "interval_minutes": 15
+        }
+      },
+      {
+        "slug": "pipeline-poll-source",
+        "name": "Pipeline poll source",
+        "description": "Every 15 min: the pipeline engine runs the anime-tracker-source stages in order (github, build, deploy)",
+        "action": "run_pipeline",
+        "pipeline": "anime-tracker-source",
+        "payload": {
+          "reason": "schedule"
+        },
+        "tags": [
+          "deploy"
+        ],
+        "schedule": {
+          "kind": "interval",
+          "interval_minutes": 15
+        }
+      },
+      {
+        "slug": "pipeline-poll-local",
+        "name": "Pipeline poll local",
+        "description": "Every 15 min: the pipeline engine runs the anime-tracker-local stages in order (capture, deploy)",
+        "action": "run_pipeline",
+        "pipeline": "anime-tracker-local",
         "payload": {
           "reason": "schedule"
         },
