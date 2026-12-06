@@ -100,9 +100,16 @@ generate_deterministic() {
   [ "$ninfra" -gt 0 ] && parts+=("$ninfra ajuste(s) de infra/CI")
   [ "$nother" -gt 0 ] && parts+=("$nother outra(s) mudança(s)")
   if [ ${#parts[@]} -gt 0 ]; then
-    local joined
+    local joined main
     joined=$(IFS=', '; echo "${parts[*]}")
-    echo "Esta release inclui ${joined}."
+    main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* feat[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+    [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* fix[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+    [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* [a-z]*[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
+    if [ -n "$main" ]; then
+      echo "Esta release traz ${joined}. Destaque: ${main}."
+    else
+      echo "Esta release inclui ${joined}."
+    fi
     echo
   fi
   [ -n "$feats" ] && { echo "### ✨ Novidades"; echo "$feats"; echo; }
