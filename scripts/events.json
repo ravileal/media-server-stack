@@ -418,6 +418,62 @@
         ]
       },
       {
+        "slug": "anime-tracker-any",
+        "name": "Anime tracker any",
+        "description": "Escolhe a imagem entre o registry e o daemon local por preferência, com fallback, e atualiza um serviço",
+        "stages": [
+          {
+            "name": "capture",
+            "command": "pipeline-capture-multi",
+            "timeout_ms": 60000,
+            "docker": false,
+            "env": [
+              "PIPELINE_IMAGE",
+              "PIPELINE_NAME",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "DEPLOY_IMAGE",
+              "LOCAL_IMAGE",
+              "LOCAL_IMAGE_CANDIDATES",
+              "PIPELINE_REGISTRY_URL",
+              "PIPELINE_CURL",
+              "PIPELINE_DOCKER",
+              "CAPTURE_PREFER",
+              "PIPELINE_CAPTURE_REGISTRY_CMD",
+              "PIPELINE_CAPTURE_LOCAL_CMD"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "docker": true,
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY"
+            ]
+          }
+        ]
+      },
+      {
         "slug": "anime-tracker-source",
         "name": "Anime tracker source",
         "description": "Resolve codigo no GitHub, builda a imagem e atualiza um servico",
