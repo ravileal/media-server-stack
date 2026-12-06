@@ -7,6 +7,10 @@ image traz `bash`, `python3`, `node`, `curl`, `jq`, `docker` e o plugin `compose
 ultimos existem para o command `deploy` falar com o daemon do host — e **nenhum script**: escrever
 um command e' escrever um file no directory montado, nao reconstruir a image.
 
+## Env e segredos
+
+Credenciais (ex.: `DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN`) nao sao mais repassadas a todo command container pelo `--executor-env` global do hub: chegam apenas as etapas que as declaram em `stage.env` (resolvidas do ambiente do proprio hub). As variaveis nao-secretas (`DEPLOY_PROJECT`/`SERVICE`/`DIR`/`FILES`/`STACK_DIR`, `PIPELINE_IMAGE`, `DEPLOY_REGISTRY`) continuam globais.
+
 ## Como o hub chama
 
 - `argv[1]` (input do `ENTRYPOINT`) = **name do command**, que e o **name do file**

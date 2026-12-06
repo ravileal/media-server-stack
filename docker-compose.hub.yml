@@ -88,13 +88,12 @@ services:
               # arquivos do compose DENTRO do container (/stack), na ordem do setup: sem eles o
               # command so' veria o base e nao acharia servico declarado num override
               "--executor-env", "DEPLOY_FILES",
-              # pipeline (DEPLOY_AUTO=1): a imagem que a captura resolve, o registry do login e
-              # as credenciais opcionais (registry publico nao usa). O token e' SEGREDO e fica no
-              # .env do host; aqui so' o name viaja, o valor vem do environment abaixo.
+              # pipeline (DEPLOY_AUTO=1): a imagem que a captura resolve e o registry do login.
+              # Credenciais (DEPLOY_REGISTRY_USER/TOKEN) nao sao mais repassadas a todo command
+              # container: chegam apenas as etapas que as declaram em stage.env, resolvidas do
+              # ambiente do proprio hub (que ainda recebe os dois via `environment:` abaixo).
               "--executor-env", "PIPELINE_IMAGE",
-              "--executor-env", "DEPLOY_REGISTRY",
-              "--executor-env", "DEPLOY_REGISTRY_USER",
-              "--executor-env", "DEPLOY_REGISTRY_TOKEN"]
+              "--executor-env", "DEPLOY_REGISTRY"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
