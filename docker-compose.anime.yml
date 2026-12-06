@@ -166,7 +166,8 @@ services:
     container_name: ${NAME_PREFIX:-}anime-db
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
-    command: ["sqld", "--http-listen-addr", "0.0.0.0:8080", "--db-path", "/data/anime-tracker.db"]
+    entrypoint: ["/bin/sqld"]
+    command: ["--http-listen-addr", "0.0.0.0:8080", "--db-path", "/data/sqld"]
     volumes:
       - ${ANIME_DATA:-./anime-data}:/data
     networks:
