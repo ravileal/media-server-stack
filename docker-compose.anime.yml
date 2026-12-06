@@ -72,6 +72,10 @@ services:
       # em qualquer uid. Um diretorio que tenha sobrado root-owned (bind criado pelo Docker numa
       # rodada antiga) e' o unico caso que o setup precisa corrigir — bloco do ANIME_DATA no setup.sh.
       DB_PATH: /data/anime-tracker.db
+      # Modo servidor (blue/green): DB_CLIENT=libsql + DB_URL apontando para o sqld. Default
+      # mantém better-sqlite3 local (sem mudança de comportamento).
+      DB_CLIENT: ${ANIME_DB_CLIENT:-better-sqlite3}
+      DB_URL: ${ANIME_DB_URL:-}
       # nome do servico do hub na network do stack; a api publica media.imported em
       # POST /events/<topico> e sonda <HUB_URL>/health
       HUB_URL: ${ANIME_HUB_URL:-http://hub:8095}
@@ -154,6 +158,21 @@ services:
       timeout: 5s
       retries: 5
       start_period: 20s
+
+  # Banco SQLite em modo servidor (libsql/sqld). Necessário para blue/green real do anime-tracker
+  # (dois processos não podem escrever no mesmo .db). Ative com ANIME_DB=1 no setup (profile).
+  anime-db:
+    image: ghcr.io/tursodatabase/libsql-server:latest
+    container_name: ${NAME_PREFIX:-}anime-db
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command: ["sqld", "--http-listen-addr", "0.0.0.0:8080", "--db-path", "/data/anime-tracker.db"]
+    volumes:
+      - ${ANIME_DATA:-./anime-data}:/data
+    networks:
+      - media_net
+    profiles:
+      - anime-db
 
   # ANIME=1 e' um FLAVOR, nao um enfeite: o deploy passa a ser o do anime-tracker (que faz busca,
   # fila e import por conta propria), entao Sonarr e seerr — os dois servicos que vivem do fluxo de
