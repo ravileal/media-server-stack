@@ -57,6 +57,10 @@ Spec: `docs/superpowers/specs/2026-12-06-pipeline-details-m2e-design.md` (event-
 - [x] Task 1 — done — diagrama de etapas (event-hub front) — prova: `pnpm -C front test` 75/75, `tsc --noEmit` sem saída
 - [x] Task 2 — done — toggle Lista/Diagrama + build/inline + prova viva — prova: `pnpm -C front test` 75/75, `tsc --noEmit` sem saída, build 231 kB (`hub-pipeline-diagram` presente); hub rebuildado/recriado e `http://hub.ravipc-cachy.local:32562/` serve `Pipelines` + `hub-pipeline-diagram`, `/pipelines` retorna dados
 
+## M2e-b — execução paralela/DAG no motor
+
+- [x] Task 1 — done — `depends_on` + scheduler paralelo no motor (event-hub) — prova: `cargo test --test pipeline_worker` 16/16 (inclui `depends_on_runs_independent_stages_in_parallel_and_waits_for_deps`), `cargo test --test pipelines_config --test pipelines_api` 13/13; hub rebuildado/recriado no `anime2`
+
 Depois: M2b UI por último. Blue/green no backlog P2 #18.
 
 ## M2c — conectores e build
