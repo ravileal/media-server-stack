@@ -1,0 +1,106 @@
+#!/bin/bash
+set -euo pipefail
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
+log() { echo "build: $*" >&2; }
+ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
+RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
+PIPELINE="${PIPELINE_NAME:-anime-tracker}"
+DOCKER="${PIPELINE_DOCKER:-docker}"
+GIT="${PIPELINE_GIT:-git}"
+BUILD_CONTEXT="${BUILD_CONTEXT:-.}"
+BUILD_DOCKERFILE="${BUILD_DOCKERFILE:-apps/api/Dockerfile}"
+BUILD_TAG="${BUILD_TAG:-anime-tracker-api:local}"
+TMP_ROOT="${PIPELINE_BUILD_TMP:-${PIPELINE_SOURCE_TMP:-${TMPDIR:-/tmp}}}"
+if [ -z "$ARTIFACT" ]; then
+  log "missing EVENT_HUB_ARTIFACT (nothing to build)"
+  exit 64
+fi
+if ! printf '%s' "$ARTIFACT" | jq -e . >/dev/null 2>&1; then
+  log "invalid EVENT_HUB_ARTIFACT (not JSON)"
+  exit 1
+fi
+kind=$(printf '%s' "$ARTIFACT" | jq -r '.kind // empty')
+ar_run=$(printf '%s' "$ARTIFACT" | jq -r '.run_id // empty')
+ar_pipe=$(printf '%s' "$ARTIFACT" | jq -r '.pipeline // empty')
+[ -n "$ar_run" ] && RUN_ID="$ar_run"
+[ -n "$ar_pipe" ] && PIPELINE="$ar_pipe"
+if [ -z "$RUN_ID" ]; then
+  log "missing run id (EVENT_HUB_EVENT_ID/EVENT_HUB_RUN_ID or artifact.run_id)"
+  exit 64
+fi
+if [ "$kind" = "image" ]; then
+  ref=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
+  digest=$(printf '%s' "$ARTIFACT" | jq -r '.digest // empty')
+  status=$(printf '%s' "$ARTIFACT" | jq -r '.status // "found"')
+  [ -z "$status" ] && status="found"
+  jq -nc --arg ref "$ref" --arg digest "$digest" --arg status "$status" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:$status, pipeline:$pipeline, run_id:$run_id}'
+  exit 0
+fi
+if [ "$kind" != "source" ]; then
+  log "unsupported artifact kind: ${kind:-<empty>}"
+  exit 1
+fi
+url=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
+commit=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
+src_path=$(printf '%s' "$ARTIFACT" | jq -r '.path // empty')
+cleanup_dirs=()
+cleanup() {
+  for d in "${cleanup_dirs[@]:-}"; do
+    if [ -n "$d" ]; then
+      rm -rf "$d"
+    fi
+  done
+}
+trap cleanup EXIT
+if [ -n "$src_path" ] && [ -d "$src_path" ]; then
+  src_root="$src_path"
+else
+  if [ -z "$url" ]; then
+    log "source artifact has no ref URL to clone"
+    exit 1
+  fi
+  src_root=$(mktemp -d "$TMP_ROOT/pipeline-build.XXXXXX")
+  cleanup_dirs+=("$src_root")
+  if ! "$GIT" clone "$url" "$src_root" >/dev/null 2>&1; then
+    log "git clone failed for $url"
+    exit 1
+  fi
+  if [ -n "$commit" ]; then
+    if ! "$GIT" -C "$src_root" checkout "$commit" >/dev/null 2>&1; then
+      log "git checkout failed for $commit"
+      exit 1
+    fi
+  fi
+fi
+if [[ "$BUILD_CONTEXT" = /* ]]; then
+  context_path="$BUILD_CONTEXT"
+else
+  context_path="$src_root/$BUILD_CONTEXT"
+fi
+context_path="${context_path%/}"
+[ -z "$context_path" ] && context_path="$src_root"
+if [[ "$BUILD_DOCKERFILE" = /* ]]; then
+  dockerfile_path="$BUILD_DOCKERFILE"
+else
+  dockerfile_path="$src_root/$BUILD_DOCKERFILE"
+fi
+if [ ! -d "$context_path" ]; then
+  log "build context not found: $context_path"
+  exit 1
+fi
+log "building $BUILD_TAG from $context_path (dockerfile $dockerfile_path)"
+if ! "$DOCKER" build -t "$BUILD_TAG" -f "$dockerfile_path" "$context_path"; then
+  log "docker build failed"
+  exit 1
+fi
+if ! image_id=$("$DOCKER" image inspect --format '{{.Id}}' "$BUILD_TAG" 2>/dev/null); then
+  log "docker image inspect failed for $BUILD_TAG"
+  exit 1
+fi
+image_id=$(printf '%s' "$image_id" | tr -d '[:space:]')
+if [ -z "$image_id" ]; then
+  log "empty image id for $BUILD_TAG"
+  exit 1
+fi
+jq -nc --arg ref "$BUILD_TAG" --arg digest "$image_id" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}'

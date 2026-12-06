@@ -53,5 +53,5 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
   - [x] Fix 1 — done — teste RED medido: 67/82, 15 falhas nomeadas (peeled pattern, loose pattern, rev-parse ausente, ref avançada, tag anotada, key global, revparse-fail)
   - [x] Fix 2 — done — script: `rev-parse HEAD` pós-clone substitui o SHA do `ls-remote` quando há checkout; peeled `refs/tags/<ref>^{}` com matching exato e sem fallback de sufixo; `http.<scheme://host/>.extraheader` escopado ao host
   - [x] Fix 3 — done — GREEN medido: source 82/82, capture 45/45, capture-local 39/39, deploy 59/59, todos exit 0; `bash -n` e `git diff --check` sem saída; relatório de fix e commit com paths explícitos
-- [ ] Task 4 — build e consumo pelo deploy (media-stack)
+- [x] Task 4 — done — build e consumo pelo deploy (media-stack) — prova: `bash executor/tests/pipeline-build.test.sh` 19/19, `bash executor/tests/deploy.test.sh` 68/68, suites de capture/source verdes; commit `feat(pipeline): build from source and deploy the artifact image`
 - [ ] Task 5 — declaração no render e prova (media-stack)

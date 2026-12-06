@@ -600,5 +600,51 @@ else
   ok "pull-fail: no up after the failed pull"
 fi
 
+# ---------- artifact override: DEPLOY_USE_ARTIFACT=1 + image artifact sets ANIME_IMAGE ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+ARTIFACT_IMG='{"kind":"image","ref":"override-image:latest","digest":"'"$IMG_BEFORE"'","status":"found","pipeline":"'"$PROJECT"'","run_id":"r"}'
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_USE_ARTIFACT=1 \
+  EVENT_HUB_ARTIFACT="$ARTIFACT_IMG"
+expect_rc "artifact-override" 0
+expect_stdout "artifact-override" "deploy: unchanged"
+if grep -Fq "deploy: artifact image override-image:latest" "$ERR"; then
+  ok "artifact-override: stderr reports the artifact image"
+else
+  fail "artifact-override: stderr missing artifact image"
+fi
+
+# ---------- no override: without opt-in the artifact is ignored ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  EVENT_HUB_ARTIFACT="$ARTIFACT_IMG"
+expect_rc "artifact-ignored" 0
+expect_stdout "artifact-ignored" "deploy: unchanged"
+if grep -Fq "deploy: artifact image" "$ERR"; then
+  fail "artifact-ignored: artifact was applied without opt-in"
+else
+  ok "artifact-ignored: artifact ignored without DEPLOY_USE_ARTIFACT"
+fi
+
+# ---------- artifact failure: non-image artifact does not override ----------
+set_state "$IMG_BEFORE" "$IMG_BEFORE"
+ARTIFACT_SRC='{"kind":"source","ref":"https://example.com/repo.git","commit":"'"$(printf 'a%.0s' {1..40})"'","path":"","status":"found","pipeline":"'"$PROJECT"'","run_id":"r"}'
+run_deploy \
+  DEPLOY_PROJECT="$PROJECT" \
+  DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_USE_ARTIFACT=1 \
+  EVENT_HUB_ARTIFACT="$ARTIFACT_SRC"
+expect_rc "artifact-source" 0
+expect_stdout "artifact-source" "deploy: unchanged"
+if grep -Fq "deploy: artifact image" "$ERR"; then
+  fail "artifact-source: a source artifact overrode ANIME_IMAGE"
+else
+  ok "artifact-source: non-image artifact is ignored"
+fi
+
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

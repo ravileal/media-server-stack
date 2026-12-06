@@ -177,6 +177,24 @@ short_id() { # short_id <image-id> — strip the sha256: prefix, keep the 12 hex
 
 echo "deploy: project=$PROJECT service=$SERVICE dir=$DIR host=$HOST_DIR" >&2
 
+# Optional artifact override (M2c): when the pipeline publishes an image
+# artifact and the caller opts in, deploy that exact ref instead of the
+# ANIME_IMAGE baked into the stack's .env. The variable is exported so the
+# compose invocation (and its pull/up) resolves the service image to it; the
+# stack files and .env are never rewritten.
+if [ "${DEPLOY_USE_ARTIFACT:-0}" = "1" ] && [ -n "${EVENT_HUB_ARTIFACT:-}" ]; then
+  if printf '%s' "$EVENT_HUB_ARTIFACT" | jq -e . >/dev/null 2>&1; then
+    artifact_kind=$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.kind // empty')
+    if [ "$artifact_kind" = "image" ]; then
+      artifact_ref=$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.ref // empty')
+      if [ -n "$artifact_ref" ]; then
+        export ANIME_IMAGE="$artifact_ref"
+        echo "deploy: artifact image $artifact_ref" >&2
+      fi
+    fi
+  fi
+fi
+
 before_container="$(compose ps -q "$SERVICE")"
 before_image=""
 if [ -n "$before_container" ]; then
