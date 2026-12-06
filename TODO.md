@@ -61,6 +61,12 @@ Spec: `docs/superpowers/specs/2026-12-06-pipeline-details-m2e-design.md` (event-
 
 - [x] Task 1 — done — `depends_on` + scheduler paralelo no motor (event-hub) — prova: `cargo test --test pipeline_worker` 16/16 (inclui `depends_on_runs_independent_stages_in_parallel_and_waits_for_deps`), `cargo test --test pipelines_config --test pipelines_api` 13/13; hub rebuildado/recriado no `anime2`
 
+## M2e-c — aprovação manual (corte 1)
+
+- [x] Task 1 — done — etapa `manual: true` pausa em `waiting`; API `POST /pipeline-runs/{id}/approve|reject`; front mostra botões no detalhe — prova: `cargo test --test pipeline_worker` 17/17 (inclui `manual_stage_waits_for_approval_then_continues`), `cargo test --test dashboard` 4/4, front `pnpm test` 75/75 + `tsc --noEmit` limpo + build 232.4 kB; hub rebuildado/recriado no `anime2`
+- [ ] Matriz de parâmetros (não iniciado)
+- [ ] Ambientes/variáveis por ambiente (não iniciado)
+
 Depois: M2b UI por último. Blue/green no backlog P2 #18.
 
 ## M2c — conectores e build
