@@ -5,7 +5,7 @@ Plano: `docs/superpowers/plans/2026-12-06-capture-multi.md`
 
 - [x] Task 1 — done — comando `pipeline-capture-multi` + testes — prova: `bash executor/tests/pipeline-capture-multi.test.sh`, 45/45 checks (preferência local/registry, fallback nos dois sentidos, nenhuma fonte, JSON malformado, dois objetos JSON rejeitados, preferência inválida sem invocar coletores, sem run id, segredo fora de argv/stdout/stderr, forma do artefato)
 - [x] Task 2 — done — pipeline `anime-tracker-any` + README — prova: `jq empty scripts/events.json` OK, env da captura com as 14 variáveis dos dois coletores
-- [ ] Task 3 — reviewer separado + verificação do gestor + merge/push — em curso: correções B1 (exatamente um objeto JSON) e B2 (restauração deste TODO) da revisão, re-review pendente
+- [x] Task 3 — done — reviewer separado + verificação do gestor + merge/push — prova: reviewer FAIL inicial com B1 (multi-objeto) e B2 (TODO apagado), correções no commit `829fc22`, re-review PASS nos dois bloqueios (probe 2-objetos com fallback, ambas em duplo → exit 1; TODO 0 deleções vs `main`); suíte do comando 45/45
 
 # TODO — ffmpeg externo (media-stack)
 
