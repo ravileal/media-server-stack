@@ -17,13 +17,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       curl xz-utils unzip ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-ARG FFMPEG_URL=https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
-RUN mkdir -p /out/bin && curl -sSL --retry 3 -o /tmp/ff.tar.xz "$FFMPEG_URL" \
- && tar -xJf /tmp/ff.tar.xz -C /tmp \
- && cp "$(find /tmp -maxdepth 2 -type f -name ffmpeg  | head -1)" /out/bin/ffmpeg \
- && cp "$(find /tmp -maxdepth 2 -type f -name ffprobe | head -1)" /out/bin/ffprobe \
- && chmod +x /out/bin/ffmpeg /out/bin/ffprobe && rm -rf /tmp/ff.tar.xz
-
 ARG ARGOS_URL=https://argos-net.com/v1/translate-en_pb-1_9.argosmodel
 RUN mkdir -p /tmp/am && curl -sSL --retry 3 -o /tmp/am/p.argosmodel "$ARGOS_URL" \
  && unzip -q /tmp/am/p.argosmodel -d /tmp/am/x \
@@ -46,7 +39,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binu
  && apt-get purge -y binutils && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
 # O modelo fica FORA do /root de proposito: a image roda como PUID:PGID (nao-root) e
 # quem escreve na biblioteca e este processo — rodando como root, o .mkv muxado saia
 # root:root e o *arr (uid 1000) nao conseguia mais substituir nem apagar o arquivo.

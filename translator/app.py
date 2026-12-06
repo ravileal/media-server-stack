@@ -74,11 +74,16 @@ def log(msg: str) -> None:
         pass
 
 
+def ffprobe_bin() -> str:
+    """ffprobe executavel: FFPROBE_BIN override, senao ``ffprobe`` no PATH."""
+    return os.environ.get("FFPROBE_BIN") or "ffprobe"
+
+
 def langs_subtitle(arq: str) -> list[str]:
     """Idiomas das trilhas de subtitle do file (via ffprobe)."""
     try:
         out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "s",
+            [ffprobe_bin(), "-v", "error", "-select_streams", "s",
              "-show_entries", "stream_tags=language", "-of", "csv=p=0", arq],
             capture_output=True, text=True, timeout=60).stdout
     except (subprocess.SubprocessError, OSError) as exc:
