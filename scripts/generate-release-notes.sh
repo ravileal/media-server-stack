@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 LAST_TAG="${1:-}"
 NEXT_VERSION="${2:-}"
