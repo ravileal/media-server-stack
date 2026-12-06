@@ -8,8 +8,8 @@ if [ -n "$LAST_TAG" ] && git rev-parse -q --verify "refs/tags/$LAST_TAG" >/dev/n
   RANGE="${LAST_TAG}..HEAD"
 fi
 
-COMMITS_CLEAN=$(git log "$RANGE" --no-merges --pretty=format:'* %s (%h)')
-COMMITS_WITH_FILES=$(git log "$RANGE" --no-merges --pretty=format:'COMMIT:%s (%h)' --name-only | awk '
+COMMITS_CLEAN=$(git log "$RANGE" --no-merges --max-count=40 --pretty=format:'* %s (%h)')
+COMMITS_WITH_FILES=$(git log "$RANGE" --no-merges --max-count=40 --pretty=format:'COMMIT:%s (%h)' --name-only | awk '
   /^COMMIT:/ { if (msg!="") print "* " msg "\n  Arquivos: " files; msg=substr($0,8); files=""; next }
   NF>0 { files = (files ? files ", " $0 : $0) }
   END { if (msg!="") print "* " msg "\n  Arquivos: " (files?files:"(sem arquivos)") }
