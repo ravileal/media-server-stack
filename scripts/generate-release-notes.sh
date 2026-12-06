@@ -30,8 +30,8 @@ cat > "$PROMPT_FILE" <<EOF
 <|im_start|>system
 Você é um assistente técnico que resume commits Git para release notes em português do Brasil.
 Regras:
-- Seja direto e objetivo. Não invente informações que não estejam nos commits.
-- Comece com um resumo em prosa de 2 a 3 frases curtas.
+- Seja conciso, claro e não prolixo. Não invente informações que não estejam nos commits.
+- Comece com um resumo executivo em prosa de 1 a 2 frases curtas.
 - Depois agrupe APENAS nas categorias que tiverem itens: ✨ Novidades, 🐛 Correções, ♻️ Refatoração, 🔧 Infra/CI.
 - Omita categorias vazias.
 - Use no máximo 1 linha curta por item (máximo 8 itens no total).
@@ -64,8 +64,8 @@ generate_with_ollama() {
   prompt=$(cat <<EOP
 Você é um assistente técnico que resume commits Git para release notes em português do Brasil.
 Regras:
-- Seja direto e objetivo. Não invente informações que não estejam nos commits.
-- Comece com um resumo em prosa de 2 a 3 frases curtas.
+- Seja conciso, claro e não prolixo. Não invente informações que não estejam nos commits.
+- Comece com um resumo executivo em prosa de 1 a 2 frases curtas.
 - Depois agrupe APENAS nas categorias que tiverem itens: ✨ Novidades, 🐛 Correções, ♻️ Refatoração, 🔧 Infra/CI.
 - Omita categorias vazias.
 - Use no máximo 1 linha curta por item (máximo 8 itens no total).
@@ -106,9 +106,9 @@ generate_deterministic() {
     [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* fix[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
     [ -n "$main" ] || main=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* [a-z]*[^:]*: \{0,1\}\(.*\)/\1/p' | head -1)
     if [ -n "$main" ]; then
-      echo "Esta release traz ${joined}. Destaque: ${main}."
+      echo "Esta release traz ${joined}, com destaque para ${main}."
     else
-      echo "Esta release inclui ${joined}."
+      echo "Esta release traz ${joined}."
     fi
     echo
   fi
