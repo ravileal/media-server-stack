@@ -123,7 +123,6 @@ def parse_args(argv):
     anime = False
     deploy = False
     pipelines = "anime-tracker"
-    pipelines_set = False
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -144,10 +143,8 @@ def parse_args(argv):
         elif arg == "--pipelines":
             i += 1
             pipelines = argv[i] if i < len(argv) else pipelines
-            pipelines_set = True
         elif arg.startswith("--pipelines="):
             pipelines = arg.split("=", 1)[1]
-            pipelines_set = True
         else:
             positional.append(arg)
         i += 1
