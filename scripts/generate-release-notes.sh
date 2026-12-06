@@ -87,7 +87,7 @@ generate_deterministic() {
   fixes=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* fix[^:]*: \{0,1\}\(.*\)/- \1/p')
   refactors=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* refactor[^:]*: \{0,1\}\(.*\)/- \1/p')
   infra=$(printf '%s\n' "$COMMITS_CLEAN" | sed -n 's/^\* \(ci\|build\|chore\)[^:]*: \{0,1\}\(.*\)/- \2/p')
-  others=$(printf '%s\n' "$COMMITS_CLEAN" | grep -vE '^\* (feat|fix|refactor|ci|build|chore)(\(|:|!)' | sed -n 's/^\* \(.*\)/- \1/p')
+  others=$(printf '%s\n' "$COMMITS_CLEAN" | grep -vE '^\* (feat|fix|refactor|ci|build|chore)(\(|:|!)' | sed -n 's/^\* \(.*\)/- \1/p' || true)
   nfeat=$(printf '%s\n' "$feats" | sed '/^$/d' | wc -l | tr -d ' ')
   nfix=$(printf '%s\n' "$fixes" | sed '/^$/d' | wc -l | tr -d ' ')
   nref=$(printf '%s\n' "$refactors" | sed '/^$/d' | wc -l | tr -d ' ')
