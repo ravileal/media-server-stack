@@ -147,6 +147,21 @@ fi
 
 case "$cmd" in
   ls-remote)
+    if [ -n "${FLIP_FILE:-}" ] && [ -f "$FLIP_FILE" ]; then
+      _n=$(cat "$FLIP_FILE")
+      _cfile="$FLIP_FILE.count"
+      _c=$(cat "$_cfile" 2>/dev/null || echo 0)
+      _c=$((_c + 1))
+      printf '%s' "$_c" >"$_cfile"
+      if [ "$_c" -le "$_n" ]; then
+        for pattern in "${@:3}"; do
+          case "$pattern" in
+            refs/heads/*) printf '%s\t%s\n' "$(printf 'b%.0s' $(seq 1 40))" "$pattern" ;;
+          esac
+        done
+        exit 0
+      fi
+    fi
     for pattern in "${@:3}"; do
       case "$pattern" in
         refs/heads/*) key="heads/${pattern#refs/heads/}" ;;
@@ -227,6 +242,7 @@ run_source() { # run_source <VAR=value>...
     export REMOTES_FILE="$REMOTES" HEADS_FILE="$HEADS"
     export CLONED_HEAD_FILE="$CLONED_HEAD"
     export CLONE_FAIL_FILE="$CLONE_FAIL" REVPARSE_FAIL_FILE="$REVPARSE_FAIL"
+    export FLIP_FILE="${FLIP_FILE:-}"
     export PIPELINE_SOURCE_TMP="$STATE"
     bash "$SCRIPT"
   ) >"$OUT" 2>"$ERR"
@@ -393,6 +409,25 @@ check_json "input-ref: input ref was resolved" "$(cat "$OUT")" \
   '.commit == $sha' --arg sha "$SHA2"
 expect_argv "input-ref: the input branch was queried" "refs/heads/inputref"
 expect_no_argv "input-ref: main was not queried" "refs/heads/main"
+
+# ---------- 4c. expected commit: waits for the ref to converge ----------
+set_remote develop "$SHA"
+printf '2' >"$STATE/lsremote-flip"
+rm -f "$STATE/lsremote-flip.count"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$URL" \
+  EVENT_HUB_EVENT="{\"mode\":\"gated\",\"ref\":\"develop\",\"commit\":\"$SHA\"}" \
+  FLIP_FILE="$STATE/lsremote-flip" \
+  "$GITENV_BASE"
+expect_rc "expected-commit" 0
+check_json "expected-commit: converged commit published" "$(cat "$OUT")" \
+  '.commit == $sha' --arg sha "$SHA"
+if [ "$(grep -c 'ls-remote' "$ARGV")" -ge 3 ]; then
+  ok "expected-commit: ls-remote retried until convergence"
+else
+  fail "expected-commit: ls-remote was not retried ($(grep -c 'ls-remote' "$ARGV") calls)"
+fi
 
 # ---------- 5. EVENT_HUB_RUN_ID is accepted as run_id ----------
 run_source \

@@ -129,30 +129,52 @@ PEELED_PATTERN="refs/tags/$REF^{}"
 
 # Exact patterns only: a loose "$REF" could match an unrelated ref by suffix.
 # The token is never one of these argv entries.
-if ! remote_lines=$("$GIT" ls-remote "$URL" "$HEAD_PATTERN" "$TAG_PATTERN" "$PEELED_PATTERN" 2>/dev/null); then
+resolve_commit() {
+  local remote_lines=""
+  if ! remote_lines=$("$GIT" ls-remote "$URL" "$HEAD_PATTERN" "$TAG_PATTERN" "$PEELED_PATTERN" 2>/dev/null); then
+    return 1
+  fi
+  HEAD_SHA=""
+  TAG_SHA=""
+  PEELED_SHA=""
+  while IFS=$'\t' read -r sha refname _rest; do
+    [ -n "$sha" ] || continue
+    case "$refname" in
+      "$HEAD_PATTERN") HEAD_SHA="$sha" ;;
+      "$TAG_PATTERN") TAG_SHA="$sha" ;;
+      "$PEELED_PATTERN") PEELED_SHA="$sha" ;;
+    esac
+  done <<<"$remote_lines"
+  # No fallback to an unmatched line: only exact refnames count. An annotated tag
+  # advertises its tag object at refs/tags/<ref> and the commit at ^{}; publish
+  # the peeled commit, not the tag object.
+  COMMIT="${HEAD_SHA:-${PEELED_SHA:-$TAG_SHA}}"
+  [[ "$COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
+}
+if ! resolve_commit; then
   log "git ls-remote failed for $URL ref $REF (nothing published)"
   exit 1
 fi
 
-HEAD_SHA=""
-TAG_SHA=""
-PEELED_SHA=""
-while IFS=$'\t' read -r sha refname _rest; do
-  [ -n "$sha" ] || continue
-  case "$refname" in
-    "$HEAD_PATTERN") HEAD_SHA="$sha" ;;
-    "$TAG_PATTERN") TAG_SHA="$sha" ;;
-    "$PEELED_PATTERN") PEELED_SHA="$sha" ;;
-  esac
-done <<<"$remote_lines"
-# No fallback to an unmatched line: only exact refnames count. An annotated tag
-# advertises its tag object at refs/tags/<ref> and the commit at ^{}; publish
-# the peeled commit, not the tag object.
-COMMIT="${HEAD_SHA:-${PEELED_SHA:-$TAG_SHA}}"
-
-if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-  log "no usable commit for $URL ref $REF (nothing published)"
-  exit 1
+# The pre-push trigger fires before the push lands: when the run input pins an
+# expected commit, wait briefly for the remote ref to converge to it instead of
+# building the previous HEAD.
+EXPECTED_COMMIT=""
+if [ -n "${EVENT_HUB_EVENT:-}" ]; then
+  EXPECTED_COMMIT=$(printf '%s' "$EVENT_HUB_EVENT" | jq -r '.commit // empty' 2>/dev/null || true)
+fi
+if [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [ "$COMMIT" != "$EXPECTED_COMMIT" ]; then
+  _attempt=0
+  while [ "$COMMIT" != "$EXPECTED_COMMIT" ] && [ "$_attempt" -lt 30 ]; do
+    sleep 2
+    _attempt=$((_attempt + 1))
+    resolve_commit || break
+  done
+  if [ "$COMMIT" != "$EXPECTED_COMMIT" ]; then
+    log "ref $REF did not converge to expected commit $EXPECTED_COMMIT (got $COMMIT)"
+    exit 1
+  fi
+  log "ref $REF converged to expected commit after $_attempt wait(s)"
 fi
 
 CHECKOUT_PATH=""
