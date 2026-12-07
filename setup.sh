@@ -780,7 +780,11 @@ DEPLOY_KEEP_PREVIOUS_IMAGES="${DEPLOY_KEEP_PREVIOUS_IMAGES:-1}"
 # O deploy usa o artefato que o stage anterior publicou (capture/build) em vez da
 # ANIME_IMAGE do .env — e' o que faz os modos remote/local/gated da pipeline valerem.
 DEPLOY_USE_ARTIFACT="${DEPLOY_USE_ARTIFACT:-1}"
-export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES DEPLOY_USE_ARTIFACT
+# Modo gated da pipeline: fonte do checkout (o ref vem do input do run quando
+# SOURCE_REF esta' vazio) e o token de clone para repo privado.
+REPO_URL="${REPO_URL:-https://github.com/ravileal/anime-tracker.git}"
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"
+export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES DEPLOY_USE_ARTIFACT REPO_URL GITHUB_TOKEN
 
 # O executor do hub roda `docker run --network <nome>`: precisa do nome COMPLETO da rede, que o
 # Docker prefixa com o projeto. O default antigo era "media_net" cru, que so' existe se o projeto
@@ -1530,6 +1534,8 @@ DEPLOY_HEALTH_DELAY=$DEPLOY_HEALTH_DELAY
 DEPLOY_PRUNE_OLD_IMAGES=$DEPLOY_PRUNE_OLD_IMAGES
 DEPLOY_KEEP_PREVIOUS_IMAGES=$DEPLOY_KEEP_PREVIOUS_IMAGES
 DEPLOY_USE_ARTIFACT=$DEPLOY_USE_ARTIFACT
+REPO_URL=$REPO_URL
+GITHUB_TOKEN=$GITHUB_TOKEN
 DEPLOY_FILES=$DEPLOY_FILES
 # pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
 # usa no login. Imagem e registry sao re-derivados a cada run (PIPELINE_IMAGE = ANIME_IMAGE quando

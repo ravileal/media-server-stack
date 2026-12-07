@@ -166,6 +166,17 @@ services:
       - DEPLOY_PRUNE_OLD_IMAGES=${DEPLOY_PRUNE_OLD_IMAGES:-}
       - DEPLOY_KEEP_PREVIOUS_IMAGES=${DEPLOY_KEEP_PREVIOUS_IMAGES:-}
       - DEPLOY_USE_ARTIFACT=${DEPLOY_USE_ARTIFACT:-}
+      # pipeline gated (checkout/gates/build): fontes e ajustes dos stages
+      - REPO_URL=${REPO_URL:-}
+      - SOURCE_REF=${SOURCE_REF:-}
+      - SOURCE_CHECKOUT=${SOURCE_CHECKOUT:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - BUILD_CONTEXT=${BUILD_CONTEXT:-}
+      - BUILD_DOCKERFILE=${BUILD_DOCKERFILE:-}
+      - BUILD_TAG=${BUILD_TAG:-}
+      - PIPELINE_GATES_IMAGE=${PIPELINE_GATES_IMAGE:-}
+      - PIPELINE_GATES_GIT_IMAGE=${PIPELINE_GATES_GIT_IMAGE:-}
+      - PIPELINE_GATES_VOLUME=${PIPELINE_GATES_VOLUME:-}
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}

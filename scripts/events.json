@@ -463,7 +463,8 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
-            ]
+            ],
+            "max_attempts": 1
           },
           {
             "name": "build",
@@ -487,7 +488,8 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
-            ]
+            ],
+            "max_attempts": 1
           },
           {
             "name": "deploy",
