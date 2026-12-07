@@ -24,6 +24,17 @@ RUN mkdir -p /tmp/am && curl -sSL --retry 3 -o /tmp/am/p.argosmodel "$ARGOS_URL"
  && mkdir -p /out/model && cp -a "$SRC"/. /out/model/ && rm -rf /tmp/am \
  && ls /out/model
 
+# ffmpeg/ffprobe estaticos: o servico le as trilhas via ffprobe (app.py) e a jornada
+# gera a fixture com o ffmpeg DESTA imagem. Sem o COPY abaixo os dois quebram em
+# runtime (exec: "ffmpeg": executable file not found).
+RUN curl -sSL --retry 3 -o /tmp/ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz \
+ && mkdir -p /tmp/ff /out/bin \
+ && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ff \
+ && cp /tmp/ff/ffmpeg-*-amd64-static/ffmpeg /tmp/ff/ffmpeg-*-amd64-static/ffprobe /out/bin/ \
+ && chmod +x /out/bin/ffmpeg /out/bin/ffprobe \
+ && rm -rf /tmp/ff /tmp/ffmpeg.tar.xz \
+ && /out/bin/ffmpeg -version | head -1
+
 # ---------- estagio 2: image final ----------
 FROM python:3.12-slim
 
@@ -45,6 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binu
 # O script acha o pacote via Path.home(), entao HOME aponta pro diretorio do modelo.
 ENV HOME=/opt/argos
 COPY --from=fetch /out/model/ /opt/argos/.local/share/argos-translate/packages/translate-en_pb-1_9/
+COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
 
 WORKDIR /app
 COPY scripts/translate-episode.sh /app/translate-episode.sh
