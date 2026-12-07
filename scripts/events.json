@@ -209,6 +209,7 @@
           "name": "monitor",
           "command": "telegram-monitor",
           "timeout_ms": 600000,
+          "max_attempts": 1,
           "data_dir": "/opt/stacks/anime2/telegram-monitor/data",
           "env": [
             "TELEGRAM_BOT_TOKEN",
