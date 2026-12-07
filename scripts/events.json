@@ -180,6 +180,44 @@
         "kind": "interval",
         "interval_minutes": 30
       }
+    },
+    {
+      "slug": "telegram-monitor-poll",
+      "name": "Telegram monitor poll",
+      "description": "Every 10 min: run the Telegram offers monitor; its dedupe/out state persists in the stage data_dir",
+      "action": "run_pipeline",
+      "pipeline": "telegram-monitor",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "telegram"
+      ],
+      "schedule": {
+        "kind": "interval",
+        "interval_seconds": 600
+      }
+    }
+  ],
+  "pipelines": [
+    {
+      "slug": "telegram-monitor",
+      "name": "Telegram monitor",
+      "description": "Scrapes public Telegram channels for deals matching produtos.json rules and notifies new matches",
+      "stages": [
+        {
+          "name": "monitor",
+          "command": "telegram-monitor",
+          "timeout_ms": 600000,
+          "data_dir": "/opt/stacks/anime2/telegram-monitor/data",
+          "env": [
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_ALLOWED_USER_ID",
+            "TELEGRAM_ALERT_TOKEN",
+            "TELEGRAM_ALERT_CHAT"
+          ]
+        }
+      ]
     }
   ],
   "producers": {

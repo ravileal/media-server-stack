@@ -27,6 +27,12 @@ services:
               # SAIR do cache — sem isto o banco guarda o subscriber antigo e a entrega
               # impossivel (translator/jellyfin num flavor sem eles) segue tentando pra sempre.
               "--config-prune",
+              # mesh (opt-in): identity + token shared with the host hub instance
+              # (token in .env as MESH_TOKEN; public URL is the docker-internal name).
+              "--mesh-name", "anime2-hub",
+              "--mesh-namespace", "anime2",
+              "--mesh-token", "${MESH_TOKEN:-}",
+              "--mesh-public-url", "http://anime2-hub:8095",
               # proxy transparente: `${HUB_PROXY}` VAZIO mantem o proxy OFF; o setup exporta
               # /data/proxy.json quando PROXY=1 — e' esse switch que liga a interceptacao.
               "--proxy-config", "${HUB_PROXY:-}",
@@ -119,6 +125,12 @@ services:
       - PLEX_TOKEN=${PLEX_TOKEN:-}
       - TRANSMISSION_USER=${TRANSMISSION_USER:-}
       - TRANSMISSION_PASS=${TRANSMISSION_PASS:-}
+      # telegram-monitor stage env (forwarded by name via the stage `env` list):
+      # values live in .env (copied from the host bot env at migration time).
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_ALLOWED_USER_ID=${TELEGRAM_ALLOWED_USER_ID:-}
+      - TELEGRAM_ALERT_TOKEN=${TELEGRAM_ALERT_TOKEN:-}
+      - TELEGRAM_ALERT_CHAT=${TELEGRAM_ALERT_CHAT:-}
       # endereco do hub na rede do stack, repassado ao executor (--executor-env HUB_URL):
       # e' por aqui que um command devolve dado ao hub (POST /events/<topico>)
       - HUB_URL=${HUB_URL:-http://hub:8095}

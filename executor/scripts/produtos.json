@@ -1,0 +1,44 @@
+{
+  "produtos": [
+    {
+      "nome": "ram-ddr5-32gb",
+      "exigir": [
+        "\\bddr5\\b",
+        "mem[oó]ria|pente\\s+de\\s+ram|\\bram\\b"
+      ],
+      "proibir": [
+        "notebook|notebooks|desktop|all[ -]?in[ -]?one|computador\\s+completo|gabinete|setup\\s+completo|placa\\s+de\\s+v[ií]deo|\\bgddr\\d?\\b|\\bgpu\\b|\\bmonitor\\b|console|celular|smartphone|\\b(?:gtx|rtx|rx)\\s?\\d{3,4}\\b|\\b(?:i[3579]|ryzen\\s?[3579])[ -]?\\d{3,5}\\b|\\b(?:celeron|pentium|athlon)\\b|\\bssd\\s+\\d+\\s*(?:gb|tb)\\b"
+      ],
+      "capacidade": {
+        "alvo_gb": 32
+      },
+      "marcas": {
+        "kingston": "kingston|fury|renegade",
+        "corsair": "corsair|vengeance|dominator",
+        "teamgroup": "team\\s*group|teamgroup|t-force|tforce|delta|vulcan|expert",
+        "xpg": "\\bxpg\\b|lancer|gammix",
+        "adata": "adata",
+        "crucial": "crucial|ballistix",
+        "gskill": "g\\.?\\s*skill|trident|ripjaws|flare",
+        "netac": "netac",
+        "hiksemi": "hiksemi|hiker",
+        "risemode": "rise\\s*mode",
+        "geil": "geil|polaris|orion",
+        "klevv": "klevv",
+        "lexar": "lexar|ares",
+        "asgard": "asgard",
+        "juhor": "juhor",
+        "kingspec": "kingspec",
+        "hynix": "hynix|hmt",
+        "samsung": "samsung",
+        "mancer": "mancer",
+        "husky": "husky",
+        "keepdata": "keepdata",
+        "fnx": "\\bfnx\\b",
+        "oxybr": "oxybr",
+        "ktrok": "ktrok"
+      },
+      "preco_max": 2500
+    }
+  ]
+}
