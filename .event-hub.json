@@ -635,5 +635,19 @@
         }
       ]
     }
+  ],
+  "ephemeral_services": [
+    {
+      "name": "anime-tracker",
+      "namespace": "anime2",
+      "containers": [
+        "anime2-anime-tracker"
+      ],
+      "target_url": "http://anime2-anime-tracker:8481",
+      "gate_port": 9381,
+      "idle_after_seconds": 900,
+      "wake_timeout_ms": 60000,
+      "health_path": "/api/health"
+    }
   ]
 }
