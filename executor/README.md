@@ -401,6 +401,21 @@ os seis vereditos, a ordem das regras, os dois limiares por env, o `-1` do track
 exits 0/1/2, o hash normalizado, **um RPC para N hashes** (ordem, duplicados, hash ausente no próprio
 slot, teto do lote), o evento antigo de hash único recusado, a pureza do stdout e o Basic auth.
 
+### `telegram-monitor`
+
+Roda a cada 10 min pela activity `telegram-monitor-poll` (pipeline `telegram-monitor`,
+stage unico com `data_dir` e `max_attempts: 1`). A fonte da verdade e' este diretorio:
+`telegram-monitor.py` (+ `dedupe.py`/`notify.py` irmaos), `channels.txt` e `produtos.json`.
+A copia antiga no host (`~/projects/telegram-monitor`, timer systemd desligado no cutover)
+e' arquivo morto — regra nova entra aqui, nunca la'.
+
+Estado em `$EVENT_HUB_DATA_DIR` (`/data` RW do stage; no host,
+`/opt/stacks/anime2/telegram-monitor/data`): `seen.json`, `keys.json`, `links.json`,
+`matches.jsonl`. A persistencia do dedupe e' adiada para o fim da rodada (`salvar()`,
+depois do `seen.json`) — timeout no meio nao deixa o disco meio-avancado.
+Tokens via env do hub (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_ALLOWED_USER_ID` e o par
+`TELEGRAM_ALERT_*`), nunca hardcoded. Prova: `executor/tests/telegram-dedupe.test.sh`.
+
 ## Adicionar um script
 
 1. Crie `executor/scripts/<name>.py` (roda com `python3`), `<name>.sh` (roda com `bash`)

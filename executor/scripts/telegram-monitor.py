@@ -31,7 +31,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dedupe import chave, classificar
+from dedupe import chave, classificar, salvar
 from notify import send as notify_deal
 
 BASE = Path(__file__).resolve().parent
@@ -292,6 +292,10 @@ def main() -> int:
             })
 
     STATE.write_text(json.dumps(sorted(seen)))
+    # Dedupe so persiste depois do seen: um kill entre os dois deixa o
+    # disco no estado anterior (a proxima rodada reprocessa), nunca com
+    # keys avancadas e seen velho suprimindo a oferta.
+    salvar()
     if novos:
         with OUT.open("a") as fh:
             for n in novos:

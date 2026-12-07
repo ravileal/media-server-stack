@@ -6,6 +6,12 @@ A identidade vem do link resolvido (ID do produto na loja); quando nao ha
 link utilizavel, cai para uma assinatura de texto (marca + capacidade +
 velocidade + CL). Guarda o menor preco ja visto por produto e trata preco
 menor como queda, nao como repeticao.
+
+A persistencia e' adiada: classificar/resolve so mexem nos caches em
+memoria e quem grava keys/links e' salvar(), chamado uma vez no fim da
+rodada (depois do seen.json). Um timeout no meio do loop nao deixa o
+disco meio-avancado — a proxima rodada reprocessa as mesmas mensagens
+como se nada tivesse rodado, em vez de suprimir a oferta como repetida.
 """
 import json
 import os
@@ -84,9 +90,36 @@ def _dump(path: Path, obj: dict) -> None:
     path.write_text(json.dumps(obj, ensure_ascii=False))
 
 
+# Caches em memoria: disco so e' escrito por salvar(), no fim da rodada.
+_cache_links: dict | None = None
+_cache_keys: dict | None = None
+
+
+def _links() -> dict:
+    global _cache_links
+    if _cache_links is None:
+        _cache_links = _load(LINKS)
+    return _cache_links
+
+
+def _keys() -> dict:
+    global _cache_keys
+    if _cache_keys is None:
+        _cache_keys = _load(KEYS)
+    return _cache_keys
+
+
+def salvar() -> None:
+    """Grava links/keys acumulados nesta rodada (uma vez, no fim dela)."""
+    if _cache_keys is not None:
+        _dump(KEYS, _cache_keys)
+    if _cache_links is not None:
+        _dump(LINKS, _cache_links)
+
+
 def resolve(url: str) -> str:
     """Segue encurtador de afiliado e devolve a URL final, com cache."""
-    cache = _load(LINKS)
+    cache = _links()
     if url in cache:
         return cache[url]
     try:
@@ -99,7 +132,6 @@ def resolve(url: str) -> str:
     except Exception:
         final = url
     cache[url] = final
-    _dump(LINKS, cache)
     return final
 
 
@@ -145,7 +177,7 @@ def classificar(jkey: str | None, preco: float | None) -> str:
         # Sem identidade confiavel (sem link e sem assinatura): trata como novo.
         return "novo"
 
-    banco = _load(KEYS)
+    banco = _keys()
     agora = datetime.now(timezone.utc).isoformat(timespec="seconds")
     antigo = banco.get(jkey)
 
@@ -160,10 +192,8 @@ def classificar(jkey: str | None, preco: float | None) -> str:
                 antigo["preco_min"] = preco
                 antigo["ts"] = agora
                 banco[jkey] = antigo
-                _dump(KEYS, banco)
                 return "queda"
             return "repetido"
 
     banco[jkey] = {"preco_min": preco, "ts": agora}
-    _dump(KEYS, banco)
     return "novo"
