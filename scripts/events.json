@@ -481,7 +481,8 @@
               "BUILD_CONTEXT",
               "BUILD_DOCKERFILE",
               "BUILD_TAG",
-              "PIPELINE_NAME"
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
             ],
             "outputs": [
               {

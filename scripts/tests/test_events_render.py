@@ -28,6 +28,7 @@ ENV_GATES = [
 ]
 ENV_BUILD = [
     "BUILD_CONTEXT", "BUILD_DOCKERFILE", "BUILD_TAG", "PIPELINE_NAME",
+    "GITHUB_TOKEN",
 ]
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 

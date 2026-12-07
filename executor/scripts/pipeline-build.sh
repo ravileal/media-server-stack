@@ -62,6 +62,21 @@ else
   fi
   src_root=$(mktemp -d "$TMP_ROOT/pipeline-build.XXXXXX")
   cleanup_dirs+=("$src_root")
+  # Same credential channel as pipeline-source-github: scoped Basic extraheader
+  # via GIT_CONFIG_* env, so the token never reaches argv/stdout/stderr.
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    case "$url" in
+      https://*)
+        _auth="${url#https://}"
+        _auth="${_auth%%/*}"
+        _auth="${_auth##*@}"
+        _basic=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+        export GIT_CONFIG_COUNT=1
+        export GIT_CONFIG_KEY_0="http.https://$_auth/.extraheader"
+        export GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $_basic"
+        ;;
+    esac
+  fi
   if ! "$GIT" clone "$url" "$src_root" >/dev/null 2>&1; then
     log "git clone failed for $url"
     exit 1
