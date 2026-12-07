@@ -17,6 +17,9 @@
 #   PIPELINE_DOCKER  (default docker) docker CLI/stand-in
 #   RESTART_INITIAL_DELAY (default 8) seconds to wait into the recreate window
 #                       before polling health (tests set it to 0)
+#   EXPECT_IMAGE     (optional) image ref the hub container must be running;
+#                       health alone is not enough (the old hub answers too)
+#   HUB_CONTAINER_NAME (default anime2-hub) container to compare EXPECT_IMAGE on
 #
 # Exit codes:
 #   0  hub healthy after the scheduled recreate
@@ -55,9 +58,22 @@ if ! "$DOCKER" run -d --rm --entrypoint sh \
 fi
 log "hub recreate scheduled (project $PROJECT, stack $STACK_DIR)"
 
+EXPECTED_ID=""
+if [ -n "${EXPECT_IMAGE:-}" ]; then
+  EXPECTED_ID=$("$DOCKER" image inspect --format '{{.Id}}' "$EXPECT_IMAGE" 2>/dev/null || true)
+  log "expecting container ${HUB_CONTAINER_NAME:-anime2-hub} on image ${EXPECT_IMAGE} (${EXPECTED_ID:-unresolved})"
+fi
+
 sleep "$INITIAL_DELAY"
 for _ in $(seq 1 "$HEALTH_TRIES"); do
   if "$CURL" -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+    if [ -n "$EXPECTED_ID" ]; then
+      actual=$("$DOCKER" inspect --format '{{.Image}}' "${HUB_CONTAINER_NAME:-anime2-hub}" 2>/dev/null || true)
+      if [ "$actual" != "$EXPECTED_ID" ]; then
+        sleep "$POLL_DELAY"
+        continue
+      fi
+    fi
     log "hub healthy at $HEALTH_URL"
     exit 0
   fi

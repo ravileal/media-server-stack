@@ -587,7 +587,8 @@
           "gated": {
             "REPO_URL": "https://github.com/ravileal/event-hub.git",
             "BUILD_DOCKERFILE": "Dockerfile",
-            "BUILD_TAG": "event-hub:local"
+            "BUILD_TAG": "event-hub:local",
+            "EXPECT_IMAGE": "event-hub:local"
           }
         },
         "stages": [
@@ -677,7 +678,8 @@
               "DEPLOY_FILES",
               "HUB_HEALTH_URL",
               "PIPELINE_DOCKER",
-              "PIPELINE_CURL"
+              "PIPELINE_CURL",
+              "EXPECT_IMAGE"
             ]
           }
         ]

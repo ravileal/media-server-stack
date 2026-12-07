@@ -26,6 +26,10 @@ if [ -e "$state/fail-run" ]; then
   echo "fake docker: run failed" >&2
   exit 1
 fi
+case " $* " in
+  *" image inspect "*) cat "$state/expected-id" 2>/dev/null || printf 'sha256:expected\n' ;;
+  *" inspect "*) cat "$state/container-image" 2>/dev/null || printf 'sha256:expected\n' ;;
+esac
 exit 0
 EOF
 cat >"$STATE/bin/curl" <<'EOF'
@@ -84,6 +88,15 @@ fi
 
 run_restart STACK_DIR="$STATE/stack" curl-fail
 if [ "$RC" = 1 ]; then ok "health-timeout: exit 1"; else fail "health-timeout: exit $RC"; fi
+
+printf 'sha256:expected\n' >"$STATE/expected-id"
+printf 'sha256:expected\n' >"$STATE/container-image"
+run_restart STACK_DIR="$STATE/stack" EXPECT_IMAGE="event-hub:local"
+if [ "$RC" = 0 ]; then ok "expect-match: exit 0"; else fail "expect-match: exit $RC"; fi
+
+printf 'sha256:other\n' >"$STATE/container-image"
+run_restart STACK_DIR="$STATE/stack" EXPECT_IMAGE="event-hub:local" RESTART_HEALTH_TRIES=3
+if [ "$RC" = 1 ]; then ok "expect-mismatch: exit 1 (old hub not accepted)"; else fail "expect-mismatch: exit $RC"; fi
 
 run_restart STACK_DIR="$STATE/stack" fail-run
 if [ "$RC" = 1 ]; then ok "schedule-fail: exit 1"; else fail "schedule-fail: exit $RC"; fi
