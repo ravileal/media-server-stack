@@ -111,9 +111,12 @@ if [ -n "$TOKEN" ]; then
       ;;
   esac
   if [ -n "$SCOPE" ]; then
+    # GitHub's git endpoint authenticates with Basic x-access-token:<token>;
+    # a Bearer header (REST API style) is rejected by ls-remote/clone.
+    _basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0="http.$SCOPE.extraheader"
-    export GIT_CONFIG_VALUE_0="AUTHORIZATION: bearer $TOKEN"
+    export GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $_basic"
   else
     # SSH-style URLs do not use HTTP credentials; never install a global header.
     log "GITHUB_TOKEN ignored for non-HTTP URL (no credential config injected)"

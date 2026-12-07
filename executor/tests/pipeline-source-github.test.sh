@@ -559,10 +559,11 @@ run_source \
   GITHUB_TOKEN="$TOKEN" \
   "$GITENV_BASE"
 expect_rc "token-config" 0
-if grep -Fq -- "$TOKEN" "$GITENV"; then
-  ok "token-config: fake git received the token via GIT_CONFIG_* env"
+_BASIC=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+if grep -Fq -- "GIT_CONFIG_VALUE_0=AUTHORIZATION: Basic $_BASIC" "$GITENV"; then
+  ok "token-config: fake git received Basic x-access-token via GIT_CONFIG_* env"
 else
-  fail "token-config: fake git did not receive the token via GIT_CONFIG_* env"
+  fail "token-config: fake git did not receive the Basic credential via GIT_CONFIG_* env"
 fi
 if grep -Fq -- 'GIT_CONFIG_COUNT=1' "$GITENV"; then
   ok "token-config: a credential config entry was injected"

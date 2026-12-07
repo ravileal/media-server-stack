@@ -29,7 +29,7 @@ COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
 # Debian (not Alpine), so the package names are the Debian ones: `docker-cli` ships the
 # client and `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash curl jq ca-certificates docker-cli docker-compose \
+ && apt-get install -y --no-install-recommends bash curl jq git ca-certificates docker-cli docker-compose \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py
