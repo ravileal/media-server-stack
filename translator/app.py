@@ -283,7 +283,7 @@ def processo_worker() -> None:
             if res == "ok":
                 publica_status(arq, "ok", "", dt)
             elif res.startswith("pulado"):
-                # `traduzir` tambem pode pular (ex.: sem faixa EN no nivel do mkvmerge)
+                # `traduzir` tambem pode pular (ex.: sem faixa EN detectada pelo fluxo do script)
                 publica_status(arq, "skipped", res, dt)
             elif res.startswith("failure"):
                 # A falha ja' vai pro hub nesta linha (`subtitle.status`) e e' la' que a

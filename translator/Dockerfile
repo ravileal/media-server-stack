@@ -38,12 +38,10 @@ RUN curl -sSL --retry 3 -o /tmp/ffmpeg.tar.xz https://johnvansickle.com/ffmpeg/r
 # ---------- estagio 2: image final ----------
 FROM python:3.12-slim
 
-# mkvtoolnix: NECESSARIO para injetar (re-testado 13/09/2026 em release real com trilhas ASS+PGS:
-# o ffmpeg 7.0.2 E o 9.0 muxam a subtitle com pacotes corretos, mas o mpv/Haruna desenha apenas a
-# PRIMEIRA trilha e ignora a adicionada -> subtitle invisivel no player. Reproduzido tambem em
-# file com ASS: e a familia de file, nao a version do ffmpeg). O ffmpeg fica para extrair/ler
-# e como fallback de mux (MP4/AVI). binutils entra so para o strip.
-RUN apt-get update && apt-get install -y --no-install-recommends mkvtoolnix binutils \
+# ffmpeg (estatico, copiado do estagio fetch) faz a extracao e o mux da legenda.
+# O mux usa -max_interleave_delta 0 para evitar quebra de render de ASS em MKV
+# (mpv desenhava so o 1o bloco sem esse ajuste). binutils entra so para o strip.
+RUN apt-get update && apt-get install -y --no-install-recommends binutils \
  && pip install --no-cache-dir ctranslate2 sentencepiece pysubs2 \
  && pip uninstall -y numpy pip \
  && find /usr/local/lib/python3.12/site-packages -name '*.so' -exec strip -s {} + \
@@ -86,7 +84,7 @@ out = sp.decode(h).replace(chr(0x2581), ' ').strip(); \
 print('SMOKE OK:', out); \
 assert out and 'Ceifador' in out, 'translation inesperada: ' + repr(out)"
 
-# no container: python do sistema e mkvmerge local (sem docker-in-docker)
+# no container: python do sistema e ffmpeg/ffprobe estaticos
 ENV TRADUZ_PY=/usr/local/bin/python3 \
     TRADUZ_EP=/app/translate-episode.sh \
     TRADUZ_NOME=PT-BR \

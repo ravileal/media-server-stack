@@ -11,7 +11,7 @@
 # Sem LLM, sem GPU, sem dicionario de obra -> generaliza para qualquer episode.
 #
 # Requisitos: ffmpeg/ffprobe + python com ctranslate2/sentencepiece/pysubs2 + pacote Argos en->pb.
-# Sem docker, sem mkvmerge (aposentado 13/09/2026).
+# Mux de legenda feito com ffmpeg (sem mkvmerge).
 set -euo pipefail
 
 VENV="${TRADUZ_VENV:-$HOME/.argos-venv}"
@@ -256,36 +256,14 @@ if ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=
   echo "error: ja existe faixa chamada '$NAME' neste file (use --name para outra)" >&2; exit 2
 fi
 [ "$BACKUP" = "1" ] && cp -n "$ARQ" "$DIR/.${BASE}.bak-$(date +%Y%m%d%H%M%S)" && echo "   backup criado"
-# injecao da trilha new.
-# mkvmerge e o path PADRAO: em releases com trilhas ASS/PGS o muxer do ffmpeg produz um MKV em que
-# o mpv/Haruna desenha so a PRIMEIRA subtitle e ignora a adicionada (reproduzido 13/09/2026 com ffmpeg
-# 7.0.2 e 9.0; nao e version, e a familia de file). ffmpeg fica como FALLBACK (ex.: MP4, ou host sem
-# mkvtoolnix) — nesse caso a trilha pode nao renderizar em MKV complexo.
+# injecao da trilha new via ffmpeg (mux copy).
+# -max_interleave_delta 0 evita quebra de render de ASS em MKV (mpv desenhava so o 1o bloco sem isso).
 NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
-# mkvmerge: no host se existir; senao via container descartavel (MKVTOOLNIX_IMAGE aponta a imagem que tem
-# o binario — nunca instalar pacote no host). ffmpeg e ULTIMO recurso e NAO presta neste tipo de release:
-# MEDIDO out/2026 no Bloom Into You (trilhas ASS): a trilha injetada fica no arquivo e extrai certa, mas o
-# player desenha SO o primeiro bloco (1,03% de diff no 1o evento, 0,000% do 2o em diante).
-# mkvmerge sai 1 quando so' AVISA (ex.: bloco de legenda fora de ordem), nao quando falha: 0 e 1 = ok, 2 = erro.
-MV_RC=0
-if command -v mkvmerge >/dev/null 2>&1; then
-  mkvmerge -o "$DIR/.translate.tmp.mkv" "$ARQ" --language 0:por --track-name "0:$NAME" --default-track 0:no "$TMP/ptbr.srt" > "$TMP/mkvmerge.log" 2>&1 || MV_RC=$?
-elif [ -n "${MKVTOOLNIX_IMAGE:-}" ] && command -v docker >/dev/null 2>&1; then
-  cp "$TMP/ptbr.srt" "$DIR/.translate.src.srt"
-  docker run --rm -u "$(id -u):$(id -g)" -v "$DIR:$DIR" -w "$DIR" --entrypoint mkvmerge "${MKVTOOLNIX_IMAGE}" \
-    -o .translate.tmp.mkv "$BASE" --language 0:por --track-name "0:$NAME" --default-track 0:no .translate.src.srt > "$TMP/mkvmerge.log" 2>&1 || MV_RC=$?
-  rm -f "$DIR/.translate.src.srt"
-else
-  echo "   warning: sem mkvmerge (host e MKVTOOLNIX_IMAGE) — ffmpeg fallback; em MKV com ASS/PGS a faixa pode desenhar so o 1o bloco" >&2
-  ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
-    -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NAME" -disposition:s:$NSUB 0 \
-    "$DIR/.translate.tmp.mkv"
-fi
-
-if [ "$MV_RC" -gt 1 ]; then
-  echo "error: mkvmerge rc=$MV_RC" >&2; grep -iE "error|warn" "$TMP/mkvmerge.log" >&2 || true; exit 3
-elif [ "$MV_RC" -eq 1 ]; then
-  echo "   aviso: mkvmerge rc=1 (warning, mux concluido): $(grep -icE 'warning' "$TMP/mkvmerge.log" || true) linha(s)"
+if ! ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
+  -max_interleave_delta 0 \
+  -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NAME" -disposition:s:$NSUB default \
+  "$DIR/.translate.tmp.mkv"; then
+  echo "error: ffmpeg mux falhou" >&2; exit 3
 fi
 
 # O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
