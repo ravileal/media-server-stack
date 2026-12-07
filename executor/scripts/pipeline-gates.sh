@@ -75,7 +75,7 @@ else
   clone_env=()
 fi
 clone_script='u=$1; if [ -n "${GIT_TOKEN:-}" ]; then u=$(printf "%s" "$u" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#"); fi; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
-if ! "$DOCKER" run --rm -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" sh -c "$clone_script" _ "$url" "$commit" >/dev/null; then
+if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" -c "$clone_script" _ "$url" "$commit" >/dev/null; then
   log "clone failed for $url"
   exit 1
 fi

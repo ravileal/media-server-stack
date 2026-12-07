@@ -129,6 +129,11 @@ if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ngates')" ]; then
 else
   fail "ok: unexpected call order: $(cat "$STATE/calls.log")"
 fi
+if grep -Fq -- "--entrypoint sh" "$STATE/docker-argv.log"; then
+  ok "ok: clone uses --entrypoint sh (alpine/git entrypoint is git itself)"
+else
+  fail "ok: clone missing --entrypoint sh"
+fi
 if grep -Fq "fake gate output" "$ERR"; then
   ok "ok: gate output kept off stdout"
 else
