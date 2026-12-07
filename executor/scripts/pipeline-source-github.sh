@@ -58,7 +58,13 @@ log() { echo "source-github: $*" >&2; }
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-anime-tracker}"
 URL="${REPO_URL:-${SOURCE_URL:-}}"
-REF="${SOURCE_REF:-main}"
+REF="${SOURCE_REF:-}"
+# Fall back to the run input ref (EVENT_HUB_EVENT is the run input JSON the engine
+# hands to every stage), then to main. An explicit SOURCE_REF always wins.
+if [ -z "$REF" ] && [ -n "${EVENT_HUB_EVENT:-}" ]; then
+  REF=$(printf '%s' "$EVENT_HUB_EVENT" | jq -r '.ref // empty' 2>/dev/null || true)
+fi
+[ -z "$REF" ] && REF="main"
 CHECKOUT="${SOURCE_CHECKOUT:-0}"
 GIT="${PIPELINE_GIT:-git}"
 TOKEN="${GITHUB_TOKEN:-}"

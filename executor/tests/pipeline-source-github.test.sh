@@ -218,7 +218,7 @@ run_source() { # run_source <VAR=value>...
   (
     unset REPO_URL SOURCE_URL SOURCE_REF SOURCE_CHECKOUT GITHUB_TOKEN \
       PIPELINE_NAME PIPELINE_GIT PIPELINE_SOURCE_TMP \
-      EVENT_HUB_EVENT_ID EVENT_HUB_RUN_ID \
+      EVENT_HUB_EVENT_ID EVENT_HUB_RUN_ID EVENT_HUB_EVENT \
       GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT
     for assignment in "$@"; do
       export "$assignment"
@@ -379,6 +379,20 @@ expect_rc "custom-ref" 0
 check_json "custom-ref: ref and pipeline are honoured" "$(cat "$OUT")" \
   '.pipeline == "my-pipeline" and .commit == $sha' --arg sha "$SHA2"
 expect_argv "custom-ref: the custom branch was queried" "refs/heads/release"
+
+# ---------- 4b. input ref: EVENT_HUB_EVENT .ref wins over the main default ----------
+: >"$ARGV"
+set_remote inputref "$SHA2"
+run_source \
+  EVENT_HUB_EVENT_ID="$RUN_ID" \
+  REPO_URL="$URL" \
+  EVENT_HUB_EVENT='{"mode":"gated","ref":"inputref"}' \
+  "$GITENV_BASE"
+expect_rc "input-ref" 0
+check_json "input-ref: input ref was resolved" "$(cat "$OUT")" \
+  '.commit == $sha' --arg sha "$SHA2"
+expect_argv "input-ref: the input branch was queried" "refs/heads/inputref"
+expect_no_argv "input-ref: main was not queried" "refs/heads/main"
 
 # ---------- 5. EVENT_HUB_RUN_ID is accepted as run_id ----------
 run_source \

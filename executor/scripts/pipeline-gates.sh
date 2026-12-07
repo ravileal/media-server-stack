@@ -1,0 +1,92 @@
+#!/bin/bash
+# ============================================================
+# pipeline-gates.sh — hub-executor command (gated mode)
+#
+# Runs the repository gates (the same lane CI runs: lint, typecheck, test,
+# contracts — `node scripts/gate.sh`) against the source artifact handed over
+# by the checkout stage, BEFORE any image is built or deployed. The gated
+# pipeline order is checkout -> gates -> build -> deploy, so a red gate means
+# nothing is built and production keeps running the previous image.
+#
+# The checkout from the previous stage lives in that stage's disposable
+# container, so this command re-materializes the tree inside a shared Docker
+# volume: clone (git image) -> optional commit checkout -> gates (node image
+# with the volume mounted at /work/src). The volume is recreated per run
+# (`rm -rf /work/src` inside the clone step).
+#
+# Env (never hardcoded):
+#   EVENT_HUB_ARTIFACT          (required) source artifact JSON from checkout:
+#                               {"kind":"source","ref":<url>,"commit":<sha>,...}
+#   GITHUB_TOKEN                (optional) clone credential; passed to the clone
+#                               container by name only, never on host argv
+#   PIPELINE_GATES_IMAGE        (default node:26-slim) gates runtime image
+#   PIPELINE_GATES_GIT_IMAGE    (default alpine/git:latest) clone image
+#   PIPELINE_GATES_VOLUME       (default event-hub-gates-work) shared volume
+#   PIPELINE_DOCKER             (default docker) docker CLI/stand-in
+#
+# Output (stdout, exactly one object): the input source artifact unchanged, so
+# the build stage receives it as EVENT_HUB_ARTIFACT. Gate output goes to stderr.
+#
+# Exit codes:
+#   0  gates passed, artifact echoed
+#   64 missing EVENT_HUB_ARTIFACT
+#   1  malformed artifact, wrong kind, clone/checkout failure or gate failure
+# ============================================================
+set -euo pipefail
+
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
+
+log() { echo "gates: $*" >&2; }
+
+ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
+DOCKER="${PIPELINE_DOCKER:-docker}"
+GIT_IMAGE="${PIPELINE_GATES_GIT_IMAGE:-alpine/git:latest}"
+NODE_IMAGE="${PIPELINE_GATES_IMAGE:-node:26-slim}"
+VOLUME="${PIPELINE_GATES_VOLUME:-event-hub-gates-work}"
+TOKEN="${GITHUB_TOKEN:-}"
+
+if [ -z "$ARTIFACT" ]; then
+  log "missing EVENT_HUB_ARTIFACT (nothing to gate)"
+  exit 64
+fi
+if ! printf '%s' "$ARTIFACT" | jq -e . >/dev/null 2>&1; then
+  log "invalid EVENT_HUB_ARTIFACT (not JSON)"
+  exit 1
+fi
+kind=$(printf '%s' "$ARTIFACT" | jq -r '.kind // empty')
+if [ "$kind" != "source" ]; then
+  log "unsupported artifact kind: ${kind:-<empty>} (want source)"
+  exit 1
+fi
+url=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
+commit=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
+if [ -z "$url" ]; then
+  log "source artifact has no ref URL to clone"
+  exit 1
+fi
+
+# Clone (and pin the commit) inside the shared volume. The token travels as a
+# named env entry only; the URL is rebuilt inside the container.
+if [ -n "$TOKEN" ]; then
+  export GIT_TOKEN="$TOKEN"
+  clone_env=(-e GIT_TOKEN)
+else
+  clone_env=()
+fi
+clone_script='u=$1; if [ -n "${GIT_TOKEN:-}" ]; then u=$(printf "%s" "$u" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#"); fi; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
+if ! "$DOCKER" run --rm -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" sh -c "$clone_script" _ "$url" "$commit" >/dev/null; then
+  log "clone failed for $url"
+  exit 1
+fi
+
+# Gates: install from the lockfile and run the same script CI runs. All output
+# to stderr so stdout stays exactly the artifact object.
+if ! "$DOCKER" run --rm -v "$VOLUME:/work/src" -w /work/src \
+      -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$NODE_IMAGE" \
+      sh -c 'corepack enable >/dev/null 2>&1; pnpm install --frozen-lockfile && node scripts/gate.sh' >&2; then
+  log "gates failed"
+  exit 1
+fi
+
+printf '%s\n' "$ARTIFACT"

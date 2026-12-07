@@ -10,18 +10,24 @@ ENV_PIPELINE = [
     "DEPLOY_REGISTRY_TOKEN", "INGRESS_TRACKER_ALIAS", "INGRESS_NETWORK",
     "DEPLOY_HEALTH_URL", "DEPLOY_HEALTH_RETRIES", "DEPLOY_HEALTH_DELAY",
     "DEPLOY_PRUNE_OLD_IMAGES", "DEPLOY_KEEP_PREVIOUS_IMAGES",
+    "DEPLOY_USE_ARTIFACT",
 ]
 ENV_CAPTURE = [
     "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
     "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
 ]
-ENV_CAPTURE_MULTI = [
-    "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
-    "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
-    "DEPLOY_IMAGE", "LOCAL_IMAGE", "LOCAL_IMAGE_CANDIDATES",
-    "PIPELINE_REGISTRY_URL", "PIPELINE_CURL", "PIPELINE_DOCKER",
-    "CAPTURE_PREFER", "PIPELINE_CAPTURE_REGISTRY_CMD",
-    "PIPELINE_CAPTURE_LOCAL_CMD",
+ENV_CAPTURE_LOCAL = [
+    "DEPLOY_IMAGE", "LOCAL_IMAGE", "LOCAL_IMAGE_CANDIDATES", "PIPELINE_NAME",
+]
+ENV_CHECKOUT = [
+    "REPO_URL", "SOURCE_REF", "SOURCE_CHECKOUT", "GITHUB_TOKEN", "PIPELINE_NAME",
+]
+ENV_GATES = [
+    "PIPELINE_NAME", "GITHUB_TOKEN", "PIPELINE_GATES_IMAGE",
+    "PIPELINE_GATES_GIT_IMAGE", "PIPELINE_GATES_VOLUME",
+]
+ENV_BUILD = [
+    "BUILD_CONTEXT", "BUILD_DOCKERFILE", "BUILD_TAG", "PIPELINE_NAME",
 ]
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 
@@ -63,15 +69,54 @@ class EventsRenderTest(unittest.TestCase):
         pipelines = data["pipelines"]
         self.assertEqual(len(pipelines), 1)
         pipeline = pipelines[0]
-        self.assertEqual(pipeline["slug"], "anime-tracker-any")
-        self.assertEqual(pipeline["name"], "Anime tracker any")
+        self.assertEqual(pipeline["slug"], "anime-tracker")
+        self.assertEqual(pipeline["name"], "Anime tracker")
         self.assertEqual(pipeline["stages"], [
             {
-                "name": "capture",
-                "command": "pipeline-capture-multi",
+                "name": "capture-remote",
+                "command": "pipeline-capture",
                 "timeout_ms": 60000,
                 "docker": False,
-                "env": ENV_CAPTURE_MULTI,
+                "when": {"mode": "remote"},
+                "env": ENV_CAPTURE,
+                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
+            },
+            {
+                "name": "capture-local",
+                "command": "pipeline-capture-local",
+                "timeout_ms": 60000,
+                "docker": True,
+                "when": {"mode": "local"},
+                "env": ENV_CAPTURE_LOCAL,
+                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
+            },
+            {
+                "name": "checkout",
+                "command": "pipeline-source-github",
+                "timeout_ms": 60000,
+                "docker": False,
+                "when": {"mode": "gated"},
+                "env": ENV_CHECKOUT,
+                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
+            },
+            {
+                "name": "gates",
+                "command": "pipeline-gates",
+                "timeout_ms": 1800000,
+                "docker": True,
+                "when": {"mode": "gated"},
+                "depends_on": ["checkout"],
+                "env": ENV_GATES,
+                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
+            },
+            {
+                "name": "build",
+                "command": "pipeline-build",
+                "timeout_ms": 600000,
+                "docker": True,
+                "when": {"mode": "gated"},
+                "depends_on": ["gates"],
+                "env": ENV_BUILD,
                 "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
             },
             {
@@ -79,6 +124,7 @@ class EventsRenderTest(unittest.TestCase):
                 "command": "deploy",
                 "timeout_ms": 900000,
                 "docker": True,
+                "depends_on": ["capture-remote", "capture-local", "build"],
                 "env": ENV_PIPELINE,
             },
         ])
@@ -104,9 +150,9 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(len(polls), 1)
         poll = polls[0]
         self.assertEqual(poll["action"], "run_pipeline")
-        self.assertEqual(poll["pipeline"], "anime-tracker-any")
+        self.assertEqual(poll["pipeline"], "anime-tracker")
         self.assertNotIn("topic", poll)
-        self.assertEqual(poll["payload"], {"reason": "schedule"})
+        self.assertEqual(poll["payload"], {"reason": "schedule", "mode": "remote"})
         self.assertEqual(poll["schedule"], {"kind": "interval", "interval_minutes": 15})
         # As outras atividades `publish_event` continuam com tópico e intactas.
         self.assertTrue(all("topic" in a for a in data["activities"] if a["slug"] != "pipeline-poll"))
@@ -138,9 +184,10 @@ class EventsRenderTest(unittest.TestCase):
                  "--with", "anime-tracker", "--anime", "--without", "sonarr", "--deploy"],
                 cwd=ROOT, check=True, capture_output=True, text=True)
             data = json.loads(out.read_text())
-        pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker-any"]
+        pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker"]
         self.assertEqual(len(pipelines), 1)
-        self.assertEqual([s["name"] for s in pipelines[0]["stages"]], ["capture", "deploy"])
+        self.assertEqual([s["name"] for s in pipelines[0]["stages"]],
+                         ["capture-remote", "capture-local", "checkout", "gates", "build", "deploy"])
         polls = [a for a in data["activities"] if a["slug"] == "pipeline-poll"]
         self.assertEqual(len(polls), 1)
         self.assertEqual(polls[0]["action"], "run_pipeline")
@@ -148,28 +195,28 @@ class EventsRenderTest(unittest.TestCase):
         for name in OBSERVABILITY_TOPICS:
             self.assertFalse(data["topics"][name].get("subscribers") or [])
 
-    def test_pipelines_filter_selects_source(self):
+    def test_pipelines_filter_selects_default_pipeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker-any,anime-tracker-source")
+            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker")
         pipelines = [p["slug"] for p in data["pipelines"]]
-        self.assertEqual(pipelines, ["anime-tracker-any", "anime-tracker-source"])
+        self.assertEqual(pipelines, ["anime-tracker"])
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
-        self.assertIn("pipeline-poll", polls)
-        self.assertIn("pipeline-poll-source", polls)
-        self.assertEqual(len(polls), 2)
-        source = [p for p in data["pipelines"] if p["slug"] == "anime-tracker-source"][0]
-        self.assertEqual([s["command"] for s in source["stages"]], ["pipeline-source-github", "pipeline-build", "deploy"])
+        self.assertEqual(polls, ["pipeline-poll"])
+        pipeline = data["pipelines"][0]
+        self.assertEqual([s["command"] for s in pipeline["stages"]],
+                         ["pipeline-capture", "pipeline-capture-local",
+                          "pipeline-source-github", "pipeline-gates",
+                          "pipeline-build", "deploy"])
 
-    def test_pipelines_filter_local(self):
+    def test_pipelines_filter_unknown_slug_yields_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
             data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker-local")
-        pipelines = [p["slug"] for p in data["pipelines"]]
-        self.assertEqual(pipelines, ["anime-tracker-local"])
+        # The old per-flavor slugs are gone: the single anime-tracker pipeline carries
+        # the remote/local/gated modes, so filtering by a retired slug selects nothing.
+        self.assertEqual([p["slug"] for p in data["pipelines"]], [])
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
-        # A pipeline local existe para disparo manual; o poll agendado dela foi removido
-        # (o agendamento unico e' o pipeline-poll multi-fonte).
         self.assertEqual(polls, [])
 
     def test_deploy_default_one_pipeline_one_activity(self):

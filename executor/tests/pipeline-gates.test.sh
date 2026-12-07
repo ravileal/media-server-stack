@@ -1,0 +1,175 @@
+#!/bin/bash
+# ============================================================
+# pipeline-gates.test.sh — contract of scripts/pipeline-gates.sh.
+#
+# Runs the real script against a fake `docker` CLI: the clone `run` and the
+# gates `run` are told apart by their inner command, and fail-* files force
+# each side to fail. No daemon, no network, no node.
+#
+# Contract under test:
+#   stdout  exactly the input source artifact, one object, only on success
+#   stderr  human logs; gate output is redirected here by the script
+#   exit    0 gates passed, 64 missing artifact, 1 bad artifact/clone/gates
+#
+# Cases:
+#   ok            clone then gates, artifact echoed unchanged, order recorded
+#   no-artifact   64, docker never invoked
+#   wrong-kind    image artifact: 1, empty stdout, docker never invoked
+#   clone-fail    1, gates never run, empty stdout
+#   gates-fail    1, empty stdout
+#   token-by-name GITHUB_TOKEN reaches argv only as `-e GIT_TOKEN` (no value)
+# ============================================================
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/pipeline-gates.sh"
+
+RUN_ID="evt-gates-1"
+URL="https://github.com/ravileal/anime-tracker.git"
+SHA=$(printf 'a%.0s' {1..40})
+TOKEN="s3cr3t-gates-token"
+ART_SRC=$(jq -nc --arg run_id "$RUN_ID" --arg url "$URL" --arg sha "$SHA" \
+  '{kind:"source", ref:$url, commit:$sha, run_id:$run_id, pipeline:"anime-tracker"}')
+ART_IMG=$(jq -nc --arg run_id "$RUN_ID" \
+  '{kind:"image", ref:"img:1", digest:"sha256:x", status:"found", run_id:$run_id, pipeline:"anime-tracker"}')
+
+FAILS=0
+CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+
+[ -x "$SCRIPT" ] || {
+  printf 'FAIL - %s missing or not executable\n' "$SCRIPT"
+  exit 1
+}
+
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-gates-test.XXXXXX")
+cleanup() { rm -rf "$STATE"; }
+trap cleanup EXIT
+mkdir -p "$STATE/bin"
+export FAKE_STATE="$STATE"
+
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/docker-argv.log"
+joined=" $* "
+case "$joined" in
+  *" git clone "*)
+    echo clone >>"$state/calls.log"
+    if [ -e "$state/fail-clone" ]; then
+      echo "fake docker: clone failed" >&2
+      exit 1
+    fi
+    ;;
+  *"scripts/gate.sh"*)
+    echo gates >>"$state/calls.log"
+    echo "fake gate output"
+    if [ -e "$state/fail-gates" ]; then
+      echo "fake docker: gates failed" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "fake docker: unexpected run: $*" >&2
+    exit 1
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$STATE/bin/docker"
+
+OUT="$STATE/out"
+ERR="$STATE/err"
+RC=0
+
+run_gates() { # run_gates <VAR=value>|fail-clone|fail-gates ...
+  : >"$OUT"
+  : >"$ERR"
+  : >"$STATE/docker-argv.log"
+  : >"$STATE/calls.log"
+  rm -f "$STATE/fail-clone" "$STATE/fail-gates"
+  set +e
+  (
+    unset EVENT_HUB_ARTIFACT GITHUB_TOKEN PIPELINE_DOCKER \
+      PIPELINE_GATES_IMAGE PIPELINE_GATES_GIT_IMAGE PIPELINE_GATES_VOLUME
+    for assignment in "$@"; do
+      case "$assignment" in
+        fail-clone) touch "$STATE/fail-clone" ;;
+        fail-gates) touch "$STATE/fail-gates" ;;
+        *) export "$assignment" ;;
+      esac
+    done
+    export PATH="$STATE/bin:$PATH"
+    export PIPELINE_DOCKER="$STATE/bin/docker"
+    bash "$SCRIPT"
+  ) >"$OUT" 2>"$ERR"
+  RC=$?
+  set -e
+}
+
+expect_rc() {
+  if [ "$RC" = "$2" ]; then ok "$1: exit $2"; else fail "$1: exit $RC (wanted $2)"; fi
+}
+
+# ---------- ok: clone, then gates, artifact echoed unchanged ----------
+run_gates EVENT_HUB_ARTIFACT="$ART_SRC"
+expect_rc "ok" 0
+if [ "$(cat "$OUT")" = "$ART_SRC" ]; then
+  ok "ok: source artifact echoed unchanged"
+else
+  fail "ok: stdout is not the input artifact: $(cat "$OUT")"
+fi
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ngates')" ]; then
+  ok "ok: clone ran before gates"
+else
+  fail "ok: unexpected call order: $(cat "$STATE/calls.log")"
+fi
+if grep -Fq "fake gate output" "$ERR"; then
+  ok "ok: gate output kept off stdout"
+else
+  fail "ok: gate output missing from stderr"
+fi
+
+# ---------- no artifact: 64, docker never invoked ----------
+run_gates
+expect_rc "no-artifact" 64
+if [ -s "$OUT" ]; then fail "no-artifact: stdout not empty"; else ok "no-artifact: stdout empty"; fi
+if [ -s "$STATE/docker-argv.log" ]; then fail "no-artifact: docker invoked"; else ok "no-artifact: docker never invoked"; fi
+
+# ---------- wrong kind: 1, docker never invoked ----------
+run_gates EVENT_HUB_ARTIFACT="$ART_IMG"
+expect_rc "wrong-kind" 1
+if [ -s "$STATE/docker-argv.log" ]; then fail "wrong-kind: docker invoked"; else ok "wrong-kind: docker never invoked"; fi
+
+# ---------- clone fails: gates never run ----------
+run_gates EVENT_HUB_ARTIFACT="$ART_SRC" fail-clone
+expect_rc "clone-fail" 1
+if [ -s "$OUT" ]; then fail "clone-fail: stdout not empty"; else ok "clone-fail: stdout empty"; fi
+if grep -Fxq gates "$STATE/calls.log"; then fail "clone-fail: gates ran after failed clone"; else ok "clone-fail: gates never ran"; fi
+
+# ---------- gates fail: 1, empty stdout ----------
+run_gates EVENT_HUB_ARTIFACT="$ART_SRC" fail-gates
+expect_rc "gates-fail" 1
+if [ -s "$OUT" ]; then fail "gates-fail: stdout not empty"; else ok "gates-fail: stdout empty"; fi
+
+# ---------- token by name only: value never on host argv ----------
+run_gates EVENT_HUB_ARTIFACT="$ART_SRC" GITHUB_TOKEN="$TOKEN"
+expect_rc "token-by-name" 0
+if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
+  fail "token-by-name: token value leaked into docker argv"
+else
+  ok "token-by-name: token value absent from argv"
+fi
+if grep -Fq -- "-e GIT_TOKEN" "$STATE/docker-argv.log"; then
+  ok "token-by-name: token passed as named env entry"
+else
+  fail "token-by-name: named env entry missing"
+fi
+
+printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
+[ "$FAILS" -eq 0 ] || exit 1

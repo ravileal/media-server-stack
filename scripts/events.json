@@ -373,13 +373,16 @@
       {
         "slug": "anime-tracker",
         "name": "Anime tracker",
-        "description": "Captura a imagem publicada e atualiza um serviço",
+        "description": "Um pipeline, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build)",
         "stages": [
           {
-            "name": "capture",
+            "name": "capture-remote",
             "command": "pipeline-capture",
             "timeout_ms": 60000,
             "docker": false,
+            "when": {
+              "mode": "remote"
+            },
             "env": [
               "PIPELINE_IMAGE",
               "PIPELINE_NAME",
@@ -395,55 +398,18 @@
             ]
           },
           {
-            "name": "deploy",
-            "command": "deploy",
-            "timeout_ms": 900000,
-            "docker": true,
-            "env": [
-              "DEPLOY_PROJECT",
-              "DEPLOY_SERVICE",
-              "DEPLOY_DIR",
-              "DEPLOY_FILES",
-              "DEPLOY_STACK_DIR",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
-              "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK",
-              "DEPLOY_HEALTH_URL",
-              "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY",
-              "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES"
-            ]
-          }
-        ]
-      },
-      {
-        "slug": "anime-tracker-any",
-        "name": "Anime tracker any",
-        "description": "Escolhe a imagem entre o registry e o daemon local por preferência, com fallback, e atualiza um serviço",
-        "stages": [
-          {
-            "name": "capture",
-            "command": "pipeline-capture-multi",
+            "name": "capture-local",
+            "command": "pipeline-capture-local",
             "timeout_ms": 60000,
-            "docker": false,
+            "docker": true,
+            "when": {
+              "mode": "local"
+            },
             "env": [
-              "PIPELINE_IMAGE",
-              "PIPELINE_NAME",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
               "DEPLOY_IMAGE",
               "LOCAL_IMAGE",
               "LOCAL_IMAGE_CANDIDATES",
-              "PIPELINE_REGISTRY_URL",
-              "PIPELINE_CURL",
-              "PIPELINE_DOCKER",
-              "CAPTURE_PREFER",
-              "PIPELINE_CAPTURE_REGISTRY_CMD",
-              "PIPELINE_CAPTURE_LOCAL_CMD"
+              "PIPELINE_NAME"
             ],
             "outputs": [
               {
@@ -453,40 +419,13 @@
             ]
           },
           {
-            "name": "deploy",
-            "command": "deploy",
-            "timeout_ms": 900000,
-            "docker": true,
-            "env": [
-              "DEPLOY_PROJECT",
-              "DEPLOY_SERVICE",
-              "DEPLOY_DIR",
-              "DEPLOY_FILES",
-              "DEPLOY_STACK_DIR",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
-              "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK",
-              "DEPLOY_HEALTH_URL",
-              "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY",
-              "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES"
-            ]
-          }
-        ]
-      },
-      {
-        "slug": "anime-tracker-source",
-        "name": "Anime tracker source",
-        "description": "Resolve codigo no GitHub, builda a imagem e atualiza um servico",
-        "stages": [
-          {
-            "name": "github",
+            "name": "checkout",
             "command": "pipeline-source-github",
             "timeout_ms": 60000,
             "docker": false,
+            "when": {
+              "mode": "gated"
+            },
             "env": [
               "REPO_URL",
               "SOURCE_REF",
@@ -502,56 +441,45 @@
             ]
           },
           {
+            "name": "gates",
+            "command": "pipeline-gates",
+            "timeout_ms": 1800000,
+            "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_GATES_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "build",
             "command": "pipeline-build",
             "timeout_ms": 600000,
             "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "gates"
+            ],
             "env": [
               "BUILD_CONTEXT",
               "BUILD_DOCKERFILE",
               "BUILD_TAG",
-              "PIPELINE_NAME"
-            ]
-          },
-          {
-            "name": "deploy",
-            "command": "deploy",
-            "timeout_ms": 900000,
-            "docker": true,
-            "env": [
-              "DEPLOY_PROJECT",
-              "DEPLOY_SERVICE",
-              "DEPLOY_DIR",
-              "DEPLOY_FILES",
-              "DEPLOY_STACK_DIR",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
-              "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK",
-              "DEPLOY_HEALTH_URL",
-              "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY",
-              "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES"
-            ]
-          }
-        ]
-      },
-      {
-        "slug": "anime-tracker-local",
-        "name": "Anime tracker local",
-        "description": "Usa imagem ja construida no daemon local e atualiza um servico",
-        "stages": [
-          {
-            "name": "capture",
-            "command": "pipeline-capture-local",
-            "timeout_ms": 60000,
-            "docker": true,
-            "env": [
-              "DEPLOY_IMAGE",
-              "LOCAL_IMAGE",
-              "LOCAL_IMAGE_CANDIDATES",
               "PIPELINE_NAME"
             ],
             "outputs": [
@@ -566,6 +494,11 @@
             "command": "deploy",
             "timeout_ms": 900000,
             "docker": true,
+            "depends_on": [
+              "capture-remote",
+              "capture-local",
+              "build"
+            ],
             "env": [
               "DEPLOY_PROJECT",
               "DEPLOY_SERVICE",
@@ -581,7 +514,8 @@
               "DEPLOY_HEALTH_RETRIES",
               "DEPLOY_HEALTH_DELAY",
               "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES"
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT"
             ]
           }
         ]
@@ -591,28 +525,12 @@
       {
         "slug": "pipeline-poll",
         "name": "Pipeline poll",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker-any stages in order (multi-source capture, then deploy)",
+        "description": "Every 15 min: the pipeline engine runs the anime-tracker pipeline in remote mode (registry image, then deploy)",
         "action": "run_pipeline",
-        "pipeline": "anime-tracker-any",
+        "pipeline": "anime-tracker",
         "payload": {
-          "reason": "schedule"
-        },
-        "tags": [
-          "deploy"
-        ],
-        "schedule": {
-          "kind": "interval",
-          "interval_minutes": 15
-        }
-      },
-      {
-        "slug": "pipeline-poll-source",
-        "name": "Pipeline poll source",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker-source stages in order (github, build, deploy)",
-        "action": "run_pipeline",
-        "pipeline": "anime-tracker-source",
-        "payload": {
-          "reason": "schedule"
+          "reason": "schedule",
+          "mode": "remote"
         },
         "tags": [
           "deploy"
