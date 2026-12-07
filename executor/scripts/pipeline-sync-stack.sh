@@ -103,7 +103,7 @@ python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events
   "$STACK_DIR/events.json" $render_args 2>&1 | tail -1 >&2
 log "rendered events.json"
 
-if ! "$DOCKER" build -t hub-executor:local "$STACK_DIR/executor" >/dev/null 2>&1; then
+if ! "$DOCKER" build -t hub-executor:local "$src_root/repo/executor" >/dev/null 2>&1; then
   log "hub-executor image build failed"
   exit 1
 fi
