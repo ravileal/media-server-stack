@@ -84,7 +84,7 @@ fi
 # to stderr so stdout stays exactly the artifact object.
 if ! "$DOCKER" run --rm -v "$VOLUME:/work/src" -w /work/src \
       -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$NODE_IMAGE" \
-      sh -c 'corepack enable >/dev/null 2>&1; pnpm install --frozen-lockfile && node scripts/gate.sh' >&2; then
+      sh -c 'v=$(node -p "require(\"./package.json\").packageManager||\"\"" 2>/dev/null | sed -n "s/^pnpm@//p"); [ -z "$v" ] && v=10.33.2; npm install -g "pnpm@$v" >/dev/null 2>&1; pnpm install --frozen-lockfile && node scripts/gate.sh' >&2; then
   log "gates failed"
   exit 1
 fi
