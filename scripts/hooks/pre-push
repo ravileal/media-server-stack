@@ -13,7 +13,10 @@ if [ "${SKIP_CI_LOCAL:-0}" = "1" ]; then
 fi
 
 # Push que so' apaga branch nao precisa de teste.
+push_refs=""
 while read -r local_ref local_sha remote_ref remote_sha; do
+  push_refs="${push_refs}${local_ref} ${local_sha} ${remote_ref} ${remote_sha}
+"
   if [ "$local_sha" != "0000000000000000000000000000000000000000" ]; then
     run=1
   fi
@@ -27,4 +30,22 @@ echo "pre-push: rodando a jornada como o uid do runner (pula com SKIP_CI_LOCAL=1
 if ! "$repo/scripts/ci-local.sh" journey; then
   echo "pre-push: jornada FALHOU — push abortado. Rode scripts/ci-local.sh journey para ver o hop." >&2
   exit 1
+fi
+
+# Hub trigger (best-effort): push para origin/develop dispara um run remote da
+# pipeline anime-tracker no hub, exercitando capture+deploy com os scripts
+# deste repo. Rede/hub fora do ar so' avisa — o push ja' passou pela jornada.
+if [ "${1:-}" = "origin" ] && printf '%s' "$push_refs" | awk '$3 == "refs/heads/develop" {found=1} END {exit !found}'; then
+  hub_url="${EVENT_HUB_URL:-}"
+  if [ -z "$hub_url" ] && [ -f "$repo/.env" ]; then
+    hub_url=$(sed -n 's/^EVENT_HUB_URL=//p' "$repo/.env" | tail -n 1 | tr -d '\r' | sed -e 's/^"//' -e 's/"$//')
+  fi
+  if [ -n "$hub_url" ]; then
+    if curl -fsS --max-time 10 -X POST "${hub_url%/}/pipelines/anime-tracker/run" \
+         -H 'Content-Type: application/json' -d '{"mode":"remote"}' >/dev/null; then
+      echo "pre-push: hub trigger queued (anime-tracker remote)" >&2
+    else
+      echo "pre-push: hub trigger warning: could not reach $hub_url" >&2
+    fi
+  fi
 fi
