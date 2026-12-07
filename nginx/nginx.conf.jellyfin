@@ -85,7 +85,7 @@ http {
         server_name anime.localhost;
 
         location / {
-            set $anime_upstream hub:9381;
+            set $anime_upstream anime-tracker:8481;
             proxy_pass http://$anime_upstream;
 
             proxy_set_header Host $host;
