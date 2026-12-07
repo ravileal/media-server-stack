@@ -68,8 +68,9 @@ class EventsRenderTest(unittest.TestCase):
                              f"{name} não pode ter subscriber: o motor publica direto")
 
         pipelines = data["pipelines"]
-        self.assertEqual(len(pipelines), 1)
-        pipeline = pipelines[0]
+        self.assertEqual([p["slug"] for p in pipelines],
+                         ["anime-tracker", "media-stack", "event-hub"])
+        pipeline = [p for p in pipelines if p["slug"] == "anime-tracker"][0]
         self.assertEqual(pipeline["slug"], "anime-tracker")
         self.assertEqual(pipeline["name"], "Anime tracker")
         self.assertEqual(pipeline["stages"], [
@@ -222,10 +223,10 @@ class EventsRenderTest(unittest.TestCase):
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
         self.assertEqual(polls, [])
 
-    def test_deploy_default_one_pipeline_one_activity(self):
+    def test_deploy_default_pipelines_one_activity(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
             data = render(BASE, out, "--deploy")
-        self.assertEqual(len(data["pipelines"]), 1)
+        self.assertEqual(len(data["pipelines"]), 3)
         polls = [a for a in data["activities"] if a.get("action") == "run_pipeline"]
         self.assertEqual(len(polls), 1)

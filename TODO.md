@@ -10,6 +10,7 @@ Plano: `docs/superpowers/plans/2026-12-06-capture-multi.md`
 - [x] Prune de imagens antigas pós-deploy — done (local, sem push por instrução) — prova: `executor/tests/deploy.test.sh` 87/87 (sucesso remove só imagens do repositório além de atual+1 anterior; `DEPLOY_PRUNE_OLD_IMAGES=0` desliga; `DEPLOY_KEEP_PREVIOUS_IMAGES=0` mantém só a atual; remoção recusada não derruba o deploy; falha no health gate/rollback não apaga nada); `test_events_render` 9/9
 - [x] Pipeline única por modos + gates via hub (local, sem push por instrução) — prova: motor com `when` por input + `EVENT_HUB_ARTIFACT` (testes `when_*` no event-hub); `pipeline-gates` 17/17, `pipeline-source-github` 86/86 (ref pelo input), `test_events_render` 9/9 com a pipeline `anime-tracker` em modos `remote`/`local`/`gated` (checkout→gates→build→deploy) e um único poll
 - [x] Branches `develop` nos 3 repos + trigger de push no media-stack — prova: `origin/develop` publicada nos três repos; E2E gated verde no hub (run 129 via hook do anime-tracker); pre-push do media-stack posta run `remote` em push para `origin/develop` (testado com stub)
+- [x] Trigger de deploy nos 3 repos via pipelines do hub — prova: pipelines `media-stack` (checkout→sync→restart) e `event-hub` (checkout→cargo test→build→restart) no config; hooks de pre-push do media-stack e do event-hub postando `mode=gated` com commit pinado em push para `origin/develop` (testados com stub; E2E por repo)
 
 # TODO — ffmpeg externo (media-stack)
 

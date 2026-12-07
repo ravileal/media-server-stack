@@ -1,0 +1,97 @@
+#!/bin/bash
+# Contract of pipeline-cargo-gates.sh with a fake docker (clone run vs cargo run).
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/pipeline-cargo-gates.sh"
+RUN_ID="evt-cargo-1"
+URL="https://github.com/ravileal/event-hub.git"
+SHA=$(printf 'a%.0s' {1..40})
+TOKEN="s3cr3t-cargo-token"
+ART_SRC=$(jq -nc --arg run_id "$RUN_ID" --arg url "$URL" --arg sha "$SHA" \
+  '{kind:"source", ref:$url, commit:$sha, run_id:$run_id, pipeline:"event-hub"}')
+FAILS=0; CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+[ -x "$SCRIPT" ] || { printf 'FAIL - %s missing or not executable\n' "$SCRIPT"; exit 1; }
+
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-cargo-gates-test.XXXXXX")
+trap 'rm -rf "$STATE"' EXIT
+mkdir -p "$STATE/bin"
+export FAKE_STATE="$STATE"
+
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/docker-argv.log"
+joined=" $* "
+case "$joined" in
+  *" git clone "*)
+    echo clone >>"$state/calls.log"
+    [ -e "$state/fail-clone" ] && exit 1
+    ;;
+  *"cargo test"*)
+    echo cargo >>"$state/calls.log"
+    echo "fake cargo output"
+    [ -e "$state/fail-cargo" ] && exit 1
+    ;;
+  *)
+    echo "fake docker: unexpected run: $*" >&2
+    exit 1
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$STATE/bin/docker"
+
+OUT="$STATE/out"; ERR="$STATE/err"; RC=0
+run_cargo() {
+  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/calls.log"
+  rm -f "$STATE/fail-clone" "$STATE/fail-cargo"
+  set +e
+  (
+    unset EVENT_HUB_ARTIFACT GITHUB_TOKEN PIPELINE_DOCKER \
+      PIPELINE_CARGO_IMAGE PIPELINE_GATES_GIT_IMAGE PIPELINE_GATES_VOLUME
+    for a in "$@"; do
+      case "$a" in
+        fail-clone) touch "$STATE/fail-clone" ;;
+        fail-cargo) touch "$STATE/fail-cargo" ;;
+        *) export "$a" ;;
+      esac
+    done
+    export PATH="$STATE/bin:$PATH"
+    export PIPELINE_DOCKER="$STATE/bin/docker"
+    bash "$SCRIPT"
+  ) >"$OUT" 2>"$ERR"
+  RC=$?
+  set -e
+}
+
+run_cargo EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "ok: exit 0"; else fail "ok: exit $RC"; fi
+if [ "$(cat "$OUT")" = "$ART_SRC" ]; then ok "ok: artifact echoed unchanged"; else fail "ok: stdout mismatch"; fi
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo')" ]; then
+  ok "ok: clone ran before cargo test"
+else
+  fail "ok: unexpected order: $(cat "$STATE/calls.log")"
+fi
+
+run_cargo
+if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
+
+run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" fail-cargo
+if [ "$RC" = 1 ]; then ok "cargo-fail: exit 1"; else fail "cargo-fail: exit $RC"; fi
+if [ -s "$OUT" ]; then fail "cargo-fail: stdout not empty"; else ok "cargo-fail: stdout empty"; fi
+
+run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" GITHUB_TOKEN="$TOKEN"
+if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
+  fail "token-by-name: token value in argv"
+else
+  ok "token-by-name: token value absent from argv"
+fi
+
+printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
+[ "$FAILS" -eq 0 ] || exit 1

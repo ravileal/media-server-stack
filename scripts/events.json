@@ -522,6 +522,168 @@
             ]
           }
         ]
+      },
+      {
+        "slug": "media-stack",
+        "name": "Media stack",
+        "description": "Sincroniza scripts e config deste repo para o stack anime2, reconstroi o executor e reinicia o hub",
+        "environments": {
+          "gated": {
+            "REPO_URL": "https://github.com/ravileal/media-server-stack.git"
+          }
+        },
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "when": {
+              "mode": "gated"
+            },
+            "env": [
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "sync",
+            "command": "pipeline-sync-stack",
+            "timeout_ms": 900000,
+            "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_DOCKER",
+              "PIPELINE_GIT",
+              "STACK_DIR",
+              "PIPELINE_STACK_RENDER_ARGS",
+              "DEPLOY_PROJECT",
+              "DEPLOY_FILES",
+              "HUB_HEALTH_URL"
+            ]
+          }
+        ]
+      },
+      {
+        "slug": "event-hub",
+        "name": "Event hub",
+        "description": "Checkout + cargo test + build da imagem do hub + recreate no anime2",
+        "environments": {
+          "gated": {
+            "REPO_URL": "https://github.com/ravileal/event-hub.git",
+            "BUILD_DOCKERFILE": "Dockerfile",
+            "BUILD_TAG": "event-hub:local"
+          }
+        },
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "when": {
+              "mode": "gated"
+            },
+            "env": [
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-cargo-gates",
+            "timeout_ms": 1800000,
+            "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CARGO_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 900000,
+            "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "gates"
+            ],
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "restart",
+            "command": "pipeline-restart-hub",
+            "timeout_ms": 300000,
+            "docker": true,
+            "when": {
+              "mode": "gated"
+            },
+            "depends_on": [
+              "build"
+            ],
+            "env": [
+              "STACK_DIR",
+              "DEPLOY_PROJECT",
+              "DEPLOY_FILES",
+              "HUB_HEALTH_URL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL"
+            ]
+          }
+        ]
       }
     ],
     "activities": [

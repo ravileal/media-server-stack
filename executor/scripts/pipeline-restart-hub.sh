@@ -1,0 +1,67 @@
+#!/bin/bash
+# ============================================================
+# pipeline-restart-hub.sh — hub-executor command (pipeline stage)
+#
+# Recreates the hub container of the anime2 stack from a pipeline stage and
+# waits for the (new) hub to answer health. The recreate itself runs in a
+# detached sibling container: restarting the hub kills the worker running
+# this very pipeline, so the actual `docker compose up` must outlive both the
+# stage container and the old hub process. The sibling sleeps briefly, then
+# recreates; this stage then polls health until the new hub answers.
+#
+# Env (never hardcoded):
+#   STACK_DIR        (default /opt/stacks/anime2) stack directory on the host
+#   DEPLOY_PROJECT   (default anime2) compose project name
+#   DEPLOY_FILES     (default the anime2 -f chain, :-separated)
+#   HUB_HEALTH_URL   (default http://anime2-hub:8095/health)
+#   PIPELINE_DOCKER  (default docker) docker CLI/stand-in
+#   RESTART_INITIAL_DELAY (default 8) seconds to wait into the recreate window
+#                       before polling health (tests set it to 0)
+#
+# Exit codes:
+#   0  hub healthy after the scheduled recreate
+#   1  could not schedule the recreate, or health never came back
+# ============================================================
+set -euo pipefail
+
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
+
+log() { echo "restart-hub: $*" >&2; }
+
+DOCKER="${PIPELINE_DOCKER:-docker}"
+STACK_DIR="${STACK_DIR:-/opt/stacks/anime2}"
+PROJECT="${DEPLOY_PROJECT:-anime2}"
+FILES="${DEPLOY_FILES:-docker-compose.yml:docker-compose.headless.yml:docker-compose.hub.yml:docker-compose.anime.yml:docker-compose.ffmpeg.yml:docker-compose.translator.yml:docker-compose.player.yml:docker-compose.nginx-conf.yml}"
+HEALTH_URL="${HUB_HEALTH_URL:-http://anime2-hub:8095/health}"
+CURL="${PIPELINE_CURL:-curl}"
+INITIAL_DELAY="${RESTART_INITIAL_DELAY:-8}"
+HEALTH_TRIES="${RESTART_HEALTH_TRIES:-60}"
+POLL_DELAY="${RESTART_POLL_DELAY:-2}"
+
+file_args=""
+IFS=':' read -r -a _files <<< "$FILES"
+for _f in "${_files[@]}"; do
+  [ -n "$_f" ] || continue
+  file_args="$file_args -f $_f"
+done
+
+if ! "$DOCKER" run -d --rm --entrypoint sh \
+      -v /var/run/docker.sock:/var/run/docker.sock \
+      -v "$STACK_DIR:$STACK_DIR" -w "$STACK_DIR" \
+      docker:27-cli -c "sleep 3; docker compose -p $PROJECT --project-directory $STACK_DIR --env-file $STACK_DIR/.env$file_args up -d --no-deps --force-recreate hub" >/dev/null; then
+  log "could not schedule the hub recreate"
+  exit 1
+fi
+log "hub recreate scheduled (project $PROJECT, stack $STACK_DIR)"
+
+sleep "$INITIAL_DELAY"
+for _ in $(seq 1 "$HEALTH_TRIES"); do
+  if "$CURL" -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
+    log "hub healthy at $HEALTH_URL"
+    exit 0
+  fi
+  sleep "$POLL_DELAY"
+done
+log "hub did not become healthy at $HEALTH_URL"
+exit 1

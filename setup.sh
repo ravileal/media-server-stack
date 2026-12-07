@@ -646,7 +646,7 @@ if [ "$HUB" = "1" ]; then
   if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
     PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
   fi
-  PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker}"
+  PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
   export PIPELINE_FLAVORS
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy --pipelines "$PIPELINE_FLAVORS")

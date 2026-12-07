@@ -1,0 +1,125 @@
+#!/bin/bash
+# Contract of pipeline-sync-stack.sh with fake git/docker and a stub restart:
+# clone -> sync files -> render -> rebuild executor image -> restart script.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/pipeline-sync-stack.sh"
+RUN_ID="evt-sync-1"
+URL="https://github.com/ravileal/media-server-stack.git"
+SHA=$(printf 'a%.0s' {1..40})
+ART_SRC=$(jq -nc --arg run_id "$RUN_ID" --arg url "$URL" --arg sha "$SHA" \
+  '{kind:"source", ref:$url, commit:$sha, run_id:$run_id, pipeline:"media-stack"}')
+FAILS=0; CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+[ -x "$SCRIPT" ] || { printf 'FAIL - %s missing or not executable\n' "$SCRIPT"; exit 1; }
+
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-sync-stack-test.XXXXXX")
+trap 'rm -rf "$STATE"' EXIT
+mkdir -p "$STATE/bin"
+export FAKE_STATE="$STATE"
+
+cat >"$STATE/bin/git" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/git-argv.log"
+if [ "${1:-}" = "clone" ]; then
+  if [ -e "$state/fail-clone" ]; then
+    echo "fake git: clone failed" >&2
+    exit 1
+  fi
+  dest="${!#}"
+  mkdir -p "$dest/executor/scripts" "$dest/scripts"
+  printf 'synced-script\n' >"$dest/executor/scripts/newcmd.sh"
+  printf 'compose-hub\n' >"$dest/docker-compose.hub.yml"
+  printf '{"topics":{}}\n' >"$dest/scripts/events.json"
+  cat >"$dest/scripts/events-render.py" <<'PY'
+import sys
+print("args:" + " ".join(sys.argv[1:]))
+with open(sys.argv[2], "w") as f:
+    f.write('{"rendered":true}\n')
+PY
+  exit 0
+fi
+if [ "${1:-}" = "-C" ]; then
+  exit 0
+fi
+exit 0
+EOF
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/docker-argv.log"
+if [ "${1:-}" = "build" ]; then
+  echo build >>"$state/calls.log"
+  exit 0
+fi
+exit 0
+EOF
+cat >"$STATE/restart-stub.sh" <<'EOF'
+#!/bin/bash
+echo "restart-called STACK_DIR=${STACK_DIR:-}" >>"$FAKE_STATE/calls.log"
+exit 0
+EOF
+chmod +x "$STATE/bin/git" "$STATE/bin/docker" "$STATE/restart-stub.sh"
+
+STACK="$STATE/stack"
+OUT="$STATE/out"; ERR="$STATE/err"; RC=0
+run_sync() {
+  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"; : >"$STATE/calls.log"
+  rm -f "$STATE/fail-clone"
+  rm -rf "$STACK"
+  mkdir -p "$STACK/executor/scripts"
+  set +e
+  (
+    unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
+      STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP
+    for a in "$@"; do
+      case "$a" in
+        fail-clone) touch "$STATE/fail-clone" ;;
+        *) export "$a" ;;
+      esac
+    done
+    export PATH="$STATE/bin:$PATH"
+    export PIPELINE_DOCKER="$STATE/bin/docker"
+    export PIPELINE_GIT="$STATE/bin/git"
+    export PIPELINE_RESTART_SCRIPT="$STATE/restart-stub.sh"
+    export STACK_DIR="$STACK"
+    bash "$SCRIPT"
+  ) >"$OUT" 2>"$ERR"
+  RC=$?
+  set -e
+}
+
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "ok: exit 0"; else fail "ok: exit $RC ($(cat "$ERR"))"; fi
+if grep -Fxq "synced-script" "$STACK/executor/scripts/newcmd.sh" 2>/dev/null; then
+  ok "ok: executor scripts synced"
+else
+  fail "ok: scripts not synced"
+fi
+if grep -Fxq '{"rendered":true}' "$STACK/events.json" 2>/dev/null; then
+  ok "ok: events.json rendered into the stack"
+else
+  fail "ok: rendered events missing"
+fi
+if grep -Fq "build" "$STATE/calls.log"; then ok "ok: executor image rebuilt"; else fail "ok: image build missing"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then ok "ok: restart script invoked"; else fail "ok: restart not invoked"; fi
+
+run_sync
+if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
+
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" fail-clone
+if [ "$RC" = 1 ]; then ok "clone-fail: exit 1"; else fail "clone-fail: exit $RC"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then fail "clone-fail: restart ran"; else ok "clone-fail: restart never ran"; fi
+
+printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
+[ "$FAILS" -eq 0 ] || exit 1
