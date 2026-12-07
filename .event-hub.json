@@ -1,0 +1,639 @@
+{
+  "version": 1,
+  "namespace": "anime2",
+  "topics": {
+    "airing.scan": {
+      "description": "Scheduled airing scan: the hub asks the api to refresh airing state and the next episode",
+      "subscribers": [
+        {
+          "name": "anime-tracker-airing",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/airing.scan",
+          "max_attempts": 3,
+          "backoff_ms": 5000,
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "download.completed": {
+      "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
+      "subscribers": [
+        {
+          "name": "anime-tracker-api",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/download.completed",
+          "max_attempts": 5,
+          "backoff_ms": 2000,
+          "timeout_ms": 30000
+        }
+      ]
+    },
+    "download.files-selected": {
+      "description": "Files of a torrent pack selected by the user; the executor applies them in Transmission",
+      "subscribers": [
+        {
+          "name": "transmission-select-files",
+          "kind": "command",
+          "command": "transmission-select-files",
+          "max_attempts": 5,
+          "backoff_ms": 30000,
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "download.progress": {
+      "description": "Progress snapshot of the torrents in flight, sampled by the command `anime-download-progress` while this topic has a consumer (declared subscriber or live SSE). Nobody here = nobody sampling: the tick exits without asking the client.",
+      "subscribers": []
+    },
+    "download.progress.tick": {
+      "description": "Clock of the progress sampler: the activity `download-progress-tick` publishes here every 15 s and the command decides whether anyone is listening on `download.progress`",
+      "subscribers": [
+        {
+          "name": "anime-download-progress",
+          "kind": "command",
+          "command": "anime-download-progress",
+          "max_attempts": 3,
+          "backoff_ms": 5000,
+          "timeout_ms": 30000,
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "download.progress"
+            },
+            {
+              "kind": "stream",
+              "topic": "download.progress"
+            }
+          ]
+        }
+      ]
+    },
+    "download.queued": {
+      "description": "Release accepted by anime-tracker and queued for the download client (anime-tracker publishes it; the subscriber adds the torrent)",
+      "subscribers": [
+        {
+          "name": "transmission-add",
+          "kind": "command",
+          "command": "transmission-add",
+          "max_attempts": 5,
+          "backoff_ms": 30000,
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "episode.grabbed": {
+      "description": "Episode grabbed by Sonarr (Grab) — things that run on grab, with the download starting",
+      "subscribers": []
+    },
+    "file.removed": {
+      "description": "Episode file removed (EpisodeFileDelete)",
+      "subscribers": [
+        {
+          "name": "transmission-remove",
+          "kind": "command",
+          "command": "transmission-remove",
+          "max_attempts": 5,
+          "backoff_ms": 30000,
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "file.renamed": {
+      "description": "File renamed by Sonarr (Rename)",
+      "subscribers": []
+    },
+    "import.tick": {
+      "description": "Clock of the progressive import: the activity `progressive-import-tick` publishes here every 20 s, always active; the command does ONE pass and returns one event per imported episode on stdout, published by the hub through the declared outputs",
+      "subscribers": []
+    },
+    "media.added": {
+      "description": "Series added in Sonarr (SeriesAdd)",
+      "subscribers": []
+    },
+    "media.imported": {
+      "description": "Media imported in Sonarr (Download/Upgrade)",
+      "subscribers": [
+        {
+          "name": "translator",
+          "kind": "webhook",
+          "url": "http://translator:8080/events",
+          "max_attempts": 4,
+          "backoff_ms": 5000
+        }
+      ]
+    },
+    "series.removed": {
+      "description": "Series removed from Sonarr (SeriesDelete)",
+      "subscribers": []
+    },
+    "subtitle.status": {
+      "description": "Subtitle translation result (translator)",
+      "subscribers": [
+        {
+          "name": "api-subtitle-status",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/subtitle.status",
+          "max_attempts": 5,
+          "backoff_ms": 30000,
+          "timeout_ms": 30000
+        }
+      ]
+    },
+    "torrent.watchdog.tick": {
+      "description": "Relogio do vigia de torrent: a atividade `torrent-watchdog-tick` publica aqui a cada 60 s enquanto ha download em voo; com a fila vazia a api pausa a atividade e o hub para de bater",
+      "subscribers": [
+        {
+          "name": "anime-tracker-watchdog",
+          "kind": "webhook",
+          "url": "http://anime-tracker:8481/api/v1/events/torrent.watchdog.tick",
+          "max_attempts": 3,
+          "backoff_ms": 5000,
+          "timeout_ms": 120000
+        }
+      ]
+    },
+    "unclassified": {
+      "description": "Event received on /ingest with no route in the table",
+      "subscribers": []
+    },
+    "pipeline.deployable": {
+      "description": "Captured artifact ready to deploy: the subscriber pulls the published image of one service and recreates only it",
+      "subscribers": []
+    },
+    "pipeline.requested": {
+      "description": "Clock of the deploy pipeline: the activity `pipeline-poll` publishes here every 15 min",
+      "subscribers": []
+    },
+    "pipeline.run.finished": {
+      "description": "Observability only: the pipeline engine publishes the final status/error here; no subscriber consumes it",
+      "subscribers": []
+    }
+  },
+  "activities": [
+    {
+      "slug": "airing-scan",
+      "name": "Airing scan",
+      "topic": "airing.scan",
+      "schedule": {
+        "kind": "interval",
+        "interval_minutes": 30
+      },
+      "description": "Every 30 minutes the api refreshes which tracked series are airing and when the next episode lands",
+      "payload": {
+        "reason": "schedule"
+      }
+    },
+    {
+      "slug": "torrent-watchdog-tick",
+      "name": "Anime torrent watchdog tick",
+      "topic": "torrent.watchdog.tick",
+      "schedule": {
+        "kind": "interval",
+        "interval_seconds": 60
+      },
+      "description": "A cada 60 s, enquanto ha download em voo, a api do anime sonda os peers de cada torrent e troca o que ninguem semeia; a propria api pausa esta atividade com a fila vazia e o grab a retoma",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "anime",
+        "download"
+      ]
+    },
+    {
+      "slug": "download-progress-tick",
+      "name": "Anime download progress tick",
+      "topic": "download.progress.tick",
+      "schedule": {
+        "kind": "interval",
+        "interval_seconds": 15
+      },
+      "description": "Every 15 s: the sampler command reads the download client and republishes a snapshot on `download.progress` — only while that topic has a consumer",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "anime",
+        "download"
+      ]
+    },
+    {
+      "slug": "pipeline-poll",
+      "name": "Pipeline poll",
+      "schedule": {
+        "kind": "interval",
+        "interval_minutes": 15
+      },
+      "description": "Every 15 min: the pipeline engine runs the anime-tracker pipeline in remote mode (registry image, then deploy)",
+      "action": "run_pipeline",
+      "pipeline": "anime-tracker",
+      "payload": {
+        "mode": "remote",
+        "reason": "schedule"
+      },
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "slug": "pipeline-poll-local",
+      "name": "Pipeline poll local",
+      "schedule": {
+        "kind": "interval",
+        "interval_minutes": 15
+      },
+      "description": "Every 15 min: the pipeline engine runs the anime-tracker-local stages in order (capture, deploy)",
+      "action": "run_pipeline",
+      "pipeline": "anime-tracker-local",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "slug": "telegram-monitor-poll",
+      "name": "Telegram monitor poll",
+      "schedule": {
+        "kind": "interval",
+        "interval_seconds": 600
+      },
+      "description": "Every 10 min: run the Telegram offers monitor; its dedupe/out state persists in the stage data_dir",
+      "action": "run_pipeline",
+      "pipeline": "telegram-monitor",
+      "payload": {
+        "reason": "schedule"
+      },
+      "tags": [
+        "telegram"
+      ]
+    }
+  ],
+  "pipelines": [
+    {
+      "slug": "anime-tracker",
+      "name": "Anime tracker",
+      "description": "Um pipeline, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build)",
+      "stages": [
+        {
+          "name": "capture-remote",
+          "command": "pipeline-capture",
+          "timeout_ms": 60000,
+          "env": [
+            "PIPELINE_IMAGE",
+            "PIPELINE_NAME",
+            "DEPLOY_REGISTRY",
+            "DEPLOY_REGISTRY_USER",
+            "DEPLOY_REGISTRY_TOKEN"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "when": {
+            "mode": "remote"
+          }
+        },
+        {
+          "name": "capture-local",
+          "command": "pipeline-capture-local",
+          "timeout_ms": 60000,
+          "docker": true,
+          "env": [
+            "DEPLOY_IMAGE",
+            "LOCAL_IMAGE",
+            "LOCAL_IMAGE_CANDIDATES",
+            "PIPELINE_NAME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "when": {
+            "mode": "local"
+          }
+        },
+        {
+          "name": "checkout",
+          "command": "pipeline-source-github",
+          "timeout_ms": 60000,
+          "env": [
+            "REPO_URL",
+            "SOURCE_REF",
+            "SOURCE_CHECKOUT",
+            "GITHUB_TOKEN",
+            "PIPELINE_NAME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "gates",
+          "command": "pipeline-gates",
+          "timeout_ms": 1800000,
+          "max_attempts": 1,
+          "docker": true,
+          "env": [
+            "PIPELINE_NAME",
+            "GITHUB_TOKEN",
+            "PIPELINE_GATES_IMAGE",
+            "PIPELINE_GATES_GIT_IMAGE",
+            "PIPELINE_GATES_VOLUME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "depends_on": [
+            "checkout"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "build",
+          "command": "pipeline-build",
+          "timeout_ms": 600000,
+          "max_attempts": 1,
+          "docker": true,
+          "env": [
+            "BUILD_CONTEXT",
+            "BUILD_DOCKERFILE",
+            "BUILD_TAG",
+            "PIPELINE_NAME",
+            "GITHUB_TOKEN"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "depends_on": [
+            "gates"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "deploy",
+          "command": "deploy",
+          "timeout_ms": 900000,
+          "docker": true,
+          "env": [
+            "DEPLOY_PROJECT",
+            "DEPLOY_SERVICE",
+            "DEPLOY_DIR",
+            "DEPLOY_FILES",
+            "DEPLOY_STACK_DIR",
+            "DEPLOY_REGISTRY",
+            "DEPLOY_REGISTRY_USER",
+            "DEPLOY_REGISTRY_TOKEN",
+            "INGRESS_TRACKER_ALIAS",
+            "INGRESS_NETWORK",
+            "DEPLOY_HEALTH_URL",
+            "DEPLOY_HEALTH_RETRIES",
+            "DEPLOY_HEALTH_DELAY",
+            "DEPLOY_PRUNE_OLD_IMAGES",
+            "DEPLOY_KEEP_PREVIOUS_IMAGES",
+            "DEPLOY_USE_ARTIFACT"
+          ],
+          "depends_on": [
+            "capture-remote",
+            "capture-local",
+            "build"
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "anime-tracker-local",
+      "name": "Anime tracker local",
+      "description": "Usa imagem ja construida no daemon local e atualiza um servico",
+      "enabled": false,
+      "stages": [
+        {
+          "name": "capture",
+          "command": "pipeline-capture-local",
+          "timeout_ms": 60000,
+          "docker": true,
+          "env": [
+            "DEPLOY_IMAGE",
+            "LOCAL_IMAGE",
+            "LOCAL_IMAGE_CANDIDATES",
+            "PIPELINE_NAME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ]
+        },
+        {
+          "name": "deploy",
+          "command": "deploy",
+          "timeout_ms": 900000,
+          "docker": true,
+          "env": [
+            "DEPLOY_PROJECT",
+            "DEPLOY_SERVICE",
+            "DEPLOY_DIR",
+            "DEPLOY_FILES",
+            "DEPLOY_STACK_DIR",
+            "DEPLOY_REGISTRY",
+            "DEPLOY_REGISTRY_USER",
+            "DEPLOY_REGISTRY_TOKEN",
+            "INGRESS_TRACKER_ALIAS",
+            "INGRESS_NETWORK",
+            "DEPLOY_HEALTH_URL",
+            "DEPLOY_HEALTH_RETRIES",
+            "DEPLOY_HEALTH_DELAY"
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "media-stack",
+      "name": "Media stack",
+      "description": "Sincroniza scripts e config deste repo para o stack anime2, reconstroi o executor e reinicia o hub",
+      "stages": [
+        {
+          "name": "checkout",
+          "command": "pipeline-source-github",
+          "timeout_ms": 120000,
+          "env": [
+            "SOURCE_REF",
+            "SOURCE_CHECKOUT",
+            "GITHUB_TOKEN",
+            "PIPELINE_NAME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "sync",
+          "command": "pipeline-sync-stack",
+          "timeout_ms": 900000,
+          "docker": true,
+          "env": [
+            "PIPELINE_NAME",
+            "GITHUB_TOKEN",
+            "PIPELINE_DOCKER",
+            "PIPELINE_GIT",
+            "STACK_DIR",
+            "PIPELINE_STACK_RENDER_ARGS",
+            "DEPLOY_PROJECT",
+            "DEPLOY_FILES",
+            "HUB_HEALTH_URL"
+          ],
+          "depends_on": [
+            "checkout"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "event-hub",
+      "name": "Event hub",
+      "description": "Checkout + cargo test + build da imagem do hub + recreate no anime2",
+      "stages": [
+        {
+          "name": "checkout",
+          "command": "pipeline-source-github",
+          "timeout_ms": 120000,
+          "env": [
+            "SOURCE_REF",
+            "SOURCE_CHECKOUT",
+            "GITHUB_TOKEN",
+            "PIPELINE_NAME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "gates",
+          "command": "pipeline-cargo-gates",
+          "timeout_ms": 1800000,
+          "docker": true,
+          "env": [
+            "PIPELINE_NAME",
+            "GITHUB_TOKEN",
+            "PIPELINE_DOCKER",
+            "PIPELINE_CARGO_IMAGE",
+            "PIPELINE_GATES_GIT_IMAGE",
+            "PIPELINE_GATES_VOLUME"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "depends_on": [
+            "checkout"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "build",
+          "command": "pipeline-build",
+          "timeout_ms": 900000,
+          "docker": true,
+          "env": [
+            "PIPELINE_NAME",
+            "GITHUB_TOKEN"
+          ],
+          "outputs": [
+            {
+              "kind": "event",
+              "topic": "pipeline.deployable"
+            }
+          ],
+          "depends_on": [
+            "gates"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        },
+        {
+          "name": "restart",
+          "command": "pipeline-restart-hub",
+          "timeout_ms": 300000,
+          "docker": true,
+          "env": [
+            "STACK_DIR",
+            "DEPLOY_PROJECT",
+            "DEPLOY_FILES",
+            "HUB_HEALTH_URL",
+            "PIPELINE_DOCKER",
+            "PIPELINE_CURL",
+            "EXPECT_IMAGE"
+          ],
+          "depends_on": [
+            "build"
+          ],
+          "when": {
+            "mode": "gated"
+          }
+        }
+      ]
+    },
+    {
+      "slug": "telegram-monitor",
+      "name": "Telegram monitor",
+      "description": "Scrapes public Telegram channels for deals matching produtos.json rules and notifies new matches",
+      "stages": [
+        {
+          "name": "monitor",
+          "command": "telegram-monitor",
+          "timeout_ms": 600000,
+          "max_attempts": 1,
+          "data_dir": "/opt/stacks/anime2/telegram-monitor/data",
+          "env": [
+            "TELEGRAM_BOT_TOKEN",
+            "TELEGRAM_ALLOWED_USER_ID",
+            "TELEGRAM_ALERT_TOKEN",
+            "TELEGRAM_ALERT_CHAT"
+          ]
+        }
+      ]
+    }
+  ]
+}
