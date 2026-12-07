@@ -650,9 +650,6 @@
               "gates"
             ],
             "env": [
-              "BUILD_CONTEXT",
-              "BUILD_DOCKERFILE",
-              "BUILD_TAG",
               "PIPELINE_NAME",
               "GITHUB_TOKEN"
             ],
