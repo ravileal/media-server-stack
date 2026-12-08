@@ -1,20 +1,21 @@
-# Override OPCIONAL: event-hub (hub de events por webhook).
+# Override OPCIONAL: Nervature (hub de events por webhook; alias legado: event-hub).
 #
 # Aplicado pelo setup.sh somente com HUB=1 — o $COMPOSE_F passa a incluir este file,
 # entao todo uso do compose abaixo herda o service.
 #
-# A image e construida a partir do projeto do hub (default $HOME/projects/event-hub,
-# trocavel com HUB_DIR no .env) porque o codigo do hub nao mora neste repo.
+# A image e construida a partir do projeto do hub (default $HOME/projects/nervature,
+# com fallback para $HOME/projects/event-hub; trocavel com HUB_DIR no .env) porque o
+# codigo do hub nao mora neste repo.
 #
 # Sem portas publicadas: o acesso na LAN e pelo nginx (Host: hub.localhost, route no
 # nginx.conf / nginx.conf.jellyfin) e o consumo entre containers e pelo name `hub`.
 
 services:
   hub:
-    image: ${HUB_IMAGE:-event-hub:local}
+    image: ${HUB_IMAGE:-nervature:local}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
-    command: ["--db", "/data/event-hub.db", "--port", "8095", "--retention-days", "30",
+    command: ["--db", "/data/nervature.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
               "--executor-image", "${HUB_EXECUTOR_IMAGE:-hub-executor:local}",

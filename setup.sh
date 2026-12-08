@@ -287,7 +287,12 @@ if [ "$STACK" = "jellyfin" ] && [ "$HUB" != "1" ]; then
   HUB=1
   echo "   STACK=jellyfin: HUB=1 implicado (o refresh da biblioteca e' o command jellyfin-refresh)"
 fi
-HUB_DIR="${HUB_DIR:-$HOME/projects/event-hub}"
+HUB_DIR="${HUB_DIR:-$HOME/projects/nervature}"
+# Alias de diretorio: quem ainda so tem o checkout com o nome antigo continua funcionando
+# sem precisar setar HUB_DIR no .env. O caminho novo tem preferencia quando existe.
+if [ ! -d "$HUB_DIR" ] && [ -d "$HOME/projects/event-hub" ]; then
+  HUB_DIR="$HOME/projects/event-hub"
+fi
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
@@ -304,7 +309,7 @@ esac
 # credencial). O default acompanha a ULTIMA tag publicada; uma tag que nao existe no GHCR nao falha
 # aqui — ela vira `not found` no meio do `compose up`, longe do arquivo que a prometeu. Por isso o
 # job `journey` do e2e.yml valida a tag com `docker manifest inspect` antes de puxar. O build a
-# partir do FONTE local segue disponivel com HUB_IMAGE=event-hub:local (o codigo mora em HUB_DIR).
+# partir do FONTE local segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
 # 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
@@ -312,12 +317,13 @@ esac
 # 1.13.1 e' a ultima tag do CODIGO, mas a imagem publicada no GHCR foi buildada antes de
 # `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
 # preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
-# HUB_IMAGE=event-hub:local (o .env preserva a escolha entre rodadas quando ela e' tag local).
+# HUB_IMAGE=nervature:local (o .env preserva a escolha entre rodadas quando ela e' tag local;
+# `event-hub:local` segue como alias da mesma imagem por uma release).
 # >>> hub-image-env >>>
 HUB_VERSION="${HUB_VERSION:-1.13.1}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
-# `event-hub:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
-# referencia de registro (com "/", ex.: ghcr.io/ravileal/event-hub:1.13.1) NAO e' lida de volta,
+# `nervature:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
+# referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.13.1) NAO e' lida de volta,
 # senao bumpar HUB_VERSION aqui no script nunca teria efeito.
 if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
   _hub_image_env="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
@@ -327,7 +333,7 @@ if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
   esac
 fi
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
-HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/event-hub:${HUB_VERSION}}"
+HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
 # <<< hub-image-env <<<
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
 
@@ -403,7 +409,7 @@ case "$DEPLOY_AUTO" in
 esac
 export DEPLOY_AUTO
 
-# O stack ao vivo usa HUB_IMAGE=event-hub:local (build do fonte) enquanto o release publicado
+# O stack ao vivo usa HUB_IMAGE=nervature:local (build do fonte) enquanto o release publicado
 # nao tiver --executor-stack-dir. Um build local feito de um checkout com mudancas nao commitadas
 # nao corresponde a commit nenhum; avisa (nao falha) para a imagem nao virar um artefato sem
 # origem quando o pipeline esta ligado.
@@ -646,6 +652,8 @@ if [ "$HUB" = "1" ]; then
   if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
     PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
   fi
+  # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o
+  # nome do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
   PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
   export PIPELINE_FLAVORS
   if [ "$DEPLOY_AUTO" = "1" ]; then
@@ -1504,11 +1512,11 @@ PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
 PROXY_IP_RANGE=$PROXY_IP_RANGE
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
-# image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default event-hub:local
+# image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default nervature:local
 # para quando roda avulso, e sem esta linha um docker compose up -d depois do setup subiria por
 # engano uma image local antiga — hub sem --executor-scripts, entrega em 64. O setup reescreve
 # esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta — EXCECAO: quando o
-# .env guarda uma tag LOCAL (sem "/", ex.: event-hub:local), ela e' preservada de proposito
+# .env guarda uma tag LOCAL (sem "/", ex.: nervature:local), ela e' preservada de proposito
 # (build do fonte entre rodadas) e o bump de versao nao a substitui.
 HUB_IMAGE=$HUB_IMAGE
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
@@ -2012,7 +2020,7 @@ PREPARE_IMAGES=1
 [ "$PREPARE_IMAGES" = "1" ] && [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com HUB=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 # HUB_IMAGE com "/" e' referencia de registro/namespace (ex.: ghcr.io/owner/img:tag):
-# nesse caso a image ja' esta publicada e so' fazemos o pull. Sem "/" (ex.: event-hub:local)
+# nesse caso a image ja' esta publicada e so' fazemos o pull. Sem "/" (ex.: nervature:local)
 # mantemos o build local a partir de HUB_DIR.
 # CARGO_BUILD_JOBS limita os jobs paralelos do cargo: sem isso o build do hub
 # dentro do Docker pega todos os nucleos e trava o uso interativo da maquina.
@@ -2073,7 +2081,7 @@ PY
     hub_help="$(docker run --rm "$HUB_IMAGE" --help 2>/dev/null || true)"
     case "$hub_help" in
       *--executor-scripts*) ;;
-      *) echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=event-hub:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1 ;;
+      *) echo "ERRO: a image do hub '$HUB_IMAGE' nao conhece HUB_EXECUTOR_SCRIPTS/--executor-scripts e a do executor nao tem script embutido: nenhum command rodaria. Use HUB_IMAGE=nervature:local (build do fonte) ou uma versao publicada do hub com esse suporte." >&2; exit 1 ;;
     esac
   fi
   # DEPLOY_AUTO=1: a etapa deploy do pipeline passa pelo `--executor-stack-dir` (o hub entrega ao
@@ -2083,7 +2091,7 @@ PY
     hub_help="${hub_help:-$(docker run --rm "$HUB_IMAGE" --help 2>/dev/null || true)}"
     case "$hub_help" in
       *--executor-stack-dir*) ;;
-      *) echo "ERRO: a image do hub '$HUB_IMAGE' e' antiga demais para o pipeline de deploy (nao conhece --executor-stack-dir) e entraria em restart loop. Use HUB_IMAGE=event-hub:local (build do fonte) ou um release publicado mais novo." >&2; exit 1 ;;
+      *) echo "ERRO: a image do hub '$HUB_IMAGE' e' antiga demais para o pipeline de deploy (nao conhece --executor-stack-dir) e entraria em restart loop. Use HUB_IMAGE=nervature:local (build do fonte) ou um release publicado mais novo." >&2; exit 1 ;;
     esac
   fi
 fi
