@@ -28,6 +28,7 @@ services:
               # SAIR do cache — sem isto o banco guarda o subscriber antigo e a entrega
               # impossivel (translator/jellyfin num flavor sem eles) segue tentando pra sempre.
               "--config-prune",
+              "--stream-journal-path", "/data/stream-journal.jsonl",
               # mesh (opt-in): identity + token shared with the host hub instance
               # (token in .env as MESH_TOKEN; public URL is the docker-internal name).
               "--mesh-name", "anime2-hub",
@@ -106,7 +107,10 @@ services:
               # container: chegam apenas as etapas que as declaram em stage.env, resolvidas do
               # ambiente do proprio hub (que ainda recebe os dois via `environment:` abaixo).
               "--executor-env", "PIPELINE_IMAGE",
-              "--executor-env", "DEPLOY_REGISTRY"]
+              "--executor-env", "DEPLOY_REGISTRY",
+              # limites de recurso por container executor (0 = sem limite)
+              "--executor-memory-mb", "${HUB_EXECUTOR_MEMORY_MB:-0}",
+              "--executor-cpus", "${HUB_EXECUTOR_CPUS:-0}"]
     environment:
       # URL do stack (na mesma network do hub); a key do Sonarr, a do Jellyfin
       # (usada pelo command jellyfin-refresh), o token do Plex (plex-refresh) e os usuarios
