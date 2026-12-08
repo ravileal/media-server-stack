@@ -365,8 +365,8 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     ANIME_IMAGE: process.env.JOURNEY_API_IMAGE || process.env.ANIME_IMAGE || 'anime-tracker-api:local',
     ANIME_DIR: path.resolve(sourceDir, '..', 'anime-tracker'),
     // The local player build, so a run never pulls a release just to prove the click.
-    PLAYER_IMAGE: process.env.JOURNEY_PLAYER_IMAGE || 'liveplay',
-    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'source',
+    PLAYER_IMAGE: process.env.JOURNEY_PLAYER_IMAGE || 'ghcr.io/ravileal/liveplay',
+    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'v0.6.3',
     PLAYER_TOKEN: '',
   });
   const compose = new DockerComposeEnvironment(stackDir, COMPOSE_FILES)

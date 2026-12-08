@@ -106,3 +106,7 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
   - [x] Fix 3 — done — GREEN medido: source 82/82, capture 45/45, capture-local 39/39, deploy 59/59, todos exit 0; `bash -n` e `git diff --check` sem saída; relatório de fix e commit com paths explícitos
 - [x] Task 4 — done — build e consumo pelo deploy (media-stack) — prova: `bash executor/tests/pipeline-build.test.sh` 19/19, `bash executor/tests/deploy.test.sh` 68/68, suites de capture/source verdes; commit `feat(pipeline): build from source and deploy the artifact image`
 - [x] Task 5 — done — declaração no render (media-stack) — prova: `python3 -m unittest scripts/tests/test_events_render.py` 9/9, `--deploy` declara `anime-tracker`, `anime-tracker-source`, `anime-tracker-local` com stages/envs exatos; `--pipelines` filtra; `DEPLOY_AUTO=0` byte-idêntico; suítes deploy/capture/local/source/build verdes
+
+# Jornada local / pre-push (media-stack)
+
+- [x] Jornada do hook de pre-push — done — causa raiz: defaults de `JOURNEY_PLAYER_IMAGE`/`JOURNEY_PLAYER_VERSION` no `scripts/journey-lib/env.mjs` apontavam para tags inexistentes (`liveplay:source`, `ghcr.io/ravileal/liveplay:source`), e a rota `anime.localhost` via `hub:9381` derrubava o wait do nginx num hub sem gate. Prova: `bash scripts/ci-local.sh journey` sem env externo → `JOURNEY PASS 7/7`, `== ok: passou com o uid do runner ==`.
