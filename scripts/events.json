@@ -317,7 +317,7 @@
         "subscribers": []
       },
       "download.progress.tick": {
-        "description": "Clock of the progress sampler: the activity `download-progress-tick` publishes here every 15 s and the command decides whether anyone is listening on `download.progress`",
+        "description": "Clock of the progress sampler: the activity `download-progress-tick` publishes here every 3 s and the command decides whether anyone is listening on `download.progress`",
         "subscribers": [
           {
             "name": "anime-download-progress",
@@ -363,7 +363,7 @@
         "slug": "download-progress-tick",
         "name": "Anime download progress tick",
         "topic": "download.progress.tick",
-        "description": "Every 15 s: the sampler command reads the download client and republishes a snapshot on `download.progress` — only while that topic has a consumer",
+        "description": "Every 3 s: the sampler command reads the download client and republishes a snapshot on `download.progress` — only while that topic has a consumer",
         "action": "publish_event",
         "payload": {
           "reason": "schedule"
@@ -374,7 +374,7 @@
         ],
         "schedule": {
           "kind": "interval",
-          "interval_seconds": 15
+          "interval_seconds": 3
         }
       }
     ],
