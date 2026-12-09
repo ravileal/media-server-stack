@@ -61,7 +61,7 @@ const CHECKS = path.join(HERE, 'e2e-anime-checks.sh');
 const POINTER_NAME = 'e2e-current.json';
 
 /** Os flags que o RUN 2 deixa o `.env` responder (o resto continua vindo do ambiente). */
-const FLAGS_FROM_ENV_FILE = ['ANIME', 'HUB', 'SABLIER', 'PROXY', 'PTBR_SUBS', 'STACK'];
+const FLAGS_FROM_ENV_FILE = ['ANIME', 'HUB', 'PROXY', 'PTBR_SUBS', 'STACK'];
 
 const log = (msg) => console.log(msg);
 const step = (msg) => console.log(`\n== ${msg}`);
@@ -471,7 +471,6 @@ async function main() {
     STACK: process.env.E2E_STACK || 'jellyfin',
     ANIME: '1',
     HUB: '1',
-    SABLIER: '0',
     PROXY: '0',
     PTBR_SUBS: '0',
     COMPOSE_PROJECT_NAME: project,

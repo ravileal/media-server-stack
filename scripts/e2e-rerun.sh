@@ -12,11 +12,10 @@
 #          monitor=future, plex claimado se E2E_PLEX_CLAIM; a licenca BR nao e' mais testada
 #          aqui — virou o command license-br, coberto pelo RUN 4)
 #   RUN 4  events (e2e-events.sh: Sonarr -> /ingest -> hub -> consumidores)
-#   RUN 5  sablier (e2e-sablier.sh: escala para zero com cold start e expiracao)
-#   RUN 6  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha
+#   RUN 5  estado (e2e-estado.sh: rotas de LAN, conf gerado, netns, hub sem falha
 #          permanente, stack vivo intacto)
 #
-# Roda a configuracao de casa por default: STACK=jellyfin, HUB=1, PROXY=1, SABLIER=1, PTBR_SUBS=1.
+# Roda a configuracao de casa por default: STACK=jellyfin, HUB=1, PROXY=1, PTBR_SUBS=1.
 # E2E_STACK=plex volta pro flavor Plex (exige E2E_PLEX_CLAIM).
 #
 # Inclui a vpn de verdade (transmission espera vpn healthy via depends_on) —
@@ -24,7 +23,7 @@
 #
 # Uso: scripts/e2e-rerun.sh          (commite suas mudancas antes — testa o HEAD)
 #      E2E_KEEP=1 scripts/e2e-rerun.sh   (preserva o stack no fim p/ inspecao)
-# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / HUB / PROXY / SABLIER / PTBR_SUBS
+# Env: E2E_TIMEOUT (default 1200s p/ cada run) / E2E_STACK / HUB / PROXY / PTBR_SUBS
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,7 +36,7 @@ COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-e2e-rerun}"
 
 # Portas LIVRES: os defaults (8080/32561/32401) sao exatamente os de um e2e vivo na mesma
 # maquina. Com o stack de casa de pe' o nginx do clone nao conseguia bindar ("Bind for
-# 0.0.0.0:8080 failed: port is already allocated") e, pior, as checagens dos RUN 4/5/6 liam o
+# 0.0.0.0:8080 failed: port is already allocated") e, pior, as checagens dos RUN 4/5 liam o
 # stack VIVO pela mesma porta — dando falso negativo (chave de um, Sonarr do outro) e falso
 # positivo (passava sem o clone ter subido). Agora o harness escolhe porta livre.
 porta_livre() { # porta_livre <base>
@@ -136,14 +135,13 @@ trap cleanup EXIT
 # Isolamento do e2e: nomes e portas vem do repo (antes o compose era reescrito a mao
 # aqui, e qualquer sincronizacao do repo apagava a isolação).
 
-# O harness rodava SEM flavor (default plex) e SEM os opt-ins: hub, sablier e tradutor ficavam
+# O harness rodava SEM flavor (default plex) e SEM os opt-ins: hub e tradutor ficavam
 # fora do teste — foi assim que o hub em crash-loop (events.json nao copiado), as entregas por
 # command em permanent_failure (ApiKey nao chegava ao executor) e o 502 do seerr passaram.
 # Agora roda a MESMA configuracao que o stack de casa usa. E2E_STACK=plex volta pro flavor Plex.
 export STACK="${E2E_STACK:-jellyfin}"
 export HUB="${HUB:-1}"
 export PROXY="${PROXY:-1}"
-export SABLIER="${SABLIER:-1}"
 export PTBR_SUBS="${PTBR_SUBS:-1}"
 export JELLYFIN_HTTP_PORT="${JELLYFIN_HTTP_PORT:-$(porta_livre 8097)}"
 export JELLYFIN_PORT=8096
@@ -236,7 +234,7 @@ fi
 # Com as flags exportadas no ambiente o harness mascarava justamente o caminho do .env.
 # SONARR_BASE entra na mesma lista: a linha 99 a exporta pro script inteiro, entao sem tira-la
 # o setup a acha no ambiente e a leitura do .env (o fix 637d0f9) nunca roda nesta rodada.
-if run_setup 2 "env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS -u SONARR_BASE"; then
+if run_setup 2 "env -u HUB -u PROXY -u PTBR_SUBS -u SONARR_BASE"; then
   # A prova de idempotencia do media server depende do flavor: no Plex e' a biblioteca criada
   # por plex-library.py; no Jellyfin e' a do wizard (jellyfin-setup.py). O "ja existe (id=1)"
   # era do Plex apenas — com STACK=jellyfin o RUN 2 nunca podia passar, mesmo com o setup
@@ -272,7 +270,7 @@ fi
 if [ "$HUB" = "1" ]; then
   echo ""
   echo "########## RUN 2b (customize a mao, sem flags) ##########"
-  (cd "$WORK/stack" && env -u HUB -u PROXY -u SABLIER -u PTBR_SUBS -u SONARR_BASE \
+  (cd "$WORK/stack" && env -u HUB -u PROXY -u PTBR_SUBS -u SONARR_BASE \
      timeout 300 python3 scripts/sonarr-customize.py > "$WORK/run2b.log" 2>&1)
   rc=$?
   echo "RUN2B_EXIT=$rc"
@@ -338,40 +336,19 @@ else
   echo "########## RUN 4 (events): PULADO (HUB=0) ##########"
 fi
 
-# RUN 5: Sablier (escala para zero). O ciclo tem cold start + expiracao de session (~2min).
-if [ "$SABLIER" = "1" ]; then
-  echo ""
-  echo "########## RUN 5 (sablier) ##########"
-  (cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-sablier.sh > "$WORK/run5.log" 2>&1)
-  rc=$?
-  echo "RUN5_EXIT=$rc"
-  if [ "$rc" -eq 0 ]; then
-    echo "  RUN 5: sablier OK"
-    PASS=$((PASS+1))
-  else
-    echo "  RUN 5 falhou — log:"
-    tail -25 "$WORK/run5.log"
-    dump_logs "RUN 5"
-    FAIL=$((FAIL+1))
-  fi
-else
-  echo ""
-  echo "########## RUN 5 (sablier): PULADO (SABLIER=0) ##########"
-fi
-
-# RUN 6: estado (rotas de LAN, conf gerado, netns, hub sem falha permanente, stack vivo intacto)
+# RUN 5: estado (rotas de LAN, conf gerado, netns, hub sem falha permanente, stack vivo intacto)
 echo ""
-echo "########## RUN 6 (estado) ##########"
-(cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-estado.sh > "$WORK/run6.log" 2>&1)
+echo "########## RUN 5 (estado) ##########"
+(cd "$WORK/stack" && timeout "$RUN_TIMEOUT" bash scripts/e2e-estado.sh > "$WORK/run5.log" 2>&1)
 rc=$?
-echo "RUN6_EXIT=$rc"
+echo "RUN5_EXIT=$rc"
 if [ "$rc" -eq 0 ]; then
-  echo "  RUN 6: estado OK"
+  echo "  RUN 5: estado OK"
   PASS=$((PASS+1))
 else
-  echo "  RUN 6 falhou — log:"
-  tail -30 "$WORK/run6.log"
-  dump_logs "RUN 6"
+  echo "  RUN 5 falhou — log:"
+  tail -30 "$WORK/run5.log"
+  dump_logs "RUN 5"
   FAIL=$((FAIL+1))
 fi
 

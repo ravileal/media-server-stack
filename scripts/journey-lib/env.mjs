@@ -174,7 +174,7 @@ async function copyStack(sourceDir, stackDir) {
 
   // What setup.sh renders at deploy time, rendered here for the same flavor (plex + anime + player +
   // translator). The nginx conf already carries the player route, so the generated artifact is the
-  // flavor conf itself — no overlay of LAN names, Sablier or netns in an isolated run.
+  // flavor conf itself — no overlay of LAN names or netns in an isolated run.
   await cp(path.join(stackDir, 'nginx/nginx.conf'), path.join(stackDir, 'nginx/nginx.generated.conf'));
   await exec('python3', [
     path.join(sourceDir, 'scripts/events-render.py'),

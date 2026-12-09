@@ -110,3 +110,14 @@ Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
 # Jornada local / pre-push (media-stack)
 
 - [x] Jornada do hook de pre-push — done — causa raiz: defaults de `JOURNEY_PLAYER_IMAGE`/`JOURNEY_PLAYER_VERSION` no `scripts/journey-lib/env.mjs` apontavam para tags inexistentes (`liveplay:source`, `ghcr.io/ravileal/liveplay:source`), e a rota `anime.localhost` via `hub:9381` derrubava o wait do nginx num hub sem gate. Prova: `bash scripts/ci-local.sh journey` sem env externo → `JOURNEY PASS 7/7`, `== ok: passou com o uid do runner ==`.
+
+# Item 4 — migrar o Sablier para o fluxo efêmero do nerv (feat/sablier-migration)
+
+Worktree `~/projects/.worktrees/media-stack-sablier`. Contrato em `spec/01-sablier-discovery.md` e `spec/02-remocao-sablier.md`. Um escritor; reviewer separado; sem push/merge sem autorização. Não tocar as mudanças pendentes em `executor/scripts/pipeline-build.sh` e `executor/scripts/pipeline-sync-stack.sh`.
+
+- [done] I4.1 — inventário e plano de remoção — `spec/01-sablier-discovery.md`. Prova: `grep -rniI sablier` mapeou 100+ referências em setup/compose/scripts/docs/testes; `SABLIER=1` só ativava o caminho dormente (0 containers Sablier, `SABLIER` ausente do `.env`); o nerv já cobre anime2 com gate 9381 e idle 900 s.
+- [done] I4.2 — remover flag/prompt/compose/renderer/testes/docs e ajustar `SABLIER=1` para erro claro — `spec/02-remocao-sablier.md`. Prova: apagados `docker-compose.sablier.yml`, `nginx-wasm/`, `scripts/sablier-render-conf.py`, `scripts/e2e-sablier.sh`; `setup.sh` sem prompt/.env/override/render/build WASM, com guarda que sai 1 e aponta o fluxo efêmero; README/docs/scripts sem referência ativa.
+- [done] I4.3 — validação estática: `bash -n` (4 arquivos), `node --check` (2), `docker compose config` base/headless/anime/jellyfin rc=0 e 0 hits de sablier em cópia neutra, guarda testada em 5 casos (1 no ambiente, 1 no `.env`, 0 e ausente passam), grep sem referência ativa.
+- [pending] I4.4 — prova ao vivo no anime2: request ao gate → 503 Starting → running → resposta → idle; contagem de containers 25→25. Bloqueado: esta frente não cria/derruba containers.
+- [pending] I4.5 — gate do repo verde + reviewer read-only por item. Reviewer é subagente separado do gestor.
+- [in progress] I4.6 — commit com paths explícitos feito nesta worktree; merge na main e push aguardam autorização explícita (spec 02 proíbe push/merge).

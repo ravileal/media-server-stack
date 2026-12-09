@@ -7,20 +7,19 @@
 # Aqui as checagens sao no comportamento observado:
 #
 #   1. cada rota pelo nome de LAN chega no SERVICO CERTO (nao no servidor default)
-#   2. o conf gerado tem os ajustes ativos (LAN, Sablier, upstream da vpn)
+#   2. o conf gerado tem os ajustes ativos (LAN, upstream da vpn)
 #   3. o transmission esta' na netns da vpn e o egress NAO e' o IP do host
 #   4. o hub nao tem entrega em falha permanente (o executor consegue rodar os commands)
 #   5. o stack vivo na mesma maquina nao foi tocado
 #
 # Uso: cd <stack> && scripts/e2e-estado.sh
-# Env: NGINX_ALT_PORT, NAME_PREFIX, LAN_DOMAIN, STACK, SABLIER, NETNS, PROD_PROJECT
+# Env: NGINX_ALT_PORT, NAME_PREFIX, LAN_DOMAIN, STACK, NETNS, PROD_PROJECT
 set -uo pipefail
 
 PORT="${NGINX_ALT_PORT:-32561}"
 PRE="${NAME_PREFIX:-}"
 DOM="${LAN_DOMAIN:-}"
 STACK="${STACK:-plex}"
-SABLIER="${SABLIER:-0}"
 NETNS="${NETNS:-}"
 PROD_PROJECT="${PROD_PROJECT:-plex}"
 # Entregas sao HISTORICAS: num stack que ja' rodou, falhas antigas (de antes de um fix) ficam
@@ -71,8 +70,8 @@ H_JS="$(rota seerr)"; R_JS="$(resp "$H_JS")"
 C_JS="${R_JS%% *}"
 line "seerr ($H_JS)" "HTTP $C_JS ${R_JS#* }"
 case "$C_JS" in
-  200|307) ;;  # 200 = pagina de espera do Sablier; 307 = app (login/setup)
-  *) failure "seerr respondeu $C_JS (502 = conf sem a diretiva do Sablier)" ;;
+  200|307) ;;  # 200/307 = app (login/setup)
+  *) failure "seerr respondeu $C_JS (502 = conf do nginx sem a rota do seerr)" ;;
 esac
 
 H_TR="$(rota transmission)"; R_TR="$(resp "$H_TR")"
@@ -92,13 +91,6 @@ if [ -f "$CONF" ]; then
     N=$(grep -c "\.${DOM}" "$CONF" || true)
     line "nomes de LAN no conf" "$N linhas [esperado >= 4]"
     [ "$N" -ge 4 ] || failure "conf sem os nomes de LAN (o celular cai no default)"
-  fi
-  if [ "$SABLIER" = "1" ]; then
-    W=$(grep -c "proxywasm_sablier_plugin /wasm" "$CONF" || true)
-    P=$(grep -c "proxy_wasm " "$CONF" || true)
-    line "wasm do Sablier no conf" "module=$W diretivas=$P [esperado 1 e >=1]"
-    [ "$W" -ge 1 ] || failure "conf sem o modulo WASM (nginx oficial nao carrega)"
-    [ "$P" -ge 1 ] || failure "conf sem diretiva proxy_wasm (o alvo dormindo devolve 502)"
   fi
   if [ -n "$NETNS" ]; then
     V=$(grep -c "vpn:9091" "$CONF" || true)

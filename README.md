@@ -508,58 +508,6 @@ com a legenda original); modelo ainda não carregado **503** (`model_not_loaded`
 contrato é `python3 translator/test-cues.py` (stdlib, sem modelo e sem rede: troca só a função de
 tradução por um dublê).
 
-## Sablier — escala para zero (experimento validado no e2e)
-
-Serviço que **acorda containers sob demanda** e os **para depois de um tempo sem uso**.
-Só vale para o que **não tem trabalho agendado próprio** (container dormindo não roda job nenhum):
-Sonarr/Transmission/Plex/Jellyfin ficam de fora; Seerr, Filebrowser e o **ambiente de test
-inteiro** são os candidatos naturais — é literalmente o caso de uso "QA usado 1x/semana" do projeto.
-
-| peça | o que é |
-|---|---|
-| `nginx-wasm/Dockerfile` | nginx com **Proxy-WASM** (Kong `ngx_wasm_module` *prerelease* 0.6.0) — o nginx oficial **não** carrega o plugin |
-| bloco `wasm { module proxywasm_sablier_plugin /wasm/sablierproxywasm.wasm; }` | VM principal do nginx, no topo do conf |
-| `proxy_wasm proxywasm_sablier_plugin '{...}'` | por **bloco `server`** (contexto aceito: http/server/location) — não precisa repetir em cada location |
-| serviço `sablier` | `sablierapp/sablier:1.18.0` + `/var/run/docker.sock`; acha os alvos pelos labels |
-| labels no target | `sablier.enable=true` + `sablier.group=<grupo>` |
-| healthcheck no target | **obrigatório**: sem ele o Sablier não distingue "iniciou" de "pronto" |
-
-⚠️ O bloco `wasm {}` **quebra o nginx padrão** (image oficial) — por isso isto é **opt-in**: o conf com
-Sablier é uma variante e o `nginx:latest` continua valendo no path padrão. Estratégia: `dynamic` =
-página de espera com auto-refresh (navegador); `blocking` = segura a conexão (consumidor de API).
-
-### Resultado medido no e2e (`scripts/e2e-sablier.sh`, target Seerr, sessão 1m)
-
-| passo | medição |
-|---|---|
-| 1º request com o container parado | HTTP **200 em 7ms** (página de espera) + container subindo |
-| cold start até servir o app | **4s** → `{"version":"2.7.3",...}` pelo proxy, healthcheck `healthy` |
-| route do shim Litefin (`litefin-seerr`) | responde junto (HTTP 401 = app no ar, API pede key) |
-| volta a dormir sozinho | **65s** (sessão de 1m) |
-
-**Pegadinhas (reproduzidas):** o Sablier **adota** o target no start e já o **para** (`autostop.go:
-"instance is enabled but not started by Sablier"` — estado inicial dormindo, é esperado); **toda route**
-que consome o serviço dormindo precisa da diretiva (o shim do Litefin devolvia **502** sem ela — foi o
-E2E que expôs); `docker compose up` no e2e exige **`-p e2e`**; e rode
-`nginx -t` **antes** de trocar o container (`docker run --rm -v "$PWD/nginx":/etc/nginx:ro -v "$PWD/nginx/nginx.conf.jellyfin":/etc/nginx/nginx.conf:ro e2e-nginx-wasm:latest /opt/nginx-wasm/nginx -t -c /etc/nginx/nginx.conf`).
-
-### Como ligar/desligar (opt-in idempotente)
-
-    SABLIER=1 ./setup.sh     # liga: gera o conf + applies o override + constrói o nginx com WASM
-    SABLIER=0 ./setup.sh     # desliga: remove o conf gerado e o nginx volta ao padrão
-
-- `SABLIER=1` acrescenta `-f docker-compose.sablier.yml` ao `COMPOSE_F` (todos os usos herdam),
-  gera `nginx/nginx.sablier.conf` a partir do conf da variante via `scripts/sablier-render-conf.py`
-  (o **conf padrão nunca é editado** — por isso o `nginx:latest` continua válido no path normal)
-  e roda `docker compose build nginx`.
-- Ajustes por env: `SABLIER_GRUPO` (default `seerr`), `SABLIER_SESSAO` (default `1m`),
-  `NAME_PREFIX` (prefixo dos nomes de container; vazio no prod, `e2e-` no e2e).
-- Alvos: hoje **só o `seerr`**. **Não** usar em transmission/vpn/jellyfin/plex: eles
-  transferem, semeiam ou servem mídia contínua (o Sablier dorme por ausência de request e o
-  tráfego BitTorrent nem passa pelo nginx — pararia download no meio).
-- Para outro target: inclua o `server_name` na chamada do render (no `setup.sh`) e ponha os
-  labels + healthcheck no `docker-compose.sablier.yml`.
-
 ## Profiles por source (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve fetch release da CR, e
@@ -877,7 +825,7 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
     ANIME=0 ./setup.sh          # desliga: sem override, sem service, sem chave nova no .env
 
 - `ANIME` é lido do ambiente, senão do `.env` anterior, default `0`; fica gravado no `.env` junto de
-  `HUB`/`SABLIER`. **Exige `HUB=1`**: o hook publica `download.completed` no hub e o importer do
+  `HUB`. **Exige `HUB=1`**: o hook publica `download.completed` no hub e o importer do
   tracker é o subscriber — sem hub não existe fluxo, só containers de pé. O setup **falha** (exit 1)
   se `ANIME=1` vier sem `HUB=1`, em vez de subir com a fiação morta.
 - `ANIME=1` é um **flavor**, não um enfeite: o tracker faz busca, fila e import por conta própria, e
@@ -888,8 +836,6 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 - Com `ANIME=1` o `events.json` renderizado sai com `--without sonarr`: `license-br`,
   `prioritize-episodes` e `progressive-import` **não** entram (o serviço não existe no deploy), e o
   setup pula a espera/customize do Sonarr e a leitura da `SONARR_API_KEY`.
-- `ANIME=1` + `SABLIER=1` é **contradição** (o Sablier escala justamente o `seerr`, que a flag
-  estaciona): o setup falha com a saída na mão em vez de subir um Sablier com grupo vazio.
 - Com `ANIME=1` o setup faz `sed` **idempotente** em `transmission/config/settings.json`, tanto no
   arquivo recém-gerado do template quanto no que **já existia** (o setup só reescreve esse arquivo no
   primeiro run): `"script-torrent-done-enabled": true` e

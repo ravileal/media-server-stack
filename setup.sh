@@ -134,7 +134,7 @@ PLEX_URL="${PLEX_URL:-}"
 PLEX_TOKEN="${PLEX_TOKEN:-}"
 # STACK: lido do .env ANTES do ask. Em rodada nao interativa o ask devolve o default (plex), e
 # o clone inteiro trocava de flavor — os containers do outro flavor viravam orfaos e eram
-# removidos. E' o unico dos flags sem leitura do .env ate' aqui (SABLIER/HUB/VPN_CONF ja' tinham).
+# removidos. E' o unico dos flags sem leitura do .env ate' aqui (HUB/VPN_CONF ja' tinham).
 if [ -z "${STACK:-}" ] && [ -f .env ]; then
   STACK="$(sed -n 's/^STACK=//p' .env | head -1)"
 fi
@@ -196,7 +196,7 @@ _app_from_env() { # _app_from_env <VAR> <default>
   [ -n "$tmp" ] || tmp="$def"
   printf -v "$var" '%s' "$tmp"
 }
-for _app in HUB:0 ANIME:0 PTBR_SUBS:0 PLAYER:0 SABLIER:0 MDNS:1 DNS:0 PROXY:0; do
+for _app in HUB:0 ANIME:0 PTBR_SUBS:0 PLAYER:0 MDNS:1 DNS:0 PROXY:0; do
   _app_from_env "${_app%%:*}" "${_app##*:}"
 done
 unset _app
@@ -207,7 +207,6 @@ ask_app PTBR_SUBS    "Legendas PT-BR (translator en->pt-BR)?"    "$PTBR_SUBS"
 # DEPOIS do PTBR_SUBS de proposito (a ordem segue a dependencia) e o guard abaixo aborta a
 # combinacao invalida em vez de subir um player que nao traduz.
 ask_app PLAYER       "Player (HLS do torrent, atras do nginx)?"  "$PLAYER"
-ask_app SABLIER      "Sablier (scale-to-zero)?"                  "$SABLIER"
 ask_app MDNS         "Publicar nomes mDNS na LAN?"               "$MDNS"
 ask_app DNS          "Resolver DNS curinga do dominio?"          "$DNS"
 ask_app PROXY        "Token proxy?"                              "$PROXY"
@@ -257,19 +256,23 @@ if [ -z "${ANIME_DB_URL:-}" ] && [ -f .env ]; then
   ANIME_DB_URL="$(sed -n 's/^ANIME_DB_URL=//p' .env | head -1)"
 fi
 ANIME_DB_URL="${ANIME_DB_URL:-}"
-export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL PTBR_SUBS SABLIER MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
-echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT ptbr=$PTBR_SUBS player=$PLAYER sablier=$SABLIER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
+export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL PTBR_SUBS MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
+echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT ptbr=$PTBR_SUBS player=$PLAYER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
 
-# Sablier (opt-in): escala o seerr para zero — acorda no request e para por inatividade.
-# SABLIER=1 gera nginx/nginx.sablier.conf (scripts/sablier-render-conf.py) e applies o
-# override docker-compose.sablier.yml. Preserva a flag do .env anterior, como PTBR_SUBS.
+# Flag RETIRADA: o scale-to-zero agora e' o fluxo efemero do nerv (ephemeral/services no
+# anime2: gate `hub:9381`, idle 900 s, pagina "Starting..."). Um SABLIER=1 esquecido no
+# ambiente ou no .env anterior nao pode reativar um caminho que nao existe mais em silencio —
+# falha aqui, com a saida na mao, em vez de subir um stack sem escala.
 if [ -z "${SABLIER:-}" ] && [ -f .env ]; then
   SABLIER="$(sed -n 's/^SABLIER=//p' .env | head -1)"
 fi
-SABLIER="${SABLIER:-0}"
-SABLIER_GRUPO="${SABLIER_GRUPO:-seerr}"
-SABLIER_SESSAO="${SABLIER_SESSAO:-1m}"
-export SABLIER SABLIER_GRUPO SABLIER_SESSAO
+if [ "${SABLIER:-0}" = "1" ]; then
+  echo "!! SABLIER=1 foi removido: o scale-to-zero e' o fluxo efemero do nerv." >&2
+  echo "   anime2 declara o servico em /ephemeral/services (gate hub:9381, idle 900s)." >&2
+  echo "   Apague SABLIER do ambiente e do .env antes de rodar o setup." >&2
+  exit 1
+fi
+unset SABLIER
 
 # HUB=1 applies o override docker-compose.hub.yml (hub de events por webhook): puxa a image
 # publicada do hub (HUB_VERSION) e constroi a do executor a partir de ./executor.
@@ -338,7 +341,7 @@ HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
 
 # ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
-# como SABLIER/HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
+# como HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
 # renderiza events.json com --anime (topicos download.* + producer `transmission` + o subscriber
 # webhook da api do anime), sobe o service `anime-tracker` e liga o slot `script-torrent-done` do
 # Transmission apontando para /config/on-torrent-done.sh.
@@ -396,7 +399,7 @@ fi
 # executor: a captura resolve o digest da imagem publicada no registry e o deploy faz
 # `docker compose pull` + `up -d --no-deps` de UM servico. Os topicos
 # `pipeline.requested`/`pipeline.deployable`/`pipeline.run.finished` sao so' observabilidade, sem
-# subscriber estatico. Preserva a flag do .env anterior, como ANIME/SABLIER. Sem HUB=1 o bloco nem
+# subscriber estatico. Preserva a flag do .env anterior, como ANIME. Sem HUB=1 o bloco nem
 # chega ao events.json (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor
 # que nao muda nada no deploy atual.
 if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
@@ -425,15 +428,6 @@ if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
   esac
 fi
 
-# ANIME=1 estaciona o seerr (o tracker faz a busca/fila dele) e o Sablier existe para escalar
-# justamente esse servico para zero: as duas flags se contradizem. Falha aqui, com a saida na mao,
-# em vez de subir um Sablier com grupo vazio — ninguem percebe isso olhando o `up`.
-if [ "$ANIME" = "1" ] && [ "$SABLIER" = "1" ]; then
-  echo "!! ANIME=1 estaciona o servico 'seerr' e o SABLIER=1 escala exatamente ele (grupo '$SABLIER_GRUPO')." >&2
-  echo "   Rode com SABLIER=0 (ANIME=1), ou sem ANIME=1 se o alvo e' o fluxo de serie." >&2
-  echo "   Para os dois de pe: ANIME=1 + 'docker compose --profile series up -d' (sem Sablier)." >&2
-  exit 1
-fi
 # Checkout do anime-tracker (ANIME_DIR): o build do service usa esse diretorio como contexto e o
 # codigo nao mora neste repo. Com o repo publicado, o setup passa a poder traze-lo:
 #   - ANIME_DIR ausente (ou sem .git): clone raso da main para um `.cloning` e so' entao move para
@@ -559,7 +553,7 @@ export PLAYER PLAYER_TOKEN PLAYER_IMAGE PLAYER_VERSION PLAYER_FROM_SOURCE
 # PROXY=1 (opt-in): liga o proxy transparente do hub (override docker-compose.proxy.yml) e faz o
 # seerr enxergar o name `sonarr` no hub em vez do Sonarr real — fase 1: so' seerr -> sonarr.
 # O proxy roda DENTRO do hub, entao PROXY=1 implica HUB=1 (feito aqui, ANTES do COMPOSE_F ser
-# montado). Preserva a flag do .env anterior, como SABLIER e HUB.
+# montado). Preserva a flag do .env anterior, como HUB.
 if [ -z "${PROXY:-}" ] && [ -f .env ]; then
   PROXY="$(sed -n 's/^PROXY=//p' .env | head -1)"
 fi
@@ -648,7 +642,7 @@ if [ "$HUB" = "1" ]; then
   # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
   # events.json sai identico.
   # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default anime-tracker).
-  # Preserva a flag do .env anterior, como ANIME/SABLIER/DEPLOY_AUTO.
+  # Preserva a flag do .env anterior, como ANIME/DEPLOY_AUTO.
   if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
     PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
   fi
@@ -885,7 +879,6 @@ COMPOSE_F="-f docker-compose.yml"
 # outro profile; aqui o motivo e' o flavor, nao o fluxo de serie).
 [ "$STACK" = "headless" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.headless.yml"
 # os dois -f juntos: todo uso de $COMPOSE_F abaixo ja herda o override
-[ "$SABLIER" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.sablier.yml"
 [ "$HUB" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.hub.yml"
 # ANIME=1: o producer do download.completed (hook + HUB_INGEST_URL no transmission). Entra
 # depois do hub (e' o par dele) e antes do proxy. Com ANIME=0 o file nem e' passado, entao o
@@ -1178,7 +1171,7 @@ export VPN_DOMAIN
 # `plex.<LAN_DOMAIN>` nao resolve em nenhum cliente — no celular, so' resta digitar o IP. Com DNS=1
 # o servico `dns` (docker-compose.dns.yml) responde *.<LAN_DOMAIN> com o IP do ingress e o NetBird
 # distribui esse resolver para os peers (nameserver com match domain = LAN_DOMAIN). Preserva a flag
-# do .env anterior, como SABLIER/HUB/ANIME.
+# do .env anterior, como HUB/ANIME.
 if [ -z "${DNS:-}" ] && [ -f .env ]; then
   DNS="$(sed -n 's/^DNS=//p' .env | head -1)"
 fi
@@ -1210,7 +1203,7 @@ export DNS DNS_TARGET DNS_PORT
 # MDNS=1 (opt-in, default): publica <rota>.<LAN_DOMAIN> no mDNS a partir do container `mdns`
 # (network_mode: host). Independente de IP: o container descobre o endereco em runtime e
 # republica quando ele muda. O avahi-daemon do HOST continua dono da 5353 — o container so' fala
-# com ele pelo D-Bus. Preserva a flag do .env anterior, como SABLIER/HUB/DNS.
+# com ele pelo D-Bus. Preserva a flag do .env anterior, como HUB/DNS.
 if [ -z "${MDNS:-}" ] && [ -f .env ]; then
   MDNS="$(sed -n 's/^MDNS=//p' .env | head -1)"
 fi
@@ -1357,7 +1350,7 @@ export SONARR_BASE
 # JELLYFIN_CONFIG: origem do /config do Jellyfin. O compose interpola
 # ${JELLYFIN_CONFIG:-./jellyfin/config}, entao o default e' o bind de sempre (prod intacto) e quem
 # precisa aponta uma alternativa (o e2e usa um VOLUME NOMEADO: SQLite em ntfs3 corrompe — item 4c do
-# BACKLOG). Preservado aqui como SABLIER/HUB/PTBR_SUBS porque o .env e' REESCRITO a cada run: sem
+# BACKLOG). Preservado aqui como HUB/PTBR_SUBS porque o .env e' REESCRITO a cada run: sem
 # isto a escolha desaparece em silencio e o servico volta pro bind — o banco corrompe de novo.
 if [ -z "${JELLYFIN_CONFIG:-}" ] && [ -f .env ]; then
   JELLYFIN_CONFIG="$(sed -n 's/^JELLYFIN_CONFIG=//p' .env | head -1)"
@@ -1497,7 +1490,6 @@ JELLYFIN_BIND=$JELLYFIN_BIND
 JELLYFIN_PORT=$JELLYFIN_PORT
 # origem do /config do Jellyfin: bind (default, = prod) ou volume nomeado (o e2e tira o SQLite do ntfs3)
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
-SABLIER=$SABLIER
 HUB=$HUB
 # fluxo do anime-tracker (hook download.completed + topicos no events.json + service api); opt-in
 ANIME=$ANIME$_anime_env
@@ -1607,15 +1599,14 @@ fi
 # anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
 #   0. player — scripts/player-render-conf.py, quando PLAYER=1 (a rota player.localhost)
 #   1. nomes de LAN (celular) — scripts/lan-domain-render.py, quando ha' LAN_DOMAIN
-#   2. Sablier — scripts/sablier-render-conf.py, quando SABLIER=1
-#   3. headless — scripts/headless-render-conf.py, quando STACK=headless (default_server -> anime)
-#   4. netns — o upstream do transmission passa a ser a vpn
+#   2. headless — scripts/headless-render-conf.py, quando STACK=headless (default_server -> anime)
+#   3. netns — o upstream do transmission passa a ser a vpn
 # Antes cada opt-in montava o proprio conf no mesmo target, e o compose deixava vencer o ULTIMO
 # -f: bastava a ordem mudar (ou um opt-in novo entrar) pra montar um conf intermediario, sem os
-# ajustes do outro — foi o que deixou o seerr em 502 no e2e (conf sem o wasm do Sablier).
-# Com um artefato unico e o override sempre por ultimo, qualquer combinacao monta o mesmo conf.
-CONF_BASE="nginx/nginx.conf"; CONF_SERVERS="seerr.localhost"
-[ "$STACK" = "jellyfin" ] && { CONF_BASE="nginx/nginx.conf.jellyfin"; CONF_SERVERS="seerr.localhost litefin-seerr"; }
+# ajustes do outro. Com um artefato unico e o override sempre por ultimo, qualquer combinacao
+# monta o mesmo conf.
+CONF_BASE="nginx/nginx.conf"
+[ "$STACK" = "jellyfin" ] && CONF_BASE="nginx/nginx.conf.jellyfin"
 SRC="$CONF_BASE"
 # 0. player (opt-in PLAYER=1) — a rota `player.localhost` -> `player:8080` entra ANTES do
 # lan-domain: e' o passo 1 que acrescenta `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` a cada
@@ -1634,13 +1625,6 @@ if [ -n "$LAN_DOMAIN$VPN_DOMAIN" ]; then
 else
   rm -f nginx/nginx.lan.conf
 fi
-if [ "$SABLIER" = "1" ]; then
-  python3 scripts/sablier-render-conf.py "$SRC" nginx/nginx.sablier.conf \
-    "$SABLIER_GRUPO" "$SABLIER_SESSAO" $CONF_SERVERS
-  SRC="nginx/nginx.sablier.conf"
-else
-  rm -f nginx/nginx.sablier.conf
-fi
 # headless (STACK=headless): o conf base marca `default_server` no bloco do Plex, que neste flavor
 # nao existe — o IP:porta sem Host cairia num upstream `plex:32400` que nunca resolve (502). O
 # passo MOVE o default para o bloco do anime-tracker; e' o unico ajuste que o flavor precisa no
@@ -1657,7 +1641,7 @@ if [ -n "$NETNS" ]; then
 else
   cp "$SRC" nginx/nginx.generated.conf
 fi
-echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} sablier=$SABLIER player=${PLAYER:-0} netns=${NETNS:-0})"
+echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} player=${PLAYER:-0} netns=${NETNS:-0})"
 
 # MDNS_NAMES: re-derivado do conf RENDERIZADO. A primeira derivacao (antes do heredoc) usa o
 # nginx.generated.conf se ele ja' existir; num clone novo cai no nginx.conf BASE, que carrega as
@@ -2016,8 +2000,6 @@ echo "== Subindo o stack (STACK=$STACK) =="
 # compose e o guard dos commands e' barato.
 PREPARE_IMAGES=1
 [ "$DO_UP" = "external" ] && PREPARE_IMAGES=0
-# com Sablier o nginx e a image com Proxy-WASM (nginx-wasm/Dockerfile)
-[ "$PREPARE_IMAGES" = "1" ] && [ "$SABLIER" = "1" ] && docker compose $COMPOSE_F build nginx
 # com HUB=1 a image do hub vem do projeto dele (o codigo do hub nao mora neste repo)
 # HUB_IMAGE com "/" e' referencia de registro/namespace (ex.: ghcr.io/owner/img:tag):
 # nesse caso a image ja' esta publicada e so' fazemos o pull. Sem "/" (ex.: nervature:local)
@@ -2188,10 +2170,6 @@ if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
   ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
 fi
 
-fi
-if [ "$SABLIER" = "1" ]; then
-  echo "   Sablier: '$SABLIER_GRUPO' com escala para zero (session $SABLIER_SESSAO)."
-  echo "   A 1a abertura depois de ocioso paga o cold start (~4s medidos); ele para sozinho."
 fi
 if [ "$HUB" = "1" ]; then
   echo "   Hub: hub de events em http://hub.localhost (retry por subscriber, retention de 30 days)."
