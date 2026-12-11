@@ -617,6 +617,20 @@ export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 # O render (scripts/events-render.py) tira do deploy os subscribers cujo SERVICO nao existe neste
 # flavor: no prod (plex) o `media.imported` levava o webhook do translator (servico ausente) e o
 # command `jellyfin-refresh` (sem JELLYFIN_API_KEY) — delivery impossivel, 4 retries por evento.
+
+# PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default
+# anime-tracker,media-stack,event-hub). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
+# .env sempre expande a variavel: com HUB=0 e ela unset, `set -u` derrubava o setup em "unbound
+# variable" antes de qualquer config ser gravada. Preserva a flag do .env anterior, como
+# ANIME/DEPLOY_AUTO.
+if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
+  PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
+fi
+# `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o nome
+# do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
+PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
+export PIPELINE_FLAVORS
+
 if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
   # PTBR_SUBS resolvido aqui (o bloco dele vem depois): quem tem translator ganha o subscriber
@@ -640,15 +654,6 @@ if [ "$HUB" = "1" ]; then
   # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
   # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
   # events.json sai identico.
-  # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default anime-tracker).
-  # Preserva a flag do .env anterior, como ANIME/DEPLOY_AUTO.
-  if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
-    PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
-  fi
-  # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o
-  # nome do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
-  PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
-  export PIPELINE_FLAVORS
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy --pipelines "$PIPELINE_FLAVORS")
   fi
@@ -1480,6 +1485,15 @@ if [ "${PLAYER:-0}" = "1" ]; then
 else
   rm -f nginx/nginx.player.conf
 fi
+# LAN_DOMAIN_SUFFIX: sufixo dos nomes de LAN por stack (`2`, `3`, ...), derivado do NAME_PREFIX
+# logo antes do render. Sem ele um segundo stack no mesmo host/dominio gera os MESMOS
+# `sonarr.<dominio>` e briga pelo nome; o render le esta variavel e produz `sonarr2.<dominio>`.
+# O prefixo e' `<projeto>-` (ex.: `anime2-`), entao o sufixo e' a sequencia de digitos no fim do
+# nome sem o traco (`anime2` -> `2`). Prefixo sem digitos (`e2e-`) ou vazio -> sem sufixo.
+LAN_DOMAIN_SUFFIX="${NAME_PREFIX:-}"
+LAN_DOMAIN_SUFFIX="${LAN_DOMAIN_SUFFIX%-}"
+LAN_DOMAIN_SUFFIX="${LAN_DOMAIN_SUFFIX##*[!0-9]}"
+export LAN_DOMAIN_SUFFIX
 if [ -n "$LAN_DOMAIN$VPN_DOMAIN" ]; then
   python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf \
     ${LAN_DOMAIN:+"$LAN_DOMAIN"} ${VPN_DOMAIN:+"$VPN_DOMAIN"}

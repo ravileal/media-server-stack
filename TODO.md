@@ -129,3 +129,26 @@ Worktree `~/projects/.worktrees/media-stack-sablier`. Contrato em `spec/01-sabli
 1. [done] Spec `spec/20-retire-mdns-containers.md` escrita.
 2. [done] Remover compose/script/flag/e2e; atualizar README; validar `bash -n`, render e ausência de referências.
 3. [in progress] Commit `a5439ea` feito com paths explíticos. Revisão separada pendente (gestor). Sem push/merge/deploy; WIP alheios intactos.
+
+---
+
+# TODO — frente 21: pendências operacionais do mDNS gerenciado
+
+Spec: `spec/21-media-pendencias.md`. Relatório: `spec/21-media-pendencias-report.md`. Worktree
+`.worktrees/media-stack-mdns-pendencias`, branch `fix/mdns-pendencias`.
+
+1. [done] `LAN_DOMAIN_SUFFIX` derivado de `NAME_PREFIX` antes do render (`setup.sh:1488-1496`) —
+   prova em cópia (`/tmp/opencode/s21/repo`, docker stub): RED com `NAME_PREFIX=anime2-` gerou
+   `sonarr.ravipc-cachy.local` e **0** `sonarr2.`; GREEN produziu `sonarr2.` **1** / `sonarr.` puro
+   **0**. Negativos: prefixo vazio e `e2e-` → **0** nomes com sufixo e `sonarr.` puro presente.
+2. [done] `PIPELINE_FLAVORS` resolvido fora do bloco `HUB=1` (`setup.sh:621-632`) — prova: RED
+   `HUB=0` + variável unset → `line 1333: PIPELINE_FLAVORS: unbound variable`, rc=1; GREEN no mesmo
+   comando → rc=0 e `.env` com `PIPELINE_FLAVORS=anime-tracker,media-stack,event-hub`. Regressão
+   `HUB=1` + unset → rc=0 e `events.json` renderizado válido.
+3. [done] comentário do avahi em `nginx/nginx.conf` aponta o bloco `mdns` do `scripts/events.json`
+   (hub) — prova: `grep -c avahi nginx/*.conf` = 0; nota datada 2026-12-11 acrescentada ao fim do
+   `BACKLOG.md` sem reescrever E10/E22 (`git diff --numstat`: 10 inserções, 0 deleções).
+4. [done] `events.json` do stack: não copiar cru; comando correto de render para a próxima janela
+   + restart do hub — prova: render para `/tmp` rc=0, JSON válido, bloco `mdns` com 16 nomes e 9
+   subscribers impossíveis removidos. Comando:
+   `python3 scripts/events-render.py scripts/events.json events.json --stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub`

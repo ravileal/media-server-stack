@@ -2715,3 +2715,13 @@ notificação no `QueueService` e teste que prove cada mutação. Estimativa: ~1
 
 **Veredito:** vale, mas metade do pedido já está entregue — os números são SSE desde a T24.1; o que
 resta é a lista, e para ela SSE só compensa na forma de invalidação com fallback lento.
+
+## Nota 2026-12-11 — mDNS gerenciado pelo hub (não mais avahi do host)
+
+O caminho antigo de publicação de nomes de LAN foi retirado: saíram o `avahi-publish-subdomains`
+do host, as variáveis `MDNS_NAMES`/`MDNS_SUFFIX*` e o `docker-compose.mdns.yml` do media-stack
+(frente 20). O dono dos nomes agora é o **bloco `mdns` do `scripts/events.json`**, publicado pelo
+**hub nervature** — a lista é fixa no config (`plex2`, `jellyfin2`, `sonarr3`, ...), com `domain`,
+`address` e `refresh_secs`. As entradas de E10/E22 acima ficam como histórico do período em que o
+avahi do host era o mecanismo; não descrevem o estado atual. O comentário de `nginx/nginx.conf`
+que citava avahi foi atualizado para apontar o bloco do hub.
