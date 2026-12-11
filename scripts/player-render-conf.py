@@ -7,8 +7,9 @@ antes do fecho do `http {}`, entao as rotas do flavor ficam intactas.
 
 Roda na cadeia do passo 5b ANTES do lan-domain-render: e' ele que acrescenta
 `player.<LAN_DOMAIN>` (e `player.<VPN_DOMAIN>`) a cada `server_name` terminado em `.localhost`.
-Como o MDNS_NAMES e' re-derivado do conf RENDERIZADO, o nome `player` entra na lista publicada
-sem nenhum passo extra. Fora da cadeia (a rota mais tarde) o bloco ficaria sem o nome de LAN.
+O nome `player` entra na lista de nomes `.local` do hub nervature (bloco `mdns` de
+# `scripts/events.json`), que e' a fonte unica da publicacao. Fora da cadeia (a rota mais
+# tarde) o bloco ficaria sem o nome de LAN.
 
 Upstream por VARIAVEL de proposito, como as outras rotas: o nginx sobe mesmo sem o container do
 player (o resolver 127.0.0.11 resolve em runtime) e a rota responde 502 em vez de derrubar o
