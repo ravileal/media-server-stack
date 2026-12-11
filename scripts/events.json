@@ -273,6 +273,30 @@
       }
     }
   },
+  "mdns": {
+    "enabled": true,
+    "names": [
+      "plex",
+      "sonarr",
+      "transmission",
+      "anime2",
+      "jellyfin2",
+      "hub2",
+      "transmission2",
+      "plex2",
+      "sonarr3",
+      "jellyfin3",
+      "transmission3",
+      "seerr3",
+      "hub3",
+      "dt-sem",
+      "dt-com",
+      "dt-ref"
+    ],
+    "domain": "ravipc-cachy.local",
+    "address": "192.168.1.12",
+    "refresh_secs": 15
+  },
   "anime": {
     "topics": {
       "download.queued": {
