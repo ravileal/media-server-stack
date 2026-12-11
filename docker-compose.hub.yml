@@ -213,6 +213,11 @@ services:
       - ${HUB_PROXY_FILE:-./proxy.json}:/data/proxy.json:ro
       # para a delivery por command: o hub creates um container disposable do executor por run
       - /var/run/docker.sock:/var/run/docker.sock
+      # mDNS gerenciado publica os registros A via `avahi-publish` (filhos do hub), que fala
+      # com o avahi do HOST por D-Bus — sem estes sockets o publisher morre no boot e o
+      # anuncio vira no-op logado ('mdns gerenciado anunciado' sem responder na LAN)
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
+      - /run/avahi-daemon/socket:/run/avahi-daemon/socket
     networks:
       - media_net
     healthcheck:
