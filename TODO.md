@@ -1,3 +1,129 @@
+# TODO — captura multi-fonte
+
+Spec: `docs/superpowers/specs/2026-12-06-capture-multi-design.md`
+Plano: `docs/superpowers/plans/2026-12-06-capture-multi.md`
+
+- [x] Task 1 — done — comando `pipeline-capture-multi` + testes — prova: `bash executor/tests/pipeline-capture-multi.test.sh`, 45/45 checks (preferência local/registry, fallback nos dois sentidos, nenhuma fonte, JSON malformado, dois objetos JSON rejeitados, preferência inválida sem invocar coletores, sem run id, segredo fora de argv/stdout/stderr, forma do artefato)
+- [x] Task 2 — done — pipeline `anime-tracker-any` + README — prova: `jq empty scripts/events.json` OK, env da captura com as 14 variáveis dos dois coletores
+- [x] Task 3 — done — reviewer separado + verificação do gestor + merge/push — prova: reviewer FAIL inicial com B1 (multi-objeto) e B2 (TODO apagado), correções no commit `829fc22`, re-review PASS nos dois bloqueios (probe 2-objetos com fallback, ambas em duplo → exit 1; TODO 0 deleções vs `main`); suíte do comando 45/45
+- [x] Poll agendado multi-fonte — done (local, sem push por instrução) — prova: render padrão `--deploy` traz só a pipeline `anime-tracker-any` com a atividade `pipeline-poll` apontando para ela; atividade `pipeline-poll-local` removida do arquivo (o hub pausa atividade fora da config no boot); `test_events_render` 9/9, `pipeline-capture-multi` 45/45, `pipeline-env` 20/20
+- [x] Prune de imagens antigas pós-deploy — done (local, sem push por instrução) — prova: `executor/tests/deploy.test.sh` 87/87 (sucesso remove só imagens do repositório além de atual+1 anterior; `DEPLOY_PRUNE_OLD_IMAGES=0` desliga; `DEPLOY_KEEP_PREVIOUS_IMAGES=0` mantém só a atual; remoção recusada não derruba o deploy; falha no health gate/rollback não apaga nada); `test_events_render` 9/9
+- [x] Pipeline única por modos + gates via hub (local, sem push por instrução) — prova: motor com `when` por input + `EVENT_HUB_ARTIFACT` (testes `when_*` no event-hub); `pipeline-gates` 17/17, `pipeline-source-github` 86/86 (ref pelo input), `test_events_render` 9/9 com a pipeline `anime-tracker` em modos `remote`/`local`/`gated` (checkout→gates→build→deploy) e um único poll
+- [x] Branches `develop` nos 3 repos + trigger de push no media-stack — prova: `origin/develop` publicada nos três repos; E2E gated verde no hub (run 129 via hook do anime-tracker); pre-push do media-stack posta run `remote` em push para `origin/develop` (testado com stub)
+- [x] Trigger de deploy nos 3 repos via pipelines do hub — prova: pipelines `media-stack` (checkout→sync→restart) e `event-hub` (checkout→cargo test→build→restart) no config; hooks de pre-push do media-stack e do event-hub postando `mode=gated` com commit pinado em push para `origin/develop` (testados com stub; E2E por repo)
+
+# TODO — ffmpeg externo (media-stack)
+
+| # | Item | Status | Prova |
+|---|---|---|---|
+| 1 | Imagem tools + compose + setup.sh | done | 38b42c3, 33/33 checks, review limpo |
+| 2 | Translator usa FFPROBE_BIN e perde binários locais | done | 9f2c646, 5/5 testes, imagem 545 MB |
+| 3 | Gate, merge e limpeza da worktree | done | build tools 222 MB, player 173 MB, translator 545 MB, check 33/33 |
+
+## M1 — pipeline do anime-tracker (imagem externa)
+
+Spec: `docs/superpowers/specs/2026-12-05-pipeline-anime-tracker-design.md`
+Plano: `docs/superpowers/plans/2026-12-05-pipeline-anime-tracker.md`
+
+- [x] Task 1 — done — render da cadeia (`pipeline.requested` / `pipeline.deployable`) — prova: `python3 -m unittest scripts/tests/test_events_render.py -v`, 3 PASS; no flavor plex sem anime, sem `--deploy` 11 tópicos e render byte-idêntico ao arquivo sem o bloco, com `--deploy` 13 tópicos
+- [x] Task 2 — done — `pipeline-capture` (digest no registry, sem socket) — prova: `bash executor/tests/pipeline-capture.test.sh`, 45/45 checks (sucesso com Basic e com token anônimo, 64 sem imagem/run_id/tag local, 1 em auth/manifest e credencial parcial, token ausente de argv/stdout/stderr, Accept de index+list, scope no request)
+- [x] Task 3 — done — login no `deploy.sh` — prova: `bash executor/tests/deploy.test.sh`, 42/42 checks (ordem login → pull → up, banner do login fora do stdout, token só no stdin e ausente de argv/stdout/stderr, sem credenciais o fluxo não muda, 64 sem serviço, 64 sem `DEPLOY_STACK_DIR`, 1 na falha do pull; path rewriting dos `-f` para os caminhos do host e host link do diretório do projeto dentro do executor)
+- [x] Task 4 — done — setup, compose, `.env` e docs — prova: `bash -n setup.sh` e dos dois scripts sem saída; render no flavor headless+anime com `--deploy` exit 0 e 18 tópicos, incluindo `pipeline.requested`/`pipeline.deployable`; `docker compose -f docker-compose.yml -f docker-compose.hub.yml config` (DEPLOY_AUTO=1) exit 0 com os quatro nomes do pipeline e `DEPLOY_STACK_DIR` em `--executor-env`; preflight do hub falha cedo sem `--executor-stack-dir` e lê `HUB_IMAGE` do `.env`; `grep -q 'DEPLOY_REGISTRY_TOKEN=<oculto>' setup.sh` exit 0
+- [x] Task 5 — done — rollout no `anime2` e provas — hub `event-hub:local` (o 1.13.1 publicado não conhece `--executor-stack-dir`), activity `pipeline-poll` publica, captura resolve o digest do GHCR e `deploy` entrega `deploy: unchanged`; `anime2-anime-tracker` estável em `CreatedAt 2026-12-05T20:21:23Z` entre execuções, com `/data` em `/opt/stacks/anime2/anime-data` e os demais containers intocados. Correções ao vivo que fecharam o rollout: `6059fa7` (resolve compose paths against the host stack dir), `2953fbf` (link the host project dir inside the executor), `5d2b64b` (reuse the setup compose paths for a stable config hash), `ad05e99` (pass the host stack dir and guard the hub image). O hub que roda é build local do fonte do `event-hub`, commit `d856e52`, branch `feat/front-react`, buildado com `HUB_IMAGE=event-hub:local HUB_DIR=/home/ravi/projects/event-hub`; um release publicado futuro deve substituí-lo. Pendente só a prova de `recreated` ao vivo (depende de um push novo no CI; o caminho está pinado pelo teste com docker stub)
+
+## M2 — motor genérico de CD
+
+Spec M2a: `docs/superpowers/specs/2026-12-05-pipeline-engine-m2a-design.md`
+Plano M2a: `docs/superpowers/plans/2026-12-05-pipeline-engine-m2a.md`
+
+- [x] Task 1 — done — config/schema/reconcile de pipelines (event-hub) — prova: `cargo test --test pipelines_config` 13/13, tabelas + índice parcial testados, upsert idempotente, prune desabilita sem apagar, gate aceita config só com `pipelines`
+- [x] Task 2 — done — camada DB de runs/steps/attempts (event-hub) — prova: `cargo test --test pipelines_db` 10/10, claim atômico, 1 running por pipeline, replay por `trigger_key`, recovery; full suite 280
+- [x] Task 3 — done — worker do motor com retry/outputs/recovery (event-hub) — prova: `cargo test --test pipeline_worker` 15/15, retry→sucesso com output publicado uma vez, timeout, lock e supervisão à prova de panic (run e step fechados); full suite 306
+- [x] Task 4 — done — gatilho por activity e API manual (event-hub) — prova: `cargo test --test pipelines_trigger` 7/7, slot `activity:...` não sequestrável por payload, `publish_event` intacto, POST manual 202/404/400; full suite 301
+- [x] Task 5 — done — API de leitura de pipelines/runs (event-hub) — prova: `cargo test --test pipelines_api` 4/4 com ordens e 404/erros; full suite 305
+- [x] Task 6 — done — render do media-stack com `pipelines` — prova: teste vermelho antes (4 falhas/erro, 2 ok), depois `python3 -m unittest scripts/tests/test_events_render.py` 6/6 OK; `--deploy` gera 14 tópicos (11 base + 3 observáveis), pipeline `anime-tracker` com `capture`/`deploy` e env exato nas duas etapas (incluindo `PIPELINE_IMAGE`/`PIPELINE_NAME`/credenciais na captura, corrigido após o rollout), `pipeline-poll` sem tópico sobrevive ao prune, nenhum subscriber estático; sem `--deploy` byte-idêntico; `bash executor/tests/deploy.test.sh` 59/59, `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash scripts/tests/pipeline-env.test.sh` 20/20; boot do hub com config renderizada aceito (14 tópicos, 1 pipeline)
+- [x] Task 7 — done — rollout no anime2 e prova — hub `event-hub:local` rebuilt do fonte com o motor, subscribers M1 aposentados (`active=0`), `pipeline-poll` com `action=run_pipeline`; run 2 `succeeded` com `capture`+`deploy` (1 tentativa cada, `deploy: unchanged`), run 3 manual `succeeded`; `CreatedAt`/imagem do tracker = `sha256:27ca9cd1e0…` igual ao `ghcr.io/...:latest`; `http://anime2.ravipc-cachy.local/tv/series/1` → 200; `cargo test` completo verde em 3 rodadas consecutivas. Dois furos achados no rollout fechados: `52d6d85` (env do capture no render) e `e32c036` (`EVENT_HUB_EVENT_ID` no worker).
+
+Depois: M2e-b (paralelo/DAG real no motor) e M2e-c (aprovação manual, matriz, ambientes). Blue/green no backlog P2 #18.
+
+## M2d — env/secret por etapa
+
+Spec: `docs/superpowers/specs/2026-12-05-pipeline-secrets-m2d-design.md`
+Plano: `docs/superpowers/plans/2026-12-05-pipeline-secrets-m2d.md`
+
+- [x] Task 1 — done — env por subscriber no hub (event-hub) — prova: `cargo test --test subscriber_env` 7/7, persistência/reconcile/env forwarded/ausência, global env não vaza para command não-pipeline
+- [x] Task 2 — done — segredos fora do env global no media-stack — prova: `DEPLOY_AUTO=1 docker compose ... config` sem `DEPLOY_REGISTRY_TOKEN` em `--executor-env`, `DEPLOY_PROJECT` presente; render/deploy/capture verdes
+- [x] Task 3 — done — rollout e prova no anime2 — env column sem credenciais em subscribers não-pipeline; run succeeded; URL 200; token não forwardado globalmente (hub cmd grep 0)
+
+## M2b — UI de pipelines
+
+Spec: `docs/superpowers/specs/2026-12-06-pipeline-ui-m2b-design.md`
+Plano: `docs/superpowers/plans/2026-12-06-pipeline-ui-m2b.md`
+
+- [x] Task 1 — done — tipos e fetch da API de pipelines (event-hub front) — prova: `pnpm -C front test` 61 passed, `pnpm -C front exec tsc --noEmit` sem saída
+- [x] Task 2 — done — componente `PipelinesView` (event-hub front) — prova: `pnpm -C front test` 69/69, `tsc --noEmit` sem saída; SSR com fixtures
+- [x] Task 3 — done — aba Pipelines ligada, build/inline e prova viva — prova: `pnpm -C front test` 69/69, `tsc --noEmit` sem saída, `pnpm -C front build` OK (227.1 kB, `Pipelines` presente em `static/dashboard.html`); hub rebuildado (`event-hub:local`, imagem criada 2026-12-06) e `/pipelines` retorna dados coerentes
+
+## M2e-a — detalhes da pipeline (UI)
+
+Spec: `docs/superpowers/specs/2026-12-06-pipeline-details-m2e-design.md` (event-hub)
+
+- [x] Task 1 — done — diagrama de etapas (event-hub front) — prova: `pnpm -C front test` 75/75, `tsc --noEmit` sem saída
+- [x] Task 2 — done — toggle Lista/Diagrama + build/inline + prova viva — prova: `pnpm -C front test` 75/75, `tsc --noEmit` sem saída, build 231 kB (`hub-pipeline-diagram` presente); hub rebuildado/recriado e `http://hub.ravipc-cachy.local:32562/` serve `Pipelines` + `hub-pipeline-diagram`, `/pipelines` retorna dados
+
+## M2e-b — execução paralela/DAG no motor
+
+- [x] Task 1 — done — `depends_on` + scheduler paralelo no motor (event-hub) — prova: `cargo test --test pipeline_worker` 16/16 (inclui `depends_on_runs_independent_stages_in_parallel_and_waits_for_deps`), `cargo test --test pipelines_config --test pipelines_api` 13/13; hub rebuildado/recriado no `anime2`
+
+## M2e-c — aprovação manual (corte 1)
+
+- [x] Task 1 — done — etapa `manual: true` pausa em `waiting`; API `POST /pipeline-runs/{id}/approve|reject`; front mostra botões no detalhe — prova: `cargo test --test pipeline_worker` 17/17 (inclui `manual_stage_waits_for_approval_then_continues`), `cargo test --test dashboard` 4/4, front `pnpm test` 75/75 + `tsc --noEmit` limpo + build 232.4 kB; hub rebuildado/recriado no `anime2`
+- [x] Task 2 — done — ambientes nomeados por pipeline (`environments`) selecionados por `input.environment` e injetados no env da etapa — prova: `cargo test --test pipeline_worker` 18/18 (inclui `environment_selected_in_run_input_is_injected_into_stage_env`), `pipelines_config`+`pipelines_api` 13/13; hub rebuildado/recriado no `anime2`
+- [x] Task 3 — done — matriz de parâmetros no `POST /pipelines/{slug}/run` (`input.matrix` expande produto cartesiano em múltiplos runs com `params`/`matrix_index`) — prova: `cargo test --lib expand_matrix` 2/2, `cargo test --test pipelines_api --test pipeline_worker` 4+18 passando; hub rebuildado/recriado no `anime2`
+
+Depois: M2b UI por último. Blue/green no backlog P2 #18.
+
+## M2c — conectores e build
+
+Spec: `docs/superpowers/specs/2026-12-05-pipeline-connectors-m2c-design.md`
+Plano: `docs/superpowers/plans/2026-12-05-pipeline-connectors-m2c.md`
+
+- [x] Task 1 — done — contrato de artefato no hub (event-hub) — prova: `cargo test --test pipelines_artifact` 4/4, artefato gravado na step e repassado como `EVENT_HUB_ARTIFACT`, API expõe `artifact`, suíte completa 311
+- [x] Task 2 — done — conectores registry e Docker local (media-stack) — prova: `bash executor/tests/pipeline-capture.test.sh` 45/45, `bash executor/tests/pipeline-capture-local.test.sh` 39/39, `bash executor/tests/deploy.test.sh` 59/59; commit `feat(pipeline): capture images from registry and local docker`
+  - [x] Step 1 — done — testes com registry falso e docker falso (`kind`/`ref` no capture; local escolhe `DEPLOY_IMAGE`/tag mais recente; sem imagem → exit 1; token fora de argv/stdout/stderr)
+  - [x] Step 2 — done — RED medido: `pipeline-capture.test.sh` 43/45 (2 falhas no contrato exato), `pipeline-capture-local.test.sh` falha com script ausente
+  - [x] Step 3 — done — `pipeline-capture.sh` emite `kind/ref` mantendo os campos antigos; `pipeline-capture-local.sh` inspeciona o daemon, escolhe `DEPLOY_IMAGE`/mais recente e nunca trata credenciais
+  - [x] Step 4 — done — GREEN medido: capture 45/45, local 39/39, deploy 59/59; `bash -n` nos quatro arquivos sem erro
+  - [x] Step 5 — done — commit com paths explícitos; relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-2-report.md`
+- [x] Task 3 — done — conector GitHub (media-stack) — prova: `bash executor/tests/pipeline-source-github.test.sh` 82/82, commit determinístico via `rev-parse HEAD`, peeled tags, token scoped por URL
+  - [x] Step 1 — done — teste com `git` falso: `ls-remote` → `commit`, `SOURCE_CHECKOUT=1` clona em temp, artefato `kind=source` com `ref/commit/path`, ref inválida → exit 1, token nunca em argv; prova: `bash executor/tests/pipeline-source-github.test.sh` com fake git, argv/env do git e saídas capturadas
+  - [x] Step 2 — done — RED medido: `bash executor/tests/pipeline-source-github.test.sh` → exit 1, `FAIL - .../scripts/pipeline-source-github.sh missing or not executable`; `bash -n` sem saída
+  - [x] Step 3 — done — `executor/scripts/pipeline-source-github.sh` implementado (token via `GIT_CONFIG_*` env, nunca argv; `ls-remote` → commit; clone opcional em temp; artefato `source` com 7 chaves)
+  - [x] Step 4 — done — GREEN medido: `pipeline-source-github.test.sh` 57/57; sem regressão `pipeline-capture.test.sh` 45/45, `pipeline-capture-local.test.sh` 39/39, `deploy.test.sh` 59/59; `bash -n` e `git diff --check` sem saída
+  - [x] Step 5 — done — commit com paths explícitos + relatório em `.superpowers/sdd/2026-12-05-pipeline-connectors-m2c/task-3-report.md`
+  - [x] Fix 1 — done — teste RED medido: 67/82, 15 falhas nomeadas (peeled pattern, loose pattern, rev-parse ausente, ref avançada, tag anotada, key global, revparse-fail)
+  - [x] Fix 2 — done — script: `rev-parse HEAD` pós-clone substitui o SHA do `ls-remote` quando há checkout; peeled `refs/tags/<ref>^{}` com matching exato e sem fallback de sufixo; `http.<scheme://host/>.extraheader` escopado ao host
+  - [x] Fix 3 — done — GREEN medido: source 82/82, capture 45/45, capture-local 39/39, deploy 59/59, todos exit 0; `bash -n` e `git diff --check` sem saída; relatório de fix e commit com paths explícitos
+- [x] Task 4 — done — build e consumo pelo deploy (media-stack) — prova: `bash executor/tests/pipeline-build.test.sh` 19/19, `bash executor/tests/deploy.test.sh` 68/68, suites de capture/source verdes; commit `feat(pipeline): build from source and deploy the artifact image`
+- [x] Task 5 — done — declaração no render (media-stack) — prova: `python3 -m unittest scripts/tests/test_events_render.py` 9/9, `--deploy` declara `anime-tracker`, `anime-tracker-source`, `anime-tracker-local` com stages/envs exatos; `--pipelines` filtra; `DEPLOY_AUTO=0` byte-idêntico; suítes deploy/capture/local/source/build verdes
+
+# Jornada local / pre-push (media-stack)
+
+- [x] Jornada do hook de pre-push — done — causa raiz: defaults de `JOURNEY_PLAYER_IMAGE`/`JOURNEY_PLAYER_VERSION` no `scripts/journey-lib/env.mjs` apontavam para tags inexistentes (`liveplay:source`, `ghcr.io/ravileal/liveplay:source`), e a rota `anime.localhost` via `hub:9381` derrubava o wait do nginx num hub sem gate. Prova: `bash scripts/ci-local.sh journey` sem env externo → `JOURNEY PASS 7/7`, `== ok: passou com o uid do runner ==`.
+
+# Item 4 — migrar o Sablier para o fluxo efêmero do nerv (feat/sablier-migration)
+
+Worktree `~/projects/.worktrees/media-stack-sablier`. Contrato em `spec/01-sablier-discovery.md` e `spec/02-remocao-sablier.md`. Um escritor; reviewer separado; sem push/merge sem autorização. Não tocar as mudanças pendentes em `executor/scripts/pipeline-build.sh` e `executor/scripts/pipeline-sync-stack.sh`.
+
+- [done] I4.1 — inventário e plano de remoção — `spec/01-sablier-discovery.md`. Prova: `grep -rniI sablier` mapeou 100+ referências em setup/compose/scripts/docs/testes; `SABLIER=1` só ativava o caminho dormente (0 containers Sablier, `SABLIER` ausente do `.env`); o nerv já cobre anime2 com gate 9381 e idle 900 s.
+- [done] I4.2 — remover flag/prompt/compose/renderer/testes/docs e ajustar `SABLIER=1` para erro claro — `spec/02-remocao-sablier.md`. Prova: apagados `docker-compose.sablier.yml`, `nginx-wasm/`, `scripts/sablier-render-conf.py`, `scripts/e2e-sablier.sh`; `setup.sh` sem prompt/.env/override/render/build WASM, com guarda que sai 1 e aponta o fluxo efêmero; README/docs/scripts sem referência ativa.
+- [done] I4.3 — validação estática: `bash -n` (4 arquivos), `node --check` (2), `docker compose config` base/headless/anime/jellyfin rc=0 e 0 hits de sablier em cópia neutra, guarda testada em 5 casos (1 no ambiente, 1 no `.env`, 0 e ausente passam), grep sem referência ativa.
+- [done] I4.4 — prova ao vivo no anime2 — `spec/03-revisao-sablier.md`. Prova: `idle`/exited → request ao gate `anime2.localhost` devolveu **503 em 42 ms** com `retry-after: 2` e HTML "Starting anime-tracker" → `running` em ~3 s → segundo request **200** com o app → volta a `idle`/exited (900 s + poll). Contagem do gestor: all **33→33**, running **30→30**; o projeto anima2 ficou fixo em 8 containers e o único delta do reviewer (34→33) foi um container anônimo `--rm` do executor do hub, não o serviço.
+- [done] I4.5 — revisão independente 8/8 PASS — `spec/03-revisao-sablier.md`. Gate estático: `bash -n` 4/4, `node --check` 2/2, `docker compose config` base/headless/anime/jellyfin rc=0 e 0 hits de sablier, `git diff --check` rc=0. Bloqueios nomeados: `ci-local.sh` exige sudo/uid 1001 e `e2e-rerun.sh` sobe containers (ban-list); `test_events_render.py` já falha 6/9 no `main` por `telegram-monitor`, pré-existente.
+- [done] I4.6 — commit com paths explícitos nesta worktree (`d35cd43`), mais o commit de docs/revisão. Merge na main e push continuam aguardando autorização explícita; a branch `feat/sablier-migration` está pronta.
+
+---
+
 # TODO — frente 20: retirar mDNS antigo do media-stack
 
 1. [done] Spec `spec/20-retire-mdns-containers.md` escrita.
