@@ -199,7 +199,7 @@ rerun_case() { # rerun_case <desc> <PLAYER> <espera ffmpeg-player: sim|nao>
   setup_out="$(
     cd "$dir"
     PATH="$dir/bin:$PATH" MEDIA_DIR="$dir/animes" DOWNLOAD_DIR="$dir/downloads" \
-      PTBR_SUBS=1 PLAYER="$play" ANIME_INPLACE=1 MDNS=0 VPN=none STACK=headless \
+      PTBR_SUBS=1 PLAYER="$play" ANIME_INPLACE=1 VPN=none STACK=headless \
       HUB=0 ANIME=0 PROXY=0 \
       DEPLOY_REGISTRY_USER='' DEPLOY_REGISTRY_TOKEN='' \
       ./setup.sh --yes --no-up 2>&1

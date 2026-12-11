@@ -132,10 +132,15 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 
 ### Nomes de LAN fora da máquina (`DNS=1`)
 
-O `.local` da LAN é mDNS: o avahi publica só o nome do **host** (`SEU-HOST.local`), nunca o das
-rotas. `plex.SEU-HOST.local` não resolve em cliente nenhum — no celular, só resta digitar o IP.
-Com `DNS=1` o stack sobe o serviço `dns` (dnsmasq), que responde **todos** os nomes do domínio com
-o IP do ingress (`nginx:80`, que roteia por Host header):
+Os nomes `.local` das rotas (`plex.SEU-HOST.local`, `sonarr.SEU-HOST.local`, ...) agora são
+publicados pelo **hub nervature** — bloco `mdns` do `scripts/events.json`, com a lista de nomes e
+o IP do host. O media-stack não sobe mais container `mdns` nem publica mDNS por conta própria;
+um `up` do stack não recria publishers concorrentes.
+
+O `.local` só resolve por multicast dentro da LAN. Em cliente que não fala mDNS (celular via VPN,
+por exemplo), `plex.SEU-HOST.local` não resolve — aí entra o wildcard. Com `DNS=1` o stack sobe o
+serviço `dns` (dnsmasq), que responde **todos** os nomes do domínio com o IP do ingress
+(`nginx:80`, que roteia por Host header):
 
 ```bash
 DNS=1 ./setup.sh --yes        # LAN_DOMAIN default = <hostname>.local
@@ -478,8 +483,8 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
   checagem (tolerante a player fora do ar, estrita com `PLAYER_CONTRACT_STRICT=1`).
 - **Sem `ports`**: o player não publica nada. O ingress é o nginx do stack, com a rota
   `player.localhost` -> `http://player:8080` (renderizada por `scripts/player-render-conf.py`) e o
-  par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. Como o
-  `MDNS_NAMES` é derivado do conf renderizado, o nome `player` entra na lista do mDNS/DNS de graça.
+  par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. O `.local`
+  publicado é responsabilidade do hub nervature (bloco `mdns` do `events.json`).
 - Volumes: `${MEDIA_DIR}:/animes:ro` (só leitura), `${DOWNLOAD_DIR}:/downloads` (escrita: o ffmpeg
   remuxa ali) e o volume nomeado `player-hls` em `/tmp/hls` (descartável).
 - Com `PLAYER=1` o setup também ajusta o `settings.json` do Transmission:
