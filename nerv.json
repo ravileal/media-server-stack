@@ -6,6 +6,11 @@
       "slug": "setup-apply",
       "name": "Media stack setup (declarative)",
       "description": "Provisiona o stack a partir dos inputs declarados, aplica as configs versionadas e delega o restart ao helper pipeline-restart-hub chamado pelo proprio pipeline-sync-stack, e verifica a saude do stack ao final. Nunca executa o provisionador interativo do host.",
+      "executor_source": {
+        "url": "https://github.com/ravileal/media-server-stack.git",
+        "ref": "main",
+        "scripts_path": "executor/scripts"
+      },
       "inputs": [
         {
           "name": "MEDIA_DIR",
