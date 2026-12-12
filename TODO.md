@@ -154,3 +154,31 @@ Spec: `spec/21-media-pendencias.md`. Relatório: `spec/21-media-pendencias-repor
    + restart do hub — prova: render para `/tmp` rc=0, JSON válido, bloco `mdns` com 16 nomes e 9
    subscribers impossíveis removidos. Comando:
    `python3 scripts/events-render.py scripts/events.json events.json --stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub`
+
+
+---
+
+# TODO — frente executor-2: pipeline-verify-stack (provision-finish-01)
+
+Spec: frente 2 do manager (msg id 9, canal provision-finish-01). Worktree
+`.worktrees/media-stack-verify`, branch `feat/pipeline-verify-stack` a partir de
+`fix/sudo-tty-provision` (504c9a8). Sem merge/push/deploy nesta frente.
+
+1. [done] Criar `executor/scripts/pipeline-verify-stack.sh` no estilo dos
+   `pipeline-*` existentes — prova: `bash -n` limpo; checks de container (docker,
+   via env `PIPELINE_DOCKER`) e de HTTP/ingress (curl, via env) com URLs/portas e
+   timeouts configuráveis por env e defaults do anime2; mensagem clara por serviço;
+   exit 0 só se tudo saudável. Prova medida: teste 34/34 verde + prova viva
+   11/11 exit 0 (ver item 3).
+2. [done] Teste com stubs docker/curl falsos em
+   `executor/tests/pipeline-verify-stack.test.sh` — prova: cenário saudável sai 0
+   com todos os serviços marcados saudáveis; serviço morto (container parado e,
+   em caso separado, HTTP falhando) sai !=0 com o serviço nomeado falho; asserções
+   positivas e negativas por cenário (antes/durante/depois do stub).
+3. [done] Validação e commit — prova: `bash -n` nos dois arquivos limpo; suíte nova
+   `pipeline-verify-stack.test.sh` 34/34 (RED antes: script ausente exit 1; GREEN
+   depois; 5 FAILs intermediários corrigidos trocando `:-` por `-`); regressão
+   `pipeline-restart-hub.test.sh` 7/7 e `pipeline-sync-stack.test.sh` 8/8; prova
+   viva somente leitura contra o anime2 com URLs publicadas: 11/11 checks
+   saudáveis exit 0; commit só com caminhos explícitos nesta branch (hash no
+   relatório ao manager).
