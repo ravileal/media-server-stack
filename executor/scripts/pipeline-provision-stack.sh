@@ -219,24 +219,50 @@ dep_install_cmd() { # dep_install_cmd <manager> <pacote> — comando para exibir
   esac
 }
 
-# sudo_tty_allowed — dono unico da decisao "sudo pode pedir senha na TTY":
-# true somente com stdin ligado a um terminal E fora do modo nao-interativo
-# (AUTOYES=1, o modo pipeline deste script). Nos demais casos o chamador usa
-# `sudo -n` (fail-fast, sem travar esperando senha). Senha nunca vem de
-# env/argumento/arquivo: quem pede e' o proprio sudo, no TTY.
-sudo_tty_allowed() {
-  [ -t 0 ] || return 1
-  [ "${AUTOYES:-1}" != "1" ] || return 1
-  return 0
+# sudo pre-autenticado — dono unico da autenticacao do sudo neste script:
+# com o stdin ligado a um terminal (execucao interativa), `sudo -v` roda UMA
+# vez no inicio — quem pede a senha e' o prompt nativo do sudo, nunca
+# env/argumento/arquivo/log — e um keepalive renova o timestamp a cada
+# PIPELINE_SUDO_KEEPALIVE_SECONDS (default 60) ate o fim do script, morto
+# pelo trap de EXIT. Daqui em diante dep_install e o ufw usam `sudo -n`
+# reutilizando o cache, entao instalacao longa nao volta a pedir senha no
+# meio do fluxo. Sem TTY (o stage do pipeline) nada disto roda: o `sudo -n`
+# de sempre falha na hora, sem prompt — comportamento inalterado.
+# Se o `sudo -v` inicial falhar, aborta aqui: sem credencial nao ha o que
+# instalar nem firewall para mexer, e falhar no inicio e' o erro legivel.
+_SUDO_KEEPALIVE_PID=""
+_SUDO_KEEPALIVE_SECONDS="${PIPELINE_SUDO_KEEPALIVE_SECONDS:-60}"
+case "$_SUDO_KEEPALIVE_SECONDS" in
+  '' | *[!0-9]*) _SUDO_KEEPALIVE_SECONDS=60 ;;
+esac
+
+sudo_keepalive_stop() { # sudo_keepalive_stop — mata o loop do keepalive no EXIT
+  if [ -n "${_SUDO_KEEPALIVE_PID:-}" ]; then
+    kill "$_SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    _SUDO_KEEPALIVE_PID=""
+  fi
 }
 
-dep_install() { # dep_install <manager> <pacote>
-  local -a _sudo_flags=(-n)
-  if sudo_tty_allowed; then _sudo_flags=(); fi
+sudo_pre_auth() { # sudo_pre_auth — sudo -v uma vez + keepalive; sem TTY e no-op
+  [ -t 0 ] || return 0
+  if ! sudo -v; then
+    echo "ERRO: sudo -v falhou — sem credencial sudo o provisionamento nao instala nada nem mexe no firewall. Rode de novo e autentique no prompt do sudo." >&2
+    exit 1
+  fi
+  (
+    while sleep "$_SUDO_KEEPALIVE_SECONDS"; do
+      sudo -n -v >/dev/null 2>&1 || exit 0
+    done
+  ) >/dev/null 2>&1 &
+  _SUDO_KEEPALIVE_PID=$!
+  trap sudo_keepalive_stop EXIT
+}
+
+dep_install() { # dep_install <manager> <pacote> — sudo -n sobre o cache do pre-auth
   case "$1" in
-    pacman) sudo "${_sudo_flags[@]}" pacman -S --noconfirm "$2" ;;
-    apt) sudo "${_sudo_flags[@]}" apt-get update && sudo "${_sudo_flags[@]}" apt-get install -y "$2" ;;
-    dnf) sudo "${_sudo_flags[@]}" dnf install -y "$2" ;;
+    pacman) sudo -n pacman -S --noconfirm "$2" ;;
+    apt) sudo -n apt-get update && sudo -n apt-get install -y "$2" ;;
+    dnf) sudo -n dnf install -y "$2" ;;
     brew) brew install "$2" ;;
   esac
 }
@@ -305,6 +331,11 @@ ensure_dependencies() { # [bin] preflight das DEPS; arg opcional limita a uma en
     echo "  deps: $label ok"
   done
 }
+
+# Pre-auth do sudo no inicio (ver sudo_pre_auth): antes de qualquer
+# dep_install (o ensure_dependencies chamado mais abaixo) e do ufw. Sem TTY
+# e no-op — fica o `sudo -n` fail-fast de sempre.
+sudo_pre_auth
 # <<< setup-deps <<<
 
 open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a URL
@@ -2013,12 +2044,11 @@ fi
 # --- 7b. Firewall: portas do ingress e do resolver para a rede da VPN ---
 # O peer da VPN chega pelo IP do tunel (o nginx esta' em 0.0.0.0) ou pela rota da LAN que o cliente
 # anuncia; quem barrava era o ufw, com regra so' para 192.168.1.0/24. Idempotente: o proprio ufw
-# ignora regra repetida. Mesmo gate do dep_install (sudo_tty_allowed): com TTY interativo o
-# sudo pede a senha no terminal; sem ele, `sudo -n` falha na hora — o setup avisa e segue.
+# ignora regra repetida. `sudo -n` sobre o cache do sudo_pre_auth (inicio do
+# script): com TTY a credencial ja' foi renovada pelo keepalive; sem ela o
+# `sudo -n` falha na hora — o setup avisa e segue, sem travar em prompt.
 if [ -n "$VPN_CIDR" ]; then
-  _sudo_flags=(-n)
-  if sudo_tty_allowed; then _sudo_flags=(); fi
-  if command -v ufw >/dev/null 2>&1 && sudo "${_sudo_flags[@]}" ufw status 2>/dev/null | grep -q '^Status: active'; then
+  if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
     _rules=("53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
             "${NGINX_HTTP_PORT:-80}:tcp:media stack nginx (vpn)")
     # headless nao tem Plex: a regra da porta dele seria uma abertura para um service que nao existe
@@ -2026,7 +2056,7 @@ if [ -n "$VPN_CIDR" ]; then
     [ "$STACK" = "headless" ] || _rules+=("${PLEX_PORT:-32400}:tcp:plex direto (vpn)")
     for _r in "${_rules[@]}"; do
       _port="${_r%%:*}"; _rest="${_r#*:}"; _proto="${_rest%%:*}"; _comment="${_rest#*:}"
-      sudo "${_sudo_flags[@]}" ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
+      sudo -n ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
         || echo "  AVISO: ufw recusou a regra ${_port}/${_proto} para $VPN_CIDR"
     done
     unset _rules _r _port _rest _proto _comment
@@ -2035,7 +2065,6 @@ if [ -n "$VPN_CIDR" ]; then
     echo "!! VPN_CIDR=$VPN_CIDR definido, mas o ufw nao esta' ativo ou o sudo pede senha:"
     echo "   sudo ufw allow from $VPN_CIDR to any port ${NGINX_HTTP_PORT:-80} proto tcp   # e 32400/tcp, 53/udp, 53/tcp"
   fi
-  unset _sudo_flags
 fi
 
 # --- 8. Sobe o stack? ---

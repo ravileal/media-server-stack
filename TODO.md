@@ -154,3 +154,28 @@ Spec: `spec/21-media-pendencias.md`. Relatório: `spec/21-media-pendencias-repor
    + restart do hub — prova: render para `/tmp` rc=0, JSON válido, bloco `mdns` com 16 nomes e 9
    subscribers impossíveis removidos. Comando:
    `python3 scripts/events-render.py scripts/events.json events.json --stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub`
+
+---
+
+# TODO — frente 1 (run provision-finish-01): sudo pre-autenticado com TTY
+
+Worktree `.worktrees/media-stack-sudo-tty`, branch `fix/sudo-tty-provision` (base 504c9a8).
+Contrato: despachado pelo manager no canal `provision-finish-01` (msg id 8); sem merge/push/deploy
+nesta frente; não tocar `pipeline-build.sh`/`pipeline-sync-stack.sh`.
+
+1. [done] RED: teste novo `executor/tests/pipeline-provision-sudo.test.sh` com sudo stub —
+   prova medida antes do fix: exit 1, 23 checks, 11 falhas nomeando o contrato ausente (sem
+   pre-auth/keepalive, gate `sudo_tty_allowed` presente, ufw sem `sudo -n` puro); casos sem TTY
+   já verdes (comportamento a preservar).
+2. [done] `pipeline-provision-stack.sh`: com TTY, `sudo -v` uma vez no início + keepalive
+   renovando a cada ~60s até o fim, morto no EXIT via trap; `dep_install` e ufw com `sudo -n`
+   reutilizando o cache; sem TTY, fail-fast sem prompt (comportamento atual).
+   Prova medida: `bash -n` limpo nos 2 arquivos; teste novo 23/23 verde em 2 rodadas (TTY sob
+   pty real: 1× `sudo -v`, ≥2 renovações `sudo -n -v`, keepalive morto no EXIT sem renovação
+   posterior, `dep_install` com `sudo -n`; sem TTY: nenhum `sudo -v`/keepalive, `sudo -n`
+   fail-fast; `sudo -v` recusado aborta nomeando a falha sem instalar nada).
+3. [done] Regressões: `scripts/tests/setup-deps.test.sh` 45/45 e
+   `scripts/tests/setup-deps-flow.test.sh` 33/33, ambos exit 0 (harness sudo existentes).
+4. [done] Commit com caminhos explícitos (nunca `git add -A`), mensagem convencional; contrato
+   devolvido ao manager no canal com hash e números medidos. Merge/push/deploy ficam para a
+   integração.
