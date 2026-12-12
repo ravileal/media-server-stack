@@ -28,6 +28,7 @@ for a in "$@"; do
   esac
 done
 
+# >>> setup-deps >>>
 ask() { # ask <varname> <prompt> <default> [--secret]
   local var="$1" prompt="$2" def="${3:-}" val=""
   if [ "$AUTOYES" = "1" ]; then
@@ -43,6 +44,137 @@ ask() { # ask <varname> <prompt> <default> [--secret]
   read -rp "  $prompt [$def]: " val || true
   printf -v "$var" '%s' "${val:-$def}"
 }
+
+# Dependencias do host que rodam o stack. Formato: bin|rotulo|pacote-base|check
+# check=command -> `command -v <bin>`; check=compose -> `docker compose version`.
+# O pacote-base e' o nome canonico; dep_package_for traduz a diferenca por
+# gerenciador (ex.: docker.io no apt, docker-compose no pacman).
+DEPS=(
+  "docker|Docker|docker|command"
+  "docker compose|Docker Compose plugin|docker-compose-plugin|compose"
+  "jq|jq|jq|command"
+  "curl|curl|curl|command"
+)
+
+dep_present() { # dep_present <bin> <check>
+  case "$2" in
+    compose) docker compose version >/dev/null 2>&1 ;;
+    *) command -v "$1" >/dev/null 2>&1 ;;
+  esac
+}
+
+dep_detect_manager() { # echo pacman|apt|dnf|brew, ou vazio quando nao mapeado
+  local f="${SETUP_OS_RELEASE:-/etc/os-release}" id="" like=""
+  if [ -r "$f" ]; then
+    id="$(sed -n 's/^ID=//p' "$f" | tr -d '"' | head -1)"
+    like="$(sed -n 's/^ID_LIKE=//p' "$f" | tr -d '"' | head -1)"
+  fi
+  case " $id $like " in
+    *" arch "* | *" manjaro "* | *" cachyos "*) echo pacman ;;
+    *" debian "* | *" ubuntu "*) echo apt ;;
+    *" fedora "*) echo dnf ;;
+    *)
+      if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then echo brew; fi
+      ;;
+  esac
+}
+
+dep_package_for() { # dep_package_for <bin> <pacote-base> <manager>
+  local bin="$1" pkg="$2" mgr="$3"
+  case "$bin" in
+    docker)
+      [ "$mgr" = apt ] && pkg="docker.io"
+      ;;
+    "docker compose")
+      case "$mgr" in
+        pacman | brew) pkg="docker-compose" ;;
+        *) pkg="docker-compose-plugin" ;;
+      esac
+      ;;
+  esac
+  printf '%s' "$pkg"
+}
+
+dep_install_cmd() { # dep_install_cmd <manager> <pacote> — comando para exibir
+  case "$1" in
+    pacman) printf 'sudo pacman -S --noconfirm %s' "$2" ;;
+    apt) printf 'sudo apt-get update && sudo apt-get install -y %s' "$2" ;;
+    dnf) printf 'sudo dnf install -y %s' "$2" ;;
+    brew) printf 'brew install %s' "$2" ;;
+  esac
+}
+
+dep_install() { # dep_install <manager> <pacote>
+  case "$1" in
+    pacman) sudo -n pacman -S --noconfirm "$2" ;;
+    apt) sudo -n apt-get update && sudo -n apt-get install -y "$2" ;;
+    dnf) sudo -n dnf install -y "$2" ;;
+    brew) brew install "$2" ;;
+  esac
+}
+
+dep_answer_yes() { # dep_answer_yes <resposta>
+  case "$1" in
+    s | S | y | Y | sim | SIM) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dep_wait_manual() { # dep_wait_manual <rotulo> <comando> — true se a pessoa confirmar
+  local label="$1" cmd="$2" ans=""
+  echo "  instale manualmente: $cmd"
+  if [ "$AUTOYES" = "1" ]; then
+    echo "  AUTOYES=1 nao instala sem aceite explicito e nao pode esperar confirmacao." >&2
+    return 1
+  fi
+  read -rp "  $label instalado? (s/n) [s]: " ans || true
+  dep_answer_yes "${ans:-s}"
+}
+
+ensure_dependencies() { # preflight das DEPS: pergunta, instala e falha fechado
+  local entry bin label pkg check manager answer cmd
+  manager="$(dep_detect_manager)"
+  for entry in "${DEPS[@]}"; do
+    IFS='|' read -r bin label pkg check <<<"$entry"
+    if dep_present "$bin" "$check"; then
+      echo "  deps: $label ok"
+      continue
+    fi
+    echo "  deps: falta $label"
+    pkg="$(dep_package_for "$bin" "$pkg" "$manager")"
+    if [ -n "$manager" ]; then
+      cmd="$(dep_install_cmd "$manager" "$pkg")"
+      answer=""
+      ask answer "Instalar $label agora? ($cmd) (s/n)" "n"
+      if dep_answer_yes "$answer"; then
+        echo "  deps: instalando $label com $cmd"
+        if ! dep_install "$manager" "$pkg"; then
+          echo "ERRO: falha ao instalar $label. Rode manualmente: $cmd" >&2
+          exit 1
+        fi
+      elif ! dep_wait_manual "$label" "$cmd"; then
+        echo "ERRO: $label continua ausente. Rode: $cmd" >&2
+        exit 1
+      fi
+    else
+      case "$bin" in
+        "docker compose") cmd="instale o plugin Docker Compose (pacote $pkg)" ;;
+        docker) cmd="instale Docker Engine + plugin compose (https://docs.docker.com/engine/install/)" ;;
+        *) cmd="instale o pacote $pkg com o gerenciador da sua distro" ;;
+      esac
+      if ! dep_wait_manual "$label" "$cmd"; then
+        echo "ERRO: $label continua ausente. Instale manualmente e rode de novo." >&2
+        exit 1
+      fi
+    fi
+    if ! dep_present "$bin" "$check"; then
+      echo "ERRO: $label ainda ausente depois da instalacao. Rode: $cmd" >&2
+      exit 1
+    fi
+    echo "  deps: $label ok"
+  done
+}
+# <<< setup-deps <<<
 
 open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a URL
   local url="$1"
