@@ -111,7 +111,7 @@ copy_repo() { # copy_repo <dest>
   (
     cd "$REPO"
     tar -cf - \
-      --exclude=.git --exclude=.superpowers --exclude=docs \
+      --exclude=.git --exclude=.superpowers --exclude=docs --exclude=.env \
       --exclude=executor --exclude=ffmpeg-tools --exclude=spec \
       --exclude=node_modules --exclude=animes --exclude=downloads \
       . 2>/dev/null
