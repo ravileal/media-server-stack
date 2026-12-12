@@ -255,3 +255,25 @@ setup.sh pos-merge 539df2e: resolucao ambiente > .env anterior > default nyaa,to
 4. [done] Commit local conventional com caminhos explicitos nesta branch e relatorio ao
    manager com comandos+saidas medidos (sem merge/push/deploy) — prova: hash do commit,
    git status/diff --stat limpos apos o commit.
+
+# TODO — nerv-json-manifest: manifesto de dominio mora no media-stack (frente seguinte)
+
+Contrato: decisao do operador id 50 + despacho do manager id 73 no canal provision-indexers-01.
+Worktrees ~/projects/.worktrees/media-stack-nerv-json-manifest (branch feat/nerv-json-manifest
+de origin/develop eba7b56) e ~/projects/.worktrees/nervature-nerv-json-manifest (mesma branch,
+de origin/develop 3544a2d). Unico escritor nos 2 repos: executor-1. Sem rodar setup-apply/
+pipeline run contra stack viva; docs historicos intactos; untracked pre-existentes do nervature
+(.env, .playwright-mcp/, AGENTS.md) intocados.
+
+1. [done] media-stack: criar nerv.json na raiz com conteudo IDENTICO a
+   nervature/media-stack/nerv.setup.json (chave real environments, nada renomeado) — prova:
+   sha256 89fbe79cc2027f4a2b25753549898c479814f855cf80eaeeca02154860e3f00a origem=destino,
+   cmp identico e parse JSON ok.
+2. [done] Provar reconhecimento pelo CLI sem executar stage: nervature-cli config validate
+   (validacao local, nada enviado ao hub) sobre ./nerv.json + fonte do default ./nerv.json em
+   pipeline run (nervature-cli.rs:554) — prova: validate --namespace media-stack rc=0 e
+   controle negativo --namespace outro rc=3 (namespace mismatch); limitacao: o validate prova
+   parse+validate do arquivo, e o caminho default ./nerv.json do pipeline run e provado pela
+   fonte (nenhum comando executante foi rodado).
+3. [in progress] Commit conventional com paths explicitos, merge --no-ff na develop e push
+   (pre-push journey verde) — prova: HEAD=origin/develop e arvore limpa.
