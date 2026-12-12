@@ -150,11 +150,24 @@ dep_install_cmd() { # dep_install_cmd <manager> <pacote> — comando para exibir
   esac
 }
 
+# sudo_tty_allowed — dono unico da decisao "sudo pode pedir senha na TTY":
+# true somente com stdin ligado a um terminal E fora do modo nao-interativo
+# (AUTOYES=1, o modo pipeline deste script). Nos demais casos o chamador usa
+# `sudo -n` (fail-fast, sem travar esperando senha). Senha nunca vem de
+# env/argumento/arquivo: quem pede e' o proprio sudo, no TTY.
+sudo_tty_allowed() {
+  [ -t 0 ] || return 1
+  [ "${AUTOYES:-1}" != "1" ] || return 1
+  return 0
+}
+
 dep_install() { # dep_install <manager> <pacote>
+  local -a _sudo_flags=(-n)
+  if sudo_tty_allowed; then _sudo_flags=(); fi
   case "$1" in
-    pacman) sudo -n pacman -S --noconfirm "$2" ;;
-    apt) sudo -n apt-get update && sudo -n apt-get install -y "$2" ;;
-    dnf) sudo -n dnf install -y "$2" ;;
+    pacman) sudo "${_sudo_flags[@]}" pacman -S --noconfirm "$2" ;;
+    apt) sudo "${_sudo_flags[@]}" apt-get update && sudo "${_sudo_flags[@]}" apt-get install -y "$2" ;;
+    dnf) sudo "${_sudo_flags[@]}" dnf install -y "$2" ;;
     brew) brew install "$2" ;;
   esac
 }
@@ -1931,9 +1944,12 @@ fi
 # --- 7b. Firewall: portas do ingress e do resolver para a rede da VPN ---
 # O peer da VPN chega pelo IP do tunel (o nginx esta' em 0.0.0.0) ou pela rota da LAN que o cliente
 # anuncia; quem barrava era o ufw, com regra so' para 192.168.1.0/24. Idempotente: o proprio ufw
-# ignora regra repetida. Sem `sudo -n` (senha) o setup nao trava — avisa e segue.
+# ignora regra repetida. Mesmo gate do dep_install (sudo_tty_allowed): com TTY interativo o
+# sudo pede a senha no terminal; sem ele, `sudo -n` falha na hora — o setup avisa e segue.
 if [ -n "$VPN_CIDR" ]; then
-  if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
+  _sudo_flags=(-n)
+  if sudo_tty_allowed; then _sudo_flags=(); fi
+  if command -v ufw >/dev/null 2>&1 && sudo "${_sudo_flags[@]}" ufw status 2>/dev/null | grep -q '^Status: active'; then
     _rules=("53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
             "${NGINX_HTTP_PORT:-80}:tcp:media stack nginx (vpn)")
     # headless nao tem Plex: a regra da porta dele seria uma abertura para um service que nao existe
@@ -1941,7 +1957,7 @@ if [ -n "$VPN_CIDR" ]; then
     [ "$STACK" = "headless" ] || _rules+=("${PLEX_PORT:-32400}:tcp:plex direto (vpn)")
     for _r in "${_rules[@]}"; do
       _port="${_r%%:*}"; _rest="${_r#*:}"; _proto="${_rest%%:*}"; _comment="${_rest#*:}"
-      sudo -n ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
+      sudo "${_sudo_flags[@]}" ufw allow from "$VPN_CIDR" to any port "$_port" proto "$_proto" comment "$_comment" >/dev/null \
         || echo "  AVISO: ufw recusou a regra ${_port}/${_proto} para $VPN_CIDR"
     done
     unset _rules _r _port _rest _proto _comment
@@ -1950,6 +1966,7 @@ if [ -n "$VPN_CIDR" ]; then
     echo "!! VPN_CIDR=$VPN_CIDR definido, mas o ufw nao esta' ativo ou o sudo pede senha:"
     echo "   sudo ufw allow from $VPN_CIDR to any port ${NGINX_HTTP_PORT:-80} proto tcp   # e 32400/tcp, 53/udp, 53/tcp"
   fi
+  unset _sudo_flags
 fi
 
 # --- 8. Sobe o stack? ---
