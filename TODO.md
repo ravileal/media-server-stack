@@ -170,6 +170,9 @@ nesta frente; não tocar `pipeline-build.sh`/`pipeline-sync-stack.sh`.
 2. [done] `pipeline-provision-stack.sh`: com TTY, `sudo -v` uma vez no início + keepalive
    renovando a cada ~60s até o fim, morto no EXIT via trap; `dep_install` e ufw com `sudo -n`
    reutilizando o cache; sem TTY, fail-fast sem prompt (comportamento atual).
+   Efeito colateral aceito (confirmado pelo manager, msg id 47): `--yes` explícito numa TTY
+   manual também pré-autentica uma vez — custo do gate simples só-TTY, registrado no comentário
+   do `sudo_pre_auth`.
    Prova medida: `bash -n` limpo nos 2 arquivos; teste novo 23/23 verde em 2 rodadas (TTY sob
    pty real: 1× `sudo -v`, ≥2 renovações `sudo -n -v`, keepalive morto no EXIT sem renovação
    posterior, `dep_install` com `sudo -n`; sem TTY: nenhum `sudo -v`/keepalive, `sudo -n`

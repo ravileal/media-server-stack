@@ -230,6 +230,8 @@ dep_install_cmd() { # dep_install_cmd <manager> <pacote> — comando para exibir
 # de sempre falha na hora, sem prompt — comportamento inalterado.
 # Se o `sudo -v` inicial falhar, aborta aqui: sem credencial nao ha o que
 # instalar nem firewall para mexer, e falhar no inicio e' o erro legivel.
+# Efeito colateral aceito do gate ser so' TTY: um --yes explicito rodado
+# numa TTY manual tambem pre-autentica uma vez no inicio.
 _SUDO_KEEPALIVE_PID=""
 _SUDO_KEEPALIVE_SECONDS="${PIPELINE_SUDO_KEEPALIVE_SECONDS:-60}"
 case "$_SUDO_KEEPALIVE_SECONDS" in
