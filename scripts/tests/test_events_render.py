@@ -185,7 +185,7 @@ class EventsRenderTest(unittest.TestCase):
             out = pathlib.Path(tmp) / "out.json"
             subprocess.run(
                 ["python3", str(RENDER), str(BASE), str(out), "--stack", "headless",
-                 "--with", "anime-tracker", "--anime", "--without", "sonarr", "--deploy"],
+                 "--with", "anideck", "--anime", "--without", "sonarr", "--deploy"],
                 cwd=ROOT, check=True, capture_output=True, text=True)
             data = json.loads(out.read_text())
         pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker"]

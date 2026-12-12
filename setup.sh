@@ -217,14 +217,14 @@ if [ "$STACK" = "jellyfin" ]; then
 else
   LITEFIN_PLUGIN=0
 fi
-# STACK=headless: sem media server, a UNICA biblioteca do deploy e' a do anime-tracker (e' o
+# STACK=headless: sem media server, a UNICA biblioteca do deploy e' a do anideck (e' o
 # importer dele que publica media.imported, e o player le dali). Transmission + nginx sem tracker
 # seriam um cliente de torrent sem UI nem import — nao e' o flavor que este nome promete. Como o
 # HUB=1 implicado do jellyfin, aqui a decisao e' deterministica: IMPLICA em vez de perguntar, e o
 # aviso fica no log (responder "n" em 'Anime-tracker' nao pode deixar um headless sem nada dentro).
 if [ "$STACK" = "headless" ]; then
   if [ "$ANIME" != "1" ] || [ "$HUB" != "1" ]; then
-    echo "   STACK=headless: ANIME=1 e HUB=1 implicados (sem media server, o anime-tracker e' a biblioteca)"
+    echo "   STACK=headless: ANIME=1 e HUB=1 implicados (sem media server, o anideck e' a biblioteca)"
   fi
   ANIME=1
   HUB=1
@@ -245,7 +245,7 @@ case "$ANIME_INPLACE" in
   0|1) ;;
   *) echo "!! ANIME_INPLACE must be 0 or 1 (got '$ANIME_INPLACE')" >&2; exit 1 ;;
 esac
-# ANIME_DB_CLIENT/ANIME_DB_URL: libsql server mode (sqld) enables true blue/green for anime-tracker.
+# ANIME_DB_CLIENT/ANIME_DB_URL: libsql server mode (sqld) enables true blue/green for anideck.
 # Default keeps better-sqlite3 local. When libsql is selected, anime-db profile is enabled.
 if [ -z "${ANIME_DB_CLIENT:-}" ] && [ -f .env ]; then
   ANIME_DB_CLIENT="$(sed -n 's/^ANIME_DB_CLIENT=//p' .env | head -1)"
@@ -339,12 +339,12 @@ HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
 # <<< hub-image-env <<<
 export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
 
-# ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
+# ANIME=1 (opt-in): liga o fluxo do anideck no stack. Preserva a flag do .env anterior,
 # como HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
 # renderiza events.json com --anime (topicos download.* + producer `transmission` + o subscriber
-# webhook da api do anime), sobe o service `anime-tracker` e liga o slot `script-torrent-done` do
+# webhook da api do anime), sobe o service `anideck` e liga o slot `script-torrent-done` do
 # Transmission apontando para /config/on-torrent-done.sh.
-# A flag e' um FLAVOR: o anime-tracker faz busca, fila e import por conta propria, entao Sonarr e
+# A flag e' um FLAVOR: o anideck faz busca, fila e import por conta propria, entao Sonarr e
 # seerr (que vivem do fluxo de serie) ficam ESTACIONADOS pelo profile `series` do override — nao
 # sobem, nao sao configurados e nao aparecem no events.json (ver os guards abaixo e o
 # `--without sonarr` do render). Trazer os dois de volta e' `--profile series`, explicito.
@@ -359,12 +359,12 @@ case "$ANIME" in
   0|1) ;;
   *) echo "!! ANIME must be 0 or 1 (got '$ANIME')" >&2; exit 1 ;;
 esac
-# ANIME_IMAGE/ANIME_DIR/ANIME_DATA: imagem do service `anime-tracker`, checkout de onde ela e'
+# ANIME_IMAGE/ANIME_DIR/ANIME_DATA: imagem do service `anideck`, checkout de onde ela e'
 # construida (o repo nao mora aqui — mesmo padrao do HUB_DIR/HUB_IMAGE) e o dir do SQLite dentro do
 # stack. Preserva cada um do .env anterior: sem isso, a 2a rodada trocava o path do banco e deixava
 # o anterior inalcancavel (mesmo motivo do STACK/HUB_DIR).
 # ANIME_REPO: de onde o setup CLONA esse checkout quando ANIME_DIR ainda nao existe. O repo do
-# anime-tracker tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
+# anideck tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
 # existia na maquina do dono. So' e' lido no clone — um checkout existente nunca e' trocado por ele.
 if [ -f .env ]; then
   [ -z "${ANIME_IMAGE:-}" ] && ANIME_IMAGE="$(sed -n 's/^ANIME_IMAGE=//p' .env | head -1)"
@@ -373,11 +373,11 @@ if [ -f .env ]; then
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
   [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
-ANIME_IMAGE="${ANIME_IMAGE:-anime-tracker-api:local}"
-ANIME_DIR="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+ANIME_IMAGE="${ANIME_IMAGE:-anideck-api:local}"
+ANIME_DIR="${ANIME_DIR:-$HOME/projects/AniDeck}"
 ANIME_DATA="${ANIME_DATA:-./anime-data}"
 ANIME_IMPORT_MODE="${ANIME_IMPORT_MODE:-copy}"
-ANIME_REPO="${ANIME_REPO:-https://github.com/ravileal/anime-tracker.git}"
+ANIME_REPO="${ANIME_REPO:-https://github.com/ravileal/AniDeck.git}"
 case "$ANIME_IMPORT_MODE" in
   copy|hardlink|auto) ;;
   *) echo "!! ANIME_IMPORT_MODE must be copy, hardlink or auto (got '$ANIME_IMPORT_MODE')" >&2; exit 1 ;;
@@ -389,7 +389,7 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   # aviso e o deploy "passava" com a fiacao morta — o tipo de falha silenciosa que este flavor
   # existe para nao ter. As duas flags andam juntas.
   echo "!! ANIME=1 exige HUB=1: o hook do transmission publica download.completed no hub e o" >&2
-  echo "   importer do anime-tracker e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
+  echo "   importer do anideck e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
   exit 1
 fi
 
@@ -427,7 +427,7 @@ if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
   esac
 fi
 
-# Checkout do anime-tracker (ANIME_DIR): o build do service usa esse diretorio como contexto e o
+# Checkout do anideck (ANIME_DIR): o build do service usa esse diretorio como contexto e o
 # codigo nao mora neste repo. Com o repo publicado, o setup passa a poder traze-lo:
 #   - ANIME_DIR ausente (ou sem .git): clone raso da main para um `.cloning` e so' entao move para
 #     ANIME_DIR. Clone que falha (rede, credencial do repo privado) nao deixa diretorio pela
@@ -619,7 +619,7 @@ export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 # command `jellyfin-refresh` (sem JELLYFIN_API_KEY) — delivery impossivel, 4 retries por evento.
 
 # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default
-# anime-tracker,media-stack,event-hub). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
+# anideck,media-stack,event-hub). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
 # .env sempre expande a variavel: com HUB=0 e ela unset, `set -u` derrubava o setup em "unbound
 # variable" antes de qualquer config ser gravada. Preserva a flag do .env anterior, como
 # ANIME/DEPLOY_AUTO.
@@ -628,7 +628,7 @@ if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
 fi
 # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o nome
 # do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
-PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
+PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub}"
 export PIPELINE_FLAVORS
 
 if [ "$HUB" = "1" ]; then
@@ -641,16 +641,16 @@ if [ "$HUB" = "1" ]; then
   _events_extra=()
   [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
   # ANIME=1 acrescenta os topicos e o producer do anime + o subscriber webhook da api do
-  # anime-tracker (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
-  # renderizado nao cita download.* nem o servico `anime-tracker` — e' o ANIME=0 que garante o
+  # anideck (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
+  # renderizado nao cita download.* nem o servico `anideck` — e' o ANIME=0 que garante o
   # prod intocado.
   # E tira o Sonarr do flavor (`--without sonarr`): com ANIME=1 ele nao sobe (profile `series` do
   # override), entao license-br/prioritize-episodes/progressive-import sairiam como delivery
   # impossivel e o executor os listaria como command obrigatorio sem ter a quem falar.
   if [ "$ANIME" = "1" ]; then
-    _events_extra+=(--with anime-tracker --anime --without sonarr)
+    _events_extra+=(--with anideck --anime --without sonarr)
   fi
-  # DEPLOY_AUTO=1 acrescenta o pipeline `anime-tracker` (etapas `capture` e `deploy`), os topicos
+  # DEPLOY_AUTO=1 acrescenta o pipeline `anideck` (etapas `capture` e `deploy`), os topicos
   # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
   # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
   # events.json sai identico.
@@ -774,8 +774,8 @@ esac
 # Healthcheck do deploy (blue/green): se definido, o deploy so' declara sucesso depois do
 # endpoint responder; se falhar, faz rollback para a imagem anterior.
 DEPLOY_HEALTH_URL="${DEPLOY_HEALTH_URL:-}"
-if [ -z "$DEPLOY_HEALTH_URL" ] && [ "${DEPLOY_SERVICE:-}" = "anime-tracker" ]; then
-  DEPLOY_HEALTH_URL="http://anime-tracker:8481/health"
+if [ -z "$DEPLOY_HEALTH_URL" ] && [ "${DEPLOY_SERVICE:-}" = "anideck" ]; then
+  DEPLOY_HEALTH_URL="http://anideck:8481/health"
 fi
 DEPLOY_HEALTH_RETRIES="${DEPLOY_HEALTH_RETRIES:-12}"
 DEPLOY_HEALTH_DELAY="${DEPLOY_HEALTH_DELAY:-5}"
@@ -788,7 +788,7 @@ DEPLOY_KEEP_PREVIOUS_IMAGES="${DEPLOY_KEEP_PREVIOUS_IMAGES:-1}"
 DEPLOY_USE_ARTIFACT="${DEPLOY_USE_ARTIFACT:-1}"
 # Modo gated da pipeline: fonte do checkout (o ref vem do input do run quando
 # SOURCE_REF esta' vazio) e o token de clone para repo privado.
-REPO_URL="${REPO_URL:-https://github.com/ravileal/anime-tracker.git}"
+REPO_URL="${REPO_URL:-https://github.com/ravileal/AniDeck.git}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES DEPLOY_USE_ARTIFACT REPO_URL GITHUB_TOKEN
 
@@ -896,8 +896,8 @@ COMPOSE_F="-f docker-compose.yml"
 # a cada container recriado. O setup passa a faze-lo sozinho (bloco depois do `up`).
 #
 # POR QUE NAO UM OVERLAY DO COMPOSE: anexar o service a uma rede pelo compose leva junto o ALIAS DO
-# NOME DO SERVICO — o container ficaria com `anime-tracker` na `ingress`, e o nginx de producao
-# (que esta' nas duas redes) passaria a resolver `anime-tracker` para o tracker da INSTANCIA: o
+# NOME DO SERVICO — o container ficaria com `anideck` na `ingress`, e o nginx de producao
+# (que esta' nas duas redes) passaria a resolver `anideck` para o tracker da INSTANCIA: o
 # `anime.localhost` do prod responderia com o banco da instancia, 200 e silencioso. O
 # `docker network connect --alias` publica SO' o alias pedido.
 #
@@ -1295,7 +1295,7 @@ then
   exit 1
 fi
 
-# ANIME=1: as variaveis do service `anime-tracker` vao para o .env porque o COMPOSE_FILE gravado
+# ANIME=1: as variaveis do service `anideck` vao para o .env porque o COMPOSE_FILE gravado
 # ali inclui o override — um `docker compose up -d` sem o setup tem que interpolar os MESMOS
 # valores (imagem, checkout de origem do build e dir do SQLite). Entra na linha do ANIME, sem
 # quebra de linha quando a flag e' 0: com ANIME=0 o .env fica byte a byte igual ao de antes.
@@ -1303,7 +1303,7 @@ _anime_env=""
 if [ "$ANIME" = "1" ]; then
   _anime_env="$(
     printf '%s\n' "" \
-      "# anime-tracker (ANIME=1): imagem, checkout do build, remote do clone e dir do SQLite (bind)" \
+      "# anideck (ANIME=1): imagem, checkout do build, remote do clone e dir do SQLite (bind)" \
       "ANIME_IMAGE=$ANIME_IMAGE" \
       "ANIME_DIR=$ANIME_DIR" \
       "ANIME_REPO=$ANIME_REPO" \
@@ -1366,7 +1366,7 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 # origem do /config do Jellyfin: bind (default, = prod) ou volume nomeado (o e2e tira o SQLite do ntfs3)
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 HUB=$HUB
-# fluxo do anime-tracker (hook download.completed + topicos no events.json + service api); opt-in
+# fluxo do anideck (hook download.completed + topicos no events.json + service api); opt-in
 ANIME=$ANIME$_anime_env
 # 1 = torrent do anime baixa direto na pasta final da biblioteca, sem mover em /downloads/incomplete
 ANIME_INPLACE=$ANIME_INPLACE
@@ -1397,8 +1397,8 @@ HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
 # HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
 # print abaixo o mascara) e so' chega ao executor por --executor-env.
 DEPLOY_AUTO=$DEPLOY_AUTO
-# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anime-tracker).
-# Opt-in: adicione anime-tracker-source e/ou anime-tracker-local para habilitar os caminhos alternativos.
+# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anideck).
+# Opt-in: adicione anideck-source e/ou anideck-local para habilitar os caminhos alternativos.
 PIPELINE_FLAVORS=$PIPELINE_FLAVORS
 DEPLOY_PROJECT=$DEPLOY_PROJECT
 DEPLOY_SERVICE=$DEPLOY_SERVICE
@@ -1503,7 +1503,7 @@ else
 fi
 # headless (STACK=headless): o conf base marca `default_server` no bloco do Plex, que neste flavor
 # nao existe — o IP:porta sem Host cairia num upstream `plex:32400` que nunca resolve (502). O
-# passo MOVE o default para o bloco do anime-tracker; e' o unico ajuste que o flavor precisa no
+# passo MOVE o default para o bloco do anideck; e' o unico ajuste que o flavor precisa no
 # conf, por isso vem depois dos renders e antes do sed do netns.
 if [ "$STACK" = "headless" ]; then
   python3 scripts/headless-render-conf.py "$SRC" nginx/nginx.headless.conf
@@ -1691,7 +1691,7 @@ fi
 for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" hub-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
-# ANIME=1: dir do SQLite do anime-tracker. Bind (nao volume nomeado) criado AQUI como o usuario do
+# ANIME=1: dir do SQLite do anideck. Bind (nao volume nomeado) criado AQUI como o usuario do
 # host, que e' o uid que o service usa (`user: ${PUID}:${PGID}` no docker-compose.anime.yml) — o
 # `node` (1000) fixo da imagem deixou de ser o contrato. O unico caso que sobra e' um diretorio
 # root-owned de uma rodada antiga (bind criado pelo proprio Docker): a api nao conseguiria abrir o
@@ -1752,7 +1752,7 @@ fi
 if [ "$DO_UP" = "ask" ]; then
   if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
     # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
-    [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anime-tracker? [S/n]: " \
+    [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anideck? [S/n]: " \
       || _prompt="Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: "
     read -rp "$_prompt" r || true
     case "${r:-s}" in s|S|"") DO_UP=yes ;; *) DO_UP=no ;; esac
@@ -1763,7 +1763,7 @@ if [ "$DO_UP" = "no" ]; then
   echo ""
   echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
   if [ "$ANIME" = "1" ]; then
-    echo "  (pos-up manual: abra o anime-tracker em http://localhost:32560 — Host: anime.localhost)"
+    echo "  (pos-up manual: abra o anideck em http://localhost:32560 — Host: anime.localhost)"
   else
     echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
   fi
@@ -1896,7 +1896,7 @@ PY
     esac
   fi
 fi
-# ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
+# ANIME=1: a imagem do anideck vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
 # padrao do hub). O checkout ja' foi garantido no bloco do ANIME la' em cima (clone de ANIME_REPO
 # quando ausente, fetch quando existe). ANIME_IMAGE com "/" e' referencia de registro (ex.:
 # ghcr.io/owner/img:tag) e vira pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o
@@ -1905,13 +1905,13 @@ if [ "$ANIME" = "1" ] && [ "$PREPARE_IMAGES" = "1" ]; then
   case "$ANIME_IMAGE" in
     */*)
       docker pull "$ANIME_IMAGE" \
-        || { echo "ERRO: pull da image do anime-tracker '$ANIME_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
+        || { echo "ERRO: pull da image do anideck '$ANIME_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
       ;;
     *)
       [ -f "$ANIME_DIR/pnpm-workspace.yaml" ] \
-        || { echo "ERRO: ANIME_DIR='$ANIME_DIR' nao parece o checkout do anime-tracker (falta pnpm-workspace.yaml) — aponte ANIME_DIR ou use ANIME_IMAGE de registro." >&2; exit 1; }
-      docker compose $COMPOSE_F build anime-tracker \
-        || { echo "ERRO: build da image do anime-tracker falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
+        || { echo "ERRO: ANIME_DIR='$ANIME_DIR' nao parece o checkout do anideck (falta pnpm-workspace.yaml) — aponte ANIME_DIR ou use ANIME_IMAGE de registro." >&2; exit 1; }
+      docker compose $COMPOSE_F build anideck \
+        || { echo "ERRO: build da image do anideck falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
       ;;
   esac
 fi
@@ -1985,7 +1985,7 @@ ingress_publish_alias() { # ingress_publish_alias <container-name> <alias>
   fi
 }
 if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
-  ingress_publish_alias "${NAME_PREFIX:-}anime-tracker" "$INGRESS_TRACKER_ALIAS"
+  ingress_publish_alias "${NAME_PREFIX:-}anideck" "$INGRESS_TRACKER_ALIAS"
   ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
 fi
 
@@ -2363,10 +2363,10 @@ echo ""
 echo "== Pronto =="
 echo "  Media:     $MEDIA_DIR   (folders romaji por series, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
-# Quem faz o import depende do flavor: sem ANIME=1 e' o Sonarr; com ANIME=1 e' o anime-tracker,
+# Quem faz o import depende do flavor: sem ANIME=1 e' o Sonarr; com ANIME=1 e' o anideck,
 # que publica media.imported no hub. As linhas de refresh seguem essa fonte para nao anunciar um
 # gatilho que nao existe neste deploy.
-if [ "$ANIME" = "1" ]; then IMPORT_ORIGEM="o anime-tracker"; else IMPORT_ORIGEM="o Sonarr"; fi
+if [ "$ANIME" = "1" ]; then IMPORT_ORIGEM="o anideck"; else IMPORT_ORIGEM="o Sonarr"; fi
 if [ "$STACK" = "plex" ]; then
   if [ -n "$PLEX_CLAIM" ]; then
     echo "  Plex: ver status do claim na secao acima"
@@ -2380,7 +2380,7 @@ if [ "$STACK" = "plex" ]; then
     echo "        sem PLEX_TOKEN no .env o hub deixa a entrega em temporary_failure"
   fi
   if [ "$ANIME" = "1" ]; then
-    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+    echo "  Seerr: estacionado (ANIME=1) — o anideck faz busca/fila; volta com --profile series"
   else
     echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
     echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
@@ -2391,7 +2391,7 @@ elif [ "$STACK" = "headless" ]; then
   # nao pode procurar um Plex/Jellyfin que nao existe. Reforca tambem o que NAO tem refresh.
   echo "  Media server: NENHUM (STACK=headless) — sem Plex, sem Jellyfin, sem Sonarr, sem Seerr"
   if [ "${HUB:-0}" = "1" ]; then
-    echo "  Refresh de biblioteca: nao existe — o importer do anime-tracker escreve direto em /animes;"
+    echo "  Refresh de biblioteca: nao existe — o importer do anideck escreve direto em /animes;"
     echo "        sem media server nao ha' scan a pedir (os commands jellyfin-refresh/plex-refresh saem do events.json)"
   fi
   echo "  Seerr/Sonarr: fora do flavor headless; voltam com 'docker compose --profile media up -d'"
@@ -2403,7 +2403,7 @@ else
   echo "  Jellyfin: playback default audio japones + subtitle pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
   if [ "$ANIME" = "1" ]; then
-    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+    echo "  Seerr: estacionado (ANIME=1) — o anideck faz busca/fila; volta com --profile series"
   else
     echo "  Seerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
     echo "              com Host: seerr.localhost; ja configurado com Jellyfin+Sonarr"

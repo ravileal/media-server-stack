@@ -18,7 +18,7 @@ import re
 import sys
 
 PLEX_MARK = "plex:32400"
-ANIME_MARK = "anime-tracker:8481"
+ANIME_MARK = "anideck:8481"
 
 
 def server_blocks(lines):
@@ -50,7 +50,7 @@ def main(argv):
     plex = next((s for s in spans if any(PLEX_MARK in line for line in lines[s[0]:s[1] + 1])), None)
     anime = next((s for s in spans if any(ANIME_MARK in line for line in lines[s[0]:s[1] + 1])), None)
     if plex is None or anime is None:
-        missing = "plex" if plex is None else "anime-tracker"
+        missing = "plex" if plex is None else "anideck"
         print(f"!! bloco do {missing} ausente em {src} — nao sei onde por o default_server",
               file=sys.stderr)
         return 1
@@ -75,7 +75,7 @@ def main(argv):
     # mentiria no conf gerado (o leitor iria procurar o Plex justamente onde nao tem).
     for i, line in enumerate(lines):
         if line.lstrip().startswith("#") and "default_server (Plex)" in line:
-            lines[i] = line.replace("default_server (Plex)", "default_server (anime-tracker)")
+            lines[i] = line.replace("default_server (Plex)", "default_server (AniDeck)")
 
     out = "".join(lines)
     directive = re.compile(r"^\s*listen\s+80\s+default_server\s*;", re.M)

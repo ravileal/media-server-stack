@@ -130,27 +130,27 @@ expect_rc() { # expect_rc <desc> <block-output> <wanted>
 # --- pipeline-env ---------------------------------------------------------
 
 out="$(run_block "$PIPELINE_FILE" "" \
-  ANIME_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest DEPLOY_AUTO=0)"
+  ANIME_IMAGE=ghcr.io/ravileal/anideck-api:latest DEPLOY_AUTO=0)"
 expect_rc "pipeline image unset" "$out" 0
 expect_field "pipeline image unset" "$out" PIPELINE_IMAGE \
-  ghcr.io/ravileal/anime-tracker-api:latest
+  ghcr.io/ravileal/anideck-api:latest
 expect_field "pipeline image unset" "$out" DEPLOY_REGISTRY ghcr.io
 
 out="$(run_block "$PIPELINE_FILE" "" \
-  ANIME_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest DEPLOY_AUTO=0 \
+  ANIME_IMAGE=ghcr.io/ravileal/anideck-api:latest DEPLOY_AUTO=0 \
   PIPELINE_IMAGE=quay.io/other/api:v2)"
 expect_field "explicit image wins" "$out" PIPELINE_IMAGE quay.io/other/api:v2
 expect_field "registry follows explicit image" "$out" DEPLOY_REGISTRY quay.io
 
 out="$(run_block "$PIPELINE_FILE" "" \
-  ANIME_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest DEPLOY_AUTO=0 \
+  ANIME_IMAGE=ghcr.io/ravileal/anideck-api:latest DEPLOY_AUTO=0 \
   DEPLOY_REGISTRY=registry.example.com)"
 expect_field "explicit registry wins" "$out" DEPLOY_REGISTRY registry.example.com
 
 out="$(run_block "$PIPELINE_FILE" \
   "DEPLOY_REGISTRY_USER=ravileal
 DEPLOY_REGISTRY_TOKEN=s3cr3t-token" \
-  ANIME_IMAGE=ghcr.io/ravileal/anime-tracker-api:latest DEPLOY_AUTO=0)"
+  ANIME_IMAGE=ghcr.io/ravileal/anideck-api:latest DEPLOY_AUTO=0)"
 expect_field "credentials from .env" "$out" DEPLOY_REGISTRY_USER ravileal
 expect_field "credentials from .env" "$out" DEPLOY_REGISTRY_TOKEN s3cr3t-token
 
