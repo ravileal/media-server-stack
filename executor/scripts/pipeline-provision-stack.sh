@@ -15,7 +15,9 @@
 # Raiz do stack (cd antes de tudo): STACK_DIR quando aponta para um diretorio com
 # docker-compose.yml (mesmo contrato do pipeline-sync-stack.sh), senao a raiz
 # derivada deste script (executor/scripts/../..), senao o cwd, senao /stack ou
-# /opt/stacks/anime2 com docker-compose.yml. Sem nenhum candidato valido, para.
+# /opt/stacks/anime2 com docker-compose.yml. Sem nenhum candidato valido, clona
+# MEDIA_STACK_REPO (default: github.com/ravileal/media-server-stack.git, main,
+# depth 1) para o destino e re-detecta a raiz; sem raiz ainda, para.
 #
 # Uso (invocado pelo stage provision; os flags sao compatibilidade com o setup.sh):
 #   bash executor/scripts/pipeline-provision-stack.sh            # provisiona e sobe
@@ -28,15 +30,82 @@ set -euo pipefail
 
 # --- raiz do stack ---
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+MEDIA_STACK_REPO="${MEDIA_STACK_REPO:-https://github.com/ravileal/media-server-stack.git}"
 STACK_ROOT=""
-for _cand in "${STACK_DIR:-}" "$SCRIPT_DIR/../.." "$PWD" "/stack" "/opt/stacks/anime2"; do
-  [ -n "$_cand" ] || continue
-  _cand_abs="$(cd "$_cand" 2>/dev/null && pwd || true)"
-  if [ -n "$_cand_abs" ] && [ -f "$_cand_abs/docker-compose.yml" ]; then
-    STACK_ROOT="$_cand_abs"
-    break
+
+find_stack_root() { # find_stack_root — STACK_ROOT=primeiro candidato com docker-compose.yml
+  local _cand _cand_abs
+  STACK_ROOT=""
+  for _cand in "${STACK_DIR:-}" "$SCRIPT_DIR/../.." "$PWD" "/stack" "/opt/stacks/anime2"; do
+    [ -n "$_cand" ] || continue
+    _cand_abs="$(cd "$_cand" 2>/dev/null && pwd || true)"
+    if [ -n "$_cand_abs" ] && [ -f "$_cand_abs/docker-compose.yml" ]; then
+      STACK_ROOT="$_cand_abs"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! find_stack_root; then
+  # Bootstrap de clone (mesmo padrao do bloco ANIME_DIR mais abaixo): nenhum
+  # candidato valido -> clona MEDIA_STACK_REPO (main, depth 1) para um staging
+  # `.cloning` e so entao move ao destino — STACK_DIR quando definido, senao
+  # ~/projects/media-stack (host standalone; no executor do pipeline o
+  # STACK_DIR do manifesto ja aponta o stack). Destino nao-vazio nunca e'
+  # sobrescrito; clone que falha nao deixa diretorio pela metade; credencial
+  # so via env (extraheader escopado ao host, nunca em argv/log).
+  _stack_dest="${STACK_DIR:-$HOME/projects/media-stack}"
+  if [ -e "$_stack_dest" ] && [ ! -d "$_stack_dest" ]; then
+    echo "!! destino do clone '$_stack_dest' existe e nao e' diretorio." >&2
+    echo "   O setup nao apaga nem sobrescreve arquivo alheio. Aponte STACK_DIR para um path" >&2
+    echo "   livre para clonar MEDIA_STACK_REPO='$MEDIA_STACK_REPO'." >&2
+    exit 1
   fi
-done
+  if [ -d "$_stack_dest" ] && [ -n "$(ls -A "$_stack_dest" 2>/dev/null)" ]; then
+    echo "!! destino do clone '$_stack_dest' existe e nao esta' vazio." >&2
+    echo "   O setup nao apaga nem sobrescreve diretorio alheio. Aponte STACK_DIR para um path" >&2
+    echo "   livre (ou vazio) para clonar MEDIA_STACK_REPO='$MEDIA_STACK_REPO', ou restaure o" >&2
+    echo "   checkout manualmente (sem docker-compose.yml nao e' raiz valida)." >&2
+    exit 1
+  fi
+  if [ -d "$_stack_dest" ]; then rmdir "$_stack_dest"; fi   # vazio: so' o nome atrapalha o mv
+  mkdir -p "$(dirname "$_stack_dest")"
+  _stack_clone="${_stack_dest%/}.cloning"
+  rm -rf "$_stack_clone"
+  echo "   media-stack: raiz nao encontrada — clonando MEDIA_STACK_REPO='$MEDIA_STACK_REPO' (main, depth 1) em $_stack_dest"
+  _clone_env=()
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    case "$MEDIA_STACK_REPO" in
+      *://*)
+        _scheme="${MEDIA_STACK_REPO%%://*}"
+        _authority="${MEDIA_STACK_REPO#*://}"
+        _authority="${_authority%%/*}"
+        _authority="${_authority##*@}"
+        if [ -n "$_scheme" ] && [ -n "$_authority" ]; then
+          _basic="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          _clone_env=(GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=http.${_scheme}://${_authority}/.extraheader" "GIT_CONFIG_VALUE_0=AUTHORIZATION: Basic ${_basic}")
+        fi
+        ;;
+    esac
+  fi
+  if ! GIT_TERMINAL_PROMPT=0 env "${_clone_env[@]}" git clone --quiet --depth 1 --branch main "$MEDIA_STACK_REPO" "$_stack_clone"; then
+    rm -rf "$_stack_clone"
+    echo "!! clone de MEDIA_STACK_REPO='$MEDIA_STACK_REPO' falhou (rede, credencial do repo privado ou branch" >&2
+    echo "   main ausente). $_stack_dest NAO foi criado." >&2
+    echo "   Ajuste MEDIA_STACK_REPO, aponte STACK_DIR para um checkout que ja' exista, ou clone" >&2
+    echo "   manualmente para $_stack_dest." >&2
+    exit 1
+  fi
+  if ! mv "$_stack_clone" "$_stack_dest"; then
+    rm -rf "$_stack_clone"
+    echo "!! nao consegui mover o clone de '$_stack_clone' para '$_stack_dest'." >&2
+    exit 1
+  fi
+  echo "   media-stack: checkout criado em $_stack_dest (main, $(git -C "$_stack_dest" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+  find_stack_root || true   # deteccao refeita normalmente, agora com o clone no lugar
+  unset _clone_env _basic _scheme _authority
+fi
 if [ -z "$STACK_ROOT" ]; then
   echo "ERRO: raiz do media-stack nao encontrada (nenhum candidato com docker-compose.yml:" >&2
   echo "  STACK_DIR='${STACK_DIR:-}', script em $SCRIPT_DIR/../.., cwd=$PWD, /stack, /opt/stacks/anime2)." >&2
@@ -44,7 +113,7 @@ if [ -z "$STACK_ROOT" ]; then
 fi
 cd "$STACK_ROOT"
 export STACK_DIR="$STACK_ROOT"
-unset _cand _cand_abs SCRIPT_DIR
+unset MEDIA_STACK_REPO _stack_dest _stack_clone SCRIPT_DIR
 
 # --- inputs do pipeline: forma EVENT_HUB_INPUT_<NOME> vence a forma direta ---
 for _input in MEDIA_DIR DOWNLOAD_DIR STACK LAN_DOMAIN PLEX_CLAIM; do
