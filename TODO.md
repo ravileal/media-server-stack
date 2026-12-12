@@ -275,5 +275,6 @@ pipeline run contra stack viva; docs historicos intactos; untracked pre-existent
    controle negativo --namespace outro rc=3 (namespace mismatch); limitacao: o validate prova
    parse+validate do arquivo, e o caminho default ./nerv.json do pipeline run e provado pela
    fonte (nenhum comando executante foi rodado).
-3. [in progress] Commit conventional com paths explicitos, merge --no-ff na develop e push
-   (pre-push journey verde) — prova: HEAD=origin/develop e arvore limpa.
+3. [done] Commit conventional com paths explicitos, merge --no-ff na develop e push
+   (pre-push journey verde) — prova: merge 2f4eeef, push rc=0 com JOURNEY PASS 7/7,
+   HEAD=origin/develop, arvore limpa, worktree temporaria removida.
