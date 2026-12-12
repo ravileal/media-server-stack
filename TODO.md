@@ -19,6 +19,8 @@ Plano: `docs/superpowers/plans/2026-12-06-capture-multi.md`
 | 1 | Imagem tools + compose + setup.sh | done | 38b42c3, 33/33 checks, review limpo |
 | 2 | Translator usa FFPROBE_BIN e perde binários locais | done | 9f2c646, 5/5 testes, imagem 545 MB |
 | 3 | Gate, merge e limpeza da worktree | done | build tools 222 MB, player 173 MB, translator 545 MB, check 33/33 |
+| 4 | Ciclo de vida do ffmpeg do player amarrado à sessão: fechar/pausar/trocar de episódio mata o transcode da sessão; abrir um EP novo derruba o anterior (hoje: órfão por até 600s de idle timeout e N processos conforme EPs abertos — a trava atual é só 1 por (torrent, arquivo)). Código no liveplay; media-stack só publica/pina a versão. | pending | fechar o player → nenhum ffmpeg residente em segundos (sem esperar os 600s); abrir 2 EPs seguidos → exatamente 1 ffmpeg vivo |
+| 5 | Throttle do transcode durante o playback: pausar o encode quando o cliente está adiantado (buffer cheio) e retomar sob demanda, como Jellyfin/Plex (hoje: arquivo completo transcodifica sem `-re`, a 100% de CPU até terminar o episódio). Código no liveplay; media-stack só publica/pina a versão. | pending | com buffer cheio, CPU do ffmpeg ~0; pedindo segmento novo, encode retoma sem travar a reprodução |
 
 ## M1 — pipeline do anime-tracker (imagem externa)
 
