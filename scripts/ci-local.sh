@@ -46,7 +46,7 @@ run_journey() {
 resolve_journey_image() {
   local image="${JOURNEY_API_IMAGE:-}"
   if [ -z "$image" ] && [ ! -d "$REPO/../AniDeck" ]; then
-    image="ghcr.io/ravileal/AniDeck-api:latest"
+    image="ghcr.io/ravileal/anideck-api:latest"
   fi
   printf '%s' "$image"
 }
