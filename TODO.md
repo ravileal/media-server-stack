@@ -278,3 +278,40 @@ pipeline run contra stack viva; docs historicos intactos; untracked pre-existent
 3. [done] Commit conventional com paths explicitos, merge --no-ff na develop e push
    (pre-push journey verde) — prova: merge 2f4eeef, push rc=0 com JOURNEY PASS 7/7,
    HEAD=origin/develop, arvore limpa, worktree temporaria removida.
+
+# TODO — executor-bootstrap (media-stack, frente 4 do run executor-bootstrap-01)
+
+Contrato: spec `specs/4-impl-media-stack.md` do run executor-bootstrap-01; forma fixada
+`executor_source {url, ref?, scripts_path?}` casando com o motor do nervature (spec 3).
+Worktree `~/projects/.worktrees/media-stack-executor-bootstrap-2`, branch
+`feat/executor-bootstrap` de `origin/develop` ba7bcd5f08ab348cd32c57aa12e31a7658713c0c.
+Sem tocar `pipeline-build.sh`/`pipeline-sync-stack.sh` e sem alterar nenhum `.sh`
+(spec item 4: qualquer `.sh` alterado exige parar e reportar ao manager); sem push/merge
+nesta frente; commits convencionais com caminhos explicitos, nunca `-A`.
+
+1. [done] RED estatico antes das edicoes: checagem python afirmando a ausencia de
+   `executor_source` no `nerv.json`, de `HUB_EXECUTOR_BOOTSTRAP_DIR`/volume no
+   `docker-compose.hub.yml` e de `nerv_sources` no template `scripts/events.json` — prova:
+   saida da checagem falhando nos 3 pontos pelo motivo certo (feature ausente).
+2. [done] `nerv.json`: declarar `executor_source {url:
+   "https://github.com/ravileal/media-server-stack.git", ref: "main", scripts_path:
+   "executor/scripts"}` em `pipelines[0]`, nenhum outro campo alterado — prova:
+   `python3 -m json.tool nerv.json` limpo e diff restrito ao bloco novo.
+3. [done] `docker-compose.hub.yml` (service hub): env `HUB_EXECUTOR_BOOTSTRAP_DIR`
+   espelhando o padrao `HUB_EXECUTOR_SCRIPTS` (:167) + volume RW com identidade
+   host==container no mesmo path absoluto P (default
+   `/var/lib/nervature/executor-bootstrap` nos dois lados) — prova: `docker compose -f
+   docker-compose.hub.yml config` (sem up) mostrando env e volume identicos; grep de
+   `HUB_SCRIPTS_DIR` reportando cada ponto-espelho (`.env.example` nao grava a var;
+   pontos em `.sh` viram ressalva nomeada, sem editar `.sh`).
+4. [done] Template canonico do `events.json` (`scripts/events.json`, fonte provada pelo
+   render do provision): adicionar bloco `nerv_sources {allowed:[{domain:
+   "https://github.com", repos:["ravileal/media-server-stack"]}]}` no formato exato do
+   schema do nervature, preservando todas as chaves atuais — prova: `events-render.py
+   --stack plex` para tmp mantem `nerv_sources` e as demais chaves (pass-through provado).
+5. [done] Validacao estatica GREEN sem stack viva: `json.tool` nos dois JSONs, os 3
+   comandos declarados existem em `executor/scripts/`, `docker compose config` sem up,
+   render tmp conferido — prova: saidas nomeadas no relatorio ao manager.
+6. [done] Commits convencionais por entrega logica com caminhos explicitos + relatorio
+   ao manager (SHAs, `git diff --stat origin/develop...HEAD`, saidas, ressalvas) e registro
+   no `status.md` do run — prova: hashes medidos e arvore limpa apos os commits.
