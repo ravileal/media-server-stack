@@ -210,3 +210,20 @@ Spec: frente 2 do manager (msg id 9, canal provision-finish-01). Worktree
    viva somente leitura contra o anime2 com URLs publicadas: 11/11 checks
    saudáveis exit 0; commit só com caminhos explícitos nesta branch (hash no
    relatório ao manager).
+# TODO — anideck-indexers: ANIME_INDEXERS so via setup (media-stack)
+
+Contrato: manager id 23 (Frente 2) + reforco operator id 28 item 2, repassado no id 37.
+Worktree ~/projects/.worktrees/media-stack-anideck-indexers, branch feat/anime-indexers-setup,
+base develop ff38119. Sem push/merge/deploy; sem rodar setup contra o stack vivo (so copia em temp).
+
+Decisao de contrato (manager mandou seguir no id 37 sem responder a pergunta de chave):
+env do container = ANIME_INDEXERS passthrough (mesmo nome do stack), default nyaa,tokyotosho.
+Validacao contra o registry fica so no boot do app (dono unico: registry do AniDeck);
+o setup so transporta, preserva do .env anterior e aplica o default.
+
+1. [done] Harness scripts/check-anime-indexers.sh RED antes da implementacao — prova: antes de tocar em setup.sh/compose, 26 checks / 15 failed, exit 1; as 15 falhas eram exatamente a feature ausente (4 greps estaticos + .env sem a linha nos casos ANIME=1 + compose config sem o valor), com setup rc=0 nos 5 casos.
+2. [done] setup.sh: resolver ANIME_INDEXERS (ambiente > .env anterior > default nyaa,tokyotosho, padrao ANIME_DB_CLIENT), exportar e escrever a linha no bloco _anime_env (so ANIME=1; ANIME=0 byte-identico).
+3. [done] docker-compose.anime.yml: environment do anideck ANIME_INDEXERS com default nyaa,tokyotosho.
+4. [done] .env.example: documentar ANIME_INDEXERS e o default.
+5. [done] GREEN: harness verde nos 5 casos dinamicos (explicito, default, preservado, vazio-como-unset, ANIME=0 ausente) com assercoes positivas e negativas antes/durante/depois — 26 checks / 0 failed, incluindo docker compose config real renderizando o valor configurado no service anideck; bash -n setup.sh exit 0; regressao scripts/check-external-ffmpeg.sh 33 checks / 0 failed; git diff --check limpo.
+6. [done] Commit conventional com paths explicitos (setup.sh, docker-compose.anime.yml, .env.example, scripts/check-anime-indexers.sh, TODO.md); relatorio ao manager; reviewer separado quando o manager anunciar o fim da Frente 1.

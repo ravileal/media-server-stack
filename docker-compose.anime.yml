@@ -76,6 +76,10 @@ services:
       # mantém better-sqlite3 local (sem mudança de comportamento).
       DB_CLIENT: ${ANIME_DB_CLIENT:-better-sqlite3}
       DB_URL: ${ANIME_DB_URL:-}
+      # Indexers que a api usa (nomes do registry do app, lista separada por virgula):
+      # vem do ANIME_INDEXERS do setup/.env do stack. O default e' o comportamento atual;
+      # nome desconhecido ou research-only falha no boot do app nomeando os validos.
+      ANIME_INDEXERS: ${ANIME_INDEXERS:-nyaa,tokyotosho}
       # nome do servico do hub na network do stack; a api publica media.imported em
       # POST /events/<topico> e sonda <HUB_URL>/health
       HUB_URL: ${ANIME_HUB_URL:-http://hub:8095}
