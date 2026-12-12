@@ -8,7 +8,7 @@
 #   {"event":"torrent-done","hash":...,"name":...,"dir":...}
 #      -> route `torrent-done` -> topico `download.completed`
 #
-# O app (anime-tracker) consome esse topico, importa os arquivos e publica
+# O app (AniDeck) consome esse topico, importa os arquivos e publica
 # `media.imported`. Nada aqui fala com o Sonarr nem com o app: so' com o hub.
 #
 # Seguro quando o Transmission chama mais de uma vez (o hub e' at-least-once e o

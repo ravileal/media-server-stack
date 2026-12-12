@@ -5,7 +5,7 @@
 # Responde, em UM documento JSON no stdout, POR QUE os torrents pedidos estao
 # parados: quantos peers estao conectados de fato, se o tracker ainda anuncia
 # seeds, ha' quanto tempo cada um esta ocioso e um veredito grosseiro. O
-# anime-tracker publica download.progress com a porcentagem, mas nao o motivo;
+# AniDeck publica download.progress com a porcentagem, mas nao o motivo;
 # este command e' o motivo. Ele nao publica nada, nao agenda nada e nao cria
 # topico: o hub roda num container descartavel (POST /run) e devolve o JSON
 # para quem perguntou.

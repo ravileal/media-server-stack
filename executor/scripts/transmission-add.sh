@@ -2,7 +2,7 @@
 # ============================================================
 # transmission-add.sh — hub-executor command (topic download.queued)
 #
-# Adds ONE torrent to Transmission, exactly once. The anime-tracker publishes
+# Adds ONE torrent to Transmission, exactly once. The AniDeck publishes
 # download.queued when a release is grabbed; this command is the other end of
 # that contract: it takes the magnet (or the .torrent URL) from the event and
 # hands it to the download client.
@@ -14,7 +14,7 @@
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
-#   ANIME_API_URL     (anime-tracker base URL, e.g. http://api:8481; empty =
+#   ANIME_API_URL     (AniDeck base URL, e.g. http://api:8481; empty =
 #                      gate off, i.e. the prod stack, where this command is
 #                      not wired to an api)
 #   ANIME_API_CURL_TIMEOUT (default 5, seconds; cap on each queue read)
@@ -133,7 +133,7 @@ case "$METADATA_TIMEOUT" in
 esac
 # Label that marks the anime torrent. Same name read by the sampler
 # `anime-download-progress`, which filters the queue by label or downloadDir.
-LABEL="${ANIME_DOWNLOAD_LABEL:-anime-tracker}"
+LABEL="${ANIME_DOWNLOAD_LABEL:-anideck}"
 # In-place (ANIME_INPLACE=1): the torrent lands in its final library folder, so
 # the payload IS the library file. A removal must then keep the data instead of
 # taking the library with it. Default 0 keeps the old contract byte for byte.

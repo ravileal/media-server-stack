@@ -1,4 +1,4 @@
-# Override OPCIONAL: fluxo de anime (anime-tracker) — aplicado pelo setup.sh so' com ANIME=1.
+# Override OPCIONAL: fluxo de anime (anideck) — aplicado pelo setup.sh so' com ANIME=1.
 #
 # Fecha o ciclo do anime no stack, em dois pedacos:
 #
@@ -6,10 +6,10 @@
 #      /config/on-torrent-done.sh (slot `script-torrent-done` do settings.json, que o setup.sh liga
 #      junto com esta flag) e o script faz POST em $HUB_INGEST_URL. E' o mesmo slot que o
 #      on-seed-done.sh ja' usa em outro campo do settings.json — nenhum segundo mecanismo de hook.
-#   2. anime-tracker entra como SERVICE do stack: e' o subscriber webhook de `download.completed`
+#   2. anideck entra como SERVICE do stack: e' o subscriber webhook de `download.completed`
 #      (rota POST /api/v1/events/download.completed), roda o importer sobre o torrent terminado e
 #      publica `media.imported` — que o hub entrega ao jellyfin-refresh (e ao translator com
-#      PTBR_SUBS=1), a mesma cadeia que o sandbox do anime-tracker exercita.
+#      PTBR_SUBS=1), a mesma cadeia que o sandbox do anideck exercita.
 #
 # Sem porta publicada: a UI + a API do tracker sao um single ingress (o bundle web vai dentro da
 # imagem em /web e o proprio node serve `/`), entao a rota entra pelo nginx do stack com
@@ -30,31 +30,31 @@ services:
       # Fica no override (ANIME=1), entao o flavor com Sonarr nao ganha o acesso.
       - ${MEDIA_DIR}:/animes
 
-  # O endereco da api do anime-tracker que o `transmission-add` consulta (gate T31.2-A da linha
+  # O endereco da api do anideck que o `transmission-add` consulta (gate T31.2-A da linha
   # `cancelled`) NAO mora aqui: a flag `--executor-env ANIME_API_URL` e o default do valor ficam
   # os dois no docker-compose.hub.yml, porque ANIME=1 ja' exige HUB=1 no setup.sh — este file
   # nunca e' aplicado sem o hub.yml, e um default copiado para ca' seria a segunda copia do mesmo
   # contrato (o hub.yml ganharia um flag novo e este flavor ficaria para tras em silencio).
 
-  # Api do anime-tracker (NestJS): metadata/indexers/queue/importer + a UI no mesmo processo.
+  # Api do anideck (NestJS): metadata/indexers/queue/importer + a UI no mesmo processo.
   #
-  # A imagem e' construida do checkout do repo anime-tracker (ANIME_DIR), que nao mora neste repo —
+  # A imagem e' construida do checkout do repo anideck (ANIME_DIR), que nao mora neste repo —
   # mesmo padrao do hub (HUB_DIR/HUB_IMAGE). O setup clona esse checkout de ANIME_REPO quando ele
   # ainda nao existe (e so' faz fetch quando existe), entao o `context` continua sendo um diretorio
   # local: o contrato do build nao muda. ANIME_IMAGE com "/" e' referencia de registro e vira pull
   # (ver o bloco de build no setup.sh); sem "/" e' tag local e vira build.
-  anime-tracker:
-    image: ${ANIME_IMAGE:-anime-tracker-api:local}
+  anideck:
+    image: ${ANIME_IMAGE:-anideck-api:local}
     build:
       # o workspace pnpm precisa da raiz do repo, nao de apps/api
-      context: ${ANIME_DIR:-../anime-tracker}
-      # o Dockerfile versionado do repo anime-tracker e' a UNICA receita: ele compila os packages
+      context: ${ANIME_DIR:-/home/ravi/projects/AniDeck}
+      # o Dockerfile versionado do repo anideck e' a UNICA receita: ele compila os packages
       # do workspace e depois a api a partir desta mesma raiz de contexto. E' o mesmo arquivo que o
       # sandbox usa (`dockerfile: apps/api/Dockerfile` no infra/sandbox/docker-compose.yml), entao a
       # imagem deste service e a que o E2E do anime exercita nao podem divergir. Precisa de Compose
       # que aceite `build.dockerfile` com contexto externo (>= 2.x) — nada de `dockerfile_inline`.
       dockerfile: apps/api/Dockerfile
-    container_name: ${NAME_PREFIX:-}anime-tracker
+    container_name: ${NAME_PREFIX:-}anideck
     restart: unless-stopped
     # Roda como o MESMO uid/gid do host que o transmission, o sonarr e o plex (PUID/PGID do .env),
     # e nao como o `node` (1000) fixo da imagem. A api escreve em DOIS binds do host — /data
@@ -159,7 +159,7 @@ services:
       retries: 5
       start_period: 20s
 
-  # Banco SQLite em modo servidor (libsql/sqld). Necessário para blue/green real do anime-tracker
+  # Banco SQLite em modo servidor (libsql/sqld). Necessário para blue/green real do anideck
   # (dois processos não podem escrever no mesmo .db). Ative com ANIME_DB=1 no setup (profile).
   anime-db:
     image: ghcr.io/tursodatabase/libsql-server:latest
@@ -175,7 +175,7 @@ services:
     profiles:
       - anime-db
 
-  # ANIME=1 e' um FLAVOR, nao um enfeite: o deploy passa a ser o do anime-tracker (que faz busca,
+  # ANIME=1 e' um FLAVOR, nao um enfeite: o deploy passa a ser o do anideck (que faz busca,
   # fila e import por conta propria), entao Sonarr e seerr — os dois servicos que vivem do fluxo de
   # serie — saem do projeto por PROFILE. `profiles` e' o mecanismo que o compose tem para isso sem
   # apagar nada do base: com ANIME=0 este arquivo nem e' passado, e o base continua subindo os dois

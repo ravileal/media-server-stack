@@ -147,7 +147,7 @@ services:
       # nao filtra"); com `:-` o vazio voltaria a ser o default e o filtro desligado continuaria
       # ligado. Onde a variavel esta ausente, o default abaixo vale.
       - ANIME_DOWNLOAD_DIR=${ANIME_DOWNLOAD_DIR-/downloads/anime}
-      - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anime-tracker}
+      - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anideck}
       # 1 = download in-place: o `dir` do event e' a pasta final da biblioteca e remover o
       # torrent nao apaga o dado. O setup grava no .env (1 quando ANIME=1); `:-` porque
       # ausente/vazio aqui significa "fluxo antigo" e tem de voltar ao 0 explicitamente.

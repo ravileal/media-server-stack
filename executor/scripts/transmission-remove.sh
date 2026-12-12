@@ -2,7 +2,7 @@
 # ============================================================
 # transmission-remove.sh — hub-executor command (topic file.removed)
 #
-# When the user deletes an episode file in the anime-tracker, the api unlinks the
+# When the user deletes an episode file in the AniDeck, the api unlinks the
 # file and publishes `file.removed` carrying the `info_hash` of the torrent that
 # produced it plus `torrent_action`, which says how much of that torrent is still
 # in the library:

@@ -85,7 +85,7 @@
         {
           "name": "api-subtitle-status",
           "kind": "webhook",
-          "url": "http://anime-tracker:8481/api/v1/events/subtitle.status",
+          "url": "http://anideck:8481/api/v1/events/subtitle.status",
           "timeout_ms": 30000
         }
       ]
@@ -139,9 +139,9 @@
       "description": "Scheduled airing scan: the hub asks the api to refresh airing state and the next episode",
       "subscribers": [
         {
-          "name": "anime-tracker-airing",
+          "name": "anideck-airing",
           "kind": "webhook",
-          "url": "http://anime-tracker:8481/api/v1/events/airing.scan",
+          "url": "http://anideck:8481/api/v1/events/airing.scan",
           "max_attempts": 3,
           "backoff_ms": 5000,
           "timeout_ms": 120000
@@ -301,7 +301,7 @@
   "anime": {
     "topics": {
       "download.queued": {
-        "description": "Release accepted by anime-tracker and queued for the download client (anime-tracker publishes it; the subscriber adds the torrent)",
+        "description": "Release accepted by AniDeck and queued for the download client (AniDeck publishes it; the subscriber adds the torrent)",
         "subscribers": [
           {
             "name": "transmission-add",
@@ -312,12 +312,12 @@
         ]
       },
       "download.completed": {
-        "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
+        "description": "Download finished in the client; the AniDeck api imports it and publishes media.imported",
         "subscribers": [
           {
-            "name": "anime-tracker-api",
+            "name": "anideck-api",
             "kind": "webhook",
-            "url": "http://anime-tracker:8481/api/v1/events/download.completed",
+            "url": "http://anideck:8481/api/v1/events/download.completed",
             "max_attempts": 5,
             "backoff_ms": 2000,
             "timeout_ms": 30000
@@ -328,9 +328,9 @@
         "description": "Relogio do vigia de torrent: a atividade `torrent-watchdog-tick` publica aqui a cada 60 s enquanto ha download em voo; com a fila vazia a api pausa a atividade e o hub para de bater",
         "subscribers": [
           {
-            "name": "anime-tracker-watchdog",
+            "name": "anideck-watchdog",
             "kind": "webhook",
-            "url": "http://anime-tracker:8481/api/v1/events/torrent.watchdog.tick",
+            "url": "http://anideck:8481/api/v1/events/torrent.watchdog.tick",
             "max_attempts": 3,
             "backoff_ms": 5000,
             "timeout_ms": 120000
@@ -753,7 +753,7 @@
       {
         "slug": "pipeline-poll",
         "name": "Pipeline poll",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker pipeline in remote mode (registry image, then deploy)",
+        "description": "Every 15 min: the pipeline engine runs the AniDeck pipeline in remote mode (registry image, then deploy)",
         "action": "run_pipeline",
         "pipeline": "anime-tracker",
         "payload": {

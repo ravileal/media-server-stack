@@ -40,13 +40,13 @@ run_journey() {
   as_ci "JOURNEY_API_IMAGE='$(resolve_journey_image)' $IMAGE_ENV JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-run.mjs --fresh"
 }
 
-# Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../anime-tracker` — num
+# Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../AniDeck` — num
 # clone sem o repo vizinho isso falha antes de subir nada. Nesse caso as lanes usam a imagem
 # publicada, a MESMA que o CI fixa, e o comando funciona sem env nenhum.
 resolve_journey_image() {
   local image="${JOURNEY_API_IMAGE:-}"
-  if [ -z "$image" ] && [ ! -d "$REPO/../anime-tracker" ]; then
-    image="ghcr.io/ravileal/anime-tracker-api:latest"
+  if [ -z "$image" ] && [ ! -d "$REPO/../AniDeck" ]; then
+    image="ghcr.io/ravileal/AniDeck-api:latest"
   fi
   printf '%s' "$image"
 }
@@ -67,7 +67,7 @@ run_anime() {
   # E2E_NO_VPN/E2E_KEEP tambem passam: o primeiro tira a dependencia de um gluetun com wireguard no
   # runner, o segundo deixa o stack de pe' (inspecao e a prova de que o assert de ingress denuncia
   # vhost quebrado).
-  local anime_dir="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+  local anime_dir="${ANIME_DIR:-$HOME/projects/AniDeck}"
   echo "== e2e-tc (uid $CI_UID) =="
   as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_KEEP='${E2E_KEEP:-}' node scripts/e2e-tc.mjs"
 }

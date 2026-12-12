@@ -3,7 +3,7 @@
 # transmission-select-files.sh — command do hub-executor (topic download.files-selected)
 #
 # Aplica no Transmission a selecao de ARQUIVOS de um torrent pack feita pelo
-# usuario na web do anime-tracker. O api so publica a decisao; este command e'
+# usuario na web do AniDeck. O api so publica a decisao; este command e'
 # o unico lugar que fala com o cliente, entao uma requisicao da web nunca fica
 # presa num Transmission lento.
 #
