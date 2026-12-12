@@ -41,6 +41,19 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP
 - Disco com espaço pra mídia (recomendado ext4 — NTFS não suporta hardlink e
   o Sonarr duplica file em vez de linkar; se for NTFS, veja nota no fim)
 - Portas livres: 80, 32400, 32560 (80 dá pra trocar no compose)
+- A árvore/checkout do media-stack nesta máquina (o provisionamento também
+  clona o stack quando nenhum candidato é uma raiz válida)
+- Credenciais das imagens privadas do GHCR, quando o flavor as usa
+  (`GHCR_TOKEN` com `read:packages` para `ghcr.io/ravileal/anime-tracker-api`
+  e `ghcr.io/ravileal/liveplay` — ver a seção de CI/E2E mais abaixo)
+- Permissão de sudo no host para instalar pacotes que faltarem e aplicar
+  regras de ufw quando aplicável (sem sudo sem senha, o provisionamento em
+  TTY interativa fora do modo pipeline pode pedir a senha no terminal; fora
+  dela, `sudo -n` falha rápido e o setup avisa e segue)
+
+O host local sozinho basta: o token de mesh é gerado na própria máquina e
+mesh **não** é pré-requisito do setup standalone — ele só entra para
+interligar hubs (sincronizar eventos entre máquinas).
 
 ## Setup
 
