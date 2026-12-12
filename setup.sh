@@ -394,7 +394,7 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
 fi
 
 # DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que dispara o
-# pipeline `anime-tracker` no motor do hub; as etapas `capture` e `deploy` rodam em sequencia no
+# pipeline `anideck` no motor do hub; as etapas `capture` e `deploy` rodam em sequencia no
 # executor: a captura resolve o digest da imagem publicada no registry e o deploy faz
 # `docker compose pull` + `up -d --no-deps` de UM servico. Os topicos
 # `pipeline.requested`/`pipeline.deployable`/`pipeline.run.finished` sao so' observabilidade, sem

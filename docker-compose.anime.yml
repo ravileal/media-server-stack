@@ -71,7 +71,7 @@ services:
       # (ver `user:` acima): o diretorio criado pelo setup como o usuario do host ja' e' gravavel,
       # em qualquer uid. Um diretorio que tenha sobrado root-owned (bind criado pelo Docker numa
       # rodada antiga) e' o unico caso que o setup precisa corrigir — bloco do ANIME_DATA no setup.sh.
-      DB_PATH: /data/anime-tracker.db
+      DB_PATH: /data/anideck.db
       # Modo servidor (blue/green): DB_CLIENT=libsql + DB_URL apontando para o sqld. Default
       # mantém better-sqlite3 local (sem mudança de comportamento).
       DB_CLIENT: ${ANIME_DB_CLIENT:-better-sqlite3}

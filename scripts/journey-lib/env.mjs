@@ -407,7 +407,7 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     runDir,
     stackDir,
     mediaDir,
-    dbPath: path.join(animeData, 'anime-tracker.db'),
+    dbPath: path.join(animeData, 'anideck.db'),
     port: httpPort,
     baseUrl: `http://127.0.0.1:${httpPort}`,
     ingressUrl: 'http://anime.localhost',

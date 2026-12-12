@@ -69,9 +69,9 @@ class EventsRenderTest(unittest.TestCase):
 
         pipelines = data["pipelines"]
         self.assertEqual([p["slug"] for p in pipelines],
-                         ["anime-tracker", "media-stack", "event-hub"])
-        pipeline = [p for p in pipelines if p["slug"] == "anime-tracker"][0]
-        self.assertEqual(pipeline["slug"], "anime-tracker")
+                         ["anideck", "media-stack", "event-hub"])
+        pipeline = [p for p in pipelines if p["slug"] == "anideck"][0]
+        self.assertEqual(pipeline["slug"], "anideck")
         self.assertEqual(pipeline["name"], "Anime tracker")
         self.assertEqual(pipeline["stages"], [
             {
@@ -154,7 +154,7 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(len(polls), 1)
         poll = polls[0]
         self.assertEqual(poll["action"], "run_pipeline")
-        self.assertEqual(poll["pipeline"], "anime-tracker")
+        self.assertEqual(poll["pipeline"], "anideck")
         self.assertNotIn("topic", poll)
         self.assertEqual(poll["payload"], {"reason": "schedule", "mode": "remote"})
         self.assertEqual(poll["schedule"], {"kind": "interval", "interval_minutes": 15})
@@ -188,7 +188,7 @@ class EventsRenderTest(unittest.TestCase):
                  "--with", "anideck", "--anime", "--without", "sonarr", "--deploy"],
                 cwd=ROOT, check=True, capture_output=True, text=True)
             data = json.loads(out.read_text())
-        pipelines = [p for p in data["pipelines"] if p["slug"] == "anime-tracker"]
+        pipelines = [p for p in data["pipelines"] if p["slug"] == "anideck"]
         self.assertEqual(len(pipelines), 1)
         self.assertEqual([s["name"] for s in pipelines[0]["stages"]],
                          ["capture-remote", "capture-local", "checkout", "gates", "build", "deploy"])
@@ -202,9 +202,9 @@ class EventsRenderTest(unittest.TestCase):
     def test_pipelines_filter_selects_default_pipeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker")
+            data = render(BASE, out, "--deploy", "--pipelines", "anideck")
         pipelines = [p["slug"] for p in data["pipelines"]]
-        self.assertEqual(pipelines, ["anime-tracker"])
+        self.assertEqual(pipelines, ["anideck"])
         polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
         self.assertEqual(polls, ["pipeline-poll"])
         pipeline = data["pipelines"][0]

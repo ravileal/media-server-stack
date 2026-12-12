@@ -435,8 +435,8 @@
     },
     "pipelines": [
       {
-        "slug": "anime-tracker",
-        "name": "Anime tracker",
+        "slug": "anideck",
+        "name": "AniDeck",
         "description": "Um pipeline, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build)",
         "stages": [
           {
@@ -755,7 +755,7 @@
         "name": "Pipeline poll",
         "description": "Every 15 min: the pipeline engine runs the AniDeck pipeline in remote mode (registry image, then deploy)",
         "action": "run_pipeline",
-        "pipeline": "anime-tracker",
+        "pipeline": "anideck",
         "payload": {
           "reason": "schedule",
           "mode": "remote"
