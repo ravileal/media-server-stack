@@ -1360,7 +1360,7 @@ virar id). **Total: 40 testes.**
 sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** — registrado como
 limite, não como promessa.
 
-### E24. AniDeck como app instalável: PWA vs Capacitor vs Tauri 2 — **estudado em 11/12/2026, sem decisão**
+### E32. AniDeck como app instalável: PWA vs Capacitor vs Tauri 2 — **estudado em 11/12/2026, sem decisão**
 
 Pergunta do operador (11/12/2026): transformar o AniDeck (web app do `anime-tracker`,
 React/Vite servida pela API no anime2) em app de celular — Capacitor, Tauri ou PWA?
