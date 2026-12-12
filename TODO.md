@@ -227,3 +227,31 @@ o setup so transporta, preserva do .env anterior e aplica o default.
 4. [done] .env.example: documentar ANIME_INDEXERS e o default.
 5. [done] GREEN: harness verde nos 5 casos dinamicos (explicito, default, preservado, vazio-como-unset, ANIME=0 ausente) com assercoes positivas e negativas antes/durante/depois — 26 checks / 0 failed, incluindo docker compose config real renderizando o valor configurado no service anideck; bash -n setup.sh exit 0; regressao scripts/check-external-ffmpeg.sh 33 checks / 0 failed; git diff --check limpo.
 6. [done] Commit conventional com paths explicitos (setup.sh, docker-compose.anime.yml, .env.example, scripts/check-anime-indexers.sh, TODO.md); relatorio ao manager; reviewer separado quando o manager anunciar o fim da Frente 1.
+
+# TODO — provision-indexers: ANIME_INDEXERS no pipeline-provision-stack.sh (frente A)
+
+Contrato: manager id 12 (proposta, decisao final do operador) no canal provision-indexers-01.
+Worktree ~/projects/.worktrees/media-stack-provision-indexers, branch feat/provision-anime-indexers
+a partir de origin/develop 539df2e. Unico escritor: executor-1. Sem merge/push/deploy nesta
+frente (frente C apos review do executor-2); sem rodar setup.sh/setup-apply contra stack viva;
+sem tocar pipeline-build.sh/pipeline-sync-stack.sh/nerv.setup.json. Transporte igual ao de
+setup.sh pos-merge 539df2e: resolucao ambiente > .env anterior > default nyaa,tokyotosho
+(vazio=unset), export, linha no bloco ANIME=1 do .env, ANIME=0 byte-identico, sem validar nomes.
+
+1. [done] Teste RED antes do codigo provando a ausencia no provision nos 5 casos de
+   scripts/check-anime-indexers.sh (explicito, default, preservado do .env anterior,
+   vazio-como-unset, ANIME=0 ausente) com assercoes positivas e negativas — prova: antes de
+   tocar no provision, bash executor/tests/pipeline-provision-anime-indexers.test.sh =>
+   35 checks / 22 failed (provision --no-up rc=0 nos 5 casos; falhas so da feature ausente:
+   4 estaticos + stdout sem indexers= nos 5 + .env sem a linha nos 4 casos ANIME=1 +
+   compose sem o valor), bash -n do teste limpo.
+2. [done] Implementar o transporte em executor/scripts/pipeline-provision-stack.sh no mesmo
+   padrao de ANIME_DB_CLIENT/ANIME_DB_URL e de setup.sh:400-412/1465 — prova: diff minimo nos
+   dois pontos (resolucao+export+resumo, bloco _anime_env), nenhum nome validado.
+3. [done] GREEN + regressoes — prova: teste novo verde nos 5 casos (35 checks / 0 failed,
+   rc=0), bash -n limpo nos arquivos tocados (rc=0), regressoes verdes:
+   scripts/check-anime-indexers.sh 26/0, executor/tests/pipeline-provision-sudo.test.sh 23/0,
+   scripts/check-external-ffmpeg.sh 33/0; git diff --check limpo.
+4. [done] Commit local conventional com caminhos explicitos nesta branch e relatorio ao
+   manager com comandos+saidas medidos (sem merge/push/deploy) — prova: hash do commit,
+   git status/diff --stat limpos apos o commit.
