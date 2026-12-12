@@ -255,8 +255,19 @@ if [ -z "${ANIME_DB_URL:-}" ] && [ -f .env ]; then
   ANIME_DB_URL="$(sed -n 's/^ANIME_DB_URL=//p' .env | head -1)"
 fi
 ANIME_DB_URL="${ANIME_DB_URL:-}"
-export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL PTBR_SUBS DNS PROXY LITEFIN_PLUGIN PLAYER
-echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT ptbr=$PTBR_SUBS player=$PLAYER dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
+# ANIME_INDEXERS: lista separada por virgula dos indexers que o anideck usa (nomes
+# exatamente como no registry do app). Default nyaa,tokyotosho: o comportamento de hoje,
+# quando essa lista morava hardcoded no app. Preserva do .env anterior quando unset/vazio,
+# no mesmo padrao de ANIME_DB_CLIENT acima — sem ler de volta, a 2a rodada apagaria a
+# escolha gravada. Quem valida cada nome (desconhecido ou research-only) e' o boot do
+# app, dono unico do registry: aqui a string so' e' transportada (setup -> .env -> compose
+# -> container) e nunca cai silenciosamente para o default com um nome invalido nela.
+if [ -z "${ANIME_INDEXERS:-}" ] && [ -f .env ]; then
+  ANIME_INDEXERS="$(sed -n 's/^ANIME_INDEXERS=//p' .env | head -1)"
+fi
+ANIME_INDEXERS="${ANIME_INDEXERS:-nyaa,tokyotosho}"
+export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL ANIME_INDEXERS PTBR_SUBS DNS PROXY LITEFIN_PLUGIN PLAYER
+echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT indexers=$ANIME_INDEXERS ptbr=$PTBR_SUBS player=$PLAYER dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
 
 # Flag RETIRADA: o scale-to-zero agora e' o fluxo efemero do nerv (ephemeral/services no
 # anime2: gate `hub:9381`, idle 900 s, pagina "Starting..."). Um SABLIER=1 esquecido no
@@ -1308,7 +1319,8 @@ if [ "$ANIME" = "1" ]; then
       "ANIME_DIR=$ANIME_DIR" \
       "ANIME_REPO=$ANIME_REPO" \
       "ANIME_DATA=$ANIME_DATA" \
-      "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE"
+      "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE" \
+      "ANIME_INDEXERS=$ANIME_INDEXERS"
   )"
 fi
 
