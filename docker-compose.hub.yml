@@ -165,6 +165,13 @@ services:
       # Vai por VARIAVEL e nao por flag de proposito — uma image antiga do hub ignora o que nao
       # conhece e continua subindo; uma flag desconhecida a derrubaria no boot.
       - HUB_EXECUTOR_SCRIPTS=${HUB_SCRIPTS_DIR:-}
+      # diretorio de bootstrap do executor: o hub clona o repo declarado no manifesto
+      # (executor_source) ANTES do 1o stage e o daemon monta esse mesmo path no container
+      # do executor — por isso host e container usam o MESMO path absoluto P (volume com
+      # identidade abaixo); named volume nao serve, o daemon so resolve bind do host.
+      # Variavel (nao flag) pelo mesmo motivo do HUB_EXECUTOR_SCRIPTS acima. Ausente no
+      # .env, o default absoluto vale nos dois lados sem mudanca nenhuma.
+      - HUB_EXECUTOR_BOOTSTRAP_DIR=${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}
       # deploy (DEPLOY_AUTO=1): parametros do `docker compose` que o command `deploy` roda.
       # DEPLOY_DIR e' o caminho DENTRO do container (o stack inteiro aparece em /stack); o
       # DEPLOY_PROJECT/SERVICE dizem qual projeto e qual servico, e DEPLOY_STACK_DIR e' o caminho
@@ -207,6 +214,10 @@ services:
       - DEPLOY_REGISTRY_TOKEN=${DEPLOY_REGISTRY_TOKEN:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
+      # cache do clone do bootstrap: RW e com identidade host==container (a mesma
+      # interpolacao dos dois lados) — o hub escreve o clone em P dentro do seu container
+      # e o daemon usa o mesmo P do HOST como bind source no container do executor.
+      - ${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}:${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}
       # a config de events (versionada no repo, copiada pro directory do stack)
       - ${HUB_EVENTS:-./events.json}:/data/events.json:ro
       # a config do proxy (versionada no repo, copiada pro directory do stack pelo setup)
