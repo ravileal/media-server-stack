@@ -75,12 +75,22 @@ SH
       cat >"$dir/bin/sudo" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >>"${STUB_SUDO_LOG:?}"
-[ "${STUB_SUDO_RC:-0}" -eq 0 ] || exit "${STUB_SUDO_RC:-0}"
+_watch="${STUB_WATCH_BIN:-}"
+_present=0
+if [ -n "$_watch" ] && command -v "$_watch" >/dev/null 2>&1; then _present=1; fi
+printf 'event=sudo-start argv=%s watch=%s present=%s\n' "$*" "$_watch" "$_present" >>"${STUB_EVENT_LOG:?}"
+if [ "${STUB_SUDO_RC:-0}" -ne 0 ]; then
+  printf 'event=sudo-fail argv=%s\n' "$*" >>"$STUB_EVENT_LOG"
+  exit "${STUB_SUDO_RC:-0}"
+fi
 if [ -n "${STUB_INSTALL_BIN:-}" ] && [ -n "${STUB_BIN_DIR:-}" ]; then
   printf '#!/bin/bash\nexit 0\n' >"$STUB_BIN_DIR/${STUB_INSTALL_BIN}"
   chmod +x "$STUB_BIN_DIR/${STUB_INSTALL_BIN}"
 fi
 if [ -n "${STUB_AFTER:-}" ]; then : >"$STUB_AFTER"; fi
+_after=0
+if [ -n "$_watch" ] && command -v "$_watch" >/dev/null 2>&1; then _after=1; fi
+printf 'event=sudo-end argv=%s present_after=%s\n' "$*" "$_after" >>"$STUB_EVENT_LOG"
 exit 0
 SH
       ;;
@@ -113,8 +123,24 @@ run_ensure() { # run_ensure <dir> <os-release-body> <stdin> <ENV=VAL>...
     export STUB_SUDO_LOG="$dir/sudo.log"
     export STUB_COMPOSE_MARK="$dir/state/compose-ok"
     export STUB_BIN_DIR="$dir/bin"
+    export STUB_EVENT_LOG="$dir/events.log"
     # shellcheck disable=SC1090
     source "$BLOCK_FILE"
+    # Wrap the real ask() to timestamp its call with the number of installs
+    # already issued. The dependency preflight calls `ask` by name, so the
+    # wrapper sees the same invocation while `__setup_deps_real_ask` keeps the
+    # production semantics (AUTOYES, env override, read).
+    if declare -f ask >/dev/null 2>&1; then
+      eval "$(declare -f ask | sed '1s/^ask () *$/__setup_deps_real_ask ()/')"
+      ask() {
+        local n=0 line
+        if [ -f "$STUB_SUDO_LOG" ]; then
+          while IFS= read -r line; do n=$((n + 1)); done <"$STUB_SUDO_LOG"
+        fi
+        printf 'event=ask sudo_seen=%s\n' "$n" >>"$STUB_EVENT_LOG"
+        __setup_deps_real_ask "$@"
+      }
+    fi
     printf '%s' "$input" | ensure_dependencies 2>&1
   )"; then
     rc=0
@@ -162,6 +188,27 @@ expect_file() { # expect_file <desc> <path>
   fi
 }
 
+expect_event_before() { # expect_event_before <desc> <events> <first> <then>
+  local a b
+  a="$(printf '%s\n' "$2" | grep -nF -- "$3" | head -1 | cut -d: -f1)"
+  b="$(printf '%s\n' "$2" | grep -nF -- "$4" | head -1 | cut -d: -f1)"
+  if [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]; then
+    ok "$1"
+  else
+    fail "$1 (order '$3'@${a:-?} vs '$4'@${b:-?})"
+  fi
+}
+
+expect_event_count() { # expect_event_count <desc> <events> <needle> <wanted>
+  local got
+  got="$(printf '%s\n' "$2" | grep -cF -- "$3" || true)"
+  if [ "$got" = "$4" ]; then
+    ok "$1: $4 event(s)"
+  else
+    fail "$1: '$got' events (wanted '$4')"
+  fi
+}
+
 expect_no_sudo() { # expect_no_sudo <desc> <dir>
   if [ -s "$2/sudo.log" ]; then
     fail "$1 (sudo was called: $(tr '\n' ';' <"$2/sudo.log"))"
@@ -180,10 +227,24 @@ ID_LIKE='
 # --- accept: missing jq, user says yes, pacman delivers it -----------------
 D=$(new_case accept-jq)
 for t in docker docker-compose curl sudo; do tool "$D" "$t"; done
-out="$(run_ensure "$D" "$ARCH" $'s\n' STUB_INSTALL_BIN=jq)"
+out="$(run_ensure "$D" "$ARCH" $'s\n' STUB_INSTALL_BIN=jq STUB_WATCH_BIN=jq)"
+events="$(cat "$D/events.log" 2>/dev/null || true)"
+ask_line="$(printf '%s\n' "$events" | grep -F 'event=ask' | head -1 || true)"
+start_line="$(printf '%s\n' "$events" | grep -F 'event=sudo-start' | head -1 || true)"
+end_line="$(printf '%s\n' "$events" | grep -F 'event=sudo-end' | head -1 || true)"
 expect_rc "accept: exits 0" "$out" 0
 expect_contains "accept: missing jq is detected" "$out" "falta jq"
 expect_absent "accept: no manual fallback when accepted" "$out" "instale manualmente"
+# ANTES: ask happens while zero installs were issued.
+expect_contains "accept: BEFORE ask there is no install" "$ask_line" "sudo_seen=0"
+# DURANTE: the installer is running and jq is still absent.
+expect_contains "accept: DURING install command is running" "$start_line" "argv=-n pacman -S --noconfirm jq"
+expect_contains "accept: DURING jq is still unavailable" "$start_line" "present=0"
+expect_event_before "accept: ask precedes the install" "$events" "event=ask" "event=sudo-start"
+expect_event_before "accept: install start precedes its end" "$events" "event=sudo-start" "event=sudo-end"
+# DEPOIS: the installer delivered, and it ran exactly once.
+expect_contains "accept: AFTER install sees jq" "$end_line" "present_after=1"
+expect_event_count "accept: install is not repeated" "$events" "event=sudo-start" 1
 expect_contains "accept: installs with sudo -n pacman" "$(cat "$D/sudo.log")" "-n pacman -S --noconfirm jq"
 expect_file "accept: jq present after recheck" "$D/bin/jq"
 expect_contains "accept: recheck reports green" "$out" "deps: jq ok"
@@ -191,9 +252,12 @@ expect_contains "accept: recheck reports green" "$out" "deps: jq ok"
 # --- refuse: user declines, no sudo, fail-closed ---------------------------
 D=$(new_case refuse-jq)
 for t in docker docker-compose curl sudo; do tool "$D" "$t"; done
-out="$(run_ensure "$D" "$ARCH" $'n\nn\n')"
+out="$(run_ensure "$D" "$ARCH" $'n\nn\n' STUB_WATCH_BIN=jq)"
+refuse_events="$(cat "$D/events.log" 2>/dev/null || true)"
 expect_rc "refuse: exits 1" "$out" 1
 expect_no_sudo "refuse: never calls sudo" "$D"
+expect_contains "refuse: ask ran before any install" "$refuse_events" "event=ask sudo_seen=0"
+expect_absent "refuse: no install event at all" "$refuse_events" "event=sudo-start"
 expect_contains "refuse: prints the manual command" "$out" "instale manualmente: sudo pacman -S --noconfirm jq"
 expect_contains "refuse: fails closed" "$out" "continua ausente"
 expect_absent "refuse: does not report jq green" "$out" "deps: jq ok"
