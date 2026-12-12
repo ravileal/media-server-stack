@@ -131,11 +131,14 @@ dep_wait_manual() { # dep_wait_manual <rotulo> <comando> — true se a pessoa co
   dep_answer_yes "${ans:-s}"
 }
 
-ensure_dependencies() { # preflight das DEPS: pergunta, instala e falha fechado
-  local entry bin label pkg check manager answer cmd
+ensure_dependencies() { # [bin] preflight das DEPS; arg opcional limita a uma entrada
+  local only="${1:-}" entry bin label pkg check manager answer cmd
   manager="$(dep_detect_manager)"
   for entry in "${DEPS[@]}"; do
     IFS='|' read -r bin label pkg check <<<"$entry"
+    if [ -n "$only" ] && [ "$bin" != "$only" ]; then
+      continue
+    fi
     if dep_present "$bin" "$check"; then
       echo "  deps: $label ok"
       continue
@@ -293,6 +296,13 @@ if [ "$STACK" = "plex" ]; then
   PLEX_URL="${PLEX_URL:-http://plex:32400}"
   export PLEX_URL PLEX_TOKEN
 fi
+
+# Preflight do host logo apos o flavor e antes de qualquer configuracao: o .env da secao 5 e o
+# `compose up` da secao 8 dependem de Docker+Compose, jq e curl. Falha aqui fecha o fluxo antes de
+# gravar arquivo pela metade; `--yes` nao instala sem aceite (ver ensure_dependencies).
+# >>> setup-deps-check >>>
+ensure_dependencies
+# <<< setup-deps-check <<<
 
 # --- 4a. Apps opt-in: o que instalar neste deploy ---
 #
@@ -1910,10 +1920,11 @@ if [ "$DO_UP" = "no" ]; then
   exit 0
 fi
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "ERRO: docker nao found. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
-  exit 1
-fi
+# Recheck minimo antes do up: o preflight ja passou, mas um Docker que sumiu no meio do setup
+# (removido, PATH trocado) tem que parar AQUI, com a mesma mensagem/fail-closed, nao no compose.
+# >>> setup-deps-recheck >>>
+ensure_dependencies docker
+# <<< setup-deps-recheck <<<
 
 # Pre-flight do proxy (opt-in): antes de subir, confere que ./proxy.json e' JSON valido e que
 # TODO destino tem a forma host:porta. Um erro aqui e' barato; um proxy.json malformado vira
