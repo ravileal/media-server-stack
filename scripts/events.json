@@ -770,5 +770,15 @@
       }
     ]
   },
-  "default_topic": "unclassified"
+  "default_topic": "unclassified",
+  "nerv_sources": {
+    "allowed": [
+      {
+        "domain": "https://github.com",
+        "repos": [
+          "ravileal/media-server-stack"
+        ]
+      }
+    ]
+  }
 }
