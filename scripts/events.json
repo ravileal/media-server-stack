@@ -291,7 +291,8 @@
       "hub3",
       "dt-sem",
       "dt-com",
-      "dt-ref"
+      "dt-ref",
+      "couple"
     ],
     "domain": "ravipc-cachy.local",
     "address": "192.168.1.12",
