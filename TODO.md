@@ -465,3 +465,10 @@ ex. /work) + `EXECUTOR_WRITABLE_ROOT_HOST` (path no host p/ o bind do sibling) +
    provision (single-dir/indexers/sudo) + sync + verify verdes — prova: saidas.
 4. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA, interface proposta ao nervature) — prova: hash.
+
+# TODO — cache-fix-01 impl 1 media-stack: defesa provision D2-A (branch fix/cache-bootstrap-refresh, base develop 902d497, worktree ~/projects/.worktrees/media-stack-cache-fix-01)
+
+MF-1. [done] RED: executor/tests/pipeline-writable-root.test.sh caso A4 (EVENT_HUB_PIPELINE setado, sem EXECUTOR_WRITABLE_ROOT, stack RO elege RO e morre tarde = RED). Prova: 19 checks/2 failed — A4 FAIL stderr sem EXECUTOR_WRITABLE_ROOT + FAIL morreu no render EROFS; A1/A2/A3/sync ok; suite_exit=1.
+MF-2. [done] Impl executor/scripts/pipeline-provision-stack.sh: guarda D2-A apos passada writable (EVENT_HUB_PIPELINE nao-vazio e nada eleito => exit 1 antes da passada any, stderr nomeando EXECUTOR_WRITABLE_ROOT); host direto segue pela any. Sem tocar nerv.json nem pipeline-sync-stack.sh.
+MF-3. [done] GREEN: bash -n no script alterado + suite pipeline-writable-root A1-A4 completa com contagens medidas. Prova: bash -n OK nos 2 arquivos; 19 checks/0 failed, suite_exit=0; git diff --check limpo.
+MF-4. [done] Commit local convencional caminhos explicitos (sem push/merge/deploy).
