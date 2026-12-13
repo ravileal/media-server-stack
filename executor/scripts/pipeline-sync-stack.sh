@@ -65,8 +65,14 @@ if [ -n "${EVENT_HUB_INPUT_STACK_DIR:-}" ]; then
   fi
 elif [ -n "${STACK_DIR:-}" ]; then
   SYNC_MODE="environment"
+elif [ -n "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+  # Zero-config (Frente H): sem input nem environment, o destino e' o clone
+  # gravavel do proprio run no host — o stack de teste ja vive la (o provision
+  # o gerou e o subiu dali). Ordem: input > environment > writable-host.
+  SYNC_MODE="writable-host"
+  STACK_DIR="$EXECUTOR_WRITABLE_ROOT_HOST"
 else
-  log "STACK_DIR nao resolvido: declare o input STACK_DIR (absoluto ou writable-host) ou rode sob um environment que o forneca; recusando o default /opt/stacks/anime2 fora de contexto"
+  log "STACK_DIR nao resolvido: declare o input STACK_DIR (absoluto ou writable-host), rode sob um environment que o forneca ou injete EXECUTOR_WRITABLE_ROOT_HOST; recusando o default /opt/stacks/anime2 fora de contexto"
   exit 1
 fi
 if [ "$STACK_DIR" = "/opt/stacks/anime2" ] && [ "${EVENT_HUB_ENVIRONMENT:-}" != "anime2" ]; then
@@ -182,7 +188,7 @@ fi
 
 if [ "$PROMOTED_EVENTS" = 1 ]; then
   log "events.json promoted from writable copy (skipping own render)"
-elif [ "$SYNC_MODE" = "explicit" ]; then
+elif [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
   exit 1
 else
@@ -199,16 +205,26 @@ if ! "$DOCKER" build -t hub-executor:local "$src_root/repo/executor" >/dev/null 
 fi
 log "hub-executor:local rebuilt"
 
-if [ "$SYNC_MODE" = "explicit" ]; then
+if [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   # Contexto local/de teste: o provision ja subiu ESTE stack a partir dos
   # mesmos arquivos do destino — nao ha o que recriar, e o restart-hub padrao
   # miraria o anime2-hub (projeto/poll DNS dele). So conferir a saude do hub
-  # DESTE stack via daemon (inspect alcancavel de qualquer rede).
+  # DESTE stack via daemon (inspect alcancavel de qualquer rede). O nome vem
+  # primeiro do .env gerado na raiz gravavel (zero-config: prefixo/projeto
+  # automaticos nao sao inputs), depois dos inputs declarados.
   _hub_ctr=""
-  for _cand in "${EVENT_HUB_INPUT_NAME_PREFIX:-}hub" \
-               "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}hub" \
-               "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}-hub-1"; do
-    [ -n "$_cand" ] || continue
+  _env_prefix=""
+  _env_project=""
+  if [ -n "$WRITABLE_ROOT" ] && [ -f "$WRITABLE_ROOT/.env" ]; then
+    _env_prefix="$(sed -n 's/^NAME_PREFIX=//p' "$WRITABLE_ROOT/.env" | head -1)"
+    _env_project="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$WRITABLE_ROOT/.env" | head -1)"
+  fi
+  _cands=()
+  [ -n "$_env_prefix" ] && _cands+=("${_env_prefix}hub")
+  [ -n "${EVENT_HUB_INPUT_NAME_PREFIX:-}" ] && _cands+=("${EVENT_HUB_INPUT_NAME_PREFIX}hub")
+  [ -n "$_env_project" ] && _cands+=("${_env_project}-hub-1" "${_env_project}-hub")
+  [ -n "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}" ] && _cands+=("${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME}-hub-1")
+  for _cand in "${_cands[@]}"; do
     if "$DOCKER" inspect "$_cand" >/dev/null 2>&1; then _hub_ctr="$_cand"; break; fi
   done
   if [ -z "$_hub_ctr" ]; then

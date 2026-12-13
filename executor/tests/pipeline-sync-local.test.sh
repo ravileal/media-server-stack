@@ -125,7 +125,7 @@ if grep -q 'inspect .*provtest-hub' "$T/docker-argv.log" 2>/dev/null; then ok "l
 
 # --- C: fail-closed (sem input, sem environment) ---
 rm -f "$T/restart.log" "$T/docker-argv.log"
-run_sync closed 'unset STACK_DIR EVENT_HUB_ENVIRONMENT EVENT_HUB_INPUT_STACK_DIR EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME EVENT_HUB_INPUT_NAME_PREFIX'
+run_sync closed 'unset STACK_DIR EVENT_HUB_ENVIRONMENT EVENT_HUB_INPUT_STACK_DIR EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME EVENT_HUB_INPUT_NAME_PREFIX EXECUTOR_WRITABLE_ROOT_HOST'
 rc=$?
 if [ "$rc" -ne 0 ]; then ok "closed: sem destino resolvido rc!=0 (fail-closed)"; else fail "closed: rc=0 indevido"; fi
 if grep -q 'STACK_DIR' "$T/sync-closed.out"; then ok "closed: erro nomeia STACK_DIR"; else fail "closed: erro nao nomeia STACK_DIR ($(tail -2 "$T/sync-closed.out" | tr '\n' ' '))"; fi
@@ -139,6 +139,16 @@ rc=$?
 if [ "$rc" -eq 0 ]; then ok "anime2: sync legado rc=0"; else fail "anime2: rc=$rc ($(tail -3 "$T/sync-anime2.out" | tr '\n' ' ' | cut -c1-200))"; fi
 if [ -f "$T/anime2-stack/.env" ]; then ok "anime2: promocao para o STACK_DIR do environment"; else fail "anime2: promocao nao chegou ao destino"; fi
 if [ -e "$T/restart.log" ]; then ok "anime2: restart padrao invocado (comportamento preservado)"; else fail "anime2: restart padrao nao invocado"; fi
+
+# --- D: zero-config (run 13): sem input STACK_DIR e sem environment, resolve pelo writable-host injetado ---
+printf 'NAME_PREFIX=media-stack-4242-\nCOMPOSE_PROJECT_NAME=media-stack-4242\n' >> "$T/work/.env"
+rm -f "$T/restart.log" "$T/docker-argv.log"
+run_sync zerocfg 'unset STACK_DIR EVENT_HUB_ENVIRONMENT EVENT_HUB_INPUT_STACK_DIR EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME EVENT_HUB_INPUT_NAME_PREFIX'
+rc=$?
+if [ "$rc" -eq 0 ]; then ok "zerocfg: resolve pelo writable-host injetado rc=0"; else fail "zerocfg: rc=$rc ($(tail -3 "$T/sync-zerocfg.out" | tr '\n' ' ' | cut -c1-200))"; fi
+if [ -n "$(ls -A "$T/fake-anime2" 2>/dev/null)" ]; then fail "zerocfg: anime2 intocado"; else ok "zerocfg: anime2 intocado"; fi
+if [ -e "$T/restart.log" ]; then fail "zerocfg: restart do anime2 nunca invocado"; else ok "zerocfg: restart do anime2 nao invocado"; fi
+if grep -q 'inspect .*media-stack-4242-hub' "$T/docker-argv.log" 2>/dev/null; then ok "zerocfg: saude do hub resolvida pelo .env gerado (media-stack-4242-hub)"; else fail "zerocfg: inspect nao mirou o hub automatico ($(grep -oE 'inspect [^ ]+' "$T/docker-argv.log" 2>/dev/null | head -1))"; fi
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ]
