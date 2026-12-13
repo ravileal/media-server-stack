@@ -44,6 +44,10 @@ find_stack_root() { # find_stack_root — STACK_ROOT=primeiro candidato com dock
   # EROFS no primeiro render); a segunda preserva a ordem legada p/ instalacao
   # direta no host. Setup direto no checkout gravavel elege o mesmo candidato de
   # sempre: a 1a passada encontra STACK_DIR/script-dir gravaveis antes.
+  # Defesa (impl 1 cache-fix): via executor/pipeline (EVENT_HUB_PIPELINE, que o
+  # stage_env do hub injeta em todo stage), a passada any NUNCA elege candidato
+  # somente-leitura: sem raiz gravavel o erro nomeia EXECUTOR_WRITABLE_ROOT e
+  # para aqui, em vez de eleger /stack RO e morrer EROFS no render.
   local _cand _cand_abs _pass
   STACK_ROOT=""
   for _pass in writable any; do
@@ -57,6 +61,12 @@ find_stack_root() { # find_stack_root — STACK_ROOT=primeiro candidato com dock
       STACK_ROOT="$_cand_abs"
       return 0
     done
+    if [ "$_pass" = writable ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+      echo "ERRO: invocado via executor/pipeline (EVENT_HUB_PIPELINE=${EVENT_HUB_PIPELINE}) mas nenhuma raiz gravavel foi eleita: EXECUTOR_WRITABLE_ROOT esta ausente/vazia ou nao gravavel." >&2
+      echo "  Esperado: a copia gravavel do clone montada RW pelo hub em /work (EXECUTOR_WRITABLE_ROOT=/work + EXECUTOR_WRITABLE_ROOT_HOST=<clone no host>)." >&2
+      echo "  Recusando eleger candidato somente-leitura (/stack) na passada legada — escrever nele so morre EROFS no render." >&2
+      exit 1
+    fi
   done
   return 1
 }

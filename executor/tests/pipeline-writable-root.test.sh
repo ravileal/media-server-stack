@@ -44,8 +44,8 @@ chmod +x "$T/bin/docker"
 
 ro_hash_before="$(cd "$RO_STACK" && find . -type f | sort | xargs sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)"
 
-run_provision() { # <rotulo> <EXECUTOR_WRITABLE_ROOT|-> <STACK_DIR>
-  local label="$1" wroot="$2" stackdir="$3"
+run_provision() { # <rotulo> <EXECUTOR_WRITABLE_ROOT|-> <STACK_DIR> [EVENT_HUB_PIPELINE]
+  local label="$1" wroot="$2" stackdir="$3" pipeline="${4:-}"
   local runner="$T/run-$label.sh"
   cat >"$runner" <<EOF
 #!/bin/bash
@@ -62,10 +62,13 @@ export ANIME_IMAGE=ghcr.io/example/anideck-api:local
 export ANIME_DIR="$T/anideck-src"
 export DEPLOY_AUTO=0 DEPLOY_REGISTRY_USER='' DEPLOY_REGISTRY_TOKEN=''
 export MEDIA_DIR="$T/media"
-unset DOWNLOAD_DIR EXECUTOR_WRITABLE_ROOT
+unset DOWNLOAD_DIR EXECUTOR_WRITABLE_ROOT EVENT_HUB_PIPELINE
 EOF
   if [ "$wroot" != "-" ]; then
     printf 'export EXECUTOR_WRITABLE_ROOT=%s\n' "$wroot" >>"$runner"
+  fi
+  if [ -n "$pipeline" ]; then
+    printf 'export EVENT_HUB_PIPELINE=%s\n' "$pipeline" >>"$runner"
   fi
   printf 'exec bash "%s/pipeline-provision-stack.sh" --no-up\n' "$SCRIPT_HOME" >>"$runner"
   chmod +x "$runner"
@@ -107,6 +110,29 @@ if [ "$rc" -eq 0 ] && [ -s "$WRITABLE/.env" ]; then
   ok "regressao: direto em checkout gravavel segue funcionando"
 else
   fail "regressao: direto rc=$rc ($(tail -3 "$T/prov-direct.out" | tr '\n' ' ' | cut -c1-200))"
+fi
+
+# --- A4 defesa D2-A: via executor sem raiz gravavel => erro nomeando a env ----
+# ANTES do fix: passada any elege a RO e o provision morre tarde no render
+# (EROFS). DEPOIS: EVENT_HUB_PIPELINE presente + nada gravavel eleito => exit 1
+# antes da passada any, stderr nomeando EXECUTOR_WRITABLE_ROOT, RO intacto.
+run_provision a4defense "-" "$RO_STACK" "setup-apply"
+rc=$?
+if [ "$rc" -ne 0 ]; then ok "A4 defesa: rc!=0 via executor sem raiz gravavel"; else fail "A4 defesa: rc=$rc esperado !=0"; fi
+if grep -q "EXECUTOR_WRITABLE_ROOT" "$T/prov-a4defense.out"; then
+  ok "A4 defesa: erro nomeia EXECUTOR_WRITABLE_ROOT"
+else
+  fail "A4 defesa: stderr sem EXECUTOR_WRITABLE_ROOT ($(tail -3 "$T/prov-a4defense.out" | tr '\n' ' ' | cut -c1-200))"
+fi
+if grep -q "Read-only file system" "$T/prov-a4defense.out"; then
+  fail "A4 defesa: morreu tarde no render (EROFS) em vez de falhar na eleicao"
+else
+  ok "A4 defesa: falha antes do render (sem EROFS)"
+fi
+if [ ! -e "$RO_STACK/events.json" ] && [ ! -e "$RO_STACK/.env" ]; then
+  ok "A4 defesa: stack RO intocada"
+else
+  fail "A4 defesa: stack RO foi modificada"
 fi
 
 # --- B sync: promocao da copia gravavel p/ a stack real -----------------------
