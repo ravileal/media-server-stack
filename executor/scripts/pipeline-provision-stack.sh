@@ -140,6 +140,27 @@ export STACK_DIR="$STACK_ROOT"
 echo "   stack root: $STACK_ROOT"
 unset MEDIA_STACK_REPO _stack_dest _stack_clone SCRIPT_DIR
 
+# host_path_of <path> — traduz um caminho DESTE container para o mesmo arquivo
+# no host, quando ele vive sob a raiz gravavel do executor. Bind de `docker run`
+# e resolvido pelo daemon NO HOST: passar /work/executor/scripts literal faz o
+# daemon montar (ou criar vazio) /work/executor/scripts do host — o runner via
+# um /scripts vazio e o check de declaracao do §8 morria exit 1 (run 8 do hub
+# local). O hub expoe EXECUTOR_WRITABLE_ROOT_HOST (o mesmo clone no host) para
+# isto — mesmo padrao do pipeline-sync-stack.sh. Fora do modo pipeline (setup
+# direto no host) ou fora da raiz gravavel, o caminho volta intacto.
+host_path_of() { # host_path_of <path>
+  local _p="$1"
+  if [ -n "${EXECUTOR_WRITABLE_ROOT:-}" ] && [ -n "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+    case "$_p" in
+      "$EXECUTOR_WRITABLE_ROOT" | "$EXECUTOR_WRITABLE_ROOT"/*)
+        printf '%s%s' "$EXECUTOR_WRITABLE_ROOT_HOST" "${_p#"$EXECUTOR_WRITABLE_ROOT"}"
+        return 0
+        ;;
+    esac
+  fi
+  printf '%s' "$_p"
+}
+
 # --- inputs do pipeline: forma EVENT_HUB_INPUT_<NOME> vence a forma direta ---
 for _input in MEDIA_DIR DOWNLOAD_DIR STACK LAN_DOMAIN PLEX_CLAIM; do
   _prefixed="EVENT_HUB_INPUT_${_input}"
@@ -2102,7 +2123,7 @@ if [ "$ANIME" = "1" ]; then
   mkdir -p "$ANIME_DATA"
   if [ -n "$(find "$ANIME_DATA" \( ! -uid "$PUID" -o ! -gid "$PGID" \) -print -quit 2>/dev/null)" ]; then
     _anime_data_abs="$(cd "$ANIME_DATA" && pwd)"
-    docker run --rm -v "$_anime_data_abs":/d alpine:latest chown -R "$PUID:$PGID" /d >/dev/null 2>&1 \
+    docker run --rm -v "$(host_path_of "$_anime_data_abs")":/d alpine:latest chown -R "$PUID:$PGID" /d >/dev/null 2>&1 \
       && echo "  anime: dono de $ANIME_DATA ajustado para $PUID:$PGID (o service roda com PUID/PGID)" \
       || echo "   AVISO: nao ajustei o dono de $ANIME_DATA — a api pode falhar no boot com SQLITE_CANTOPEN"
   fi
@@ -2120,7 +2141,7 @@ SEERR_CFG_ABS="$(cd "$(dirname "$SEERR_CFG")" 2>/dev/null && pwd)/$(basename "$S
 # arquivos dentro (settings.json, db/, logs/, cache/) continuam root-owned — foi assim que o
 # seerr entrou em crash-loop com EACCES mesmo com o diretorio "certo".
 if [ -d "$SEERR_CFG" ] && [ -n "$(find "$SEERR_CFG" \( ! -uid 1000 -o ! -gid 1000 \) -print -quit 2>/dev/null)" ]; then
-  docker run --rm -v "$SEERR_CFG_ABS":/c alpine:latest chown -R 1000:1000 /c >/dev/null 2>&1 \
+  docker run --rm -v "$(host_path_of "$SEERR_CFG_ABS")":/c alpine:latest chown -R 1000:1000 /c >/dev/null 2>&1 \
     && echo "  seerr: dono do config ajustado para 1000:1000 (o container roda como node)" \
     || echo "  AVISO: nao ajustei o dono de $SEERR_CFG — o seerr pode falhar no boot com EACCES"
 fi
@@ -2269,8 +2290,8 @@ for topic in (topology.get("topics") or {}).values():
             print(subscriber["command"])
 PY
   ) && [ -n "$declaration" ]; then
-    available=$(docker run --rm --entrypoint python3 -v "$HUB_SCRIPTS_DIR:/scripts:ro" \
-      "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null)
+    available=$(docker run --rm --entrypoint python3 -v "$(host_path_of "$HUB_SCRIPTS_DIR"):/scripts:ro" \
+      "$HUB_EXECUTOR_IMAGE" /runner.py --list 2>/dev/null || true)
     for command in $declaration; do
       grep -qxF "$command" <<< "$available" \
         || { echo "ERRO: command '$command' esta no events.json e nao em $HUB_SCRIPTS_DIR (o runner da image nao o resolve)." >&2; exit 1; }
