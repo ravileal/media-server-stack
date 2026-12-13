@@ -31,7 +31,11 @@ done
 # >>> setup-deps >>>
 ask() { # ask <varname> <prompt> <default> [--secret]
   local var="$1" prompt="$2" def="${3:-}" val=""
-  if [ "$AUTOYES" = "1" ]; then
+  # Em modo pipeline sem TTY nunca lemos stdin: pipe aberto do hub travava no
+  # prompt ate o EOF de quem produz — default direto, como no AUTOYES.
+  # Fora do pipeline, TTY interativo e respostas via pipe (setup-deps-flow)
+  # seguem lendo normalmente; o dep_wait_manual mantem sua leitura propria.
+  if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then
     printf -v "$var" '%s' "$def"
     echo "  $prompt [$def]"
     return
@@ -1956,7 +1960,7 @@ fi
 
 # --- 8. Sobe o stack? ---
 if [ "$DO_UP" = "ask" ]; then
-  if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
+  if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then DO_UP=yes; else
     # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
     [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anideck? [S/n]: " \
       || _prompt="Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: "
@@ -2530,7 +2534,7 @@ if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   TRIES=0
   while [ "$CLAIMED" = "0" ] && [ "$TRIES" -lt 3 ]; do
     TRIES=$((TRIES + 1))
-    if [ "$AUTOYES" = "1" ]; then
+    if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then
       echo "  AVISO: Plex ainda NAO claimado — o codigo expirou (~4min) ou nao valeu."
       echo "  Retome com um codigo novo: PLEX_CLAIM=claim-... ./setup.sh"
       break
