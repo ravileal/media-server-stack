@@ -54,9 +54,10 @@ O operador quer que o nginx gerenciado pelo nerv (`anime2-nginx`, `nginx.generat
 - **Conflitos de sufixo `2`:** `plex2`/`transmission2`/`hub2` mantêm o destino gerado atual (sandbox anime2); os blocos duplicados do Plex não são copiados. Custo: esses nomes continuam indo para o sandbox, como hoje na 8090.
 - **`default_server`:** o bloco do AniDeck permanece como `default_server` da 80; não copiar o `default_server` do Plex (daria dois defaults e `nginx -t` falharia). `health_url` segue `http://127.0.0.1/health` → 200. Custo: acesso por IP:80 continua abrindo o AniDeck, não o Plex.
 - **Nginx do Plex em 8091:** manter a config atual (cópia inteira) e `32560` como está; não reduzir a plex-only nem versionar. Custo: rotas duplicadas entre os dois nginx, mas preserva quem usa 32560.
+- **Destino dos nomes de produção (decisão do operador):** `plex`, `sonarr`, `qbittorrent`, `seerr`, `jellyfin`, `couple` e `nerv` apontam para `192.168.1.12:<porta real de produção>`, não para os containers do sandbox anime2. Custo: IPs do host escritos no template gerenciado; evitar depender da rede `plex_media_net` nem anexá-la ao anime2-nginx.
 
 ## Deixado ao builder
 
 - Ordem exata dos comandos e quais arquivos são editados manualmente versus renderizados.
 - Nomes exatos a adicionar no mDNS; preferência: união dos aliases migrados que ainda faltam.
-- **Pendente do operador:** destino dos nomes de produção migrados (`plex`, `sonarr`, `qbittorrent`, `seerr`, `jellyfin`, `couple`, `nerv`) — ver pergunta ao operador.
+- Mapeamento exato de cada nome de produção → porta real (confirmar com os containers do Plex antes de escrever no template).
