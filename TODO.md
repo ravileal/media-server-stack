@@ -360,3 +360,17 @@ lan-domain-render.py:40); `LAN_DOMAIN="-"` desliga (setup.sh:1294). Stage verify
    os desfechos (exit 64/1/0 inalterados) — prova: teste verde + saida real stubada.
 3. [done] Regressao + commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA) — prova: hashes medidos, arvore limpa.
+
+# TODO — PLEX_CLAIM condicional (media-stack, spec 4 do run source-autotrust-01)
+
+Contrato: spec `4-cond-input.md` parte media-stack (manager id 60). Worktree
+`~/projects/.worktrees/media-stack-cond-input`, branch `feat/cond-input-plex` de
+`origin/develop` 6cd1ad5. Motor (campo `when` NAME=value) ja revisado no nervature
+(commit 89072ee, review PASS id 56); este merge so apos o motor estar na develop do
+nervature. Review separado do executor-1 antes do merge; sem deploy.
+
+1. [done] `nerv.json`: declarar `when: "STACK=plex"` no input `PLEX_CLAIM`
+   (STACK e o input anterior, indice 2 < 4) — prova: `nrv config validate
+   --namespace media-stack` rc=0 com binario do motor; json.tool limpo.
+2. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas literais, SHA) — prova: hash medido, arvore limpa.
