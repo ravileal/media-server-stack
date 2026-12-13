@@ -665,7 +665,7 @@
         "description": "Checkout + cargo test + build da imagem do hub + recreate no anime2",
         "environments": {
           "gated": {
-            "REPO_URL": "https://github.com/ravileal/event-hub.git",
+            "REPO_URL": "https://github.com/ravileal/nervature.git",
             "BUILD_DOCKERFILE": "Dockerfile",
             "BUILD_TAG": "event-hub:local",
             "EXPECT_IMAGE": "event-hub:local",
