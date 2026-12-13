@@ -36,9 +36,14 @@ cat >"$T/fake-bin/curl" <<'PYEOF'
 import os, sys
 with open(os.environ["FAKE_STATE"] + "/argv.log", "a") as fh:
     fh.write("curl " + " ".join(sys.argv[1:]) + "\n")
-sys.exit(1)
+joined = " ".join(sys.argv[1:])
+sys.exit(0 if (":81/" in joined or ":32561/" in joined) else 1)
 PYEOF
-chmod +x "$T/fake-bin/docker" "$T/fake-bin/curl"
+cat >"$T/fake-bin/ip" <<'EOF'
+#!/bin/sh
+echo "default via 172.17.0.1 dev eth0 proto docker scope global"
+EOF
+chmod +x "$T/fake-bin/docker" "$T/fake-bin/curl" "$T/fake-bin/ip"
 export FAKE_STATE="$T"
 
 run_verify() { # run_verify <rotulo> <env-linhas>
@@ -69,6 +74,18 @@ if grep -q 'anime2' "$T/argv.log" 2>/dev/null; then fail "local: nenhuma consult
 rm -f "$T/argv.log"
 run_verify anime2 'unset EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME EVENT_HUB_INPUT_NAME_PREFIX DEPLOY_PROJECT VERIFY_CONTAINERS VERIFY_HUB_HEALTH_URL VERIFY_ANIDECK_HEALTH_URL VERIFY_PLAYER_HEALTH_URL VERIFY_INGRESS_URL VERIFY_INGRESS_ALT_URL'
 if grep -q 'inspect .*anime2-hub' "$T/argv.log" 2>/dev/null; then ok "anime2: legado confere anime2-hub"; else fail "anime2: legado nao conferiu anime2-hub ($(head -2 "$T/argv.log" 2>/dev/null))"; fi
+
+# --- C: zero-config (sem inputs de projeto; nome/portas vem do .env gerado na raiz gravavel) ---
+mkdir -p "$T/writable"
+printf '%s\n' 'COMPOSE_PROJECT_NAME=media-stack-4242' 'NAME_PREFIX=media-stack-4242-' 'NGINX_HTTP_PORT=81' 'NGINX_ALT_PORT=32561' > "$T/writable/.env"
+rm -f "$T/argv.log"
+run_verify zerocfg 'export EXECUTOR_WRITABLE_ROOT="'"$T"'/writable"; unset EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME EVENT_HUB_INPUT_NAME_PREFIX DEPLOY_PROJECT VERIFY_CONTAINERS VERIFY_HUB_HEALTH_URL VERIFY_ANIDECK_HEALTH_URL VERIFY_PLAYER_HEALTH_URL VERIFY_INGRESS_URL VERIFY_INGRESS_ALT_URL'
+rc=$?
+if [ "$rc" -eq 0 ]; then ok "zerocfg: verify rc=0"; else fail "zerocfg: rc=$rc ($(tail -3 "$T/verify-zerocfg.out" | tr '\n' ' '))"; fi
+if grep -q 'inspect .*media-stack-4242-hub' "$T/argv.log" 2>/dev/null; then ok "zerocfg: confere o hub automatico pelo .env"; else fail "zerocfg: nao conferiu media-stack-4242-hub"; fi
+if grep -qE 'curl .*http://[^ ]*:81/' "$T/argv.log" 2>/dev/null; then ok "zerocfg: ingress pela porta resolvida (81) via gateway"; else fail "zerocfg: ingress nao usou a porta resolvida ($(grep -oE 'curl .*' "$T/argv.log" 2>/dev/null | head -1 | cut -c1-120))"; fi
+if grep -qE 'curl .*:(8090|32562)([/ ]|$)' "$T/argv.log" 2>/dev/null; then fail "zerocfg: portas fixas do anime2 nunca usadas"; else ok "zerocfg: portas fixas do anime2 nao usadas"; fi
+if grep -q 'anime2-hub\|anime2-anideck' "$T/argv.log" 2>/dev/null; then fail "zerocfg: nada do anime2 consultado"; else ok "zerocfg: nada do anime2 consultado"; fi
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ]

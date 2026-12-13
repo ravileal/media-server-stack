@@ -1178,6 +1178,20 @@ if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
 elif [ -f .env ] && [ -n "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)" ]; then
   COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
   PROJECT_NAMED=1
+elif [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+  # Zero-config (Frente H): em modo pipeline sem projeto explicito, o nome e'
+  # gerado por run — sufixo do EVENT_HUB_RUN_ID ou rand hex — em vez de derivar
+  # do diretorio (num clone /work todos os runs colidiriam no projeto "work").
+  # PROJECT_NAMED=1 abaixo faz o NAME_PREFIX derivar media-stack-<sufixo>-.
+  _auto_suffix="$(printf '%s' "${EVENT_HUB_RUN_ID:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+  if [ -z "$_auto_suffix" ]; then
+    _auto_suffix="$(openssl rand -hex 3 2>/dev/null | tr -cd 'a-z0-9' || true)"
+  fi
+  [ -n "$_auto_suffix" ] || _auto_suffix="run$$"
+  COMPOSE_PROJECT_NAME="media-stack-${_auto_suffix}"
+  PROJECT_NAMED=1
+  echo "   projeto automatico (zero-config): COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
+  unset _auto_suffix
 else
   COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')"
   PROJECT_NAMED=0
@@ -1300,6 +1314,38 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT
   printf -v "$v" '%s' "${!v:-}"
   export "${v?}"
 done
+
+# Zero-config de portas (Frente H, so' modo pipeline): porta vazia (sem input
+# nem .env) e' sondada no daemon — quem publica porta no host e' container, e
+# `docker ps` ve todos (producao incluida) de qualquer netns. Ocupada cai para
+# a proxima livre e o valor resolvido e' o gravado no .env; livre mantem a
+# base (80/32560) explicitada. Fora do pipeline, vazio segue vazio (default
+# do compose, comportamento legado do setup direto).
+if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+  _next_free_port() { # _next_free_port <base> — proxima porta sem publicacao no daemon
+    local _p="$1" _n=0
+    while [ "$_n" -lt 50 ]; do
+      if ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
+        printf '%s' "$_p"
+        return 0
+      fi
+      _p=$((_p + 1))
+      _n=$((_n + 1))
+    done
+    return 1
+  }
+  if [ -z "${NGINX_HTTP_PORT:-}" ]; then
+    NGINX_HTTP_PORT="$(_next_free_port 80)" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
+    export NGINX_HTTP_PORT
+    echo "   porta automatica (zero-config): NGINX_HTTP_PORT=$NGINX_HTTP_PORT"
+  fi
+  if [ -z "${NGINX_ALT_PORT:-}" ]; then
+    NGINX_ALT_PORT="$(_next_free_port 32560)" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
+    export NGINX_ALT_PORT
+    echo "   porta automatica (zero-config): NGINX_ALT_PORT=$NGINX_ALT_PORT"
+  fi
+  unset -f _next_free_port
+fi
 
 # The stack file is ALWAYS named explicitly: `-f` replaces compose's default file list, so
 # adding any other file (the VPN provider) to a plex install would silently drop

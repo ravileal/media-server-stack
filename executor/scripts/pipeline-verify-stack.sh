@@ -82,6 +82,45 @@ if [ -n "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}" ]; then
   PLAYER_URL=""
   INGRESS_URL=""
   INGRESS_ALT_URL=""
+  _verify_local=1
+fi
+
+# Zero-config (Frente H): sem input de projeto, o nome gerado pelo provision
+# esta' no .env da raiz gravavel (COMPOSE_PROJECT_NAME=media-stack-<sufixo>).
+# Nesse caso o projeto/prefixo — e as portas resolvidas — vem DELE, nunca dos
+# valores fixos do anime2 (8090/32562). O ingress e' conferido pela porta
+# resolvida via gateway da rede do stage (porta publicada e do host).
+if [ -z "${_verify_local:-}" ] && [ -n "${EXECUTOR_WRITABLE_ROOT:-}" ] && [ -f "$EXECUTOR_WRITABLE_ROOT/.env" ]; then
+  _zc_project="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
+  case "$_zc_project" in
+    media-stack-*)
+      PROJECT="$_zc_project"
+      _pfx="$(sed -n 's/^NAME_PREFIX=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
+      if [ -n "$_pfx" ]; then
+        CONTAINERS="${_pfx}hub ${_pfx}anideck ${_pfx}nginx ${_pfx}transmission"
+      else
+        CONTAINERS="$PROJECT-hub-1 $PROJECT-anideck-1 $PROJECT-nginx-1 $PROJECT-transmission-1"
+      fi
+      HUB_URL=""
+      ANIDECK_URL=""
+      PLAYER_URL=""
+      INGRESS_URL=""
+      INGRESS_ALT_URL=""
+      _verify_local=1
+      ;;
+  esac
+fi
+
+# Portas resolvidas propagadas (Frente H): em contexto local, o ingress e'
+# conferido nas portas que o provision gravou no .env (sondadas em runtime),
+# alcancaveis pelo gateway padrao da rede do stage. Sem .env/porta/gateway,
+# os checks de URL ficam desligados como na Frente G.
+if [ -n "${_verify_local:-}" ] && [ -n "${EXECUTOR_WRITABLE_ROOT:-}" ] && [ -f "$EXECUTOR_WRITABLE_ROOT/.env" ]; then
+  _gw="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
+  _p1="$(sed -n 's/^NGINX_HTTP_PORT=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
+  _p2="$(sed -n 's/^NGINX_ALT_PORT=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
+  if [ -n "$_gw" ] && [ -n "$_p1" ]; then INGRESS_URL="http://${_gw}:${_p1}/"; fi
+  if [ -n "$_gw" ] && [ -n "$_p2" ]; then INGRESS_ALT_URL="http://${_gw}:${_p2}/"; fi
 fi
 
 # Access link inputs (pipeline stage env wins over the VERIFY_* overrides).
