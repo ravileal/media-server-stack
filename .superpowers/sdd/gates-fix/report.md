@@ -123,3 +123,60 @@ como host-bound e 5 testes individuais são pulados por nome.
    Quando ela entrar, o flag pode voltar a paralelo.
 5. A lista de skip é dado no topo do script; alvo host-bound novo vai falhar
    vermelho até ser nomeado — comportamento desejado (default é rodar tudo).
+
+## Fix round 1 (review)
+
+Finding Important: `target/` de 24,7 GB permanecia no volume btrfs compartilhado
+depois do gates, num filesystem a ~95%.
+
+### Correção
+
+1. Trap **dentro do container de teste** (`trap finish EXIT` no `sh -c`, com
+   `rc=$?` e `exit $rc`): `rm -rf /work/src/target` roda no caminho verde, no
+   vermelho e em erro de apt, sem depender do teardown de outro container.
+2. Fallback **no host** (`trap cleanup_build_dir EXIT` no script) para o caso de
+   o container ser morto antes do trap interno; tenta 2× com 2 s entre as
+   tentativas, imprime o erro do docker e **preserva o exit code original**.
+3. Só `/work/src/target` é removido: `/work/.cargo-home` (271,4 MB medidos)
+   fica para os retries e `/work/.pnpm-store` (do `pipeline-gates.sh`, que usa o
+   mesmo volume) não é tocado. Nenhuma imagem docker é removida.
+
+O motivo de dois níveis foi medido: a primeira versão só no host falhou em
+execução real — `cargo-gates: warning: could not remove /work/src/target from
+volume event-hub-gates-work`, com `target/` ainda no volume depois da execução
+(942 MB restantes no `du` imediato). O comando é idêntico e funciona isolado, ou
+seja, a falha é de corrida com o teardown do container que acabou de escrever os
+24,7 GB; por isso a remoção passa a acontecer dentro do próprio container.
+
+### Teste de contrato (TDD)
+
+`executor/tests/pipeline-cargo-gates.test.sh` passa a registrar as chamadas
+`rm -rf /work/src/target` separadamente:
+
+- RED medido: `cleanup: no in-container removal (defers to the host teardown
+  race)` — 1 failure em 16 checks, com o script anterior.
+- GREEN: **16 checks, 0 failures**, cobrindo `clone → cargo → cleanup` no
+  caminho de sucesso, `cleanup` presente no caminho de falha (`fail-cargo`,
+  exit 1, stdout vazio) e cache do cargo fora do comando de limpeza.
+
+### Medido no volume real (script inteiro, docker real)
+
+| Execução | exit | duração | testes | alvos falhos | `/work/src/target` depois | `.cargo-home` depois | warnings |
+|---|---|---|---|---|---|---|---|
+| verde | 0 | 216 s | 1207 | 0 | `no-target` | 271,4 MB | 0 |
+| vermelho (skip-lists vazias) | 1 | 209 s | 17 falhando | 6 | `no-target` | 271,4 MB | 0 |
+
+O caminho vermelho foi forçado com `PIPELINE_GATES_SKIP_TARGETS=""` e
+`PIPELINE_GATES_SKIP_TESTS=""`, o que reabilita os 17 testes host-bound: acabou
+em exit 1 (código preservado, não mascarado pelo trap) e o build de ~24 GB foi
+removido mesmo assim.
+
+Efeito colateral corrigido junto: as listas usavam `${VAR:-default}`, então
+`PIPELINE_GATES_SKIP_TARGETS=""` caía no default e não era possível reabilitar
+tudo. Passou a `${VAR-default}` (vazio = lista vazia).
+
+### Verificações
+
+`bash -n` ok, `git diff --check` limpo, contrato 16/16. Imagens
+`hub-executor:trace-95538a3` e `hub-executor:local` intactas (ambas listadas
+depois das execuções).

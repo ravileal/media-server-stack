@@ -481,3 +481,6 @@ Objetivo: `cargo test` do estágio `gates` passa de forma determinística no con
 | 6 | GREEN real no volume btrfs (script inteiro, docker real) | `SCRIPT_RC=0`, 104 targets ok, 1207 testes, 201 s | done |
 | 7 | Repetir para provar determinismo | segunda execução: exit 0, 104 alvos, 1207 testes, 191 s | done |
 | 8 | Commit com paths explícitos + report | 4 paths no commit do fix, `.superpowers/sdd/gates-fix/report.md` | done |
+| 9 | Rodada de fix (reviewer): limpar `target/` no fim do gates, inclusive em falha (trap) | trap no container + fallback no host, contrato 16/16 | done |
+| 10 | Medir caminho verde e caminho vermelho no volume real | verde rc=0/216 s, vermelho rc=1/209 s, `no-target` nos dois, `.cargo-home` 271,4 MB preservado | done |
+| 11 | Commit único com paths explícitos + append no report | `git show --stat`, 4 paths | done |

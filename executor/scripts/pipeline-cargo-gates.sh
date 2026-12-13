@@ -47,8 +47,8 @@ TOKEN="${GITHUB_TOKEN:-}"
 # crate). They can never pass inside an ephemeral rust container, so the gate
 # names them instead of pretending the suite is portable. Everything else —
 # including any new test file — runs by default.
-SKIP_TARGETS="${PIPELINE_GATES_SKIP_TARGETS:-nrv_chat_e2e nrv_chat_wait}"
-SKIP_TESTS="${PIPELINE_GATES_SKIP_TESTS:-host_plugin_refuses_bind_path_outside_roots selection_falls_back_to_noop_without_host_mode boot_capture_sem_targets_sobe_e_loga_captures embedded_skill_served_and_listed_with_empty_skills_dir interpreter_extensions_match_runner_py}"
+SKIP_TARGETS="${PIPELINE_GATES_SKIP_TARGETS-nrv_chat_e2e nrv_chat_wait}"
+SKIP_TESTS="${PIPELINE_GATES_SKIP_TESTS-host_plugin_refuses_bind_path_outside_roots selection_falls_back_to_noop_without_host_mode boot_capture_sem_targets_sobe_e_loga_captures embedded_skill_served_and_listed_with_empty_skills_dir interpreter_extensions_match_runner_py}"
 TEST_PACKAGES="${PIPELINE_GATES_APT_PACKAGES:-ca-certificates curl git hostname procps util-linux}"
 
 if [ -z "$ARTIFACT" ]; then
@@ -83,6 +83,30 @@ if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$G
   exit 1
 fi
 
+# Build artifacts must not survive the stage: a full `cargo test` links 106 test
+# binaries with debug info — 24.7 GB measured — on a volume that shares a
+# filesystem running near 95%. The in-container trap drops /work/src/target on
+# every exit path; this host-level fallback covers a container killed before the
+# trap could run. Only the build dir goes: the crate cache in /work/.cargo-home
+# stays for the retries, and no image is touched.
+cleanup_build_dir() {
+  rc=$?
+  trap - EXIT
+  attempt=0
+  while [ "$attempt" -lt 2 ]; do
+    attempt=$((attempt + 1))
+    if err=$("$DOCKER" run --rm -v "$VOLUME:/work" --entrypoint sh "$GIT_IMAGE" \
+               -c 'rm -rf /work/src/target' 2>&1); then
+      exit "$rc"
+    fi
+    log "warning: build-dir cleanup attempt $attempt failed: $err"
+    command -v sleep >/dev/null 2>&1 && sleep 2
+  done
+  log "warning: /work/src/target may still occupy volume $VOLUME"
+  exit "$rc"
+}
+trap cleanup_build_dir EXIT
+
 # Test runtime deps: the suites shell out to curl/timeout/kill/unshare/git and
 # rust:1-slim ships none of them, so the spawn ENOENT surfaces as an opaque
 # "No such file or directory" from inside a test (tests/mdns_cli.rs). The gate
@@ -97,6 +121,12 @@ test_script='set -eu
 export DEBIAN_FRONTEND=noninteractive
 export CARGO_HOME=/work/.cargo-home
 export CARGO_TERM_COLOR=never
+finish() {
+  rc=$?
+  rm -rf /work/src/target
+  exit $rc
+}
+trap finish EXIT
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends "$@"
 cargo test --no-run
