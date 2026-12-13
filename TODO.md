@@ -440,3 +440,28 @@ nervature; review separado do executor-1 depois.
    no command renderizado — prova: suite verde (5 checks) nos flavors.
 3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas, SHA) — prova: hash medido, arvore limpa.
+
+# TODO — sala gravavel do executor (media-stack, frente C do run source-autotrust-01)
+
+Contrato: spec `12-writable-root.md` + decisoes G1/B(i) do operador (ids 147-151 do
+manager). Worktree `~/projects/.worktrees/media-stack-writable-root`, branch
+`feat/writable-root` de `origin/develop` atual. Lane media-stack: provision elege raiz
+gravavel (nunca escreve em /stack RO); sync promove os gerados da copia gravavel p/ a
+stack real. Partes nervature (hub semear artifact do clone + mount RW da raiz do clone)
+sao do executor-1 apos a B — interface: env `EXECUTOR_WRITABLE_ROOT` (path no container,
+ex. /work) + `EXECUTOR_WRITABLE_ROOT_HOST` (path no host p/ o bind do sibling) + artifact
+`{kind:source,ref,commit}` semeado pelo hub. Review separada do executor-1; sem deploy.
+
+1. [done] RED: `executor/tests/pipeline-writable-root.test.sh` — /stack RO real
+   (bind ro em user/mount namespace) reproduz Errno 30 no events-render antes do fix;
+   sync sem promocao da copia — prova: asserts falham nomeando a causa.
+2. [done] Provision: gate de escrita no `find_stack_root` (preferir
+   `EXECUTOR_WRITABLE_ROOT` gravavel; legivel-so nao elege na 1a passada) + log da raiz
+   eleita. Sync: promover `.env`, `events.json`, `nginx/*.conf` gerados e
+   `transmission/config/settings.json` da copia gravavel via sibling com bind RW
+   (padrao restart-hub), so quando a env de interface esta presente — prova: GREEN
+   com arquivos gerados na copia e promovidos, RO intocado.
+3. [done] Regressao: setup direto em checkout gravavel inalterado; suites
+   provision (single-dir/indexers/sudo) + sync + verify verdes — prova: saidas.
+4. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas literais, SHA, interface proposta ao nervature) — prova: hash.
