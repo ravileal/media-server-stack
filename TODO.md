@@ -374,3 +374,16 @@ nervature. Review separado do executor-1 antes do merge; sem deploy.
    --namespace media-stack` rc=0 com binario do motor; json.tool limpo.
 2. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA) — prova: hash medido, arvore limpa.
+
+# TODO — select AniDeck no STACK (media-stack, spec 5 do run source-autotrust-01)
+
+Contrato: spec `5-select-label.md` parte media-stack (manager id 80). Worktree
+`~/projects/.worktrees/media-stack-select-label`, branch `feat/select-anideck-label` de
+`origin/develop` 8c573c4. Valor entregue continua exatamente `headless`. Commit sem merge
+ate o motor da spec 5 (nervature 1ad976e, em review) estar na develop. Review separado.
+
+1. [done] `nerv.json`: STACK options viram
+   `[{value: headless, label: AniDeck}, plex, jellyfin]`, default `headless` — prova:
+   validate rc=0 com binario do motor da spec 5; json.tool limpo.
+2. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas, SHA) — prova: hash medido, arvore limpa.
