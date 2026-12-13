@@ -162,6 +162,29 @@ host_path_of() { # host_path_of <path>
   printf '%s' "$_p"
 }
 
+# compose_host <args...> — docker compose com os binds resolvidos no HOST.
+# No modo pipeline o project dir deste container e' /work (caminho de
+# container): um `docker compose up` direto envia binds relativos como
+# /work/events.json ao daemon, que os resolve NO HOST — onde nao existe o
+# clone — criando diretorios vazios (o hub lia um diretorio no lugar do
+# events.json e o gluetun subia sem o warp.conf: run 10 do hub local).
+# A saida e o padrao do pipeline-restart-hub.sh: sibling docker:27-cli com
+# bind identity do clone do host (mesmo path dos dois lados) e -w nele — os
+# binds relativos viram caminhos do host de verdade. Builds ficam DIRETOS:
+# o contexto vai em stream pelo CLI (o clone do anideck so existe neste
+# container). Fora do modo pipeline, compose direto como antes.
+compose_host() { # compose_host <docker compose args...>
+  if [ -n "${EXECUTOR_WRITABLE_ROOT:-}" ] && [ -n "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+    docker run --rm \
+      -v /var/run/docker.sock:/var/run/docker.sock \
+      -v "$EXECUTOR_WRITABLE_ROOT_HOST:$EXECUTOR_WRITABLE_ROOT_HOST" \
+      -w "$EXECUTOR_WRITABLE_ROOT_HOST" \
+      docker:27-cli compose --project-directory "$EXECUTOR_WRITABLE_ROOT_HOST" "$@"
+  else
+    docker compose "$@"
+  fi
+}
+
 # --- inputs do pipeline: forma EVENT_HUB_INPUT_<NOME> vence a forma direta ---
 for _input in MEDIA_DIR DOWNLOAD_DIR STACK LAN_DOMAIN PLEX_CLAIM NGINX_HTTP_PORT NGINX_ALT_PORT NAME_PREFIX COMPOSE_PROJECT_NAME; do
   _prefixed="EVENT_HUB_INPUT_${_input}"
@@ -2359,7 +2382,7 @@ if [ "$DO_UP" = "external" ]; then
   echo "== ciclo de vida EXTERNO: os containers sao de quem chamou (sem 'compose up' aqui) =="
   echo "   imagens ja' preparadas pelo chamador; o pos-up abaixo assume o stack no ar (o chamador sobe ANTES deste ponto)."
 else
-docker compose $COMPOSE_F up -d --remove-orphans
+compose_host $COMPOSE_F up -d --remove-orphans
 
 # STACK=headless: container de um service que saiu do projeto por PROFILE nao e' orfao para o
 # compose — ele conhece o service (o overlay o declara), so' nao o habilita —, entao o
@@ -2369,7 +2392,7 @@ docker compose $COMPOSE_F up -d --remove-orphans
 # nada (idempotente). `--profile media` e' o que os traz para o modelo do compose; o `-f` (force)
 # evita o prompt interativo do rm.
 if [ "$STACK" = "headless" ]; then
-  docker compose $COMPOSE_F --profile media rm -sf plex jellyfin sonarr seerr >/dev/null 2>&1 \
+  compose_host $COMPOSE_F --profile media rm -sf plex jellyfin sonarr seerr >/dev/null 2>&1 \
     && echo "   headless: nenhum container de media server (plex/jellyfin/sonarr/seerr)" \
     || echo "   AVISO: nao removi containers de media server — veja 'docker compose ps -a --profile media'"
 fi
@@ -2386,7 +2409,7 @@ if docker inspect "${NAME_PREFIX:-}nginx" >/dev/null 2>&1; then
   CONF_CTR="$(docker exec "${NAME_PREFIX:-}nginx" sha256sum /etc/nginx/nginx.conf 2>/dev/null | cut -d' ' -f1)"
   if [ -n "$CONF_HOST" ] && [ "$CONF_HOST" != "$CONF_CTR" ]; then
     echo "   nginx: o container le' uma conf antiga (bind-mount preso ao inode) — recriando"
-    docker compose $COMPOSE_F up -d --force-recreate nginx
+    compose_host $COMPOSE_F up -d --force-recreate nginx
   fi
 fi
 # INSTANCIA SECUNDARIA: publica os aliases na rede `ingress` (ver o bloco do NAME_PREFIX).
@@ -2456,7 +2479,7 @@ if [ "$HUB" = "1" ] && [ "$ANIME" != "1" ]; then
   if [ "$STACK" = "jellyfin" ]; then
     echo "   JELLYFIN_API_KEY: gravada pelo wizard (secao 11) — o hub e' recriado la'."
   fi
-  docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
+  compose_host $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
     || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
 
   # --- 8c. Relogio do progressive-import: sempre ativo, sem pausa/resume ---
@@ -2607,10 +2630,10 @@ postup_translator() {
   echo ""
   echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
   echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
-  docker compose $COMPOSE_F up -d --build translator \
+  compose_host $COMPOSE_F up -d --build translator \
     || echo "  falhou — rode depois: docker compose $COMPOSE_F up -d --build translator"
   local cid pt_st
-  cid="$(docker compose $COMPOSE_F ps -q translator 2>/dev/null || true)"
+  cid="$(compose_host $COMPOSE_F ps -q translator 2>/dev/null || true)"
   pt_st=""
   for i in $(seq 1 60); do  # ate ~3min
     pt_st="$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)"
@@ -2648,7 +2671,7 @@ if [ "$STACK" = "plex" ] && command -v python3 >/dev/null 2>&1; then
       PLEX_TOKEN="$PLEX_TOKEN_ENV"
       export PLEX_URL PLEX_TOKEN
       echo "   PLEX_TOKEN: gravada no .env (PlexOnlineToken do Preferences.xml) — hub recriado"
-      docker compose $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
+      compose_host $COMPOSE_F up -d --force-recreate hub >/dev/null 2>&1 \
         || echo "   AVISO: nao recriei o hub — rode 'docker compose $COMPOSE_F up -d --force-recreate hub'." >&2
     else
       echo "   AVISO: sem PLEX_TOKEN no .env (Plex ainda nao claimado?) — hub nao recriado." >&2
@@ -2773,7 +2796,7 @@ if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
     PLEX_CLAIM="$NOVO_CLAIM"
     # So no env do processo (recria o plex abaixo): o claim nunca e gravado em arquivo.
     export PLEX_CLAIM
-    docker compose $COMPOSE_F up -d --force-recreate plex >/dev/null 2>&1 || true
+    compose_host $COMPOSE_F up -d --force-recreate plex >/dev/null 2>&1 || true
     for i in $(seq 1 40); do  # ate ~2min
       CLAIMED="$(curl -fsS --max-time 5 "$PLEX_API/identity" 2>/dev/null \
         | sed -n 's/.*claimed="\([^"]*\)".*/\1/p' | head -1 || true)"
