@@ -26,6 +26,21 @@
 #      8091 and the alt ports answer, `nginx -t` passes in both containers,
 #      the rendered conf carries no unpublished app port, the plugin reports
 #      health ok, and the chain target is reachable from the anime2 container
+#   G. the cutover window contract: the measured window (9.7s) is registered
+#      and stays under the revised 15s requirement. Republishing the ports of
+#      two containers is not atomic without a proxy/keepalived, so "no window"
+#      became "short measured window < 15s".
+#   H. rollback is ready: the backups the inverse-order rollback consumes are
+#      present. The rollback itself is documented, not exercised here.
+#
+# Rollback, inverse order (documented in the spec and in the fix report):
+#   1. restore `/opt/stacks/anime2/.env` (NGINX_HTTP_PORT=8090) and the anime2
+#      template backup, so anime2 starts on 8090 and releases port 80;
+#   2. `docker compose up -d --no-deps nginx` in `/opt/stacks/anime2`;
+#   3. `docker compose up -d --no-deps nginx` in `/opt/stacks/plex` (back to
+#      `80:80`, 32560 unchanged);
+#   4. `nrv config reload` (health_url back to the 8090 endpoint) and
+#      `nrv nginx apply` (regenerates the pre-cutover conf).
 #
 # Env:
 #   PLEX_COMPOSE   default /opt/stacks/plex/docker-compose.yml
@@ -367,6 +382,47 @@ if [ "$CUTOVER_RUNTIME" = "1" ]; then
 else
   skip "runtime checks off (CUTOVER_RUNTIME=1 to probe the live ports and plugin)"
 fi
+
+# --- G. cutover window contract ------------------------------------------
+# The measurement is a host fact recorded when T3 ran (Plex answered until
+# 11:17:11.852Z, anime2-nginx answered from 11:17:21.599Z); re-measuring it
+# here would mean cutting the ports over again, which this wave must not do.
+WINDOW_RECORD=${WINDOW_RECORD:-$HERE/nginx-port80-window.record}
+if [ -f "$WINDOW_RECORD" ]; then
+  measured=$(sed -n 's/^measured_window_seconds=//p' "$WINDOW_RECORD" | head -1)
+  max=$(sed -n 's/^max_window_seconds=//p' "$WINDOW_RECORD" | head -1)
+  if [ -n "$measured" ] && [ -n "$max" ] \
+    && awk -v m="$measured" -v x="$max" 'BEGIN { exit (m + 0 < x + 0) ? 0 : 1 }'; then
+    ok "cutover window ${measured}s is under the revised ${max}s requirement"
+  else
+    fail "cutover window ${measured:-unset}s is not under ${max:-unset}s"
+  fi
+else
+  fail "window record $WINDOW_RECORD missing (measured cutover window unproven)"
+fi
+
+# --- H. rollback readiness -----------------------------------------------
+# Only the inputs of the documented inverse-order rollback are checked: the
+# rollback is not exercised in production (it would open a new window).
+for pair in \
+  "$PLEX_COMPOSE.bak-nginx-p80-*:plex compose backup" \
+  "$ANIME2_ENV.bak-nginx-p80-*:anime2 env backup" \
+  "$HOST_TEMPLATE.bak-t3-*:anime2 template backup"; do
+  glob=${pair%%:*}
+  label=${pair#*:}
+  found=""
+  for file in $glob; do
+    if [ -s "$file" ]; then
+      found=$file
+      break
+    fi
+  done
+  if [ -n "$found" ]; then
+    ok "rollback input present: $label"
+  else
+    fail "rollback input missing: $label ($glob)"
+  fi
+done
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

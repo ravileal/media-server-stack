@@ -1,6 +1,6 @@
 # Nginx gerenciado na porta 80 — design
 
-Status: proposto em 2026-12-13, aguardando aprovação do operador.
+Status: aprovado e implementado em 2026-12-13 (T1–T4), com a onda de fixes da revisão final aplicada.
 
 ## Intenção
 
@@ -46,7 +46,14 @@ O operador quer que o nginx gerenciado pelo nerv (`anime2-nginx`, `nginx.generat
 - **Plugin:** `health_url` da instância passa a `http://127.0.0.1/health` (ou `:80`); `nrv nginx apply` valida e publica; `nrv nginx plan` antes.
 - **mDNS:** nomes migrados que ainda não estiverem publicados entram no bloco `mdns` do host; `nrv config reload` aplica.
 - **Validação:** `nginx -t` nos dois containers; `curl -H 'Host: <nome>'` na 80 para cada rota migrada; `nrv nginx status`; health dos três hubs; `EVENT_HUB_URL:32562` preservado.
-- **Rollback:** restaurar backups dos compose/template/events.json e reaplicar; voltar as portas na ordem inversa.
+- **Rollback (ordem inversa do cutover):** com os backups de
+  `/opt/stacks/plex/docker-compose.yml`, `/opt/stacks/anime2/.env` e
+  `/opt/stacks/anime2/nginx/nginx.conf`: (1) restaurar o `.env` (`NGINX_HTTP_PORT=8090`) e o
+  template do anime2; (2) `docker compose up -d --no-deps nginx` no anime2 (volta a 8090 e
+  libera a 80); (3) `docker compose up -d --no-deps nginx` no Plex (volta a `80:80`; `32560`
+  intacto); (4) `nrv config reload` (health_url de volta ao endpoint 8090) e `nrv nginx apply`
+  (regera o conf pré-cutover). Não exercitado em produção na revisão final, para não abrir uma
+  nova janela; a prontidão é provada pelos backups e pelo teste de cutover.
 
 ## Decisões do gestor (builder check, 2026-12-13)
 
@@ -55,6 +62,28 @@ O operador quer que o nginx gerenciado pelo nerv (`anime2-nginx`, `nginx.generat
 - **`default_server`:** o bloco do AniDeck permanece como `default_server` da 80; não copiar o `default_server` do Plex (daria dois defaults e `nginx -t` falharia). `health_url` segue `http://127.0.0.1/health` → 200. Custo: acesso por IP:80 continua abrindo o AniDeck, não o Plex.
 - **Nginx do Plex em 8091:** manter a config atual (cópia inteira) e `32560` como está; não reduzir a plex-only nem versionar. Custo: rotas duplicadas entre os dois nginx, mas preserva quem usa 32560.
 - **Destino dos nomes de produção (decisão do operador):** `plex`, `sonarr`, `qbittorrent`, `seerr`, `jellyfin`, `couple` e `nerv` apontam para `192.168.1.12:<porta real de produção>`, não para os containers do sandbox anime2. Custo: IPs do host escritos no template gerenciado; evitar depender da rede `plex_media_net` nem anexá-la ao anime2-nginx.
+
+## Decisões do gestor (revisão final, 2026-12-13)
+
+- **Aliases `2` (colisão do render):** bloco explícito vence. `plex2`, `transmission2` e `hub2`
+  declaram o próprio alias `<nome>.<domínio>` e o render
+  (`scripts/lan-domain-render.py`) não deriva mais `<nome>2.<domínio>` de
+  `plex.localhost`/`transmission.localhost`/`hub.localhost`. Nenhum `server_name` aparece duas
+  vezes no conf gerado e os nomes publicados (`plex`, `transmission` na 80; `plex2`,
+  `transmission2`, `hub2` no sandbox 8497/8491/8495) não mudam. Custo: o render do nerv
+  (`src/nginx_render.rs`) é uma segunda implementação e precisa da mesma regra antes do
+  próximo `nrv nginx apply`; a onda de fixes registra isso no relatório.
+- **Janela de cutover (requisito revisado):** "sem janela sem 80" virou "janela curta medida
+  < 15s". Medido em **9,7s** no T3 (o Plex respondeu na 80 até 11:17:11.852Z; o anime2-nginx
+  respondeu a partir de 11:17:21.599Z, sonda `000` no intervalo). Republicar a porta de dois
+  containers não é atômico sem um proxy ou keepalived na frente; a janela de ~10s é aceita.
+  Nenhuma nova troca de portas é executada na revisão final.
+- **T4 e rollback:** o gate de rotas/health foi executado e medido (ledger). O rollback fica
+  documentado na ordem inversa e **não** é exercitado em produção nesta onda, para não abrir
+  outra janela; o teste de cutover só confere que os backups de rollback existem.
+- **Prova do Sonarr:** limitação de prova registrada — o Sonarr não está no ar e não há log
+  dedicado do app. O salto pela cadeia é provado pelo log de erro do nginx do Plex e pelo
+  `502` (como seerr/qbittorrent); a prova não exige o Sonarr disponível.
 
 ## Deixado ao builder
 
