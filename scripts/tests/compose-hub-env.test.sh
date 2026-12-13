@@ -6,6 +6,12 @@
 # (DEPLOY_REGISTRY_TOKEN) to every command container, while non-secrets such
 # as DEPLOY_PROJECT stay global. Credentials reach only the stages that
 # declare them in stage.env.
+#
+# Executor bootstrap: the hub container must receive
+# HUB_EXECUTOR_BOOTSTRAP_DIR and a read-write bind volume whose host source
+# and container target are the SAME absolute path (identity), because the
+# daemon resolves the /scripts bind source on the host while the hub clones
+# inside its own container. A path under /data would break that identity.
 # ============================================================
 set -euo pipefail
 
@@ -37,6 +43,28 @@ if printf '%s\n' "$OUT" | grep -Fxq '      - DEPLOY_PROJECT'; then
   ok "DEPLOY_PROJECT present in --executor-env"
 else
   fail "DEPLOY_PROJECT missing from --executor-env"
+fi
+
+# Bootstrap dir reaches the hub with the absolute default path.
+if printf '%s\n' "$OUT" | grep -Fq 'HUB_EXECUTOR_BOOTSTRAP_DIR: /var/lib/nervature/executor-bootstrap'; then
+  ok "HUB_EXECUTOR_BOOTSTRAP_DIR present with default path"
+else
+  fail "HUB_EXECUTOR_BOOTSTRAP_DIR missing or without the default path"
+fi
+
+# Identity volume: bind source == bind target == the bootstrap dir path.
+if printf '%s\n' "$OUT" | python3 -c '
+import sys
+lines=sys.stdin.read().splitlines()
+pairs=[(lines[i].split(":",1)[1].strip(), lines[i+1].split(":",1)[1].strip())
+       for i,l in enumerate(lines[:-1])
+       if l.strip().startswith("source:") and lines[i+1].strip().startswith("target:")]
+ok=("/var/lib/nervature/executor-bootstrap", "/var/lib/nervature/executor-bootstrap") in pairs
+raise SystemExit(0 if ok else 1)
+'; then
+  ok "bootstrap volume is host==container identity at the bootstrap path"
+else
+  fail "bootstrap volume is not host==container identity at the bootstrap path"
 fi
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"

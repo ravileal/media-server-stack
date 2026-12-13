@@ -315,3 +315,24 @@ nesta frente; commits convencionais com caminhos explicitos, nunca `-A`.
 6. [done] Commits convencionais por entrega logica com caminhos explicitos + relatorio
    ao manager (SHAs, `git diff --stat origin/develop...HEAD`, saidas, ressalvas) e registro
    no `status.md` do run — prova: hashes medidos e arvore limpa apos os commits.
+
+# TODO — ref develop + bootstrap dir (media-stack, frente 2 do run source-autotrust-01)
+
+Contrato: spec `2-refcompose.md` do run source-autotrust-01 (manager id 18). Worktree
+`~/projects/.worktrees/media-stack-refcompose`, branch `feat/refcompose` de `origin/develop`
+5707f22. Sem deploy em stack viva; sem tocar `pipeline-build.sh`/`pipeline-sync-stack.sh`;
+review separado do executor-1 antes do merge+push na develop.
+
+1. [done] `nerv.json`: `executor_source.ref` main -> develop — prova: validador
+   existente rc=0; clone da ref develop contem `pipeline-provision-stack.sh`,
+   `pipeline-sync-stack.sh` e `pipeline-verify-stack.sh`; `origin/main` sem provision/verify.
+2. [done] `docker-compose.hub.yml` (proposta b confirmada pelo manager id 22; decisao final do operador pendente no canal, ajuste antes do merge se vetar): bootstrap dir do hub em container — discovery: env
+   `HUB_EXECUTOR_BOOTSTRAP_DIR` + volume identidade host==container ja existem em
+   origin/develop (`a8bf682`, linhas 174/220); literal `/data` conflita com o contrato de
+   caminho identico host==container do nervature (`main.rs:105-111`). Proposta cumprida:
+   manter identidade + teste de regressao pinando env/volume em
+   `scripts/tests/compose-hub-env.test.sh` (4 checks, 0 failed) — prova:
+   `docker compose config` rc=0 nos flavors base/headless/jellyfin/anime com env/volume
+   do bootstrap presentes.
+3. [done] Commit convencional com caminhos explicitos + relatorio ao manager
+   (diff --stat, saidas literais, SHAs) — prova: hashes medidos, arvore limpa apos commit.
