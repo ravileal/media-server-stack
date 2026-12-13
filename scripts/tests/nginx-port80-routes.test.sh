@@ -219,7 +219,7 @@ EXPECTED[player.localhost]="player:8080"
 EXPECTED[qbittorrent.localhost]="$HOST_IP:8091"
 EXPECTED[seerr.localhost]="$HOST_IP:8091"
 EXPECTED[hub.localhost]="hub:8095"
-EXPECTED[couple.localhost]="$HOST_IP:9301"
+EXPECTED[couple.localhost]="$HOST_IP:3000"
 EXPECTED[anime2.localhost]="anideck:8481"
 EXPECTED[nerv.localhost]="$HOST_IP:8097"
 
