@@ -32,6 +32,15 @@ export PATH
 
 log() { echo "restart-hub: $*" >&2; }
 
+# Single owner of the PROGRESS format; stdout stays reserved for the artifact.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
+  echo "restart-hub: missing progress helper $SCRIPT_DIR/pipeline-progress.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/pipeline-progress.sh"
+
+progress 1 4 "agendando restart"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 STACK_DIR="${STACK_DIR:-/opt/stacks/anime2}"
 PROJECT="${DEPLOY_PROJECT:-anime2}"
@@ -64,7 +73,9 @@ if [ -n "${EXPECT_IMAGE:-}" ]; then
   log "expecting container ${HUB_CONTAINER_NAME:-anime2-hub} on image ${EXPECT_IMAGE} (${EXPECTED_ID:-unresolved})"
 fi
 
+progress 2 4 "aguardando estabilização"
 sleep "$INITIAL_DELAY"
+progress 3 4 "verificando saúde"
 for _ in $(seq 1 "$HEALTH_TRIES"); do
   if "$CURL" -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then
     if [ -n "$EXPECTED_ID" ]; then
@@ -74,6 +85,7 @@ for _ in $(seq 1 "$HEALTH_TRIES"); do
         continue
       fi
     fi
+    progress 4 4 "confirmando imagem"
     log "hub healthy at $HEALTH_URL"
     exit 0
   fi

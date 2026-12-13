@@ -55,6 +55,15 @@ export PATH
 
 log() { echo "source-github: $*" >&2; }
 
+# Single owner of the PROGRESS format; stdout stays reserved for the artifact.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
+  echo "source-github: missing progress helper $SCRIPT_DIR/pipeline-progress.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/pipeline-progress.sh"
+
+progress 1 5 "validando ambiente"
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-anime-tracker}"
 URL="${REPO_URL:-${SOURCE_URL:-}}"
@@ -151,6 +160,7 @@ resolve_commit() {
   COMMIT="${HEAD_SHA:-${PEELED_SHA:-$TAG_SHA}}"
   [[ "$COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
 }
+progress 2 5 "resolvendo ref"
 if ! resolve_commit; then
   log "git ls-remote failed for $URL ref $REF (nothing published)"
   exit 1
@@ -159,6 +169,7 @@ fi
 # The pre-push trigger fires before the push lands: when the run input pins an
 # expected commit, wait briefly for the remote ref to converge to it instead of
 # building the previous HEAD.
+progress 3 5 "aguardando commit"
 EXPECTED_COMMIT=""
 if [ -n "${EVENT_HUB_EVENT:-}" ]; then
   EXPECTED_COMMIT=$(printf '%s' "$EVENT_HUB_EVENT" | jq -r '.commit // empty' 2>/dev/null || true)
@@ -177,6 +188,7 @@ if [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [ "$COMMIT" != "
   log "ref $REF converged to expected commit after $_attempt wait(s)"
 fi
 
+progress 4 5 "clonando fonte"
 CHECKOUT_PATH=""
 if [ "$CHECKOUT" = "1" ]; then
   if ! CHECKOUT_PATH=$(mktemp -d "$TMP_ROOT/pipeline-source-github.XXXXXX"); then
@@ -206,6 +218,7 @@ fi
 
 log "ref=$URL commit=$COMMIT checkout=${CHECKOUT_PATH:-none}"
 
+progress 5 5 "publicando"
 jq -nc \
   --arg run_id "$RUN_ID" \
   --arg pipeline "$PIPELINE" \
