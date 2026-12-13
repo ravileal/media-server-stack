@@ -1,0 +1,11 @@
+# Window without port 80 during the T3 cutover (2026-12-13).
+#
+# Measured, not estimated: the Plex nginx stopped owning host port 80 at
+# 11:17:11.852Z and anime2-nginx answered on 80 from 11:17:21.599Z. The probe
+# on 127.0.0.1:80 answered 000 in between (task-3-report.md).
+#
+# Requirement revised by the manager: republishing the ports of two containers
+# is not atomic without a proxy/keepalived in front, so "no window" became
+# "short measured window < 15s". No new cutover is run to re-measure it.
+measured_window_seconds=9.7
+max_window_seconds=15
