@@ -394,7 +394,7 @@ unset _dir_var
 # sem ninguem ter escolhido esse path. Aqui e' erro declarado, nao pergunta.
 if [ -z "${MEDIA_DIR:-}" ] && [ -z "${BASE_DIR:-}" ]; then
   echo "ERRO: MEDIA_DIR ausente (e BASE_DIR tambem) — declare os inputs do pipeline run" >&2
-  echo "  (MEDIA_DIR=... DOWNLOAD_DIR=... ou EVENT_HUB_INPUT_MEDIA_DIR/EVENT_HUB_INPUT_DOWNLOAD_DIR)," >&2
+  echo "  (MEDIA_DIR=... ou EVENT_HUB_INPUT_MEDIA_DIR=...; DOWNLOAD_DIR opcional via env/.env)," >&2
   echo "  defina BASE_DIR, ou rode sobre um stack que ja' tem MEDIA_DIR/DOWNLOAD_DIR no .env." >&2
   exit 1
 fi
@@ -406,7 +406,9 @@ else
   BASE_DIR="${BASE_DIR:-$(dirname "$MEDIA_DIR")}"
 fi
 MEDIA_DIR="${MEDIA_DIR:-$BASE_DIR/animes}"
-DOWNLOAD_DIR="${DOWNLOAD_DIR:-$BASE_DIR/downloads}"
+# Diretorio unico do pipeline run: sem DOWNLOAD_DIR explicito (env) nem o do .env
+# anterior (restore acima), os downloads vivem em <MEDIA_DIR>/downloads.
+DOWNLOAD_DIR="${DOWNLOAD_DIR:-${MEDIA_DIR%/}/downloads}"
 
 # absolutiza (compose e .env precisam de path absoluto; BASE_DIR relativo = folder do stack);
 # MEDIA_DIR/DOWNLOAD_DIR relativos resolvem a partir de BASE_DIR.
