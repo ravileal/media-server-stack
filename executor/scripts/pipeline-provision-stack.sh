@@ -12,10 +12,14 @@
 # As demais variaveis do setup.sh (HUB, ANIME, VPN, portas, player, proxy, etc.)
 # seguem o mesmo contrato de la': ambiente, senao .env anterior, senao default.
 #
-# Raiz do stack (cd antes de tudo): STACK_DIR quando aponta para um diretorio com
-# docker-compose.yml (mesmo contrato do pipeline-sync-stack.sh), senao a raiz
-# derivada deste script (executor/scripts/../..), senao o cwd, senao /stack ou
-# /opt/stacks/anime2 com docker-compose.yml. Sem nenhum candidato valido, clona
+# Raiz do stack (cd antes de tudo): EXECUTOR_WRITABLE_ROOT (copia gravavel do clone
+# do bootstrap, montada RW pelo hub no modo pipeline) quando presente, senao
+# STACK_DIR quando aponta para um diretorio com docker-compose.yml (mesmo contrato
+# do pipeline-sync-stack.sh), senao a raiz derivada deste script
+# (executor/scripts/../..), senao o cwd, senao /stack ou /opt/stacks/anime2 com
+# docker-compose.yml. A primeira passada so elege candidato gravavel (/stack e'
+# somente-leitura no container: escrever nele morre com EROFS); a segunda preserva
+# a ordem legada. Sem nenhum candidato valido, clona
 # MEDIA_STACK_REPO (default: github.com/ravileal/media-server-stack.git, main,
 # depth 1) para o destino e re-detecta a raiz; sem raiz ainda, para.
 #
@@ -34,15 +38,25 @@ MEDIA_STACK_REPO="${MEDIA_STACK_REPO:-https://github.com/ravileal/media-server-s
 STACK_ROOT=""
 
 find_stack_root() { # find_stack_root — STACK_ROOT=primeiro candidato com docker-compose.yml
-  local _cand _cand_abs
+  # Duas passadas: a primeira so elege candidato GRAVAVEL (preferindo a raiz gravavel
+  # do clone do bootstrap, EXECUTOR_WRITABLE_ROOT, montada RW pelo hub no modo
+  # pipeline — /stack e' o stack do host somente-leitura e escrever nele morre com
+  # EROFS no primeiro render); a segunda preserva a ordem legada p/ instalacao
+  # direta no host. Setup direto no checkout gravavel elege o mesmo candidato de
+  # sempre: a 1a passada encontra STACK_DIR/script-dir gravaveis antes.
+  local _cand _cand_abs _pass
   STACK_ROOT=""
-  for _cand in "${STACK_DIR:-}" "$SCRIPT_DIR/../.." "$PWD" "/stack" "/opt/stacks/anime2"; do
-    [ -n "$_cand" ] || continue
-    _cand_abs="$(cd "$_cand" 2>/dev/null && pwd || true)"
-    if [ -n "$_cand_abs" ] && [ -f "$_cand_abs/docker-compose.yml" ]; then
+  for _pass in writable any; do
+    for _cand in "${EXECUTOR_WRITABLE_ROOT:-}" "${STACK_DIR:-}" "$SCRIPT_DIR/../.." "$PWD" "/stack" "/opt/stacks/anime2"; do
+      [ -n "$_cand" ] || continue
+      _cand_abs="$(cd "$_cand" 2>/dev/null && pwd || true)"
+      [ -n "$_cand_abs" ] && [ -f "$_cand_abs/docker-compose.yml" ] || continue
+      if [ "$_pass" = writable ] && [ ! -w "$_cand_abs" ]; then
+        continue
+      fi
       STACK_ROOT="$_cand_abs"
       return 0
-    fi
+    done
   done
   return 1
 }
@@ -113,6 +127,7 @@ if [ -z "$STACK_ROOT" ]; then
 fi
 cd "$STACK_ROOT"
 export STACK_DIR="$STACK_ROOT"
+echo "   stack root: $STACK_ROOT"
 unset MEDIA_STACK_REPO _stack_dest _stack_clone SCRIPT_DIR
 
 # --- inputs do pipeline: forma EVENT_HUB_INPUT_<NOME> vence a forma direta ---
