@@ -13,6 +13,12 @@
 #   PIPELINE_CARGO_IMAGE        (default rust:1-slim) test runtime image
 #   PIPELINE_GATES_GIT_IMAGE    (default alpine/git:latest) clone image
 #   PIPELINE_GATES_VOLUME       (default event-hub-gates-work) shared volume
+#   PIPELINE_GATES_APT_PACKAGES (default CI baseline: ca-certificates curl git
+#                                hostname procps util-linux) test runtime deps
+#   PIPELINE_GATES_SKIP_TARGETS (default: the two nrv_chat suites) host-bound
+#                                test binaries left out of the run step
+#   PIPELINE_GATES_SKIP_TESTS   (default: 5 host-bound test names) individual
+#                                tests left out of otherwise portable binaries
 #   PIPELINE_DOCKER             (default docker)
 #
 # Output (stdout, exactly one object): the input source artifact unchanged.
@@ -35,6 +41,15 @@ GIT_IMAGE="${PIPELINE_GATES_GIT_IMAGE:-alpine/git:latest}"
 RUST_IMAGE="${PIPELINE_CARGO_IMAGE:-rust:1-slim}"
 VOLUME="${PIPELINE_GATES_VOLUME:-event-hub-gates-work}"
 TOKEN="${GITHUB_TOKEN:-}"
+
+# Suites that need a real host (docker socket, user+net namespace, a live hub on
+# 8097 with ~/.config/event-hub/mesh-token, a media-stack checkout next to the
+# crate). They can never pass inside an ephemeral rust container, so the gate
+# names them instead of pretending the suite is portable. Everything else —
+# including any new test file — runs by default.
+SKIP_TARGETS="${PIPELINE_GATES_SKIP_TARGETS:-nrv_chat_e2e nrv_chat_wait}"
+SKIP_TESTS="${PIPELINE_GATES_SKIP_TESTS:-host_plugin_refuses_bind_path_outside_roots selection_falls_back_to_noop_without_host_mode boot_capture_sem_targets_sobe_e_loga_captures embedded_skill_served_and_listed_with_empty_skills_dir interpreter_extensions_match_runner_py}"
+TEST_PACKAGES="${PIPELINE_GATES_APT_PACKAGES:-ca-certificates curl git hostname procps util-linux}"
 
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to test)"
@@ -68,8 +83,37 @@ if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$G
   exit 1
 fi
 
-if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src "$RUST_IMAGE" sh -c 'cargo test -- --test-threads=1' >&2; then
-  log "cargo test failed"
+# Test runtime deps: the suites shell out to curl/timeout/kill/unshare/git and
+# rust:1-slim ships none of them, so the spawn ENOENT surfaces as an opaque
+# "No such file or directory" from inside a test (tests/mdns_cli.rs). The gate
+# installs the same baseline the ubuntu-latest CI runner provides before it runs
+# the suite. CARGO_HOME lives outside /work/src so the crate cache survives the
+# `rm -rf /work/src` of a retry.
+#
+# `cargo test --no-run` is the compile gate for every target, host-bound ones
+# included; the run step then executes the portable subset, one test binary per
+# name so a fresh tests/*.rs joins the gate without touching this script.
+test_script='set -eu
+export DEBIAN_FRONTEND=noninteractive
+export CARGO_HOME=/work/.cargo-home
+export CARGO_TERM_COLOR=never
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends "$@"
+cargo test --no-run
+args=""
+for f in tests/*.rs; do
+  t=${f#tests/}; t=${t%.rs}
+  case " $PIPELINE_GATES_SKIP_TARGETS " in *" $t "*) echo "cargo-gates: skipping host-bound target $t" >&2; continue ;; esac
+  args="$args --test $t"
+done
+skip=""
+for t in $PIPELINE_GATES_SKIP_TESTS; do skip="$skip --skip $t"; done
+cargo test --lib --bins $args --no-fail-fast -- --test-threads=1 $skip'
+if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src \
+      -e PIPELINE_GATES_SKIP_TARGETS="$SKIP_TARGETS" \
+      -e PIPELINE_GATES_SKIP_TESTS="$SKIP_TESTS" \
+      "$RUST_IMAGE" sh -c "$test_script" _ $TEST_PACKAGES >&2; then
+  log "cargo test failed (see failing test names above)"
   exit 1
 fi
 

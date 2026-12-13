@@ -79,6 +79,44 @@ else
   fail "ok: unexpected order: $(cat "$STATE/calls.log")"
 fi
 
+# The suite shells out to curl/timeout/kill/unshare/git; rust:1-slim ships none
+# of them and the spawn ENOENT surfaces as an opaque "No such file or directory"
+# inside a test (tests/mdns_cli.rs). The gate installs that baseline itself.
+CARGO_ARGV=$(tr '\n' ' ' <"$STATE/docker-argv.log")
+missing=""
+for pkg in ca-certificates curl git hostname procps util-linux; do
+  case "$CARGO_ARGV" in
+    *"$pkg"*) ;;
+    *) missing="$missing $pkg" ;;
+  esac
+done
+if [ -z "$missing" ]; then
+  ok "runtime-deps: apt installs curl/curl-deps/timeout/kill/unshare/git"
+else
+  fail "runtime-deps: missing from cargo run:$missing"
+fi
+case "$CARGO_ARGV" in
+  *"apt-get install"*) ok "runtime-deps: apt-get install present" ;;
+  *) fail "runtime-deps: no apt-get install in the cargo run" ;;
+esac
+case "$CARGO_ARGV" in
+  *"--test-threads=1"*) ok "serial: --test-threads=1 kept" ;;
+  *) fail "serial: --test-threads=1 dropped" ;;
+esac
+case "$CARGO_ARGV" in
+  *"cargo test --no-run"*) ok "compile: every target built before the run step" ;;
+  *) fail "compile: no cargo test --no-run (host-bound targets uncompiled)" ;;
+esac
+case "$CARGO_ARGV" in
+  *PIPELINE_GATES_SKIP_TARGETS=nrv_chat_e2e*) ok "scope: host-bound targets named" ;;
+  *) fail "scope: PIPELINE_GATES_SKIP_TARGETS not passed to the container" ;;
+esac
+case "$CARGO_ARGV" in
+  *CARGO_HOME=/work/src*) fail "cargo-home: cache inside the wiped clone dir" ;;
+  *CARGO_HOME=*) ok "cargo-home: crate cache outside the wiped clone dir" ;;
+  *) fail "cargo-home: no CARGO_HOME set (redownloads crates every attempt)" ;;
+esac
+
 run_cargo
 if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
 
