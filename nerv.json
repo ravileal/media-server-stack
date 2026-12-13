@@ -46,6 +46,7 @@
           "label": "Plex claim token",
           "kind": "secret",
           "required": false,
+          "when": "STACK=plex",
           "help": "Only used when STACK is plex; prompted or provided via env, never stored in the manifest"
         }
       ],
