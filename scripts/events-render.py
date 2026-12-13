@@ -215,11 +215,14 @@ def prune_activities(data):
 
     `run_pipeline` nao publica nada e nao declara topico: o prune nao tem o que verificar e a
     atividade fica (o hub valida `action`/`pipeline` no boot). Devolve o conjunto de slugs que
-    sobraram (a regra 2 depende dele).
+    sobraram (a regra 2 depende dele) e os rotulos das atividades podadas: quem chama reporta
+    o prune no resumo final, porque uma linha solta antes dele (run 6 do hub 8097) lia-se
+    como aviso de falha no meio do log do provision.
     """
     activities = data.get("activities") or []
     topics = data.get("topics") or {}
     kept = []
+    pruned = []
     for act in activities:
         topic = act.get("topic")
         if act.get("action") == "run_pipeline" and not topic:
@@ -227,7 +230,7 @@ def prune_activities(data):
             continue
         body = topics.get(topic)
         if body is not None and not (body.get("subscribers") or []):
-            print(f"   atividade {act.get('slug')} fora do flavor: topico {topic} sem subscriber")
+            pruned.append(f"{act.get('slug')} (topico {topic} sem subscriber)")
             continue
         kept.append(act)
     if not kept:
@@ -235,7 +238,7 @@ def prune_activities(data):
         data.pop("activities", None)
     else:
         data["activities"] = kept
-    return {act.get("slug") for act in kept}
+    return {act.get("slug") for act in kept}, pruned
 
 
 def prune_activity_hooks(data, slugs, dropped):
@@ -301,7 +304,7 @@ def main(argv):
 
     # A agenda vem DEPOIS do filtro por servico: e' o resultado dele que diz se a atividade ainda
     # tem quem a consuma e se o webhook de re-arme ainda tem o que acionar.
-    slugs = prune_activities(data)
+    slugs, pruned_activities = prune_activities(data)
     prune_activity_hooks(data, slugs, dropped)
 
     pathlib.Path(dst).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
@@ -311,6 +314,9 @@ def main(argv):
         print(f"   {len(dropped)} subscriber(s) fora do flavor: " + ", ".join(dropped))
     else:
         print("   nenhum subscriber removido")
+    if pruned_activities:
+        print(f"   {len(pruned_activities)} atividade(s) fora do flavor: "
+              + ", ".join(pruned_activities))
     return 0
 
 
