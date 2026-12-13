@@ -11,7 +11,13 @@
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT   (required) source artifact {"kind":"source",...}
-#   STACK_DIR            (default /opt/stacks/anime2)
+#   STACK_DIR            destination stack dir on the host. Resolution (never a
+#                        silent /opt/stacks/anime2 default): the declared input
+#                        EVENT_HUB_INPUT_STACK_DIR wins ("writable-host" =
+#                        EXECUTOR_WRITABLE_ROOT_HOST, the local test clone);
+#                        else the environment-provided STACK_DIR (anime2
+#                        context); else FAIL CLOSED. /opt/stacks/anime2 is
+#                        refused outside EVENT_HUB_ENVIRONMENT=anime2.
 #   PIPELINE_STACK_RENDER_ARGS (default the anime2 render flags, space-split)
 #   PIPELINE_RESTART_SCRIPT    (default /scripts/pipeline-restart-hub.sh)
 #   GITHUB_TOKEN         (optional) clone credential (Basic extraheader)
@@ -38,8 +44,37 @@ log() { echo "sync-stack: $*" >&2; }
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT="${PIPELINE_GIT:-git}"
-STACK_DIR="${STACK_DIR:-/opt/stacks/anime2}"
 RESTART_SCRIPT="${PIPELINE_RESTART_SCRIPT:-/scripts/pipeline-restart-hub.sh}"
+
+# --- destino do sync: contexto explicito, nunca default silencioso ----------
+# O default /opt/stacks/anime2 fez o run LOCAL do hub do host promover os
+# arquivos do stack de teste para o anime2 e derrubar o hub dele (run 11).
+# Agora: input explicito vence; o environment (anime2) fornece o seu; sem
+# nenhum dos dois, falha fechado ANTES de clone/copia/restart.
+SYNC_MODE=""
+if [ -n "${EVENT_HUB_INPUT_STACK_DIR:-}" ]; then
+  SYNC_MODE="explicit"
+  if [ "$EVENT_HUB_INPUT_STACK_DIR" = "writable-host" ]; then
+    if [ -z "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+      log "STACK_DIR=writable-host mas EXECUTOR_WRITABLE_ROOT_HOST esta ausente; recusando"
+      exit 1
+    fi
+    STACK_DIR="$EXECUTOR_WRITABLE_ROOT_HOST"
+  else
+    STACK_DIR="$EVENT_HUB_INPUT_STACK_DIR"
+  fi
+elif [ -n "${STACK_DIR:-}" ]; then
+  SYNC_MODE="environment"
+else
+  log "STACK_DIR nao resolvido: declare o input STACK_DIR (absoluto ou writable-host) ou rode sob um environment que o forneca; recusando o default /opt/stacks/anime2 fora de contexto"
+  exit 1
+fi
+if [ "$STACK_DIR" = "/opt/stacks/anime2" ] && [ "${EVENT_HUB_ENVIRONMENT:-}" != "anime2" ]; then
+  log "recusando destino /opt/stacks/anime2 fora do environment anime2 (o contexto atual miraria o stack de producao)"
+  exit 1
+fi
+export STACK_DIR
+log "sync destino: $STACK_DIR (modo $SYNC_MODE)"
 TMP_ROOT="${PIPELINE_SYNC_TMP:-${TMPDIR:-/tmp}}"
 
 if [ -z "$ARTIFACT" ]; then
@@ -121,7 +156,15 @@ if [ -n "$WRITABLE_ROOT" ]; then
         promo_files+=("$_f")
       fi
     done
-    if [ "${#promo_files[@]}" -gt 0 ]; then
+    if [ "$STACK_DIR" = "$EXECUTOR_WRITABLE_ROOT_HOST" ]; then
+      # Destino E a propria copia gravavel no host (modo local writable-host):
+      # os arquivos gerados ja estao la — promocao identitaria, sem sibling
+      # (copiar um arquivo sobre ele mesmo so falha).
+      log "destino == clone gravavel no host: promocao identitaria (arquivos ja no destino)"
+      case " ${promo_files[*]} " in
+        *" events.json "*) PROMOTED_EVENTS=1 ;;
+      esac
+    elif [ "${#promo_files[@]}" -gt 0 ]; then
       if ! "$DOCKER" run --rm -v "$STACK_DIR:$STACK_DIR" \
         -v "$EXECUTOR_WRITABLE_ROOT_HOST:/writable:ro" docker:27-cli sh -c \
         'stack="$0"; for f in "$@"; do mkdir -p "$stack/$(dirname "$f")"; cp "/writable/$f" "$stack/$f"; done' \
@@ -139,6 +182,9 @@ fi
 
 if [ "$PROMOTED_EVENTS" = 1 ]; then
   log "events.json promoted from writable copy (skipping own render)"
+elif [ "$SYNC_MODE" = "explicit" ]; then
+  log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
+  exit 1
 else
   render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub}"
   # shellcheck disable=SC2086
@@ -152,5 +198,37 @@ if ! "$DOCKER" build -t hub-executor:local "$src_root/repo/executor" >/dev/null 
   exit 1
 fi
 log "hub-executor:local rebuilt"
+
+if [ "$SYNC_MODE" = "explicit" ]; then
+  # Contexto local/de teste: o provision ja subiu ESTE stack a partir dos
+  # mesmos arquivos do destino — nao ha o que recriar, e o restart-hub padrao
+  # miraria o anime2-hub (projeto/poll DNS dele). So conferir a saude do hub
+  # DESTE stack via daemon (inspect alcancavel de qualquer rede).
+  _hub_ctr=""
+  for _cand in "${EVENT_HUB_INPUT_NAME_PREFIX:-}hub" \
+               "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}hub" \
+               "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}-hub-1"; do
+    [ -n "$_cand" ] || continue
+    if "$DOCKER" inspect "$_cand" >/dev/null 2>&1; then _hub_ctr="$_cand"; break; fi
+  done
+  if [ -z "$_hub_ctr" ]; then
+    log "modo explicito: container do hub de teste nao encontrado (prefixo/projeto dos inputs)"
+    exit 1
+  fi
+  _hub_ok=0
+  for _try in $(seq 1 30); do
+    _st="$("$DOCKER" inspect -f '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_hub_ctr" 2>/dev/null || true)"
+    case "$_st" in
+      "true healthy" | "true ") _hub_ok=1; break ;;
+    esac
+    sleep 2
+  done
+  if [ "$_hub_ok" != 1 ]; then
+    log "hub de teste $_hub_ctr nao saudavel (ultimo estado: ${_st:-desconhecido})"
+    exit 1
+  fi
+  log "hub de teste $_hub_ctr saudavel (modo explicito/local, sem restart do anime2)"
+  exit 0
+fi
 
 exec bash "$RESTART_SCRIPT"
