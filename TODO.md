@@ -584,3 +584,11 @@ MEDIDA run 18: failed 5x (~9-17s), inputs NAME_PREFIX=test NGINX_HTTP_PORT=80 NG
 J1. [done] Visibilidade: resumo de falha persistido em <raiz gravavel>/.provision-failure.txt (timestamp, rc, secao PROGRESS atual, ultimo comando via ERR trap) + linha PROVISION-FAILURE ao final; trap EXIT encadeado com o keepalive do sudo; sucesso limpa o artefato. Regressao: falha simulada confere artefato apos truncamento estilo hub (head -c 2013).
 J2. [done] Causa raiz: porta explicita ocupada em modo pipeline cai para proxima livre (distinta entre HTTP/ALT) com AVISO; preflight de colisao de nome no §8 nomeia o container estranho antes do compose up; zero-config e overrides livres intactos.
 J3. [in progress] Suites irmas, merge/publish, preflight, UM run so inputs base ate succeeded, teardown do gerado, conferencia somente-leitura do anime2.
+
+# Frente provision-yaml (branch `feat/provision-yaml`, base `4bbd9b3`, worktree `.worktrees/media-provision-yaml`) — manifesto declarativo do motor Rust (Task 5)
+
+PY1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-yaml.md`.
+   - [x] Step 1 (done): teste de contrato shell+python escrito e RED medido — prova: `bash scripts/tests/provision-yaml.test.sh` exit 1, CHECKS=39 FAILS=25 (manifesto ausente + 5 inputs derivados ainda no `nerv.json` + estágios sem ação builtin); `bash -n` do teste exit 0.
+   - [x] Step 2 (done): `provision.yaml` criado e `nerv.json` enxuto — prova: contrato 40/40 (Step 3 mede o verde final); `provision.yaml` com inputs/perfis/execution/environments/stages builtin e `nerv.json` sem os 5 inputs derivados, identidade/`executor_source`/timeouts preservados.
+   - [x] Step 3 (done): contrato verde, `git diff --check`, commit explícito e report — prova: `bash scripts/tests/provision-yaml.test.sh` exit 0 `CHECKS=40 FAILS=0`; `python3 -m json.tool nerv.json` exit 0; `git diff --check` exit 0; relatório em `.superpowers/sdd/provision-yaml/report.md` (RED 39/25 exit 1 → GREEN 40/0; cargo/docker não executados por restrição do operador).
+   - BAN-LIST: push/merge/deploy, nervature, `.sh` de provisionamento, `/opt/stacks`, `.env`, token, imagens `hub-executor:*`, subagents.

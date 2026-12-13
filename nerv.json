@@ -5,7 +5,7 @@
     {
       "slug": "setup-apply",
       "name": "Media stack setup (declarative)",
-      "description": "Provisiona o stack a partir dos inputs declarados, aplica as configs versionadas e delega o restart ao helper pipeline-restart-hub chamado pelo proprio pipeline-sync-stack, e verifica a saude do stack ao final. Nunca executa o provisionador interativo do host.",
+      "description": "Provisiona o stack a partir dos inputs declarados no provision.yaml, aplica as configs versionadas e verifica a saude do stack ao final. Nome de projeto, portas e destino nascem por run no motor (ou do environment de producao declarado no manifesto); nunca sao input do usuario.",
       "executor_source": {
         "url": "https://github.com/ravileal/media-server-stack.git",
         "ref": "develop",
@@ -25,9 +25,9 @@
           "label": "Media server stack",
           "kind": "select",
           "required": true,
-          "default": "headless",
+          "default": "anideck",
           "options": [
-            { "value": "headless", "label": "AniDeck" },
+            { "value": "anideck", "label": "AniDeck" },
             "plex",
             "jellyfin"
           ]
@@ -38,41 +38,6 @@
           "kind": "text",
           "required": false,
           "help": "Optional LAN suffix for service names; empty disables LAN names"
-        },
-        {
-          "name": "NGINX_HTTP_PORT",
-          "label": "Nginx HTTP port",
-          "kind": "text",
-          "required": false,
-          "help": "Published host port of the stack nginx; empty keeps the compose default (80). Set it to isolate a test run on a busy host."
-        },
-        {
-          "name": "NGINX_ALT_PORT",
-          "label": "Nginx alt port",
-          "kind": "text",
-          "required": false,
-          "help": "Alternate published host port of the stack nginx; empty keeps the compose default (32560)."
-        },
-        {
-          "name": "NAME_PREFIX",
-          "label": "Name prefix",
-          "kind": "text",
-          "required": false,
-          "help": "Container name prefix for an isolated test stack (e.g. provtest-); empty keeps production names."
-        },
-        {
-          "name": "COMPOSE_PROJECT_NAME",
-          "label": "Compose project",
-          "kind": "text",
-          "required": false,
-          "help": "Compose project name isolating networks/volumes of a test stack; empty derives it from the stack directory."
-        },
-        {
-          "name": "STACK_DIR",
-          "label": "Sync destination",
-          "kind": "text",
-          "required": false,
-          "help": "Host stack directory the sync-stack promotes generated files into. 'writable-host' resolves to the provision writable clone on the host (isolated local test run); an absolute path is used as-is. Empty keeps the legacy behavior: the environment-provided STACK_DIR (anime2) or a fail-closed refusal - never a silent anime2 default."
         },
         {
           "name": "PLEX_CLAIM",
@@ -86,54 +51,38 @@
       "stages": [
         {
           "name": "provision",
-          "command": "pipeline-provision-stack",
+          "action": "provision_stack",
           "docker": true,
           "timeout_ms": 1800000,
           "env": [
             "EVENT_HUB_INPUT_MEDIA_DIR",
             "EVENT_HUB_INPUT_STACK",
             "EVENT_HUB_INPUT_LAN_DOMAIN",
-            "EVENT_HUB_INPUT_PLEX_CLAIM",
-            "EVENT_HUB_INPUT_NGINX_HTTP_PORT",
-            "EVENT_HUB_INPUT_NGINX_ALT_PORT",
-            "EVENT_HUB_INPUT_NAME_PREFIX",
-            "EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME"
+            "EVENT_HUB_INPUT_PLEX_CLAIM"
           ]
         },
         {
           "name": "sync-stack",
-          "command": "pipeline-sync-stack",
+          "action": "sync_stack",
           "docker": true,
           "timeout_ms": 900000,
           "env": [
             "EVENT_HUB_ARTIFACT",
-            "STACK_DIR",
-            "EVENT_HUB_INPUT_STACK_DIR",
-            "PIPELINE_STACK_RENDER_ARGS",
-            "PIPELINE_RESTART_SCRIPT"
+            "EVENT_HUB_INPUT_STACK"
           ]
         },
         {
           "name": "verify",
-          "command": "pipeline-verify-stack",
+          "action": "verify_stack",
           "docker": true,
           "timeout_ms": 300000,
           "env": [
             "EVENT_HUB_ARTIFACT",
-            "STACK_DIR",
             "EVENT_HUB_INPUT_STACK",
-            "EVENT_HUB_INPUT_LAN_DOMAIN",
-            "EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME",
-            "EVENT_HUB_INPUT_NAME_PREFIX"
+            "EVENT_HUB_INPUT_LAN_DOMAIN"
           ]
         }
-      ],
-      "environments": {
-        "anime2": {
-          "STACK_DIR": "/opt/stacks/anime2",
-          "PIPELINE_RESTART_SCRIPT": "/scripts/pipeline-restart-hub.sh"
-        }
-      }
+      ]
     }
   ]
 }
