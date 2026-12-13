@@ -72,7 +72,8 @@ run_verify() {
     unset VERIFY_CONTAINERS VERIFY_HUB_HEALTH_URL VERIFY_ANIDECK_HEALTH_URL \
       VERIFY_PLAYER_HEALTH_URL VERIFY_INGRESS_URL VERIFY_INGRESS_ALT_URL \
       VERIFY_INGRESS_PORT VERIFY_INGRESS_ALT_PORT VERIFY_TIMEOUT VERIFY_TRIES \
-      VERIFY_DELAY STACK_DIR DEPLOY_PROJECT
+      VERIFY_DELAY STACK_DIR DEPLOY_PROJECT VERIFY_ACCESS_URL VERIFY_STACK \
+      VERIFY_LAN_DOMAIN EVENT_HUB_INPUT_STACK EVENT_HUB_INPUT_LAN_DOMAIN
     for a in "$@"; do
       case "$a" in
         dead:*)
@@ -176,6 +177,74 @@ run_verify VERIFY_CONTAINERS="" \
   VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL=""
 if [ "$RC" = 64 ]; then ok "empty-config: exit 64"; else fail "empty-config: exit $RC"; fi
 assert_contains "nothing to verify" "empty-config: clear reason reported"
+
+# --- access link: exact URL per flavor with LAN_DOMAIN (anime2 suffix 2) -------
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=plex EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+if [ "$RC" = 0 ]; then ok "access(plex+lan): exit 0"; else fail "access(plex+lan): exit $RC"; fi
+assert_contains "Acesso: http://plex2.ravipc-cachy.local:8090/" "access(plex+lan): exact plex LAN URL"
+assert_not_contains "Acesso: http://plex.ravipc" "access(plex+lan): stack suffix applied"
+
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=jellyfin EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+assert_contains "Acesso: http://jellyfin2.ravipc-cachy.local:8090/" "access(jellyfin+lan): exact jellyfin LAN URL"
+
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=headless EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+assert_contains "Acesso: http://anime2.ravipc-cachy.local:8090/" "access(headless+lan): AniDeck LAN URL via anime host"
+
+# --- access link: no LAN_DOMAIN -> ingress URL as-is (plex default_server) -----
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=plex
+assert_contains "Acesso: http://127.0.0.1:8090/" "access(plex, no lan): ingress URL"
+
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=jellyfin EVENT_HUB_INPUT_LAN_DOMAIN=-
+assert_contains "Acesso: http://127.0.0.1:8090/" "access(jellyfin, lan=-): ingress URL"
+
+# --- access link: port 80 is omitted from the LAN URL --------------------------
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  VERIFY_INGRESS_PORT=80 \
+  EVENT_HUB_INPUT_STACK=plex EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+assert_contains "Acesso: http://plex2.ravipc-cachy.local/" "access(port 80): no explicit port"
+assert_not_contains "plex2.ravipc-cachy.local:80/" "access(port 80): :80 absent"
+
+# --- access link: printed even when a check fails (exit stays != 0) ------------
+run_verify VERIFY_CONTAINERS="anime2-hub anime2-player" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  EVENT_HUB_INPUT_STACK=plex EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local \
+  dead:anime2-player
+if [ "$RC" = 1 ]; then ok "access(failure): exit 1 preserved"; else fail "access(failure): exit $RC"; fi
+assert_contains "Acesso: http://plex2.ravipc-cachy.local:8090/" "access(failure): link still printed"
+
+# --- access link: explicit override wins; explicit empty disables --------------
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  VERIFY_ACCESS_URL="http://custom.example:9999/ui" \
+  EVENT_HUB_INPUT_STACK=plex EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+assert_contains "Acesso: http://custom.example:9999/ui" "access(override): explicit URL wins"
+assert_not_contains "plex2.ravipc-cachy.local" "access(override): derived URL not printed"
+
+run_verify VERIFY_CONTAINERS="anime2-hub" \
+  VERIFY_HUB_HEALTH_URL="http://hub.test/health" VERIFY_ANIDECK_HEALTH_URL="" \
+  VERIFY_PLAYER_HEALTH_URL="" VERIFY_INGRESS_URL="" VERIFY_INGRESS_ALT_URL="" \
+  VERIFY_ACCESS_URL="" \
+  EVENT_HUB_INPUT_STACK=plex EVENT_HUB_INPUT_LAN_DOMAIN=ravipc-cachy.local
+assert_not_contains "Acesso:" "access(disabled): explicit empty prints no link"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
