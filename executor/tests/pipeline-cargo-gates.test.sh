@@ -33,6 +33,10 @@ case "$joined" in
     echo clone >>"$state/calls.log"
     [ -e "$state/fail-clone" ] && exit 1
     ;;
+  *"cat > /work/pipeline-progress.sh"*)
+    cat > "$state/helper-copy.sh"
+    echo helper-copy >>"$state/calls.log"
+    ;;
   *"cargo test"*)
     echo cargo >>"$state/calls.log"
     printf '%s\n' "$*" >"$state/cargo-argv.log"
@@ -78,7 +82,7 @@ run_cargo() {
 run_cargo EVENT_HUB_ARTIFACT="$ART_SRC"
 if [ "$RC" = 0 ]; then ok "ok: exit 0"; else fail "ok: exit $RC"; fi
 if [ "$(cat "$OUT")" = "$ART_SRC" ]; then ok "ok: artifact echoed unchanged"; else fail "ok: stdout mismatch"; fi
-if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo\ncleanup')" ]; then
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\nhelper-copy\ncargo\ncleanup')" ]; then
   ok "ok: clone, cargo test and build-dir cleanup in order"
 else
   fail "ok: unexpected order: $(cat "$STATE/calls.log")"
@@ -132,7 +136,7 @@ if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit 
 run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" fail-cargo
 if [ "$RC" = 1 ]; then ok "cargo-fail: exit 1"; else fail "cargo-fail: exit $RC"; fi
 if [ -s "$OUT" ]; then fail "cargo-fail: stdout not empty"; else ok "cargo-fail: stdout empty"; fi
-if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo\ncleanup')" ]; then
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\nhelper-copy\ncargo\ncleanup')" ]; then
   ok "cargo-fail: build-dir cleanup still runs"
 else
   fail "cargo-fail: cleanup missing on the failure path: $(cat "$STATE/calls.log")"

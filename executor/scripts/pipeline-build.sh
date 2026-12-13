@@ -3,6 +3,16 @@ set -euo pipefail
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
 log() { echo "build: $*" >&2; }
+
+# Single owner of the PROGRESS format; stdout stays reserved for the artifact.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
+  echo "build: missing progress helper $SCRIPT_DIR/pipeline-progress.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/pipeline-progress.sh"
+
+progress 1 5 "validando artefato"
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-anime-tracker}"
@@ -41,6 +51,7 @@ if [ "$kind" != "source" ]; then
   log "unsupported artifact kind: ${kind:-<empty>}"
   exit 1
 fi
+progress 2 5 "preparando fonte"
 url=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
 commit=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
 src_path=$(printf '%s' "$ARTIFACT" | jq -r '.path // empty')
@@ -104,6 +115,7 @@ if [ ! -d "$context_path" ]; then
   log "build context not found: $context_path"
   exit 1
 fi
+progress 3 5 "construindo imagem"
 log "building $BUILD_TAG from $context_path (dockerfile $dockerfile_path)"
 if ! "$DOCKER" build -t "$BUILD_TAG" -f "$dockerfile_path" "$context_path"; then
   log "docker build failed"
@@ -124,6 +136,7 @@ digest="$image_id"
 # de registry no ambiente, apenas avisa e mantem o artefato local; com token,
 # faz login+push e o artefato aponta para a ref/digest REMOTE. Falha de push
 # com token presente derruba o estagio (nunca deploya digest nao publicado).
+progress 4 5 "publicando imagem"
 if [ "${PIPELINE_PUBLISH:-0}" = "1" ]; then
   publish_tag="${PIPELINE_PUBLISH_TAG:-$BUILD_TAG}"
   publish_token="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
@@ -155,4 +168,5 @@ if [ "${PIPELINE_PUBLISH:-0}" = "1" ]; then
     log "published $ref digest $digest"
   fi
 fi
+progress 5 5 "publicando artefato"
 jq -nc --arg ref "$ref" --arg digest "$digest" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}'

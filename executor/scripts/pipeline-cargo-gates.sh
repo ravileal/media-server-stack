@@ -35,6 +35,15 @@ export PATH
 
 log() { echo "cargo-gates: $*" >&2; }
 
+# Single owner of the PROGRESS format; stdout stays reserved for the artifact.
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
+  echo "cargo-gates: missing progress helper $SCRIPT_DIR/pipeline-progress.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/pipeline-progress.sh"
+
+progress 1 5 "validando artefato"
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT_IMAGE="${PIPELINE_GATES_GIT_IMAGE:-alpine/git:latest}"
@@ -78,6 +87,7 @@ else
   clone_env=()
 fi
 clone_script='u=$1; if [ -n "${GIT_TOKEN:-}" ]; then u=$(printf "%s" "$u" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#"); fi; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
+progress 2 5 "clonando fonte"
 if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" -c "$clone_script" _ "$url" "$commit" >/dev/null; then
   log "clone failed for $url"
   exit 1
@@ -107,6 +117,15 @@ cleanup_build_dir() {
 }
 trap cleanup_build_dir EXIT
 
+# The test container needs the shared marker helper. Copy it into the volume
+# through stdin (never argv, never stdout) and fail loudly if the copy breaks;
+# stdout here stays clean because `cat > file` prints nothing.
+if ! "$DOCKER" run -i --rm -v "$VOLUME:/work" "$GIT_IMAGE" \
+       sh -c 'cat > /work/pipeline-progress.sh' < "$SCRIPT_DIR/pipeline-progress.sh"; then
+  log "could not copy progress helper into volume $VOLUME"
+  exit 1
+fi
+
 # Test runtime deps: the suites shell out to curl/timeout/kill/unshare/git and
 # rust:1-slim ships none of them, so the spawn ENOENT surfaces as an opaque
 # "No such file or directory" from inside a test (tests/mdns_cli.rs). The gate
@@ -127,9 +146,16 @@ finish() {
   exit $rc
 }
 trap finish EXIT
+if [ ! -f /work/pipeline-progress.sh ]; then
+  echo "cargo-gates: missing progress helper in volume /work" >&2
+  exit 1
+fi
+. /work/pipeline-progress.sh
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends "$@"
+progress 3 5 "instalando dependências"
 cargo test --no-run
+progress 4 5 "compilando testes"
 args=""
 for f in tests/*.rs; do
   t=${f#tests/}; t=${t%.rs}
@@ -138,7 +164,8 @@ for f in tests/*.rs; do
 done
 skip=""
 for t in $PIPELINE_GATES_SKIP_TESTS; do skip="$skip --skip $t"; done
-cargo test --lib --bins $args --no-fail-fast -- --test-threads=1 $skip'
+cargo test --lib --bins $args --no-fail-fast -- --test-threads=1 $skip
+progress 5 5 "executando testes"'
 if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src \
       -e PIPELINE_GATES_SKIP_TARGETS="$SKIP_TARGETS" \
       -e PIPELINE_GATES_SKIP_TESTS="$SKIP_TESTS" \
