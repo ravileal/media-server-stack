@@ -14,17 +14,11 @@
       "inputs": [
         {
           "name": "MEDIA_DIR",
-          "label": "Media directory",
+          "label": "Directory",
           "kind": "text",
           "required": true,
-          "help": "Existing media library directory"
-        },
-        {
-          "name": "DOWNLOAD_DIR",
-          "label": "Download directory",
-          "kind": "text",
-          "required": true,
-          "help": "Download directory (completed and incomplete)"
+          "default": "$cwd",
+          "help": "Existing media library directory; downloads live in <dir>/downloads"
         },
         {
           "name": "STACK",
@@ -62,7 +56,6 @@
           "timeout_ms": 1800000,
           "env": [
             "EVENT_HUB_INPUT_MEDIA_DIR",
-            "EVENT_HUB_INPUT_DOWNLOAD_DIR",
             "EVENT_HUB_INPUT_STACK",
             "EVENT_HUB_INPUT_LAN_DOMAIN",
             "EVENT_HUB_INPUT_PLEX_CLAIM"

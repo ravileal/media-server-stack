@@ -404,3 +404,22 @@ Dockerfile copia `scripts/translate-episode.sh` — faltava na copia; com a imag
    verde apos o fix (build dentro da copia), suites pertinentes verdes.
 3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas, SHA) — prova: hash medido, arvore limpa.
+
+# TODO — diretorio unico no pipeline run (media-stack, spec 6 do run source-autotrust-01)
+
+Contrato: spec `6-cwd-dir.md` parte media-stack (manager id 99). Worktree
+`~/projects/.worktrees/media-stack-single-dir`, branch `feat/single-dir` de
+`origin/develop` c33cd8b. Commit sem merge ate o motor da spec 6 (fb034d3, review PASS
+id 96) estar na develop do nervature; review separado do executor-1 depois. `setup.sh`
+legado fora de escopo.
+
+1. [done] RED: teste novo `executor/tests/pipeline-provision-single-dir.test.sh`
+   — manifesto com so um input de diretorio (MEDIA_DIR default `$cwd`, label Directory,
+   sem DOWNLOAD_DIR) + stub do provision derivando `DOWNLOAD_DIR` — prova: asserts
+   falham antes da implementacao.
+2. [done] `nerv.json` + `pipeline-provision-stack.sh`: remover input/env
+   `DOWNLOAD_DIR` do manifesto; derivar `DOWNLOAD_DIR=${MEDIA_DIR%/}/downloads` apos o
+   restore de `.env` e a resolucao de `MEDIA_DIR`, explicito vencendo — prova: teste
+   verde (derivado com/sem barra final, explicito preservado, restore preservado).
+3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas literais, SHA) — prova: hash medido, arvore limpa.
