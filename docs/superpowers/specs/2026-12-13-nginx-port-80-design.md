@@ -1,0 +1,55 @@
+# Nginx gerenciado na porta 80 — design
+
+Status: proposto em 2026-12-13, aguardando aprovação do operador.
+
+## Intenção
+
+O operador quer que o nginx gerenciado pelo nerv (`anime2-nginx`, `nginx.generated.conf`) assuma a porta 80, para que nomes publicados via mDNS pelo nerv abram direto, sem `/etc/hosts` manual nem `default_server` do Plex. Decide também migrar **todas** as rotas que hoje só o nginx do Plex serve.
+
+## Goals
+
+- `anime2-nginx` publica `80:80`; o nginx do Plex passa a `8091:80`.
+- Todas as rotas do `nginx.conf` do Plex existem no template gerenciado (`/opt/stacks/anime2/nginx/nginx.conf`), resolvendo os 2 conflitos.
+- `nrv nginx apply` regenera o `nginx.generated.conf` com as rotas migradas e passa no `nginx -t`/health probe.
+- Nomes mDNS publicados pelo host incluem os aliases migrados.
+- `32562` permanece como ponte (`EVENT_HUB_URL`) durante e depois da troca.
+
+## Non-goals
+
+- Não mudar o schema/render do nerv: o recon mostrou que nenhum campo novo é necessário (`nginx_render.rs:236-267` já acrescenta sufixo a `.localhost`; nomes literais de domínio passam intactos).
+- Não fazer o plugin gerenciar o `nginx.conf` do Plex (exigiria base por instância e múltiplas raízes).
+- Não mexer na malha mDNS nem no código do nerv nesta frente.
+- Não alterar o token mesh.
+
+## Constraints medidas
+
+- Plex: `80:80` + `32560:80` (`plex/docker-compose.yml:65-67`), volume `./nginx:/etc/nginx:ro` (`:69`).
+- Anime2: `NGINX_HTTP_PORT=8090` (`anime2/.env:33`), `8090:80` + `32562:80` (`docker-compose.gateway.yml:329,333`), monta `nginx.generated.conf` como `/etc/nginx/nginx.conf` (`:322-325`).
+- Render: base `{render.stack}/nginx/nginx.conf` (`nginx_render.rs:95-101`); cadeia fixa player→lan-domain→headless→netns (`:105-124`); só acrescenta `<label><sufixo>.<domínio>` a nomes `.localhost` (`:236-267`); `anime2-`→`2` (`:165-177`). Nomes que não terminam em `.localhost` não são estendidos (`tests/nginx_render.rs:244-251`).
+- Schema: `NginxConfig`/`NginxInstanceConfig`/`NginxRenderConfig` com `deny_unknown_fields` (`routes.rs:707,722,743`) — nenhum campo novo necessário.
+- Rotas ausentes no gerado (`nginx.conf` do Plex): jellyfin+jellyfin2→192.168.1.12:8496 (L106), hub2.localhost→:8495 (L127), transmission2→:8491 (L147), plex2→:8497 (L165), e2e `*3`→:32561 (L186-190), couple→172.27.0.1:9301 (L295), anime2.localhost→anime2-nginx:80 (L360), nerv→172.21.0.1:8097 (L380).
+- Conflitos: gerado L200 `hub2.ravipc-cachy.local`→`hub:8095` vs Plex L127→`:8495`; gerado L108 `anime2.localhost`→`hub:9381` vs Plex L360→`anime2-nginx:80`.
+- Consumidores de 8090/32562: `pipeline-verify-stack.sh:24-25,63-64,138`, testes `:126-127,187-231`, `EVENT_HUB_URL=...:32562` (`media-stack/.env:1`, `nervature/.env:34`), `e2e-rerun.sh:61-62`.
+- `health_url` da instância no `events.json` do host hoje é `127.0.0.1:8090/health`; se não mudar, o apply faz rollback (`nginx_plugin.rs:491-500`).
+
+## Abordagens
+
+1. **Trocar portas + migrar rotas para o template (escolhida):** copiar os blocos ausentes para `/opt/stacks/anime2/nginx/nginx.conf`, resolver conflitos, trocar portas com Plex primeiro. Sem código novo no nerv.
+2. **Plugin gerenciar o nginx do Plex (descartada):** exigiria base de render por instância e múltiplas raízes em `write_allowed` (`nginx_render.rs:91-100`, `nginx_plugin.rs:306-312`).
+3. **Manter topologia (descartada):** já rejeitada pelo operador.
+
+## Partes decididas
+
+- **Migração:** cada rota ausente entra no template base com o `server_name` do Plex; nomes `.localhost` ganham o sufixo do render automaticamente; aliases de domínio literais (`couple.ravipc-cachy.local`, `nerv.ravipc-cachy.local`) entram como estão.
+- **Conflitos:** `hub2` mantém o destino do Plex (`:8495`); `anime2.localhost` mantém o destino do Plex (`anime2-nginx:80`) — o gerado deixa de roteá-lo para `hub:9381`.
+- **Portas:** Plex nginx `80→8091` (e `32560` permanece ou acompanha, conforme o compose); anime2-nginx `8090→80`, mantendo `32562`. Ordem: subir o Plex em 8091 antes de mover o 80, para não haver janela sem porta 80.
+- **Plugin:** `health_url` da instância passa a `http://127.0.0.1/health` (ou `:80`); `nrv nginx apply` valida e publica; `nrv nginx plan` antes.
+- **mDNS:** nomes migrados que ainda não estiverem publicados entram no bloco `mdns` do host; `nrv config reload` aplica.
+- **Validação:** `nginx -t` nos dois containers; `curl -H 'Host: <nome>'` na 80 para cada rota migrada; `nrv nginx status`; health dos três hubs; `EVENT_HUB_URL:32562` preservado.
+- **Rollback:** restaurar backups dos compose/template/events.json e reaplicar; voltar as portas na ordem inversa.
+
+## Deixado ao builder
+
+- Ordem exata dos comandos e quais arquivos são editados manualmente versus renderizados.
+- Se `32560` do Plex acompanha para outra porta ou fica — preferência: manter 32560 como está para não quebrar outros consumers.
+- Nomes exatos a adicionar no mDNS; preferência: união dos aliases migrados que ainda faltam.
