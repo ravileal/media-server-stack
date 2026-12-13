@@ -365,9 +365,37 @@ open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a U
   printf '  abra: %s\n' "$url"
 }
 
+# --- progresso detalhado (impl 2 progress-fix-01): um marcador por secao ---
+# Lista canonica UNICA das secoes principais (§1..§12 com 4a/4b/5b/7b/8b; o 10b
+# e' sub-passo da 10 e o bloco conf e' sub-passo da 4b). O total deriva DESTA
+# lista — marcador nunca carrega literal solto nem valor de env no rotulo.
+PROGRESS_SECTIONS=(
+  "PUID/PGID/TZ" "whitelist do Transmission" "paths de armazenamento"
+  "media server (flavor)" "apps opt-in" "VPN" "gera .env" "conf do nginx"
+  "settings do transmission" "diretorios e permissoes" "firewall"
+  "sobe o stack" "ApiKeys do executor" "espera Sonarr" "customiza Sonarr"
+  "media server pos-up" "verifica claim do Plex"
+)
+PROGRESS_TOTAL=${#PROGRESS_SECTIONS[@]}
+PROGRESS_N=0
+progress_next() { # [pulada] — entrada da proxima secao canonica (ou pulada dela)
+  PROGRESS_N=$((PROGRESS_N + 1))
+  if [ "${1:-}" = "pulada" ]; then
+    printf 'PROGRESS %s/%s %s (pulada)\n' "$PROGRESS_N" "$PROGRESS_TOTAL" "${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]}"
+  else
+    printf 'PROGRESS %s/%s %s\n' "$PROGRESS_N" "$PROGRESS_TOTAL" "${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]}"
+  fi
+}
+progress_restantes_puladas() { # early-exit de sucesso: restantes como (pulada) ate o total
+  while [ "$PROGRESS_N" -lt "$PROGRESS_TOTAL" ]; do
+    progress_next pulada
+  done
+}
+
 echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
+progress_next
 PUID="${PUID:-$(id -u)}"
 VPN_PROXY="${VPN_PROXY:-socks5h://vpn:1080}"
 PGID="${PGID:-$(id -g)}"
@@ -375,6 +403,7 @@ TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
 
 # --- 2. Whitelist do Transmission: subnet da interface da route default ---
+progress_next
 GW_IF="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1 || true)"
 LAN_IP="$(ip -o -f inet addr show "$GW_IF" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
 if [ -n "$LAN_IP" ]; then
@@ -388,6 +417,7 @@ WHITELIST="${WHITELIST:-$WHITELIST_DETECTED}"
 echo "Whitelist RPC do Transmission: $WHITELIST (detectada; WHITELIST=... sobrepõe)"
 
 # --- 3. Paths de armazenamento ---
+progress_next
 echo ""
 echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
 # NAO pre-definir BASE_DIR antes do ask: o helper trata variavel ja' preenchida como "veio do
@@ -445,6 +475,7 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 echo "  -> DOWNLOAD_DIR=$DOWNLOAD_DIR"
 
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
+progress_next
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 # PLEX_URL / PLEX_TOKEN: os dois valores que o command `plex-refresh` precisa no executor do hub
@@ -499,6 +530,7 @@ ensure_dependencies
 # passo unico, na ordem em que o operador pensa, e o resumo de uma linha fica no log.
 # ask_app: como o `ask`, mas normaliza para 0/1 e, em AUTOYES=1, nao le' stdin (so' resolve o
 # default: valor atual do ambiente ou do .env anterior) — a rodada nao interativa fica igual.
+progress_next
 ask_app() { # ask_app <VAR> <pergunta> <default 0|1>
   local var="$1" prompt="$2" def="$3" cur="" ans="" human=""
   cur="$(eval "printf '%s' \"\${$var:-}\"")"
@@ -1033,6 +1065,7 @@ fi
 #
 # Em `--yes` (AUTOYES) o `ask` devolve o default e nao le' stdin: a rodada nao interativa fica
 # igual a antes (gluetun + warp.conf). Quem roda o harness com VPN=none continua passando a env.
+progress_next
 VPN_ESCOLHA="${VPN:-}"
 if [ -z "$VPN_ESCOLHA" ]; then
   ask VPN_USA "Usar VPN? (s/n)" "s"
@@ -1442,6 +1475,7 @@ fi
 # --- 5. Gera .env ---
 # O .env e reescrito a cada run: preserva as flags opcionais do .env anterior
 # (a menos que venham no ambiente) pra um reprovisionamento nao perde-las.
+progress_next
 if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
   LITEFIN_PLUGIN="$(sed -n 's/^LITEFIN_PLUGIN=//p' .env | head -1)"
 fi
@@ -1821,6 +1855,7 @@ fi
 # -f: bastava a ordem mudar (ou um opt-in novo entrar) pra montar um conf intermediario, sem os
 # ajustes do outro. Com um artefato unico e o override sempre por ultimo, qualquer combinacao
 # monta o mesmo conf.
+progress_next
 CONF_BASE="nginx/nginx.conf"
 [ "$STACK" = "jellyfin" ] && CONF_BASE="nginx/nginx.conf.jellyfin"
 SRC="$CONF_BASE"
@@ -1870,6 +1905,7 @@ echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} player
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do
 # transmission e' gitignored) e o redirect falharia. O mkdir do passo 7 vem depois.
+progress_next
 mkdir -p transmission/config
 if [ ! -f transmission/config/settings.json ]; then
   sed -e "s|__LAN_WHITELIST__|$WHITELIST|g" -e "s|__VPN_PROXY__|$VPN_PROXY|g" \
@@ -2027,6 +2063,7 @@ fi
 # bloco `server_name anime2.*` do nginx resolve `anime2-tracker` por ela; sem a rede o `up` do
 # nginx falha com "network ingress declared as external, but could not be found". Criar aqui,
 # idempotente, e' o que faz um deploy limpo (e o CI) funcionar sem passo manual.
+progress_next
 docker network inspect ingress >/dev/null 2>&1 \
   || docker network create ingress >/dev/null \
   || echo "  aviso: nao criei a rede 'ingress' (sem permissao?) — o nginx vai falhar se precisar dela"
@@ -2078,6 +2115,7 @@ fi
 # ignora regra repetida. `sudo -n` sobre o cache do sudo_pre_auth (inicio do
 # script): com TTY a credencial ja' foi renovada pelo keepalive; sem ela o
 # `sudo -n` falha na hora — o setup avisa e segue, sem travar em prompt.
+progress_next
 if [ -n "$VPN_CIDR" ]; then
   if command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null | grep -q '^Status: active'; then
     _rules=("53:udp:dns wildcard (vpn)" "53:tcp:dns wildcard (vpn)" \
@@ -2099,6 +2137,7 @@ if [ -n "$VPN_CIDR" ]; then
 fi
 
 # --- 8. Sobe o stack? ---
+progress_next
 if [ "$DO_UP" = "ask" ]; then
   if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
     # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
@@ -2110,6 +2149,7 @@ if [ "$DO_UP" = "ask" ]; then
 fi
 
 if [ "$DO_UP" = "no" ]; then
+  progress_restantes_puladas
   echo ""
   echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
   if [ "$ANIME" = "1" ]; then
@@ -2353,6 +2393,7 @@ fi
 # prioritize-episodes, e o progressive-import, que agora roda por tick e morre igual sem a key)
 # e o evento ja' foi consumido. Por isso a gravacao e' aqui: le' a key que o Sonarr gerou e
 # recria o hub pra ele pegar o valor novo.
+progress_next
 if [ "$HUB" = "1" ] && [ "$ANIME" = "1" ]; then
   # ANIME=1: nao ha' Sonarr de quem ler ApiKey, e os commands que a usavam (license-br,
   # prioritize-episodes, progressive-import) ja' sairam do events.json pelo `--without sonarr`.
@@ -2418,6 +2459,8 @@ fi
 # Servico parado que ainda assim e' configurado e' pior que servico ausente: o setup falharia
 # no wait de 6min ("Sonarr nao respondeu") e derrubaria um deploy que estava correto.
 if [ "$ANIME" = "1" ]; then
+  progress_next pulada
+  progress_next pulada
   echo ""
   echo "== ANIME=1: Sonarr estacionado — secao 9/10 (espera + customize) pulada =="
 else
@@ -2425,6 +2468,7 @@ else
   #        creates download client/indexer/formats/profiles de forma idempotente ---
   # SONARR_BASE: override p/ tests/portas alternativas (default: nginx do stack)
   # SONARR_BASE ja' definido no topo (lido do .env quando existe)
+  progress_next
   API="$SONARR_BASE/api/v3"
   HOST_H="Host: sonarr.localhost"
 
@@ -2447,6 +2491,7 @@ else
   echo "  Sonarr no ar."
 
   # --- 10. Customize: download client + indexer + profiles por fonte + license BR ---
+  progress_next
   if command -v python3 >/dev/null 2>&1; then
     echo ""
     echo "== Customizando Sonarr (formats, profiles CR/DSNP/AMZ/Genérico, license BR) =="
@@ -2502,6 +2547,7 @@ fi
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
 # Diretorio de config do Plex no host: env > flavor com Preferences.xml ja' criado
 # (plex/config ou config, como o setup ja' resolvia) > ./config (bind do compose).
+progress_next
 if [ -z "${PLEX_CONFIG_DIR:-}" ]; then
   PLEX_CONFIG_DIR=""
   for c in "plex/config" "config"; do
@@ -2655,6 +2701,7 @@ fi
 echo ""
 # --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
 #      (flavor jellyfin: sem claim — nada a verify)
+if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then progress_next; else progress_next pulada; fi
 if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="
   PLEXTOK=""

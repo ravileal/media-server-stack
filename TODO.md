@@ -484,3 +484,10 @@ Objetivo: `cargo test` do estágio `gates` passa de forma determinística no con
 | 9 | Rodada de fix (reviewer): limpar `target/` no fim do gates, inclusive em falha (trap) | trap no container + fallback no host, contrato 16/16 | done |
 | 10 | Medir caminho verde e caminho vermelho no volume real | verde rc=0/216 s, vermelho rc=1/209 s, `no-target` nos dois, `.cargo-home` 271,4 MB preservado | done |
 | 11 | Commit único com paths explícitos + append no report | `git show --stat`, 4 paths | done |
+
+# TODO — progress-fix-01 impl 2 media-stack: marcadores PROGRESS no provision (branch fix/follow-progress-percent, base develop 3fefcab — avancou desde os bef33d6 do despacho; impl 1 0c44f49 ainda nao mergeada na develop, guarda find_stack_root ausente nesta base e intocada; worktree ~/projects/.worktrees/media-stack-progress-fix-01)
+
+M1. [done] RED: novo executor/tests/pipeline-provision-progress.test.sh (padrao pipeline-writable-root.test.sh, run --no-up headless/ANIME=1 com docker fake); ANTES: provision rc=0 com 0 marcadores, 11 checks/7 failed (ordem/puladas/fim/durante falhando, negativos vacuos). Evidencia capturada antes de tocar producao.
+M2. [done] Impl executor/scripts/pipeline-provision-stack.sh: PROGRESS_SECTIONS canonica unica de 17 rotulos estaticos PT-BR (§1,2,3,4,4a,4b,5,5b,6,7,7b,8,8b,9,10,11,12; 10b na 10, bloco conf na 4b) + progress_next/progress_restantes_puladas apos os helpers; marcador na entrada de cada secao, (pulada) em §9/§10 ANIME=1 e §12 fora de plex/claim, restantes (§8b..§12) no early-exit DO_UP=no antes do exit 0; preambulo fora da contagem; find_stack_root intocado (guarda da impl 1 nem existe nesta base).
+M3. [done] GREEN medido: bash -n OK; progress novo 11 checks/0 failed; pipeline-writable-root 15/0; pipeline-provision-single-dir 13/0; pipeline-provision-anime-indexers 35/0; pipeline-provision-sudo 23/0 (suites separadas, exits 0).
+M4. [done] Commit local convencional com caminhos explicitos (TODO.md, provision, teste novo); sem push/merge/deploy; executor/README.md nao tocado (formato documentado no contrato da frente).
