@@ -68,7 +68,7 @@ if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$G
   exit 1
 fi
 
-if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src "$RUST_IMAGE" sh -c 'cargo test' >&2; then
+if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src "$RUST_IMAGE" sh -c 'cargo test -- --test-threads=1' >&2; then
   log "cargo test failed"
   exit 1
 fi
