@@ -336,3 +336,27 @@ review separado do executor-1 antes do merge+push na develop.
    do bootstrap presentes.
 3. [done] Commit convencional com caminhos explicitos + relatorio ao manager
    (diff --stat, saidas literais, SHAs) — prova: hashes medidos, arvore limpa apos commit.
+
+# TODO — link Acesso no verify (media-stack, spec 7 do run source-autotrust-01)
+
+Contrato: spec `7-verify-link.md` (operador id 13). Worktree
+`~/projects/.worktrees/media-stack-verify-link`, branch `feat/verify-access-link` de
+`origin/develop` 7beae23. Sem deploy em stack viva. Review separado antes do merge+push.
+
+Discovery: `pipeline-verify-stack.sh` ja aceita `VERIFY_INGRESS_URL`/`VERIFY_INGRESS_PORT`
+(defaults anime2); hostnames por flavor moram nos confs do repo — `plex.localhost`
+(nginx.conf:17, tambem default_server), `jellyfin.localhost` (nginx.conf.jellyfin:16,
+default_server do flavor), `anime.localhost` = AniDeck upstream anideck:8481
+(nginx.conf:86-90; headless-render-conf.py move o default_server p/ esse bloco);
+`sufixo` de LAN por stack = digitos finais do projeto (setup.sh:1647-1649 +
+lan-domain-render.py:40); `LAN_DOMAIN="-"` desliga (setup.sh:1294). Stage verify ja recebe
+`EVENT_HUB_INPUT_STACK`/`EVENT_HUB_INPUT_LAN_DOMAIN` (nerv.json).
+
+1. [done] Teste RED dos cenarios de acesso no
+   `executor/tests/pipeline-verify-stack.test.sh` (3 flavors + LAN presente/ausente/`-`,
+   falha imprime igual, override explicito, porta 80 sem `:80`) — prova: asserts de URL
+   exata falham antes da implementacao.
+2. [done] `pipeline-verify-stack.sh`: imprimir `Acesso: <url>` apos os checks em todos
+   os desfechos (exit 64/1/0 inalterados) — prova: teste verde + saida real stubada.
+3. [done] Regressao + commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas literais, SHA) — prova: hashes medidos, arvore limpa.

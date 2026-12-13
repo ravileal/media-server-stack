@@ -23,6 +23,13 @@
 #   VERIFY_INGRESS_ALT_URL     (default http://127.0.0.1:$VERIFY_INGRESS_ALT_PORT/)
 #   VERIFY_INGRESS_PORT        (default 8090) published nginx port (anime2)
 #   VERIFY_INGRESS_ALT_PORT    (default 32562) published nginx alt port (anime2)
+#   EVENT_HUB_INPUT_STACK       stack flavor from the pipeline inputs
+#                               (plex|jellyfin|headless; VERIFY_STACK overrides when
+#                               the pipeline input is absent)
+#   EVENT_HUB_INPUT_LAN_DOMAIN  LAN suffix from the pipeline inputs
+#                               (VERIFY_LAN_DOMAIN likewise; "-" or empty = no LAN host)
+#   VERIFY_ACCESS_URL (no default) explicit access URL printed at the end;
+#                               set but empty disables the access line
 #   VERIFY_TIMEOUT   (default 5) per-attempt curl --max-time, seconds
 #   VERIFY_TRIES     (default 3) attempts per URL check
 #   VERIFY_DELAY     (default 2) seconds between URL attempts
@@ -55,6 +62,13 @@ ANIDECK_URL="${VERIFY_ANIDECK_HEALTH_URL-http://$PROJECT-anideck:8481/health}"
 PLAYER_URL="${VERIFY_PLAYER_HEALTH_URL-http://$PROJECT-player:8080/api/health}"
 INGRESS_URL="${VERIFY_INGRESS_URL-http://127.0.0.1:${VERIFY_INGRESS_PORT:-8090}/}"
 INGRESS_ALT_URL="${VERIFY_INGRESS_ALT_URL-http://127.0.0.1:${VERIFY_INGRESS_ALT_PORT:-32562}/}"
+
+# Access link inputs (pipeline stage env wins over the VERIFY_* overrides).
+ACCESS_STACK="${EVENT_HUB_INPUT_STACK:-${VERIFY_STACK:-}}"
+ACCESS_LAN_DOMAIN="${EVENT_HUB_INPUT_LAN_DOMAIN:-${VERIFY_LAN_DOMAIN:-}}"
+if [ "$ACCESS_LAN_DOMAIN" = "-" ]; then
+  ACCESS_LAN_DOMAIN=""
+fi
 
 CHECKS=0
 FAILURES=0
@@ -101,6 +115,42 @@ check_url() { # <name> <url>
   FAILURES=$((FAILURES + 1))
 }
 
+print_access_url() {
+  # Final user-facing link to the selected interface. Hostnames come from the
+  # repo nginx confs (plex/jellyfin/anime server_name blocks; lan-domain-render
+  # adds <label><stack-suffix>.<LAN_DOMAIN>), so no new hostname is hardcoded:
+  # only the label each existing flavor already serves. Without a LAN domain
+  # (or for an unknown flavor) the ingress URL is the link — its default_server
+  # is exactly the selected flavor's UI in every rendered conf.
+  local url label suffix port
+  if [ "${VERIFY_ACCESS_URL+x}" = "x" ]; then
+    url="$VERIFY_ACCESS_URL"
+  else
+    case "$ACCESS_STACK" in
+      plex) label="plex" ;;
+      jellyfin) label="jellyfin" ;;
+      headless) label="anime" ;; # AniDeck: the anime server block upstream
+      *) label="" ;;
+    esac
+    if [ -n "$label" ] && [ -n "$ACCESS_LAN_DOMAIN" ]; then
+      suffix="${PROJECT%-}"
+      suffix="${suffix##*[!0-9]}"
+      port="${VERIFY_INGRESS_PORT:-8090}"
+      url="http://${label}${suffix}.$(printf '%s' "$ACCESS_LAN_DOMAIN" | tr 'A-Z' 'a-z')"
+      if [ "$port" != "80" ]; then
+        url="${url}:${port}"
+      fi
+      url="${url}/"
+    else
+      url="$INGRESS_URL"
+    fi
+  fi
+  if [ -n "$url" ]; then
+    log "Acesso: $url"
+  fi
+  return 0
+}
+
 for _container in $CONTAINERS; do
   check_container "$_container"
 done
@@ -110,6 +160,8 @@ check_url anideck "$ANIDECK_URL"
 check_url player "$PLAYER_URL"
 check_url ingress "$INGRESS_URL"
 check_url ingress-alt "$INGRESS_ALT_URL"
+
+print_access_url
 
 if [ "$CHECKS" -eq 0 ]; then
   log "nothing to verify (no containers and no URLs configured)"
