@@ -16,6 +16,39 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# --- resumo de falha persistido (Frente J) ---
+# Mesmo mecanismo do pipeline-provision-stack.sh: arquivo na raiz do stack
+# com secao atual (pelos headers # --- N. abaixo), rc e ultimo comando,
+# mais uma linha PROVISION-FAILURE ao final. Sucesso nao deixa artefato.
+PROVISION_FAILURE_FILE="$PWD/.provision-failure.txt"
+PROGRESS_CUR="init"
+_provision_last_cmd=""
+_provision_note_cmd() {
+  case "$BASH_COMMAND" in
+    exit* | _provision_* | trap\ *) return 0 ;;
+  esac
+  _provision_last_cmd="$BASH_COMMAND"
+}
+_provision_fail_summary() {
+  local _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    {
+      printf 'provision-failure\n'
+      printf 'generated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
+      printf 'exit_code=%s\n' "$_rc"
+      printf 'section=%s\n' "${PROGRESS_CUR:-init}"
+      printf 'last_command=%s\n' "${_provision_last_cmd:-?}"
+      printf 'stack_root=%s\n' "$PWD"
+    } >"$PROVISION_FAILURE_FILE" 2>/dev/null || true
+    printf 'PROVISION-FAILURE rc=%s section=%s last="%s" (resumo persistido em %s)\n' "$_rc" "${PROGRESS_CUR:-init}" "${_provision_last_cmd:-?}" "$PROVISION_FAILURE_FILE" >&2 || true
+  fi
+  return 0
+}
+rm -f "$PROVISION_FAILURE_FILE"
+set -E
+trap _provision_note_cmd DEBUG
+trap _provision_fail_summary EXIT
+
 AUTOYES=0
 DO_UP=ask
 for a in "$@"; do
@@ -196,6 +229,7 @@ open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a U
 echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
+PROGRESS_CUR="1. PUID/PGID/TZ: automáticos, override por env"
 PUID="${PUID:-$(id -u)}"
 VPN_PROXY="${VPN_PROXY:-socks5h://vpn:1080}"
 PGID="${PGID:-$(id -g)}"
@@ -203,6 +237,7 @@ TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
 
 # --- 2. Whitelist do Transmission: subnet da interface da route default ---
+PROGRESS_CUR="2. Whitelist do Transmission: subnet da interface da route default"
 GW_IF="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1 || true)"
 LAN_IP="$(ip -o -f inet addr show "$GW_IF" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
 if [ -n "$LAN_IP" ]; then
@@ -216,6 +251,7 @@ WHITELIST="${WHITELIST:-$WHITELIST_DETECTED}"
 echo "Whitelist RPC do Transmission: $WHITELIST (detectada; WHITELIST=... sobrepõe)"
 
 # --- 3. Paths de armazenamento ---
+PROGRESS_CUR="3. Paths de armazenamento"
 echo ""
 echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
 # NAO pre-definir BASE_DIR antes do ask: o helper trata variavel ja' preenchida como "veio do
@@ -261,6 +297,7 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 echo "  -> DOWNLOAD_DIR=$DOWNLOAD_DIR"
 
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
+PROGRESS_CUR="4. Media server: plex (default) ou jellyfin (sem claim/conta)"
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 # PLEX_URL / PLEX_TOKEN: os dois valores que o command `plex-refresh` precisa no executor do hub
@@ -309,6 +346,7 @@ ensure_dependencies
 # <<< setup-deps-check <<<
 
 # --- 4a. Apps opt-in: o que instalar neste deploy ---
+PROGRESS_CUR="4a. Apps opt-in: o que instalar neste deploy"
 #
 # Antes cada flag era lida em silencio do ambiente/.env anterior e quem instalava do zero nao
 # descobria que existiam (ou pior: herdava a flag de uma rodada antiga sem saber). Agora e' um
@@ -839,6 +877,7 @@ if [ -z "${VPN:-}" ] && [ -f .env ]; then
 fi
 
 # --- 4b. VPN: pergunta em 3 passos ---
+PROGRESS_CUR="4b. VPN: pergunta em 3 passos"
 #
 # Antes o VPN tinha default silencioso (`gluetun` = WARP) e nunca perguntava: quem queria
 # configurar outra VPN descobria depois que o setup ignorou a intencao e subiu o WARP.
@@ -1050,10 +1089,10 @@ done
 # base (80/32560) explicitada. Fora do pipeline, vazio segue vazio (default
 # do compose, comportamento legado do setup direto).
 if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
-  _next_free_port() { # _next_free_port <base> — proxima porta sem publicacao no daemon
-    local _p="$1" _n=0
+  _next_free_port() { # _next_free_port <base> [exclude] — proxima porta sem publicacao no daemon (nem a excluida)
+    local _p="$1" _ex="${2:-}" _n=0
     while [ "$_n" -lt 50 ]; do
-      if ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
+      if [ "$_p" != "$_ex" ] && ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
         printf '%s' "$_p"
         return 0
       fi
@@ -1062,16 +1101,30 @@ if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
     done
     return 1
   }
+  _port_in_use() { docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${1}->"; }
   if [ -z "${NGINX_HTTP_PORT:-}" ]; then
-    NGINX_HTTP_PORT="$(_next_free_port 80)" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
+    NGINX_HTTP_PORT="$(_next_free_port 80 "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
     export NGINX_HTTP_PORT
     echo "   porta automatica (zero-config): NGINX_HTTP_PORT=$NGINX_HTTP_PORT"
+  elif _port_in_use "$NGINX_HTTP_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_HTTP_PORT" "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_HTTP_PORT=$NGINX_HTTP_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_HTTP_PORT=$NGINX_HTTP_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_HTTP_PORT="$_new_port"
+    export NGINX_HTTP_PORT
+    unset _new_port
   fi
   if [ -z "${NGINX_ALT_PORT:-}" ]; then
-    NGINX_ALT_PORT="$(_next_free_port 32560)" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
+    NGINX_ALT_PORT="$(_next_free_port 32560 "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
     export NGINX_ALT_PORT
     echo "   porta automatica (zero-config): NGINX_ALT_PORT=$NGINX_ALT_PORT"
+  elif _port_in_use "$NGINX_ALT_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_ALT_PORT" "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_ALT_PORT=$NGINX_ALT_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_ALT_PORT=$NGINX_ALT_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_ALT_PORT="$_new_port"
+    export NGINX_ALT_PORT
+    unset _new_port
   fi
+  unset -f _next_free_port _port_in_use
   unset -f _next_free_port
 fi
 
@@ -1304,6 +1357,7 @@ else
 fi
 
 # --- 5. Gera .env ---
+PROGRESS_CUR="5. Gera .env"
 # O .env e reescrito a cada run: preserva as flags opcionais do .env anterior
 # (a menos que venham no ambiente) pra um reprovisionamento nao perde-las.
 if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
@@ -1673,6 +1727,7 @@ if [ "$STACK" = "plex" ]; then
 fi
 
 # --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
+PROGRESS_CUR="5b. conf do nginx: cadeia de renders sobre o conf do flavor"
 # O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
 # anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
 #   0. player — scripts/player-render-conf.py, quando PLAYER=1 (a rota player.localhost)
@@ -1730,6 +1785,7 @@ fi
 echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} player=${PLAYER:-0} netns=${NETNS:-0})"
 
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
+PROGRESS_CUR="6. Renderiza settings.json do transmission (whitelist da LAN)"
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do
 # transmission e' gitignored) e o redirect falharia. O mkdir do passo 7 vem depois.
 mkdir -p transmission/config
@@ -1885,6 +1941,7 @@ if [ "${PLAYER:-0}" = "1" ] && [ "$ANIME_INPLACE" != "1" ]; then
 fi
 
 # --- 7. Diretorios + permissões ---
+PROGRESS_CUR="7. Diretorios + permissões"
 # Rede de ingress compartilhada entre este stack e as instancias secundarias (ex.: `anime2`). O
 # bloco `server_name anime2.*` do nginx resolve `anime2-tracker` por ela; sem a rede o `up` do
 # nginx falha com "network ingress declared as external, but could not be found". Criar aqui,
@@ -1935,6 +1992,7 @@ if [ -d "$SEERR_CFG" ] && [ -n "$(find "$SEERR_CFG" \( ! -uid 1000 -o ! -gid 100
 fi
 
 # --- 7b. Firewall: portas do ingress e do resolver para a rede da VPN ---
+PROGRESS_CUR="7b. Firewall: portas do ingress e do resolver para a rede da VPN"
 # O peer da VPN chega pelo IP do tunel (o nginx esta' em 0.0.0.0) ou pela rota da LAN que o cliente
 # anuncia; quem barrava era o ufw, com regra so' para 192.168.1.0/24. Idempotente: o proprio ufw
 # ignora regra repetida. Sem `sudo -n` (senha) o setup nao trava — avisa e segue.
@@ -1959,6 +2017,7 @@ if [ -n "$VPN_CIDR" ]; then
 fi
 
 # --- 8. Sobe o stack? ---
+PROGRESS_CUR="8. Sobe o stack?"
 if [ "$DO_UP" = "ask" ]; then
   if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then DO_UP=yes; else
     # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
@@ -1993,6 +2052,19 @@ fi
 # >>> setup-deps-recheck >>>
 ensure_dependencies docker
 # <<< setup-deps-recheck <<<
+
+# Preflight de colisao de nomes (Frente J): container alvo ja existente de
+# OUTRO projeto compose faz o compose up morrer com Conflict cru no meio da
+# criacao (run 18: testhub do stack manual). Nomear aqui, antes de build/pull.
+for _svc in hub anideck nginx transmission vpn; do
+  _cn="${NAME_PREFIX:-}${_svc}"
+  _proj="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$_cn" 2>/dev/null || true)"
+  if [ -n "$_proj" ] && [ "$_proj" != "$COMPOSE_PROJECT_NAME" ]; then
+    echo "ERRO: colisao de nome: container $_cn ja existe (projeto compose $_proj, esperado $COMPOSE_PROJECT_NAME) — NAME_PREFIX colide com um stack existente no host" >&2
+    exit 1
+  fi
+done
+unset _svc _cn _proj
 
 # Pre-flight do proxy (opt-in): antes de subir, confere que ./proxy.json e' JSON valido e que
 # TODO destino tem a forma host:porta. Um erro aqui e' barato; um proxy.json malformado vira
@@ -2206,6 +2278,7 @@ if [ "$HUB" = "1" ]; then
 fi
 
 # --- 8b. ApiKeys do executor do hub ---
+PROGRESS_CUR="8b. ApiKeys do executor do hub"
 # O .env e' escrito ANTES do up (o compose precisa dele), mas a ApiKey do Sonarr so' existe
 # depois que o container sobe e o config.xml e' criado — e a do Jellyfin so' depois do wizard.
 # O hub passa esses valores ao container do executor por --executor-env: sem eles, TODA entrega
@@ -2358,6 +2431,7 @@ print("ok" if any(n.get("implementation") == "Webhook"
 
 fi
 # --- 11. Media server pos-up ---
+PROGRESS_CUR="11. Media server pos-up"
 #      plex: provisionador (claim + biblioteca via SQLite + prefs + token)
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
 # Diretorio de config do Plex no host: env > flavor com Preferences.xml ja' criado
@@ -2514,6 +2588,7 @@ fi
 
 echo ""
 # --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
+PROGRESS_CUR="12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv)"
 #      (flavor jellyfin: sem claim — nada a verify)
 if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="

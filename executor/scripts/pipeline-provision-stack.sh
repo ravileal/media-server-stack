@@ -331,7 +331,7 @@ sudo_pre_auth() { # sudo_pre_auth — sudo -v uma vez + keepalive; sem TTY e no-
     done
   ) >/dev/null 2>&1 &
   _SUDO_KEEPALIVE_PID=$!
-  trap sudo_keepalive_stop EXIT
+  trap 'type _provision_fail_summary >/dev/null 2>&1 && _provision_fail_summary; sudo_keepalive_stop' EXIT
 }
 
 dep_install() { # dep_install <manager> <pacote> — sudo -n sobre o cache do pre-auth
@@ -440,8 +440,10 @@ PROGRESS_N=0
 progress_next() { # [pulada] — entrada da proxima secao canonica (ou pulada dela)
   PROGRESS_N=$((PROGRESS_N + 1))
   if [ "${1:-}" = "pulada" ]; then
+    PROGRESS_CUR="${PROGRESS_N}/${PROGRESS_TOTAL} ${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]} (pulada)"
     printf 'PROGRESS %s/%s %s (pulada)\n' "$PROGRESS_N" "$PROGRESS_TOTAL" "${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]}"
   else
+    PROGRESS_CUR="${PROGRESS_N}/${PROGRESS_TOTAL} ${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]}"
     printf 'PROGRESS %s/%s %s\n' "$PROGRESS_N" "$PROGRESS_TOTAL" "${PROGRESS_SECTIONS[$((PROGRESS_N - 1))]}"
   fi
 }
@@ -450,6 +452,41 @@ progress_restantes_puladas() { # early-exit de sucesso: restantes como (pulada) 
     progress_next pulada
   done
 }
+
+# --- resumo de falha persistido (Frente J) ---
+# A saida do stage e' truncada pelo hub (~2013 chars do inicio): a morte real
+# ficava invisivel alem do corte (runs 6/7/8/16/18). Este resumo fica num
+# arquivo da raiz gravavel (sobrevive ao container; legivel no clone do
+# bootstrap no host) e uma linha PROVISION-FAILURE fecha o stderr. A secao
+# atual vem de progress_next; o comando que falhou, do trap ERR.
+PROVISION_FAILURE_FILE="$PWD/.provision-failure.txt"
+PROGRESS_CUR="init"
+_provision_last_cmd=""
+_provision_note_cmd() {
+  case "$BASH_COMMAND" in
+    exit* | _provision_* | trap\ *) return 0 ;;
+  esac
+  _provision_last_cmd="$BASH_COMMAND"
+}
+_provision_fail_summary() {
+  local _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    {
+      printf 'provision-failure\n'
+      printf 'generated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
+      printf 'exit_code=%s\n' "$_rc"
+      printf 'section=%s\n' "${PROGRESS_CUR:-init}"
+      printf 'last_command=%s\n' "${_provision_last_cmd:-?}"
+      printf 'stack_root=%s\n' "$PWD"
+    } >"$PROVISION_FAILURE_FILE" 2>/dev/null || true
+    printf 'PROVISION-FAILURE rc=%s section=%s last="%s" (resumo persistido em %s)\n' "$_rc" "${PROGRESS_CUR:-init}" "${_provision_last_cmd:-?}" "$PROVISION_FAILURE_FILE" >&2 || true
+  fi
+  return 0
+}
+rm -f "$PROVISION_FAILURE_FILE"
+set -E
+trap _provision_note_cmd DEBUG
+trap _provision_fail_summary EXIT
 
 echo "== Media stack setup =="
 
@@ -1326,10 +1363,10 @@ done
 # base (80/32560) explicitada. Fora do pipeline, vazio segue vazio (default
 # do compose, comportamento legado do setup direto).
 if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
-  _next_free_port() { # _next_free_port <base> — proxima porta sem publicacao no daemon
-    local _p="$1" _n=0
+  _next_free_port() { # _next_free_port <base> [exclude] — proxima porta sem publicacao no daemon (nem a excluida)
+    local _p="$1" _ex="${2:-}" _n=0
     while [ "$_n" -lt 50 ]; do
-      if ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
+      if [ "$_p" != "$_ex" ] && ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
         printf '%s' "$_p"
         return 0
       fi
@@ -1338,16 +1375,30 @@ if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
     done
     return 1
   }
+  _port_in_use() { docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${1}->"; }
   if [ -z "${NGINX_HTTP_PORT:-}" ]; then
-    NGINX_HTTP_PORT="$(_next_free_port 80)" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
+    NGINX_HTTP_PORT="$(_next_free_port 80 "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
     export NGINX_HTTP_PORT
     echo "   porta automatica (zero-config): NGINX_HTTP_PORT=$NGINX_HTTP_PORT"
+  elif _port_in_use "$NGINX_HTTP_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_HTTP_PORT" "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_HTTP_PORT=$NGINX_HTTP_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_HTTP_PORT=$NGINX_HTTP_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_HTTP_PORT="$_new_port"
+    export NGINX_HTTP_PORT
+    unset _new_port
   fi
   if [ -z "${NGINX_ALT_PORT:-}" ]; then
-    NGINX_ALT_PORT="$(_next_free_port 32560)" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
+    NGINX_ALT_PORT="$(_next_free_port 32560 "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
     export NGINX_ALT_PORT
     echo "   porta automatica (zero-config): NGINX_ALT_PORT=$NGINX_ALT_PORT"
+  elif _port_in_use "$NGINX_ALT_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_ALT_PORT" "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_ALT_PORT=$NGINX_ALT_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_ALT_PORT=$NGINX_ALT_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_ALT_PORT="$_new_port"
+    export NGINX_ALT_PORT
+    unset _new_port
   fi
+  unset -f _next_free_port _port_in_use
   unset -f _next_free_port
 fi
 
@@ -2284,6 +2335,19 @@ fi
 # >>> setup-deps-recheck >>>
 ensure_dependencies docker
 # <<< setup-deps-recheck <<<
+
+# Preflight de colisao de nomes (Frente J): container alvo ja existente de
+# OUTRO projeto compose faz o compose up morrer com Conflict cru no meio da
+# criacao (run 18: testhub do stack manual). Nomear aqui, antes de build/pull.
+for _svc in hub anideck nginx transmission vpn; do
+  _cn="${NAME_PREFIX:-}${_svc}"
+  _proj="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$_cn" 2>/dev/null || true)"
+  if [ -n "$_proj" ] && [ "$_proj" != "$COMPOSE_PROJECT_NAME" ]; then
+    echo "ERRO: colisao de nome: container $_cn ja existe (projeto compose $_proj, esperado $COMPOSE_PROJECT_NAME) — NAME_PREFIX colide com um stack existente no host" >&2
+    exit 1
+  fi
+done
+unset _svc _cn _proj
 
 # Pre-flight do proxy (opt-in): antes de subir, confere que ./proxy.json e' JSON valido e que
 # TODO destino tem a forma host:porta. Um erro aqui e' barato; um proxy.json malformado vira
