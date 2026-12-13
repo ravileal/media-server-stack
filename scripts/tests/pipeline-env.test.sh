@@ -173,12 +173,17 @@ expect_field "local HUB_IMAGE read-back" "$out" HUB_IMAGE event-hub:local
 out="$(run_block "$HUB_FILE" "HUB_IMAGE=ghcr.io/x/y:tag" HUB_VERSION=1.13.1)"
 expect_rc "registry HUB_IMAGE ignored" "$out" 0
 expect_field "registry HUB_IMAGE ignored" "$out" HUB_IMAGE \
-  ghcr.io/ravileal/event-hub:1.13.1
+  ghcr.io/ravileal/nervature:1.13.1
 
 out="$(run_block "$HUB_FILE" "" HUB_VERSION=1.14.0)"
 expect_rc "no HUB_IMAGE in .env" "$out" 0
 expect_field "no HUB_IMAGE in .env" "$out" HUB_IMAGE \
-  ghcr.io/ravileal/event-hub:1.14.0
+  ghcr.io/ravileal/nervature:1.14.0
+
+out="$(run_block "$HUB_FILE" "")"
+expect_rc "default HUB_IMAGE (sem env nem .env)" "$out" 0
+expect_field "default HUB_IMAGE (sem env nem .env)" "$out" HUB_IMAGE \
+  ghcr.io/ravileal/nervature:local
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

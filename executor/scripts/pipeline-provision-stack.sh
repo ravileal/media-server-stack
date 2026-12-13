@@ -691,7 +691,7 @@ case "$HUB_SCRIPTS_DIR" in
   *) HUB_SCRIPTS_DIR="$(pwd)/${HUB_SCRIPTS_DIR#./}" ;;
 esac
 # Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
-# credencial). O default acompanha a ULTIMA tag publicada; uma tag que nao existe no GHCR nao falha
+# credencial). O default e a tag HUB_VERSION; uma tag que nao existe no GHCR nao falha
 # aqui — ela vira `not found` no meio do `compose up`, longe do arquivo que a prometeu. Por isso o
 # job `journey` do e2e.yml valida a tag com `docker manifest inspect` antes de puxar. O build a
 # partir do FONTE local segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
@@ -699,13 +699,14 @@ esac
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-# 1.13.1 e' a ultima tag do CODIGO, mas a imagem publicada no GHCR foi buildada antes de
-# `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
-# preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
-# HUB_IMAGE=nervature:local (o .env preserva a escolha entre rodadas quando ela e' tag local;
-# `event-hub:local` segue como alias da mesma imagem por uma release).
+# O default e a tag `local` PUBLICADA no GHCR a partir da imagem do hub do host
+# (nervature:local-3513d33): a antiga 1.13.1 nunca existiu no registro e o pull
+# morria com `not found` na secao 8 do provision (run 7 do hub local). Publicar
+# uma release nova e bumpar HUB_VERSION volta a valer como antes; HUB_IMAGE de
+# registro explicita continua vencendo tudo. O build a partir do FONTE local
+# segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
 # >>> hub-image-env >>>
-HUB_VERSION="${HUB_VERSION:-1.13.1}"
+HUB_VERSION="${HUB_VERSION:-local}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
 # `nervature:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
 # referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.13.1) NAO e' lida de volta,
