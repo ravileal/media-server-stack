@@ -1207,6 +1207,11 @@ if [ -z "${DEPLOY_REGISTRY:-}" ]; then
     *) DEPLOY_REGISTRY="" ;;
   esac
 fi
+# As credenciais NASCEM DEFINIDAS (vazias): sem .env anterior e sem env do stage,
+# o heredoc do .env as expande sob set -u e o provision morria com
+# "DEPLOY_REGISTRY_USER: unbound variable" num clone limpo (run 6 do hub).
+DEPLOY_REGISTRY_USER="${DEPLOY_REGISTRY_USER:-}"
+DEPLOY_REGISTRY_TOKEN="${DEPLOY_REGISTRY_TOKEN:-}"
 if [ -z "${DEPLOY_REGISTRY_USER:-}" ] && [ -f .env ]; then
   DEPLOY_REGISTRY_USER="$(sed -n 's/^DEPLOY_REGISTRY_USER=//p' .env | head -1)"
 fi
