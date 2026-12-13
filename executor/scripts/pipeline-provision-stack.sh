@@ -2,7 +2,8 @@
 # Provisionamento do media stack pelo pipeline run (stage provision, antes do sync).
 # Absorve a logica do setup.sh (raiz deste repo) em modo nao-interativo, dirigido
 # pelas envs dos inputs declarados no manifesto:
-#   MEDIA_DIR, DOWNLOAD_DIR, STACK (plex|jellyfin|headless), LAN_DOMAIN, PLEX_CLAIM
+#   MEDIA_DIR, DOWNLOAD_DIR, STACK (plex|jellyfin|headless), LAN_DOMAIN, PLEX_CLAIM,
+#   NGINX_HTTP_PORT, NGINX_ALT_PORT, NAME_PREFIX, COMPOSE_PROJECT_NAME (isolamento de run de teste)
 # Cada input e aceito na forma direta (MEDIA_DIR=...) e na forma injetada pelo motor
 # do pipeline no env do stage (EVENT_HUB_INPUT_MEDIA_DIR=...); a forma do run vence
 # a direta quando as duas existem. PLEX_CLAIM e tratado como segredo: vem so do env
@@ -162,7 +163,7 @@ host_path_of() { # host_path_of <path>
 }
 
 # --- inputs do pipeline: forma EVENT_HUB_INPUT_<NOME> vence a forma direta ---
-for _input in MEDIA_DIR DOWNLOAD_DIR STACK LAN_DOMAIN PLEX_CLAIM; do
+for _input in MEDIA_DIR DOWNLOAD_DIR STACK LAN_DOMAIN PLEX_CLAIM NGINX_HTTP_PORT NGINX_ALT_PORT NAME_PREFIX COMPOSE_PROJECT_NAME; do
   _prefixed="EVENT_HUB_INPUT_${_input}"
   if [ -n "${!_prefixed:-}" ]; then
     printf -v "$_input" '%s' "${!_prefixed}"

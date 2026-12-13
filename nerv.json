@@ -40,6 +40,34 @@
           "help": "Optional LAN suffix for service names; empty disables LAN names"
         },
         {
+          "name": "NGINX_HTTP_PORT",
+          "label": "Nginx HTTP port",
+          "kind": "text",
+          "required": false,
+          "help": "Published host port of the stack nginx; empty keeps the compose default (80). Set it to isolate a test run on a busy host."
+        },
+        {
+          "name": "NGINX_ALT_PORT",
+          "label": "Nginx alt port",
+          "kind": "text",
+          "required": false,
+          "help": "Alternate published host port of the stack nginx; empty keeps the compose default (32560)."
+        },
+        {
+          "name": "NAME_PREFIX",
+          "label": "Name prefix",
+          "kind": "text",
+          "required": false,
+          "help": "Container name prefix for an isolated test stack (e.g. provtest-); empty keeps production names."
+        },
+        {
+          "name": "COMPOSE_PROJECT_NAME",
+          "label": "Compose project",
+          "kind": "text",
+          "required": false,
+          "help": "Compose project name isolating networks/volumes of a test stack; empty derives it from the stack directory."
+        },
+        {
           "name": "PLEX_CLAIM",
           "label": "Plex claim token",
           "kind": "secret",
@@ -58,7 +86,11 @@
             "EVENT_HUB_INPUT_MEDIA_DIR",
             "EVENT_HUB_INPUT_STACK",
             "EVENT_HUB_INPUT_LAN_DOMAIN",
-            "EVENT_HUB_INPUT_PLEX_CLAIM"
+            "EVENT_HUB_INPUT_PLEX_CLAIM",
+            "EVENT_HUB_INPUT_NGINX_HTTP_PORT",
+            "EVENT_HUB_INPUT_NGINX_ALT_PORT",
+            "EVENT_HUB_INPUT_NAME_PREFIX",
+            "EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME"
           ]
         },
         {
