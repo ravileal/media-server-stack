@@ -180,6 +180,41 @@ class EventsRenderTest(unittest.TestCase):
         self.assertNotIn("empty-poll", slugs)
         self.assertIn("progressive-import-tick", slugs)
 
+    def test_headless_prunes_tick_and_reports_it_in_the_summary(self):
+        # Run 6 do hub 8097 (STACK=headless, sem Sonarr): o subscriber
+        # progressive-import cai no filtro e a atividade e' podada, mas a
+        # linha solta "atividade ... fora do flavor" antes do resumo lia-se
+        # como aviso de falha colado no PROGRESS seguinte. O prune fica; o
+        # relato vai para o resumo final, junto dos subscribers removidos.
+        def run_render(*args):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = pathlib.Path(tmp) / "out.json"
+                proc = subprocess.run(
+                    ["python3", str(RENDER), str(BASE), str(out), *args],
+                    cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return proc.stdout, json.loads(out.read_text())
+
+        # DURANTE (headless): subscriber import.tick cai por precisar de sonarr.
+        stdout, data = run_render("--stack", "headless", "--with", "anideck", "--anime")
+        # DEPOIS: tick fora do JSON e do relato solto; resumo nomeia o prune.
+        slugs = [a["slug"] for a in data.get("activities", [])]
+        self.assertNotIn("progressive-import-tick", slugs)
+        self.assertEqual(data["topics"]["import.tick"]["subscribers"], [])
+        self.assertNotIn("atividade progressive-import-tick fora do flavor:", stdout)
+        self.assertIn(
+            "1 atividade(s) fora do flavor: "
+            "progressive-import-tick (topico import.tick sem subscriber)",
+            stdout)
+
+        # ANTES intacto no flavor plex: sonarr presente mantem subscriber e tick
+        # (outras atividades sem servico — airing-scan sem anideck — seguem o
+        # mesmo prune e podem aparecer no resumo; o tick, nao).
+        stdout, data = run_render("--stack", "plex")
+        slugs = [a["slug"] for a in data.get("activities", [])]
+        self.assertIn("progressive-import-tick", slugs)
+        self.assertNotIn("progressive-import-tick (topico import.tick sem subscriber)", stdout)
+
     def test_headless_anime_flavor_keeps_the_pipeline(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
