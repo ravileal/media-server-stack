@@ -438,6 +438,12 @@
         "slug": "anideck",
         "name": "AniDeck",
         "description": "Um pipeline, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build)",
+        "environments": {
+          "gated": {
+            "PIPELINE_PUBLISH": "1",
+            "PIPELINE_PUBLISH_TAG": "ghcr.io/ravileal/anideck-api:local"
+          }
+        },
         "stages": [
           {
             "name": "capture-remote",
@@ -546,7 +552,10 @@
               "BUILD_DOCKERFILE",
               "BUILD_TAG",
               "PIPELINE_NAME",
-              "GITHUB_TOKEN"
+              "GITHUB_TOKEN",
+              "PIPELINE_PUBLISH",
+              "PIPELINE_PUBLISH_TAG",
+              "GHCR_TOKEN"
             ],
             "outputs": [
               {
@@ -652,7 +661,9 @@
             "REPO_URL": "https://github.com/ravileal/event-hub.git",
             "BUILD_DOCKERFILE": "Dockerfile",
             "BUILD_TAG": "event-hub:local",
-            "EXPECT_IMAGE": "event-hub:local"
+            "EXPECT_IMAGE": "event-hub:local",
+            "PIPELINE_PUBLISH": "1",
+            "PIPELINE_PUBLISH_TAG": "ghcr.io/ravileal/nervature:local"
           }
         },
         "stages": [
@@ -716,7 +727,10 @@
             ],
             "env": [
               "PIPELINE_NAME",
-              "GITHUB_TOKEN"
+              "GITHUB_TOKEN",
+              "PIPELINE_PUBLISH",
+              "PIPELINE_PUBLISH_TAG",
+              "GHCR_TOKEN"
             ],
             "outputs": [
               {

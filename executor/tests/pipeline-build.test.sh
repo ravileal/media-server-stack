@@ -67,11 +67,33 @@ case "${1:-}" in
         echo "fake docker: inspect failed" >&2
         exit 1
       fi
-      printf '%s\n' "$(cat "$state/image-id")"
+      case "$*" in
+        *RepoDigests*) printf '%s\n' "$(cat "$state/remote-digest")" ;;
+        *) printf '%s\n' "$(cat "$state/image-id")" ;;
+      esac
       exit 0
     fi
     echo "fake docker: unsupported image subcommand" >&2
     exit 1
+    ;;
+  tag)
+    exit 0
+    ;;
+  login)
+    cat >/dev/null 2>&1 || true
+    if [ -e "$state/fail-login" ]; then
+      echo "fake docker: login failed" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  push)
+    if [ -e "$state/fail-push" ]; then
+      echo "fake docker: push failed" >&2
+      exit 1
+    fi
+    echo "fake docker: pushed" >&2
+    exit 0
     ;;
   *)
     echo "fake docker: unsupported command $*" >&2
@@ -108,6 +130,8 @@ EOF
 chmod +x "$STATE/bin/git"
 
 printf '%s\n' "$IMAGE_ID" >"$STATE/image-id"
+REMOTE_DIGEST="ghcr.io/ravileal/anideck-api:local@sha256:$(printf 'e%.0s' {1..64})"
+printf '%s\n' "$REMOTE_DIGEST" >"$STATE/remote-digest"
 : >"$STATE/docker-argv.log"
 : >"$STATE/git-argv.log"
 
@@ -116,23 +140,27 @@ ERR="$STATE/err"
 
 run_build() { # run_build [VAR=value ...]
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"
-  rm -f "$STATE/fail-build" "$STATE/fail-inspect" "$STATE/fail-checkout"
+  rm -f "$STATE/fail-build" "$STATE/fail-inspect" "$STATE/fail-checkout" "$STATE/fail-push" "$STATE/fail-login"
   for assignment in "$@"; do
     case "$assignment" in
       fail-build) touch "$STATE/fail-build"; continue ;;
       fail-inspect) touch "$STATE/fail-inspect"; continue ;;
       fail-checkout) touch "$STATE/fail-checkout"; continue ;;
+      fail-push) touch "$STATE/fail-push"; continue ;;
+      fail-login) touch "$STATE/fail-login"; continue ;;
     esac
   done
   RC=0
   (
     unset EVENT_HUB_ARTIFACT BUILD_CONTEXT BUILD_DOCKERFILE BUILD_TAG \
-      PIPELINE_NAME PIPELINE_DOCKER PIPELINE_GIT PIPELINE_BUILD_TMP
+      PIPELINE_NAME PIPELINE_DOCKER PIPELINE_GIT PIPELINE_BUILD_TMP \
+      PIPELINE_PUBLISH PIPELINE_PUBLISH_TAG PIPELINE_PUBLISH_TOKEN \
+      PIPELINE_PUBLISH_USER GHCR_TOKEN
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_GIT="$STATE/bin/git"
     for assignment in "$@"; do
       case "$assignment" in
-        fail-build|fail-inspect|fail-checkout) continue ;;
+        fail-build|fail-inspect|fail-checkout|fail-push|fail-login) continue ;;
       esac
       export "$assignment"
     done
@@ -207,6 +235,52 @@ expect_empty_stdout "invalid-artifact"
 run_build EVENT_HUB_ARTIFACT='{"kind":"foo","run_id":"'"$RUN_ID"'"}'
 expect_rc "bad-kind" 1
 expect_empty_stdout "bad-kind"
+
+# ---------- 10. publish off by default ----------
+run_build EVENT_HUB_ARTIFACT="$ART_SRC" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" BUILD_TAG="$TAG"
+expect_rc "publish-off" 0
+if grep -Fq -- "push " "$STATE/docker-argv.log"; then
+  fail "publish-off: docker push nao deveria aparecer"
+else
+  ok "publish-off: sem push"
+fi
+
+# ---------- 11. publish on without token skips with local artifact ----------
+run_build EVENT_HUB_ARTIFACT="$ART_SRC" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" BUILD_TAG="$TAG" \
+  PIPELINE_PUBLISH=1 PIPELINE_PUBLISH_TAG="ghcr.io/ravileal/anideck-api:local"
+expect_rc "publish-no-token" 0
+if printf '%s' "$(cat "$OUT")" | jq -e --arg tag "$TAG" --arg id "$IMAGE_ID" '.ref==$tag and .digest==$id' >/dev/null; then
+  ok "publish-no-token: artefato local mantido"
+else
+  fail "publish-no-token: artefato inesperado $(cat "$OUT")"
+fi
+if grep -Fq -- "push " "$STATE/docker-argv.log"; then
+  fail "publish-no-token: push nao deveria aparecer"
+else
+  ok "publish-no-token: sem push"
+fi
+
+# ---------- 12. publish on with token pushes remote tag ----------
+PUB_TAG="ghcr.io/ravileal/anideck-api:local"
+run_build EVENT_HUB_ARTIFACT="$ART_SRC" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" BUILD_TAG="$TAG" \
+  PIPELINE_PUBLISH=1 PIPELINE_PUBLISH_TAG="$PUB_TAG" GHCR_TOKEN="fake-token-for-test"
+expect_rc "publish-ok" 0
+if grep -Fq -- "login ghcr.io -u ravileal" "$STATE/docker-argv.log" && grep -Fq -- "push $PUB_TAG" "$STATE/docker-argv.log"; then
+  ok "publish-ok: login+push do tag publicado"
+else
+  fail "publish-ok: login/push ausentes: $(cat "$STATE/docker-argv.log")"
+fi
+if printf '%s' "$(cat "$OUT")" | jq -e --arg ref "$PUB_TAG" '.ref==$ref and (.digest | startswith("sha256:eeee"))' >/dev/null; then
+  ok "publish-ok: artefato aponta para digest remoto"
+else
+  fail "publish-ok: artefato inesperado $(cat "$OUT")"
+fi
+
+# ---------- 13. publish push failure fails the stage ----------
+run_build EVENT_HUB_ARTIFACT="$ART_SRC" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" BUILD_TAG="$TAG" \
+  PIPELINE_PUBLISH=1 PIPELINE_PUBLISH_TAG="$PUB_TAG" GHCR_TOKEN="fake-token-for-test" fail-push
+expect_rc "publish-fail" 1
+expect_empty_stdout "publish-fail"
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

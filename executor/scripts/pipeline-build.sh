@@ -118,4 +118,41 @@ if [ -z "$image_id" ]; then
   log "empty image id for $BUILD_TAG"
   exit 1
 fi
-jq -nc --arg ref "$BUILD_TAG" --arg digest "$image_id" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}'
+ref="$BUILD_TAG"
+digest="$image_id"
+# Etapa publish LOCAL (padrao desligado): so com PIPELINE_PUBLISH=1. Sem token
+# de registry no ambiente, apenas avisa e mantem o artefato local; com token,
+# faz login+push e o artefato aponta para a ref/digest REMOTE. Falha de push
+# com token presente derruba o estagio (nunca deploya digest nao publicado).
+if [ "${PIPELINE_PUBLISH:-0}" = "1" ]; then
+  publish_tag="${PIPELINE_PUBLISH_TAG:-$BUILD_TAG}"
+  publish_token="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
+  publish_host="${publish_tag%%/*}"
+  publish_rest="${publish_tag#*/}"
+  publish_user="${PIPELINE_PUBLISH_USER:-${publish_rest%%/*}}"
+  if [ "$publish_tag" = "$publish_host" ] || ! printf '%s' "$publish_host" | grep -Eq '^[A-Za-z0-9.-]+(:[0-9]+)?$' || ! printf '%s' "$publish_host" | grep -Eq '\.|^localhost(:[0-9]+)?$'; then
+    log "PIPELINE_PUBLISH=1 but publish tag has no registry host: $publish_tag (publish skipped, local artifact kept)"
+  elif [ -z "$publish_token" ]; then
+    log "PIPELINE_PUBLISH=1 but no registry token in env (PIPELINE_PUBLISH_TOKEN/GHCR_TOKEN); publish skipped, local artifact kept"
+  else
+    if [ "$publish_tag" != "$BUILD_TAG" ]; then
+      if ! "$DOCKER" tag "$BUILD_TAG" "$publish_tag"; then
+        log "docker tag $BUILD_TAG $publish_tag failed"
+        exit 1
+      fi
+    fi
+    if ! printf '%s' "$publish_token" | "$DOCKER" login "$publish_host" -u "$publish_user" --password-stdin >/dev/null 2>&1; then
+      log "docker login to $publish_host failed"
+      exit 1
+    fi
+    if ! "$DOCKER" push "$publish_tag" >/dev/null 2>&1; then
+      log "docker push $publish_tag failed"
+      exit 1
+    fi
+    remote_digest=$("$DOCKER" image inspect --format '{{index .RepoDigests 0}}' "$publish_tag" 2>/dev/null | sed 's/.*@//' || true)
+    [ -n "$remote_digest" ] && digest="$remote_digest"
+    ref="$publish_tag"
+    log "published $ref digest $digest"
+  fi
+fi
+jq -nc --arg ref "$ref" --arg digest "$digest" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}'
