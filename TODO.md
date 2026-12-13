@@ -465,3 +465,22 @@ ex. /work) + `EXECUTOR_WRITABLE_ROOT_HOST` (path no host p/ o bind do sibling) +
    provision (single-dir/indexers/sudo) + sync + verify verdes — prova: saidas.
 4. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA, interface proposta ao nervature) — prova: hash.
+
+# TODO — gates da pipeline event-hub (frente A, branch feat/gates-fix)
+
+Base `902d497`. Escopo: `executor/scripts/pipeline-cargo-gates.sh` + teste de contrato.
+Objetivo: `cargo test` do estágio `gates` passa de forma determinística no container de teste.
+
+| # | Passo | Prova de done | Status |
+|---|-------|---------------|--------|
+| 1 | Ler run 957 no DB do hub (`pipeline_steps`/`pipeline_step_attempts`) | 4 tentativas de 132–174 s, exit 1, saída truncada em ~2 KB | done |
+| 2 | Reproduzir em volume btrfs isolado (`event-hub-gates-repro`) com clone real @ `b9945cc` | `cargo test -- --test-threads=1`: exit 101, `tests/mdns_cli.rs:75` `curl: NotFound` | done |
+| 3 | Isolar causa raiz | `rust:1-slim` não traz curl/procps/util-linux/hostname/git; suíte também tem 15 testes host-bound | done |
+| 4 | Teste de contrato estendido + RED medido | 13 checks, 3 failures no script antigo | done |
+| 5 | Correção no script: apt baseline + escopo do run + CARGO_HOME persistente + `--no-fail-fast` | `bash -n` ok, contrato 13/13, `git diff --check` limpo | done |
+| 6 | GREEN real no volume btrfs (script inteiro, docker real) | `SCRIPT_RC=0`, 104 targets ok, 1207 testes, 201 s | done |
+| 7 | Repetir para provar determinismo | segunda execução: exit 0, 104 alvos, 1207 testes, 191 s | done |
+| 8 | Commit com paths explícitos + report | 4 paths no commit do fix, `.superpowers/sdd/gates-fix/report.md` | done |
+| 9 | Rodada de fix (reviewer): limpar `target/` no fim do gates, inclusive em falha (trap) | trap no container + fallback no host, contrato 16/16 | done |
+| 10 | Medir caminho verde e caminho vermelho no volume real | verde rc=0/216 s, vermelho rc=1/209 s, `no-target` nos dois, `.cargo-home` 271,4 MB preservado | done |
+| 11 | Commit único com paths explícitos + append no report | `git show --stat`, 4 paths | done |

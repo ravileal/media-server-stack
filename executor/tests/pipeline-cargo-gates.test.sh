@@ -35,8 +35,13 @@ case "$joined" in
     ;;
   *"cargo test"*)
     echo cargo >>"$state/calls.log"
+    printf '%s\n' "$*" >"$state/cargo-argv.log"
     echo "fake cargo output"
     [ -e "$state/fail-cargo" ] && exit 1
+    ;;
+  *"rm -rf /work/src/target"*)
+    echo cleanup >>"$state/calls.log"
+    printf '%s\n' "$*" >"$state/cleanup-argv.log"
     ;;
   *)
     echo "fake docker: unexpected run: $*" >&2
@@ -73,11 +78,53 @@ run_cargo() {
 run_cargo EVENT_HUB_ARTIFACT="$ART_SRC"
 if [ "$RC" = 0 ]; then ok "ok: exit 0"; else fail "ok: exit $RC"; fi
 if [ "$(cat "$OUT")" = "$ART_SRC" ]; then ok "ok: artifact echoed unchanged"; else fail "ok: stdout mismatch"; fi
-if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo')" ]; then
-  ok "ok: clone ran before cargo test"
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo\ncleanup')" ]; then
+  ok "ok: clone, cargo test and build-dir cleanup in order"
 else
   fail "ok: unexpected order: $(cat "$STATE/calls.log")"
 fi
+
+# The suite shells out to curl/timeout/kill/unshare/git; rust:1-slim ships none
+# of them and the spawn ENOENT surfaces as an opaque "No such file or directory"
+# inside a test (tests/mdns_cli.rs). The gate installs that baseline itself.
+CARGO_ARGV=$(tr '\n' ' ' <"$STATE/cargo-argv.log")
+missing=""
+for pkg in ca-certificates curl git hostname procps util-linux; do
+  case "$CARGO_ARGV" in
+    *"$pkg"*) ;;
+    *) missing="$missing $pkg" ;;
+  esac
+done
+if [ -z "$missing" ]; then
+  ok "runtime-deps: apt installs curl/curl-deps/timeout/kill/unshare/git"
+else
+  fail "runtime-deps: missing from cargo run:$missing"
+fi
+case "$CARGO_ARGV" in
+  *"apt-get install"*) ok "runtime-deps: apt-get install present" ;;
+  *) fail "runtime-deps: no apt-get install in the cargo run" ;;
+esac
+case "$CARGO_ARGV" in
+  *"--test-threads=1"*) ok "serial: --test-threads=1 kept" ;;
+  *) fail "serial: --test-threads=1 dropped" ;;
+esac
+case "$CARGO_ARGV" in
+  *"cargo test --no-run"*) ok "compile: every target built before the run step" ;;
+  *) fail "compile: no cargo test --no-run (host-bound targets uncompiled)" ;;
+esac
+case "$CARGO_ARGV" in
+  *PIPELINE_GATES_SKIP_TARGETS=nrv_chat_e2e*) ok "scope: host-bound targets named" ;;
+  *) fail "scope: PIPELINE_GATES_SKIP_TARGETS not passed to the container" ;;
+esac
+case "$CARGO_ARGV" in
+  *"rm -rf /work/src/target"*) ok "cleanup: build dir removed inside the test container" ;;
+  *) fail "cleanup: no in-container removal (defers to the host teardown race)" ;;
+esac
+case "$CARGO_ARGV" in
+  *CARGO_HOME=/work/src*) fail "cargo-home: cache inside the wiped clone dir" ;;
+  *CARGO_HOME=*) ok "cargo-home: crate cache outside the wiped clone dir" ;;
+  *) fail "cargo-home: no CARGO_HOME set (redownloads crates every attempt)" ;;
+esac
 
 run_cargo
 if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
@@ -85,6 +132,18 @@ if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit 
 run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" fail-cargo
 if [ "$RC" = 1 ]; then ok "cargo-fail: exit 1"; else fail "cargo-fail: exit $RC"; fi
 if [ -s "$OUT" ]; then fail "cargo-fail: stdout not empty"; else ok "cargo-fail: stdout empty"; fi
+if [ "$(cat "$STATE/calls.log")" = "$(printf 'clone\ncargo\ncleanup')" ]; then
+  ok "cargo-fail: build-dir cleanup still runs"
+else
+  fail "cargo-fail: cleanup missing on the failure path: $(cat "$STATE/calls.log")"
+fi
+CLEAN_ARGV=""
+[ -f "$STATE/cleanup-argv.log" ] && CLEAN_ARGV=$(tr '\n' ' ' <"$STATE/cleanup-argv.log")
+case "$CLEAN_ARGV" in
+  "") fail "cleanup: no cleanup docker call recorded" ;;
+  *".cargo-home"*) fail "cleanup: crate cache would be removed" ;;
+  *) ok "cleanup: crate cache untouched" ;;
+esac
 
 run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" GITHUB_TOKEN="$TOKEN"
 if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
