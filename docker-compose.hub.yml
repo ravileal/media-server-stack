@@ -12,7 +12,7 @@
 
 services:
   hub:
-    image: ${HUB_IMAGE:-nervature:local}
+    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
     command: ["--db", "/data/nervature.db", "--port", "8095", "--retention-days", "30",

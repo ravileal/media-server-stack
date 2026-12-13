@@ -623,7 +623,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 
 | peça | o que é |
 |---|---|
-| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/event-hub:${HUB_VERSION}`, SQLite em `./hub-data`) |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/nervature:local`, SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
 | `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
