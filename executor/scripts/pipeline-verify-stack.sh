@@ -63,6 +63,27 @@ PLAYER_URL="${VERIFY_PLAYER_HEALTH_URL-http://$PROJECT-player:8080/api/health}"
 INGRESS_URL="${VERIFY_INGRESS_URL-http://127.0.0.1:${VERIFY_INGRESS_PORT:-8090}/}"
 INGRESS_ALT_URL="${VERIFY_INGRESS_ALT_URL-http://127.0.0.1:${VERIFY_INGRESS_ALT_PORT:-32562}/}"
 
+# Contexto local de teste (Frente G): os inputs COMPOSE_PROJECT_NAME/
+# NAME_PREFIX do run declaram o projeto do stack de teste. Nesse caso os
+# checks sao so por docker inspect nos containers DELE (nomes via prefixo) e
+# nenhuma URL do anime2 e consultada — DNS entre redes nao resolve a partir
+# do stage local, e mirar o anime2-hub por engano foi o incidente do run 11.
+# Sem esses inputs, tudo abaixo fica exatamente como o legado anime2.
+if [ -n "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}" ]; then
+  PROJECT="$EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME"
+  if [ -n "${EVENT_HUB_INPUT_NAME_PREFIX:-}" ]; then
+    _pfx="$EVENT_HUB_INPUT_NAME_PREFIX"
+    CONTAINERS="${_pfx}hub ${_pfx}anideck ${_pfx}nginx ${_pfx}transmission"
+  else
+    CONTAINERS="$PROJECT-hub-1 $PROJECT-anideck-1 $PROJECT-nginx-1 $PROJECT-transmission-1"
+  fi
+  HUB_URL=""
+  ANIDECK_URL=""
+  PLAYER_URL=""
+  INGRESS_URL=""
+  INGRESS_ALT_URL=""
+fi
+
 # Access link inputs (pipeline stage env wins over the VERIFY_* overrides).
 ACCESS_STACK="${EVENT_HUB_INPUT_STACK:-${VERIFY_STACK:-}}"
 ACCESS_LAN_DOMAIN="${EVENT_HUB_INPUT_LAN_DOMAIN:-${VERIFY_LAN_DOMAIN:-}}"

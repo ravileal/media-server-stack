@@ -68,6 +68,13 @@
           "help": "Compose project name isolating networks/volumes of a test stack; empty derives it from the stack directory."
         },
         {
+          "name": "STACK_DIR",
+          "label": "Sync destination",
+          "kind": "text",
+          "required": false,
+          "help": "Host stack directory the sync-stack promotes generated files into. 'writable-host' resolves to the provision writable clone on the host (isolated local test run); an absolute path is used as-is. Empty keeps the legacy behavior: the environment-provided STACK_DIR (anime2) or a fail-closed refusal - never a silent anime2 default."
+        },
+        {
           "name": "PLEX_CLAIM",
           "label": "Plex claim token",
           "kind": "secret",
@@ -101,6 +108,7 @@
           "env": [
             "EVENT_HUB_ARTIFACT",
             "STACK_DIR",
+            "EVENT_HUB_INPUT_STACK_DIR",
             "PIPELINE_STACK_RENDER_ARGS",
             "PIPELINE_RESTART_SCRIPT"
           ]
@@ -114,7 +122,9 @@
             "EVENT_HUB_ARTIFACT",
             "STACK_DIR",
             "EVENT_HUB_INPUT_STACK",
-            "EVENT_HUB_INPUT_LAN_DOMAIN"
+            "EVENT_HUB_INPUT_LAN_DOMAIN",
+            "EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME",
+            "EVENT_HUB_INPUT_NAME_PREFIX"
           ]
         }
       ],
