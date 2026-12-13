@@ -48,8 +48,15 @@ O operador quer que o nginx gerenciado pelo nerv (`anime2-nginx`, `nginx.generat
 - **Validação:** `nginx -t` nos dois containers; `curl -H 'Host: <nome>'` na 80 para cada rota migrada; `nrv nginx status`; health dos três hubs; `EVENT_HUB_URL:32562` preservado.
 - **Rollback:** restaurar backups dos compose/template/events.json e reaplicar; voltar as portas na ordem inversa.
 
+## Decisões do gestor (builder check, 2026-12-13)
+
+- **`anime2.localhost`:** apontar direto para `anideck:8481` — manter `anime2-nginx:80` viraria proxy para si mesmo (loop) e `hub:9381` está em estado `error`. Custo: o gate 9381 deixa de ser usado por esse nome.
+- **Conflitos de sufixo `2`:** `plex2`/`transmission2`/`hub2` mantêm o destino gerado atual (sandbox anime2); os blocos duplicados do Plex não são copiados. Custo: esses nomes continuam indo para o sandbox, como hoje na 8090.
+- **`default_server`:** o bloco do AniDeck permanece como `default_server` da 80; não copiar o `default_server` do Plex (daria dois defaults e `nginx -t` falharia). `health_url` segue `http://127.0.0.1/health` → 200. Custo: acesso por IP:80 continua abrindo o AniDeck, não o Plex.
+- **Nginx do Plex em 8091:** manter a config atual (cópia inteira) e `32560` como está; não reduzir a plex-only nem versionar. Custo: rotas duplicadas entre os dois nginx, mas preserva quem usa 32560.
+
 ## Deixado ao builder
 
 - Ordem exata dos comandos e quais arquivos são editados manualmente versus renderizados.
-- Se `32560` do Plex acompanha para outra porta ou fica — preferência: manter 32560 como está para não quebrar outros consumers.
 - Nomes exatos a adicionar no mDNS; preferência: união dos aliases migrados que ainda faltam.
+- **Pendente do operador:** destino dos nomes de produção migrados (`plex`, `sonarr`, `qbittorrent`, `seerr`, `jellyfin`, `couple`, `nerv`) — ver pergunta ao operador.
