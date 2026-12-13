@@ -31,8 +31,12 @@
           "label": "Media server stack",
           "kind": "select",
           "required": true,
-          "default": "plex",
-          "options": ["plex", "jellyfin", "headless"]
+          "default": "headless",
+          "options": [
+            { "value": "headless", "label": "AniDeck" },
+            "plex",
+            "jellyfin"
+          ]
         },
         {
           "name": "LAN_DOMAIN",
