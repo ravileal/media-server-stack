@@ -41,7 +41,9 @@ sys.exit(0 if (":81/" in joined or ":32561/" in joined) else 1)
 PYEOF
 cat >"$T/fake-bin/ip" <<'EOF'
 #!/bin/sh
-echo "default via 172.17.0.1 dev eth0 proto docker scope global"
+# A imagem real do executor nao tem iproute2 (verify exit 127 no run 14):
+# simular o comando presente-mas-falho exercita o fallback /proc/net/route.
+exit 127
 EOF
 chmod +x "$T/fake-bin/docker" "$T/fake-bin/curl" "$T/fake-bin/ip"
 export FAKE_STATE="$T"

@@ -116,7 +116,18 @@ fi
 # alcancaveis pelo gateway padrao da rede do stage. Sem .env/porta/gateway,
 # os checks de URL ficam desligados como na Frente G.
 if [ -n "${_verify_local:-}" ] && [ -n "${EXECUTOR_WRITABLE_ROOT:-}" ] && [ -f "$EXECUTOR_WRITABLE_ROOT/.env" ]; then
-  _gw="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
+  _gw=""
+  if command -v ip >/dev/null 2>&1; then
+    _gw="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
+  fi
+  if [ -z "$_gw" ] && [ -r /proc/net/route ]; then
+    # A imagem do executor nao tem iproute2 (verify exit 127 no run 14):
+    # gateway padrao em /proc/net/route (hex little-endian, campo 3).
+    _gwh="$(awk '$2 == "00000000" && $3 != "00000000" {print $3; exit}' /proc/net/route)"
+    if [ -n "$_gwh" ]; then
+      _gw="$((0x${_gwh:6:2})).$((0x${_gwh:4:2})).$((0x${_gwh:2:2})).$((0x${_gwh:0:2}))"
+    fi
+  fi
   _p1="$(sed -n 's/^NGINX_HTTP_PORT=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
   _p2="$(sed -n 's/^NGINX_ALT_PORT=//p' "$EXECUTOR_WRITABLE_ROOT/.env" | head -1)"
   if [ -n "$_gw" ] && [ -n "$_p1" ]; then INGRESS_URL="http://${_gw}:${_p1}/"; fi
