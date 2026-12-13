@@ -78,7 +78,7 @@ export const COMPOSE_FILES = [
 ];
 
 /** Directories copied whole: they are the compose's relative bind sources and the build contexts. */
-const STACK_DIRS = ['nginx', 'translator', 'transmission'];
+const STACK_DIRS = ['nginx', 'translator', 'transmission', 'scripts'];
 
 /** Tool caches inside the bind sources: unreadable to another uid and never used by the stack. */
 const CACHE_SEGMENTS = ['.ruff_cache', '__pycache__', '.pytest_cache', '.mypy_cache', 'node_modules'];

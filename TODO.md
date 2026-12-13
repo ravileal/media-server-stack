@@ -374,3 +374,21 @@ nervature. Review separado do executor-1 antes do merge; sem deploy.
    --namespace media-stack` rc=0 com binario do motor; json.tool limpo.
 2. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA) — prova: hash medido, arvore limpa.
+
+# TODO — fix de raiz do journey: copiar scripts/ (media-stack, frente infra do run source-autotrust-01)
+
+Contrato: despacho do manager id 87 (bloqueio medido no push da spec 4 media, id 78).
+Worktree `~/projects/.worktrees/media-stack-journey-fix`, branch `fix/journey-copy-scripts`
+de `origin/develop` 8c573c4. Review separado do executor-1 antes do merge; sem deploy.
+
+Causa: `copyStack` (scripts/journey-lib/env.mjs) copia so STACK_DIRS
+(nginx/translator/transmission), mas o build do translator usa context='.' e o
+Dockerfile copia `scripts/translate-episode.sh` — faltava na copia; com a imagem
+`translator:latest` ausente o journey falhava no build (cache local mascarava antes).
+
+1. [done] RED: journey com `translator:latest` ausente (tag temporaria de
+   resguardo) falha no COPY — prova: saida literal do ci-local journey.
+2. [done] Fix minimo: incluir `scripts` em STACK_DIRS — prova: mesmo cenario
+   verde apos o fix (build dentro da copia), suites pertinentes verdes.
+3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas, SHA) — prova: hash medido, arvore limpa.
