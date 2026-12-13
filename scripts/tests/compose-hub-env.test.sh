@@ -12,6 +12,9 @@
 # and container target are the SAME absolute path (identity), because the
 # daemon resolves the /scripts bind source on the host while the hub clones
 # inside its own container. A path under /data would break that identity.
+# Boot precedence is flag > env > derived from --db (<db parent>/executor-bootstrap):
+# --db renders /data/nervature.db here, so the derived path would be
+# /data/executor-bootstrap — the explicit env above wins over it in a container.
 # ============================================================
 set -euo pipefail
 
@@ -65,6 +68,19 @@ raise SystemExit(0 if ok else 1)
   ok "bootstrap volume is host==container identity at the bootstrap path"
 else
   fail "bootstrap volume is not host==container identity at the bootstrap path"
+fi
+
+# The --db the env overrides: boot derivation would yield /data/executor-bootstrap,
+# whose host path (<stack>/hub-data/...) breaks the identity pinned above.
+if printf '%s\n' "$OUT" | python3 -c '
+import sys
+lines=sys.stdin.read().splitlines()
+ok=any(l.strip() in ("--db", "- --db") and i+1<len(lines) and lines[i+1].strip().lstrip("- ")=="/data/nervature.db" for i,l in enumerate(lines))
+raise SystemExit(0 if ok else 1)
+'; then
+  ok "hub command --db is /data/nervature.db (env wins over the /data derivation)"
+else
+  fail "hub command --db is not /data/nervature.db"
 fi
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"

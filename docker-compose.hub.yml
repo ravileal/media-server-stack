@@ -171,6 +171,11 @@ services:
       # identidade abaixo); named volume nao serve, o daemon so resolve bind do host.
       # Variavel (nao flag) pelo mesmo motivo do HUB_EXECUTOR_SCRIPTS acima. Ausente no
       # .env, o default absoluto vale nos dois lados sem mudanca nenhuma.
+      # Precedencia no boot do hub: --executor-bootstrap-dir > esta env > derivado do
+      # --db (<pai-do-db>/executor-bootstrap; instalacao nativa sem container usa o
+      # derivado sozinha). Aqui o derivado seria /data/executor-bootstrap, mas /data e'
+      # bind de ./hub-data — no host o path seria <stack>/hub-data/... e a identidade
+      # host==container quebraria; por isso o env explicito + volume identidade vencem.
       - HUB_EXECUTOR_BOOTSTRAP_DIR=${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}
       # deploy (DEPLOY_AUTO=1): parametros do `docker compose` que o command `deploy` roda.
       # DEPLOY_DIR e' o caminho DENTRO do container (o stack inteiro aparece em /stack); o

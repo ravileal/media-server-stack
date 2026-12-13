@@ -423,3 +423,20 @@ legado fora de escopo.
    verde (derivado com/sem barra final, explicito preservado, restore preservado).
 3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
    (diff --stat, saidas literais, SHA) — prova: hash medido, arvore limpa.
+
+# TODO — bootstrap default no compose do hub (media-stack, spec 8 do run source-autotrust-01)
+
+Contrato: spec `8-bootstrap-default.md` parte media-stack, opcao (a) do discovery id 35
+(manager id 111). Worktree `~/projects/.worktrees/media-stack-bootstrap-default`, branch
+`fix/bootstrap-default-compose` de `origin/develop` cd68b06. Sem mudanca funcional no
+compose (env + bind identidade ja existiam); commentario de precedencia + check do --db.
+Commit sem merge ate o motor da spec 8 (a4eac5d, review PASS id 116) estar na develop do
+nervature; review separado do executor-1 depois.
+
+1. [done] `docker-compose.hub.yml`: documentar a precedencia
+   flag > env > derivado-do-db ao lado do env do bootstrap — prova: `docker compose
+   config` rc=0 com env/volume identidade inalterados no render.
+2. [done] `scripts/tests/compose-hub-env.test.sh`: pinar `--db /data/nervature.db`
+   no command renderizado — prova: suite verde (5 checks) nos flavors.
+3. [done] Commit convencional com caminhos explicitos; relatorio ao manager
+   (diff --stat, saidas, SHA) — prova: hash medido, arvore limpa.
