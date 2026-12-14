@@ -152,6 +152,7 @@ run_hub() {
       HUB_DEPLOY_CONTAINER HUB_DEPLOY_STACK_DIR HUB_DEPLOY_DATA_DIR \
       HUB_DEPLOY_EXPECTED_STARTED_AT HUB_DEPLOY_EXPECTED_RESTARTS \
       HUB_DEPLOY_EXPECTED_BINARY_SHA256 HUB_DEPLOY_LEADER_URL \
+      HUB_DEPLOY_MESH_TOKEN HUB_DEPLOY_MESH_TOKEN_FILE \
       HUB_DEPLOY_READY_TRIES HUB_DEPLOY_READY_DELAY HUB_DEPLOY_INITIAL_DELAY
     export FAKE_STATE="$STATE"
     export PIPELINE_DOCKER="$STATE/bin/docker"
@@ -434,6 +435,78 @@ log_empty "$STATE/docker.log" "host-apply: docker untouched on the host path"
 if grep -Fq "argv-marker-do-not-print" "$ERR" "$OUT"; then fail "host-apply: run.sh content leaked to output"; else ok "host-apply: run.sh content never printed"; fi
 snap="$(ls "$W"/backups/hub-deploy-host-*.db 2>/dev/null | head -1)"
 sidecar_ok "$snap" "host-apply: snapshot sidecar matches"
+
+# ---- (g) fleet: publish first, members in step order, leader last ----
+reset_fake
+cat >"$STATE/rollout.json" <<'JSON'
+{"desired":{"version":"v1"},"leader_node_id":"host-node","nodes":[{"node_id":"host-node","name":"host-hub","namespace":"host","role":"leader","suggested_step":90,"drift":"ok","app_version":"v1","public_url":"http://fake-host"},{"node_id":"anime2-node","name":"anime2-hub","namespace":"anime2","role":"member","suggested_step":20,"drift":"ok","app_version":"v1","public_url":"http://fake-anime2"},{"node_id":"plex-node","name":"plex-hub","namespace":"plex","role":"member","suggested_step":10,"drift":"ok","app_version":"v1","public_url":"http://fake-plex"}]}
+JSON
+W="$STATE/cases/fleetok"; mkdir -p "$W/data/backups" "$W/state" "$W/plexstack" "$W/anime2stack" "$W/hoststate"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+printf '#!/bin/sh\nexec "$STATE/nervature-bin" --port 8097 --db x\n' >"$W/hoststate/run.sh"
+printf 'db\n' >"$W/hoststate/nervature.db"
+printf 'new-binary\n' >"$W/nervature-bin.new"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_ANIME2_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/plexstack" \
+  HUB_DEPLOY_ANIME2_STACK_DIR="$W/anime2stack" \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  HUB_DEPLOY_LEADER_URL="http://fake-leader" \
+  HUB_DEPLOY_MESH_TOKEN="sekrit-token-value" \
+  -- fleet v2
+check_rc 0 "fleet-clean"
+contains "$STATE/curl.log" "PUT" "fleet-clean: desired version published (PUT)"
+contains "$STATE/curl.log" '"version":"v2"' "fleet-clean: published payload carries the desired version"
+not_contains "$STATE/curl.log" "sekrit-token-value" "fleet-clean: mesh token never in curl argv"
+not_contains "$ERR" "sekrit-token-value" "fleet-clean: mesh token never in stderr"
+f1="$(line_of "$ERR" "fleet: applying plex")"
+f2="$(line_of "$ERR" "fleet: applying anime2")"
+f3="$(line_of "$ERR" "fleet: applying host")"
+if [ -n "$f1" ] && [ -n "$f2" ] && [ -n "$f3" ] && [ "$f1" -lt "$f2" ] && [ "$f2" -lt "$f3" ]; then
+  ok "fleet-clean: apply order plex<anime2<host (leader last)"
+else
+  fail "fleet-clean: apply order ($f1,$f2,$f3)"
+fi
+p1="$(line_of "$STATE/events.log" "/mesh/release")"
+r1="$(line_of "$STATE/events.log" "docker run")"
+s1="$(line_of "$STATE/events.log" "systemctl")"
+last_run="$(grep -n "docker run" "$STATE/events.log" | tail -1 | cut -d: -f1)"
+if [ -n "$p1" ] && [ -n "$r1" ] && [ "$p1" -lt "$r1" ]; then
+  ok "fleet-clean: publish recorded before the first recreate"
+else
+  fail "fleet-clean: publish/first-recreate order ($p1,$r1)"
+fi
+if [ -n "$s1" ] && [ -n "$last_run" ] && [ "$s1" -gt "$last_run" ]; then
+  ok "fleet-clean: leader (host systemctl restart) after the last container recreate"
+else
+  fail "fleet-clean: leader restart position (systemctl $s1 vs last docker run $last_run)"
+fi
+if grep -Fq "new-binary" "$W/hoststate/nervature-bin"; then ok "fleet-clean: leader binary swapped last"; else fail "fleet-clean: leader binary not swapped"; fi
+
+# ---- (h) fleet drift: exit 11 before publish/apply, nothing touched ----
+reset_fake
+cat >"$STATE/rollout.json" <<'JSON'
+{"desired":{"version":"v1"},"leader_node_id":"host-node","nodes":[{"node_id":"host-node","name":"host-hub","namespace":"host","role":"leader","suggested_step":90,"drift":"ok","app_version":"v1","public_url":"http://fake-host"},{"node_id":"anime2-node","name":"anime2-hub","namespace":"anime2","role":"member","suggested_step":20,"drift":"drift","app_version":"vX","public_url":"http://fake-anime2"}]}
+JSON
+W="$STATE/cases/fleetdrift"; mkdir -p "$W/state"
+run_hub \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_LEADER_URL="http://fake-leader" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- fleet v2
+check_rc 11 "fleet-drift"
+contains "$STATE/curl.log" "/mesh/rollout" "fleet-drift: rollout read first"
+not_contains "$STATE/curl.log" "PUT" "fleet-drift: nothing published"
+not_contains "$STATE/curl.log" "/mesh/release" "fleet-drift: release endpoint never called"
+log_empty "$STATE/docker.log" "fleet-drift: no docker touch"
+log_empty "$STATE/systemctl.log" "fleet-drift: no systemctl touch"
+contains "$ERR" "unexplained drift" "fleet-drift: drift reported on stderr"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

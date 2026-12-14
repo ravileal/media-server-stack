@@ -759,6 +759,116 @@ apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> a
   return 13
 }
 
+map_node() { # map_node <name> <namespace> — prints the instance for a mesh node
+  local name="$1" ns="$2"
+  case "$ns" in
+    host) printf 'host\n'; return 0 ;;
+    anime2) printf 'anime2\n'; return 0 ;;
+    plex) printf 'plex\n'; return 0 ;;
+  esac
+  case "$name" in
+    *anime2*) printf 'anime2\n' ;;
+    *plex*) printf 'plex\n' ;;
+    *host*) printf 'host\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+mesh_token() { # prints the mesh token (env, then file); never logged
+  if [ -n "${HUB_DEPLOY_MESH_TOKEN:-}" ]; then
+    printf '%s' "$HUB_DEPLOY_MESH_TOKEN"
+    return 0
+  fi
+  if [ -n "${HUB_DEPLOY_MESH_TOKEN_FILE:-}" ] && [ -f "$HUB_DEPLOY_MESH_TOKEN_FILE" ]; then
+    cat "$HUB_DEPLOY_MESH_TOKEN_FILE"
+  fi
+  return 0
+}
+
+publish_release() { # publish_release <leader-url> <json-payload> — PUT /mesh/release
+  local leader_url="$1" payload="$2" token="" cfg="" rc=0
+  token="$(mesh_token)"
+  if [ -n "$token" ]; then
+    cfg="$(mktemp "${TMPDIR:-/tmp}/hub-deploy-curlcfg.XXXXXX")" || return 1
+    chmod 600 "$cfg" || { rm -f "$cfg"; return 1; }
+    # The token travels in a 0600 curl config file, never in argv/URL/log.
+    printf 'header = "x-mesh-token: %s"\n' "$token" >"$cfg" || { rm -f "$cfg"; return 1; }
+    "$CURL" -fsS --max-time "$HTTP_TIMEOUT" -K "$cfg" -X PUT \
+      -H 'Content-Type: application/json' -d "$payload" "$leader_url/mesh/release" >/dev/null || rc=$?
+    rm -f "$cfg"
+    return "$rc"
+  fi
+  "$CURL" -fsS --max-time "$HTTP_TIMEOUT" -X PUT \
+    -H 'Content-Type: application/json' -d "$payload" "$leader_url/mesh/release" >/dev/null || return 1
+  return 0
+}
+
+fleet_main() { # fleet_main <desired-version> — publish via mesh, members first, leader last
+  local version="$1"
+  local leader_url="${HUB_DEPLOY_LEADER_URL:-http://127.0.0.1:8097}"
+  log "phase fleet: leader=$leader_url desired=$version"
+  local rollout="" desired_current="" leader_id="" drift_nodes=""
+  rollout="$("$CURL" -fsS --max-time "$HTTP_TIMEOUT" "$leader_url/mesh/rollout" 2>/dev/null)" || {
+    log "fleet: cannot read $leader_url/mesh/rollout"
+    return 1
+  }
+  desired_current="$(printf '%s' "$rollout" | jq -r '.desired.version // ""' 2>/dev/null)" || {
+    log "fleet: cannot parse the rollout response"
+    return 1
+  }
+  leader_id="$(printf '%s' "$rollout" | jq -r '.leader_node_id // ""' 2>/dev/null || true)"
+  # Pre-existing drift against the CURRENT desired version is unexplained:
+  # abort the whole fleet before publishing or applying anything.
+  drift_nodes="$(printf '%s' "$rollout" | jq -r '[.nodes[]? | select(.drift == "drift") | (.name // .node_id // "?")] | join(",")' 2>/dev/null || true)"
+  if [ -n "$desired_current" ] && [ -n "$drift_nodes" ]; then
+    log "fleet: unexplained drift on node(s) $drift_nodes against current desired $desired_current; aborting before publish/apply"
+    return 11
+  fi
+  local rows=""
+  rows="$(printf '%s' "$rollout" | jq -r --arg leader "$leader_id" '
+    [.nodes[]?
+     | {name:(.name//""), ns:(.namespace//""), role:(.role//""), step:(.suggested_step//50),
+        drift:(.drift//""), url:(.public_url//""), node_id:(.node_id//""),
+        is_leader: ((.role == "leader") or ($leader != "" and .node_id == $leader))}]
+    | sort_by([if .is_leader then 1 else 0 end, .step, .name])
+    | .[] | [.name, .ns, .role, (.step | tostring), .drift, .node_id, .url] | join("|")
+  ' 2>/dev/null)" || {
+    log "fleet: cannot parse rollout nodes"
+    return 1
+  }
+  [ -n "$rows" ] || {
+    log "fleet: rollout has no nodes"
+    return 1
+  }
+  local image_ref="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+  local payload=""
+  payload="$(jq -cn --arg version "$version" --arg image "$image_ref" '{version:$version, image:$image}')" || return 1
+  log "fleet: publishing desired version $version via $leader_url/mesh/release"
+  publish_release "$leader_url" "$payload" || {
+    log "fleet: PUT /mesh/release failed; nothing applied"
+    return 1
+  }
+  local name="" ns="" role="" step="" drift="" nodeid="" url="" inst="" rc=0
+  while IFS='|' read -r name ns role step drift nodeid url; do
+    [ -n "${name}${ns}" ] || continue
+    inst="$(map_node "$name" "$ns")" || {
+      log "fleet: cannot map mesh node name=$name namespace=$ns to an instance; aborting fleet"
+      return 1
+    }
+    FLEET_BASE_URL="$url"
+    log "fleet: applying $inst (node $name role $role step $step)"
+    rc=0
+    apply_instance "$inst" || rc=$?
+    FLEET_BASE_URL=""
+    if [ "$rc" -ne 0 ]; then
+      log "fleet: $inst returned $rc; aborting fleet, later nodes untouched"
+      return "$rc"
+    fi
+  done <<<"$rows"
+  log "fleet: all nodes applied, leader last"
+  return 0
+}
+
 usage() {
   {
     printf '%s\n' "usage: hub-deploy.sh <gate|snapshot|apply|rollback|fleet> ..."
@@ -796,8 +906,8 @@ main() {
       fi
       ;;
     fleet)
-      log "phase fleet is not implemented in this build yet"
-      return 64
+      [ -n "$arg" ] || { usage; return 64; }
+      fleet_main "$arg" || rc=$?
       ;;
     *)
       usage
