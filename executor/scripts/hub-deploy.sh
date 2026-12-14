@@ -53,14 +53,15 @@
 # A mismatch aborts BEFORE anything is touched (exit 11).
 #
 # /status contract (gate): the hub must publish exact running counts —
-# "pipelines": {"running": N, ...} and activity runs as a counts object
-# {"running": N} (activity_runs/activities). The legacy list shapes (array
-# of runs/activity lines with last_run.status) are still accepted when the
-# key EXISTS and the entries are objects. Anything else — key missing,
-# unrecognized format, non-numeric or negative/fractional count — is an
-# ERROR (exit 1, fail closed): an absent count is never read as idle.
-# (The legacy dashboard paginates activities and may hide a running run
-# outside the page; that is exactly why the counts contract exists.)
+# "pipelines": {"running": N, ...} (a legacy array of pipeline runs is
+# still accepted for pipelines) and activity runs ONLY as the exact
+# counts object "activity_runs": {"running": N, ...}. The paginated
+# dashboard list "activities" is REFUSED as a counting source: its page
+# (LIMIT 50, oldest slots first) can hide a running run, so counting
+# only the listed objects could prove a false idle — anything but the
+# activity_runs counts object (missing key included) is an ERROR
+# (exit 1, fail closed), never idle. Same for pipelines: key missing,
+# unrecognized format, or non-numeric/negative/fractional count → 1.
 #
 # After-gate boot-log check (plan Task 6): CUT in this front, declared
 # here instead of implemented. The boot logs live on different surfaces
@@ -121,7 +122,7 @@
 # Exit codes (stable):
 #   0   phase(s) ok
 #   1   generic failure (status unreachable/unparseable — including a
-#       missing pipelines/activities count or a non-numeric count, see
+#       missing pipelines/activity_runs count or a non-numeric count, see
 #       the /status contract above; fingerprint or snapshot failed, swap
 #       scheduling failed before anything changed)
 #   10  deferred: pipeline or activity run `running` on the target hub;
@@ -386,11 +387,13 @@ drift_check() { # drift_check — FP_* vs expected (state file, env wins); 0 ok,
 }
 
 # Running-work counts from GET /status — FAIL CLOSED (see the /status
-# contract in the header): a missing pipelines/activities key, an
+# contract in the header): a missing pipelines/activity_runs key, an
 # unrecognized format, or a non-numeric/negative/fractional count makes
-# jq error out and the gate returns 1. Never coerced to idle/0. Accepted
-# shapes, only when the key exists: a counts object {"running": N} or the
-# legacy array of run/activity objects. deliveries is logged only.
+# jq error out and the gate returns 1. Never coerced to idle/0. Pipelines
+# accept a counts object {"running": N} or the legacy array of runs;
+# activities accept ONLY the exact activity_runs counts object — the
+# paginated "activities" list is refused here (count_exact errors on
+# arrays). deliveries is logged only.
 STATUS_COUNTS_JQ='
   def count_running($label; $present; $x):
     if ($present | not) then error("missing \($label)")
@@ -408,15 +411,24 @@ STATUS_COUNTS_JQ='
       elif ($x.running < 0) or (($x.running | floor) != $x.running) then error("\($label).running is not a non-negative integer")
       else $x.running end
     else error("unrecognized \($label) format") end;
+  def count_exact($label; $present; $x):
+    if ($present | not) then error("missing \($label)")
+    elif ($x | type) == "array" then error("\($label) given as a paginated list; exact counts object required")
+    elif ($x | type) == "object" then
+      if ($x | has("running") | not) then error("\($label) counts object has no running key")
+      elif ($x.running | type) != "number" then error("\($label).running is not a number")
+      elif ($x.running < 0) or (($x.running | floor) != $x.running) then error("\($label).running is not a non-negative integer")
+      else $x.running end
+    else error("unrecognized \($label) format") end;
   def pipe_present: ((.pipelines != null) or (.stats.pipelines != null));
   def pipe_src: (.pipelines // .stats.pipelines);
-  def act_present: ((.activity_runs != null) or (.activities != null) or (.stats.activity_runs != null) or (.stats.activities != null));
-  def act_src: (.activity_runs // .stats.activity_runs // .activities // .stats.activities);
+  def act_present: (.activity_runs != null);
+  def act_src: .activity_runs;
   def delivering_count:
     if (.deliveries | type) == "object" and ((.deliveries.delivering // null) | type) == "number" then .deliveries.delivering
     elif (.stats.deliveries | type) == "object" and ((.stats.deliveries.delivering // null) | type) == "number" then .stats.deliveries.delivering
     else -1 end;
-  "\([count_running("pipelines"; pipe_present; pipe_src), count_running("activities"; act_present; act_src), delivering_count] | @tsv)"
+  "\([count_running("pipelines"; pipe_present; pipe_src), count_exact("activity_runs"; act_present; act_src), delivering_count] | @tsv)"
 '
 
 gate_instance() { # gate_instance <instance> — 0 idle, 10 deferred, 11 drift, 1 unreadable, 64 bad instance

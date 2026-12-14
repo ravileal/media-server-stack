@@ -204,7 +204,7 @@ run_hub() {
 
 idle_status() {
   cat >"$STATE/status.json" <<'JSON'
-{"hub":{"version":"1.0.0"},"stats":{"deliveries":{"pending":2}},"deliveries":{"delivering":0},"pipelines":[{"id":1,"status":"succeeded"}],"activities":[{"slug":"poll","status":"active","last_run":{"status":"succeeded"}}]}
+{"hub":{"version":"1.0.0"},"stats":{"deliveries":{"pending":2}},"deliveries":{"delivering":0},"pipelines":{"running":0,"succeeded":1},"activity_runs":{"running":0},"activities":[{"slug":"poll","status":"active","last_run":{"status":"succeeded"}}]}
 JSON
 }
 reset_fake() {
@@ -263,7 +263,7 @@ fi
 # ---- (a) pipeline running in /status -> gate exit 10, docker untouched ----
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"deliveries":{"delivering":1},"pipelines":[{"id":7,"status":"running"}],"activities":[]}
+{"deliveries":{"delivering":1},"pipelines":{"running":1},"activity_runs":{"running":0}}
 JSON
 run_hub -- gate plex
 check_rc 10 "defer-pipeline"
@@ -272,7 +272,7 @@ contains "$STATE/curl.log" "/status" "defer-pipeline: gate read /status"
 
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"deliveries":{},"pipelines":[{"id":7,"status":"queued"}],"activities":[{"slug":"poll","status":"active","last_run":{"status":"running"}}]}
+{"deliveries":{},"pipelines":{"running":0,"queued":1},"activity_runs":{"running":1}}
 JSON
 run_hub -- gate anime2
 check_rc 10 "defer-activity"
@@ -361,7 +361,7 @@ not_contains "$ERR" 'nervature-bin" --port 8097' "snapshot-host: run.sh content 
 # ---- apply deferred: running work propagates exit 10 before snapshot ----
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"deliveries":{},"pipelines":[{"id":9,"status":"running"}],"activities":[]}
+{"deliveries":{},"pipelines":{"running":1},"activity_runs":{"running":0}}
 JSON
 W="$STATE/cases/applydefer"; mkdir -p "$W/state"
 run_hub \
@@ -553,7 +553,7 @@ contains "$ERR" "unexplained drift" "fleet-drift: drift reported on stderr"
 # ---- fail-closed gate: counts-object format of /status ----
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"stats":{"deliveries":{"pending":1}},"pipelines":{"running":0,"succeeded":4},"activities":{"running":0}}
+{"stats":{"deliveries":{"pending":1}},"pipelines":{"running":0,"succeeded":4},"activity_runs":{"running":0}}
 JSON
 run_hub -- gate plex
 check_rc 0 "counts-object-idle"
@@ -561,7 +561,7 @@ contains "$STATE/docker.log" "inspect" "counts-object-idle: gate proceeded to fi
 
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"pipelines":{"running":2,"succeeded":4},"activities":{"running":0}}
+{"pipelines":{"running":2,"succeeded":4},"activity_runs":{"running":0}}
 JSON
 run_hub -- gate plex
 check_rc 10 "counts-object-running"
@@ -586,7 +586,7 @@ contains "$ERR" "cannot parse" "missing-pipelines-key: parse failure reported"
 
 reset_fake
 cat >"$STATE/status.json" <<'JSON'
-{"pipelines":{"running":"soon"},"activities":{"running":0}}
+{"pipelines":{"running":"soon"},"activity_runs":{"running":0}}
 JSON
 run_hub -- gate plex
 check_rc 1 "nonnumeric-running-count"
@@ -772,6 +772,50 @@ check_rc 11 "drift-recheck"
 contains "$STATE/docker.log" "VACUUM INTO" "drift-recheck: snapshot was taken"
 not_contains "$STATE/docker.log" "docker run" "drift-recheck: no swap after the recheck drift"
 contains "$ERR" "drift after snapshot" "drift-recheck: recheck abort reported"
+
+# ---- mixed format: pipelines counts + PAGINATED activities list -> 1 ----
+# The list page shows only succeeded runs; a running run outside the page
+# must never be provable as idle from it. activity_runs counts are the
+# only accepted activities source.
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":0},"activities":[{"slug":"poll","status":"active","last_run":{"status":"succeeded"}}]}
+JSON
+run_hub -- gate plex
+check_rc 1 "mixed-paginated-activities"
+log_empty "$STATE/docker.log" "mixed-paginated-activities: docker untouched (list never proves idle)"
+contains "$ERR" "cannot parse" "mixed-paginated-activities: parse failure reported"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":-1},"activity_runs":{"running":0}}
+JSON
+run_hub -- gate plex
+check_rc 1 "negative-running-count"
+log_empty "$STATE/docker.log" "negative-running-count: docker untouched"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":0},"activity_runs":{"running":0.5}}
+JSON
+run_hub -- gate plex
+check_rc 1 "fractional-running-count"
+log_empty "$STATE/docker.log" "fractional-running-count: docker untouched"
+
+# ---- fleet without EXPECT_IMAGE: exit 64 before publish ----
+reset_fake
+cat >"$STATE/rollout.json" <<'JSON'
+{"desired":{"version":"v1"},"leader_node_id":"host-node","nodes":[{"node_id":"host-node","name":"host-hub","namespace":"host","role":"leader","suggested_step":90,"drift":"ok","app_version":"v1","public_url":"http://fake-host"},{"node_id":"plex-node","name":"plex-hub","namespace":"plex","role":"member","suggested_step":10,"drift":"ok","app_version":"v1","public_url":"http://fake-plex"}]}
+JSON
+W="$STATE/cases/fleetnoexpect"; mkdir -p "$W/state"
+run_hub \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_LEADER_URL="http://fake-leader" \
+  -- fleet v2
+check_rc 64 "fleet-no-expect-image"
+contains "$ERR" "required to apply container node" "fleet-no-expect-image: usage error named before publish"
+not_contains "$STATE/curl.log" "PUT" "fleet-no-expect-image: nothing published"
+log_empty "$STATE/docker.log" "fleet-no-expect-image: no docker touch"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
