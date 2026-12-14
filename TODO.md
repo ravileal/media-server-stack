@@ -599,4 +599,6 @@ Spec (nervature): `docs/superpowers/specs/2026-12-14-hub-smooth-deploy-design.md
 Plano (nervature): `docs/superpowers/plans/2026-12-14-hub-smooth-deploy.md`
 
 HD-M1. [in progress] Tasks 4–7 do plano — `stop_grace_period: 90s` no compose hub, `hub-deploy.sh` (gate/snapshot/troca/rollback/fleet) + `hub-deploy.test.sh` com fakes. Prova pendente: contagens do harness medidas pelo gestor no gate final; nada compilado/executado em producao.
+    - [done] Task 4 (media-stack) — `stop_grace_period: 90s` no serviço `hub` de `docker-compose.hub.yml`, nenhuma outra mudança no compose — prova: pendente gate do gestor (executor não executou harness nem suíte; conferência textual do contrato fica para o `hub-deploy.test.sh` da Task 5 e para o reviewer).
+    - [in progress] Tasks 5–7 — `hub-deploy.sh` + `hub-deploy.test.sh` com fakes (gate/snapshot/apply/rollback/fleet).
 HD-M2. [pending] Fechamento do repo: reviewer separado por task; suites existentes nao quebradas.

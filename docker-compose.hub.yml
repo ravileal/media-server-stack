@@ -15,6 +15,7 @@ services:
     image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
+    stop_grace_period: 90s
     command: ["--db", "/data/nervature.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
