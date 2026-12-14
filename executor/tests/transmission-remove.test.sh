@@ -385,6 +385,76 @@ else
 fi
 IN_PLACE_MODE=0
 
+# ---------- 9c. R1: remove + torrent_delete_data:false drops only the entry ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\",\"torrent_delete_data\":false}"
+expect_rc 0 "R1 remove + torrent_delete_data=false -> exit 0"
+expect_log "removed: \"[BD_Subs] Yagate Kimi ni Naru (S01) [1080p]\" ($HASH)" "R1 log names the removed torrent"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "false" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
+  pass "R1 sends exactly delete-local-data=false for the event hash"
+else
+  fail "R1 payload wrong (expected delete-local-data=false): $LAST"
+fi
+expect_method_calls torrent-remove 1 "R1 sends exactly one torrent-remove"
+expect_method_calls torrent-set 0 "R1 sends no torrent-set"
+
+# ---------- 9d. R2: remove + torrent_delete_data:true deletes the payload ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\",\"torrent_delete_data\":true}"
+expect_rc 0 "R2 remove + torrent_delete_data=true -> exit 0"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "true" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments.ids[0]')" = "$HASH" ]; then
+  pass "R2 sends exactly delete-local-data=true for the event hash"
+else
+  fail "R2 payload wrong (expected delete-local-data=true): $LAST"
+fi
+expect_method_calls torrent-set 0 "R2 sends no torrent-set"
+
+# ---------- 9e. R3: field absent (or null) keeps the current behaviour, incl. in-place ----------
+IN_PLACE_MODE=1
+run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\"}"
+expect_rc 0 "R3 absent field + in-place remove -> exit 0"
+expect_log "in-place: keeping data" "R3 absent field + in-place logs that the data stays"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.method')" = "torrent-remove" ] \
+   && [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "false" ]; then
+  pass "R3 absent field + in-place sends delete-local-data=false"
+else
+  fail "R3 absent field + in-place payload wrong: $LAST"
+fi
+IN_PLACE_MODE=0
+run present "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\",\"torrent_delete_data\":null}"
+expect_rc 0 "R3 null field remove -> exit 0"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "true" ]; then
+  pass "R3 null field is treated as absent (delete-local-data=true outside in-place)"
+else
+  fail "R3 null field payload wrong (expected true): $LAST"
+fi
+
+# ---------- 9f. in-place exception wins over an explicit true ----------
+IN_PLACE_MODE=1
+run present "{\"event\":\"EpisodeFileDelete\",\"info_hash\":\"$HASH\",\"torrent_action\":\"remove\",\"torrent_delete_data\":true}"
+expect_rc 0 "in-place + torrent_delete_data=true -> exit 0"
+expect_log "in-place: keeping data" "in-place + true logs that the data stays"
+LAST=$(tail -1 "$STATE/requests.jsonl")
+if [ "$(printf '%s' "$LAST" | jq -r '.arguments["delete-local-data"]')" = "false" ]; then
+  pass "in-place overrides explicit true (delete-local-data=false)"
+else
+  fail "in-place + true payload wrong (expected false): $LAST"
+fi
+IN_PLACE_MODE=0
+
+# ---------- 9g. R4: keep ignores the field — deselects only, never removes ----------
+run present "{\"event\":\"EpisodeFileDelete\",\"path\":\"$DELETE_PATH\",\"info_hash\":\"$HASH\",\"torrent_action\":\"keep\",\"torrent_delete_data\":true}"
+expect_rc 0 "R4 keep + torrent_delete_data=true -> exit 0"
+expect_log "kept: " "R4 keep still only unselects the file"
+expect_method_calls torrent-set 1 "R4 keep sends exactly one torrent-set"
+expect_method_calls torrent-remove 0 "R4 keep never sends torrent-remove"
+
 # ---------- 10. field absent = remove (old queued events) ----------
 run present "{\"event\":\"EpisodeFileDelete\",\"title\":\"Yagate Kimi ni Naru\",\"season\":1,\"episodes\":[3],\"path\":\"/animes/x.mkv\",\"info_hash\":\"$HASH\"}"
 expect_rc 0 "absent torrent_action -> exit 0"

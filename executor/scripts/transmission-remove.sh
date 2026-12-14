@@ -19,9 +19,14 @@
 #   remove — no library file of that torrent remains: `torrent-remove` with
 #            `delete-local-data: true`, so the payload directory goes too. The
 #            api only sends this when the last episode of the pack is gone.
+#            An explicit boolean `torrent_delete_data` in the event overrides
+#            that default: `false` only drops the torrent entry (no pack file
+#            is touched — the api already unlinked the deleted episode), `true`
+#            deletes the payload. Absent (or null) keeps the behaviour above.
 #            With ANIME_INPLACE=1 the payload IS the library file (the torrent
 #            downloaded straight into the series folder), so the remove keeps
-#            the data (`delete-local-data: false`) and only drops the torrent.
+#            the data (`delete-local-data: false`) and only drops the torrent,
+#            even when `torrent_delete_data` is `true`.
 #            ANIME_INPLACE defaults to 0 (the old contract) and is set by setup.sh.
 #
 # Field absent (events queued before the change) means `remove`, which is exactly
@@ -29,7 +34,8 @@
 #
 # Input: EVENT_HUB_EVENT (JSON) with `info_hash` (lower-case 40 hex, `null` when
 #        the event came from Sonarr's EpisodeFileDelete — that payload has no hash),
-#        `torrent_action` (`keep`|`remove`) and, for `keep`, `path` (library path).
+#        `torrent_action` (`keep`|`remove`), the optional boolean
+#        `torrent_delete_data` (remove mode only) and, for `keep`, `path` (library path).
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
@@ -102,9 +108,13 @@ TORRENT_FIELDS_REMOVE='["id","name","hashString","downloadDir"]'
 TORRENT_FIELDS_KEEP='["id","name","hashString","downloadDir","files","fileStats"]'
 # In-place (ANIME_INPLACE=1): the torrent's payload is the final library file, so
 # removing the torrent must not delete it. Default 0 keeps the old behaviour.
+# DELETE_LOCAL_DATA is the env-derived default; IN_PLACE_ACTIVE is kept apart so
+# the remove path can tell an in-place `false` apart from an explicit
+# `torrent_delete_data: false` when logging.
 DELETE_LOCAL_DATA=true
+IN_PLACE_ACTIVE=false
 case "$(printf '%s' "${ANIME_INPLACE:-0}" | tr 'A-Z' 'a-z')" in
-  1|true|yes) DELETE_LOCAL_DATA=false ;;
+  1|true|yes) DELETE_LOCAL_DATA=false; IN_PLACE_ACTIVE=true ;;
 esac
 
 # ---------- event ----------
@@ -310,14 +320,24 @@ if [ "$ACTION" = keep ]; then
 fi
 
 # ---------- remove ----------
-# delete-local-data=true: the api only sends `remove` when no library file of this
-# torrent is left, so the payload directory goes with it (see the header).
-# In-place mode flips it to false: the payload is the library file itself, and
-# dropping the torrent must leave it on disk.
-if [ "$DELETE_LOCAL_DATA" = false ]; then
+# delete-local-data defaults to true (the env-derived DELETE_LOCAL_DATA above):
+# the api sends `remove` when no library file of this torrent is left, so the
+# payload directory goes with it (see the header). An explicit boolean
+# `torrent_delete_data` decides instead — `false` drops only the torrent entry
+# and touches no pack file; `true` deletes the payload. Absent or null (events
+# queued before the field existed) keeps the env-derived default. In-place
+# mode wins over all of it: the payload is the library file itself, so it is
+# flipped to false and dropping the torrent leaves it on disk.
+EFFECTIVE_DELETE_LOCAL_DATA=$DELETE_LOCAL_DATA
+EXPLICIT_DELETE_DATA=$(printf '%s' "$EVENT_JSON" | jq -r 'if .torrent_delete_data == true then "true" elif .torrent_delete_data == false then "false" else "" end' 2>/dev/null || true)
+case "$EXPLICIT_DELETE_DATA" in
+  true|false) EFFECTIVE_DELETE_LOCAL_DATA=$EXPLICIT_DELETE_DATA ;;
+esac
+if [ "$IN_PLACE_ACTIVE" = true ]; then
+  EFFECTIVE_DELETE_LOCAL_DATA=false
   log "in-place: keeping data — \"$name\" ($INFO_HASH) stays on disk in dir=$dir (event=${EVENT_HUB_EVENT_ID:-?})"
 fi
-remove_body=$(jq -nc --arg hash "$INFO_HASH" --argjson del "$DELETE_LOCAL_DATA" \
+remove_body=$(jq -nc --arg hash "$INFO_HASH" --argjson del "$EFFECTIVE_DELETE_LOCAL_DATA" \
   '{method:"torrent-remove",arguments:{ids:[$hash],"delete-local-data":$del}}')
 remove_json=$(rpc "$remove_body") || exit 1
 remove_result=$(printf '%s' "$remove_json" | jq -r '.result // empty' 2>/dev/null || true)

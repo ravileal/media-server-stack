@@ -764,3 +764,11 @@ PERU1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-realu
      `provision-e2e` **184/0**, `provision-yaml` **67/0**, lane config-only
      **33/0** binds=13, `bash -n` e `git diff --check` limpos.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
+
+## RD — transmission-remove respeita torrent_delete_data (em andamento)
+
+Problema medido: no modo remove o executor apaga torrent + dados do pack inteiro; delete de um ep deve apagar só a entrada (delete-local-data=false) quando o evento diz torrent_delete_data=false, e só apagar dados na limpeza de série inteira (true). Spec: spec/24-transmission-remove-keep-data.md. Branch fix/transmission-remove-keep-data, base develop 598d787. Sem push/merge/deploy sem ok explícito.
+
+- [done] RD1: delete-local-data dirigido pelo campo (ausente = comportamento atual) — prova: RED contra o script atual `bash executor/tests/transmission-remove.test.sh` EXIT=1, `1 of 106 case(s) failed`, única falha `R1 payload wrong (expected delete-local-data=false)` com `delete-local-data: true` no fake; GREEN depois do fix `all 106 cases ok` EXIT=0 em 2 rodadas (R1 `false` exato + sem `torrent-set`; R2 `true` exato; R3 ausente/null = default atual incl. in-place; in-place vence `true` explícito; R4 `keep`+`true` só deseleciona, 0 `torrent-remove`)
+- [done] RD2: suites do executor sem regressao — prova: antes/depois medidas — `transmission-remove.test.sh` 86/86 → 106/106 (86 basais intactos + 20 checks novos), `episode-files.test.sh` 20/20 → 20/20 EXIT=0, `transmission-add.test.sh` 50/51 → 50/51 EXIT=1 com a mesma falha pré-existente única nomeada (`already-added: torrent-set carries the flow label and the hash`), sem piora; `bash -n` nos 2 arquivos limpo, `git diff --check` limpo
+- [done] RD3: revisao separada + suite do repo pelo gestor + commit local — prova: reviewer APPROVE (R1-R5/ban-list/TODO medidos por ele, RED reproduzido contra script base); transmission-remove re-rodado pelo gestor 106/106 rc=0; episode-files 20/20 e transmission-add 50/51 (mesma falha pre-existente da base) conferidos pelo reviewer; commit local na branch com caminhos explicitos (sem push/merge/deploy)
