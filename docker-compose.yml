@@ -129,3 +129,10 @@ services:
 networks:
   media_net:
     driver: bridge
+    # Subnet explicita: sem IPAM o Docker sorteia um /20 qualquer (o run 32 pegou
+    # 192.168.48.0/20) e o whitelist do transmission, gerado com `172.*`, barra o
+    # RPC com 403 — o download nunca entra. O engine injeta MEDIA_NET_SUBNET por
+    # run; sem a variavel o default mantem o comportamento do uso manual/setup.
+    ipam:
+      config:
+        - subnet: ${MEDIA_NET_SUBNET:-172.31.0.0/24}

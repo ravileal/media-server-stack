@@ -690,3 +690,33 @@ PIM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-image-only
      prova lane verde + dir vazio no run. Depois: provision-yaml **67/0**, provision-e2e
      **125/0** (RED sem o `rm -rf`: 125/3), lane anideck **32/0**, binds 13.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
+
+# Frente provision-subnet (branch `feat/provision-subnet`, worktree `.worktrees/media-provision-subnet`) — media_net parametrizável
+
+PSNM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-subnet.md`.
+   - [x] Step 1 (done): IPAM `MEDIA_NET_SUBNET` no compose + overlays.
+     `docker-compose.yml` e `docker-compose.jellyfin.yml` (a base do flavor jellyfin, que
+     troca o arquivo base) declaram `ipam.config[0].subnet: ${MEDIA_NET_SUBNET:-172.31.0.0/24}`;
+     os demais composes do repo só citam `media_net` em `services` (merge não conflita).
+     Prova: `docker compose config` dos três filesets do manifesto, setada
+     (172.16.77.0/24) e não-setada (default 172.31.0.0/24), rc=0 nas seis combinações;
+     `setup.sh` intocado (`bash -n` limpo).
+   - [x] Step 2 (done): lane injeta subnet de teste e asserta no config resolvido.
+     A lane mede as subnets ocupadas no host e injeta uma `/24` livre dentro de
+     `172.16..172.31` (o `172.*` do whitelist) como `MEDIA_NET_SUBNET` no `.env` mínimo;
+     o assert exige a subnet exata na `media_net` e nenhuma extra, mais o nome
+     `${PROJECT}_media_net`. Prova: lane anideck **33/0** (172.16.0.0/24), jellyfin
+     **31/0**, binds 13/14 inalterados.
+   - [x] Step 3 (done): contratos verdes medidos, commit explícito, report.
+     provision-e2e **141/0** (RED medido na árvore do base: 141/16, só os 16 checks novos),
+     provision-yaml **67/0**, lane **33/0 / 31/0 / 31/0** nos flavors anideck/plex/jellyfin
+     com binds 13/15/14 inalterados, `docker compose config` rc=0 nos três flavors com e sem
+     `MEDIA_NET_SUBNET`, `bash -n` e `git diff --check` limpos.
+     Report em `.superpowers/sdd/provision-subnet/report.md`. Sem push/merge/deploy.
+   - [x] Fix round 1 (done): fail-closed na alocação da subnet.
+     `docker network ls`/`inspect` deixam de engolir falha (e subnet não-parseável deixa de ser
+     ignorada): cada etapa aborta nomeada antes de alocar qualquer `/24`. Prova: contrato
+     **145/0** com 4 checks novos (RED na árvore sem o fix: 145/4 — só os 4 novos), stubs provam
+     que a lane para antes do `compose config` e do resumo; provision-yaml **67/0**, lane
+     **33/0 / 31/0 / 31/0** com binds 13/15/14.
+   - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
