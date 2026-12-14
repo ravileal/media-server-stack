@@ -592,3 +592,11 @@ PY1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-yaml.md`.
    - [x] Step 2 (done): `provision.yaml` criado e `nerv.json` enxuto — prova: contrato 40/40 (Step 3 mede o verde final); `provision.yaml` com inputs/perfis/execution/environments/stages builtin e `nerv.json` sem os 5 inputs derivados, identidade/`executor_source`/timeouts preservados.
    - [x] Step 3 (done): contrato verde, `git diff --check`, commit explícito e report — prova: `bash scripts/tests/provision-yaml.test.sh` exit 0 `CHECKS=40 FAILS=0`; `python3 -m json.tool nerv.json` exit 0; `git diff --check` exit 0; relatório em `.superpowers/sdd/provision-yaml/report.md` (RED 39/25 exit 1 → GREEN 40/0; cargo/docker não executados por restrição do operador).
    - BAN-LIST: push/merge/deploy, nervature, `.sh` de provisionamento, `/opt/stacks`, `.env`, token, imagens `hub-executor:*`, subagents.
+
+# Frente hub-smooth-deploy (branch `feat/hub-smooth-deploy`, base `6a1cfcf`, worktree `.worktrees/media-stack-hub-smooth-deploy`)
+
+Spec (nervature): `docs/superpowers/specs/2026-12-14-hub-smooth-deploy-design.md`
+Plano (nervature): `docs/superpowers/plans/2026-12-14-hub-smooth-deploy.md`
+
+HD-M1. [in progress] Tasks 4–7 do plano — `stop_grace_period: 90s` no compose hub, `hub-deploy.sh` (gate/snapshot/troca/rollback/fleet) + `hub-deploy.test.sh` com fakes. Prova pendente: contagens do harness medidas pelo gestor no gate final; nada compilado/executado em producao.
+HD-M2. [pending] Fechamento do repo: reviewer separado por task; suites existentes nao quebradas.
