@@ -50,7 +50,11 @@
 #                            a costura do RED nomeado (teste de contrato).
 #   E2E_PROVISION_KEEP=1     derruba os containers mas mantem o temp p/ inspecao.
 #   E2E_PROVISION_TMP=<dir>  pai do tempdir (default ${TMPDIR:-/tmp}).
-#   ANIME_IMAGE/ANIME_DIR/HUB_IMAGE  repassados ao .env minimo, como no setup.
+#   HUB_IMAGE                repassado ao .env minimo, como no setup.
+#   ANIME_IMAGE/ANIME_DIR    NAO vem do ambiente: o flavor anideck sobe pela
+#                            imagem publicada do provision.yaml e o `context` do
+#                            build aponta para um diretorio vazio DA COPIA — a
+#                            lane nao depende (nem cita) o checkout do host.
 #
 # Ban-list: nunca /opt/stacks, projeto anime2, portas de producao, MEDIA_DIR
 # real ou imagens hub-executor:* — tudo em tempdir com projeto pe2e-<id>.
@@ -183,15 +187,20 @@ print("PROFILE_STACK=" + field("stack_flavor"))
 print("PROFILE_NGINX_BASE=" + field("nginx_base"))
 print("PROFILE_ANIME=" + ("1" if prof.get("anime") is True else "0"))
 print("PROFILE_FILES=" + " ".join(files))
+image = prof.get("image")
+if image is not None and (not isinstance(image, str) or not image):
+    sys.exit(f"perfil '{name}': campo 'image' presente mas vazio em {path}")
+print("PROFILE_IMAGE=" + (image or ""))
 PY
 ) || { echo "FAIL - leitura do perfil '$E2E_FLAVOR' em $MANIFEST falhou (motivo acima)" >&2; exit 1; }
-STACK_FLAVOR=""; NGINX_BASE=""; PROFILE_ANIME=""; PROFILE_FILES=""
+STACK_FLAVOR=""; NGINX_BASE=""; PROFILE_ANIME=""; PROFILE_FILES=""; PROFILE_IMAGE=""
 while IFS='=' read -r _k _v; do
   case "$_k" in
     PROFILE_STACK) STACK_FLAVOR="$_v" ;;
     PROFILE_NGINX_BASE) NGINX_BASE="$_v" ;;
     PROFILE_ANIME) PROFILE_ANIME="$_v" ;;
     PROFILE_FILES) PROFILE_FILES="$_v" ;;
+    PROFILE_IMAGE) PROFILE_IMAGE="$_v" ;;
   esac
 done <<< "$_MANIFEST_OUT"
 unset _MANIFEST_OUT _k _v
@@ -224,6 +233,26 @@ if [ "$ANIME_FLAVOR" = "1" ]; then
   EVENTS_EXTRA=(--with anideck --anime --without sonarr)
 else
   EVENTS_EXTRA=()
+fi
+
+# Image-only: com anime=true o app sobe pela imagem publicada do manifesto,
+# nunca do checkout local do AniDeck nem de build de fonte. Sem `image` no
+# perfil a lane reprova nomeando antes do temp; com ela, o `context` do build
+# e' derivado do compose para provar que o checkout do host nao entra.
+ANIME_IMAGE_LANE="$PROFILE_IMAGE"
+ANIME_SRC_HOST=""
+if [ "$ANIME_FLAVOR" = "1" ]; then
+  [ -n "$ANIME_IMAGE_LANE" ] || {
+    echo "FAIL - manifesto: perfil '$E2E_FLAVOR' sem o campo 'image' (a lane image-only sobe o app pela imagem publicada, nunca buildando fonte)" >&2
+    exit 1
+  }
+  # Default do context do build lido do PROPRIO compose (fonte unica, sem
+  # segunda copia do valor): e' o checkout do host que o render nao pode citar.
+  ANIME_SRC_HOST=$(sed -n 's|.*context:[[:space:]]*\${ANIME_DIR:-\(.*\)}.*|\1|p' "$ROOT/docker-compose.anime.yml" 2>/dev/null | head -n 1)
+  [ -n "$ANIME_SRC_HOST" ] || {
+    echo "FAIL - nao derivei o context default de $ROOT/docker-compose.anime.yml: a lane precisa dele p/ provar que o checkout do host nao entra" >&2
+    exit 1
+  }
 fi
 
 RUN_ID="pe2e-$(date +%s)-$$-${RANDOM}"
@@ -293,6 +322,7 @@ log "== E2E provision (dominio media-stack) em $RUN_DIR"
 log "  projeto=$PROJECT perfil=$E2E_FLAVOR stack=$STACK_FLAVOR vpn=$VPN_FLAVOR portas: nginx=$HTTP_PORT/$ALT_PORT media=$MEDIA_PORT_LANE"
 log "  fileset do manifesto: $PROFILE_FILES + docker-compose.nginx-conf.yml$([ "$VPN_FLAVOR" = "gluetun" ] && echo ' + vpn-gluetun/netns')"
 log "  nginx_base: $NGINX_BASE"
+log "  imagem do anideck: ${ANIME_IMAGE_LANE:-nenhuma (flavor sem app buildavel; nada de build de fonte)}"
 log "  disco livre em $TMP_PARENT: ${DISK_AVAIL_KB} KiB (piso ${MIN_DISK_KB} KiB)"
 log "  base: $ROOT (leitura; a copia e' o alvo de toda escrita)"
 
@@ -381,8 +411,6 @@ PLEX_PORT=$MEDIA_PORT_LANE
 JELLYFIN_HTTP_PORT=$MEDIA_PORT_LANE
 JELLYFIN_PORT=8096
 COMPOSE_FILE=$COMPOSE_FILE_LANE
-ANIME_IMAGE=${ANIME_IMAGE:-anideck-api:local}
-ANIME_DIR=${ANIME_DIR:-$HOME/projects/AniDeck}
 ANIME_DATA=$STACK_DIR/anime-data
 ANIME_INPLACE=1
 ANIME_INDEXERS=nyaa,tokyotosho
@@ -401,6 +429,17 @@ VPN=$VPN_FLAVOR
 VPN_CONF=vpn/warp.conf
 VPN_CONF_FILE=/vpn/warp.conf
 EOF
+
+# Image-only do anideck: a imagem vem do manifesto e o context do build aponta
+# para um diretorio vazio DENTRO da copia — nenhum caminho do checkout do host
+# entra no .env nem no render, e o `up` sem `--build` puxa a imagem publicada.
+if [ "$ANIME_FLAVOR" = "1" ]; then
+  mkdir -p "$STACK_DIR/anime-src" || die "mkdir do context vazio do anideck na copia"
+  cat >> "$STACK_DIR/.env" <<EOF
+ANIME_IMAGE=$ANIME_IMAGE_LANE
+ANIME_DIR=$STACK_DIR/anime-src
+EOF
+fi
 
 # Fileset do flavor: base declarada no manifesto, nginx-conf sempre por ultimo
 # (o COMPOSE_ARGS foi montado acima, na mesma ordem do .env).
@@ -638,6 +677,48 @@ PY
     [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
   fi
   unset _expected_svcs _svc_out _obs_svcs
+
+  # Image-only: a imagem resolvida do anideck tem de ser EXATAMENTE a do
+  # manifesto e o render nao pode citar o checkout do host (nem como context de
+  # build). Nos flavors sem app buildavel nao pode existir service anideck.
+  _image_out=$(python3 - "$RENDERED" "$ANIME_IMAGE_LANE" "$ANIME_SRC_HOST" "$E2E_FLAVOR" <<'PY'
+import json, sys
+rendered, want, host, flavor = sys.argv[1:5]
+data = json.load(open(rendered))
+svc = (data.get("services") or {}).get("anideck")
+problems, observed = [], ""
+if want:
+    if not isinstance(svc, dict):
+        problems.append(f"DIVERGE service anideck ausente no flavor {flavor} (o manifesto declara image)")
+    else:
+        observed = svc.get("image") or ""
+        if observed != want:
+            problems.append(f"DIVERGE imagem do anideck esperado {want} observado {observed or '?'}")
+        ctx = ((svc.get("build") or {}).get("context") or "")
+        if host and (ctx == host or ctx.startswith(host.rstrip("/") + "/")):
+            problems.append(f"DIVERGE build.context do anideck no checkout do host: {ctx}")
+elif isinstance(svc, dict):
+    problems.append(f"DIVERGE service anideck no flavor {flavor} sem 'image' no manifesto (a lane nao builda de fonte)")
+if host and host in json.dumps(data):
+    problems.append(f"DIVERGE render do compose cita o checkout do host: {host}")
+print("IMAGE=" + observed)
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+)
+  _irc=$?
+  if [ "$_irc" = "0" ]; then
+    if [ -n "$ANIME_IMAGE_LANE" ]; then
+      ok "imagem do anideck == manifesto ($ANIME_IMAGE_LANE) e render sem o checkout do host"
+    else
+      ok "flavor $E2E_FLAVOR sem service anideck e render sem o checkout do host (image-only)"
+    fi
+  else
+    fail "imagem/checkout do anideck divergem do contrato image-only:"
+    printf '%s\n' "$_image_out" | grep '^DIVERGE' >&2 || true
+  fi
+  unset _image_out _irc
 
   # Lista PINADA dos binds do fileset DE CADA FLAVOR (path relativo ao run +
   # tipo + multiplicidade entre services, derivada do fileset declarado no

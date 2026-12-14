@@ -58,6 +58,7 @@ for needle in \
   'E2E_FLAVOR' 'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
   'E2E_WARP_CONF_FIXTURE' \
   'provision.yaml' 'compose_files' 'stack_flavor' 'nginx_base' \
+  'PROFILE_IMAGE' 'ANIME_SRC_HOST' 'imagem do anideck' 'checkout do host' 'anime-src' \
   '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
@@ -67,9 +68,11 @@ for needle in \
 done
 # O fileset/--stack/conf base vem do manifesto: a lane nao pode redigitar a
 # lista antiga (nem o render do player, que nao esta no fileset declarado).
+# Image-only: ANIME_IMAGE vem do manifesto e o checkout do host nunca entra.
 for absent in 'docker-compose.translator.yml' 'docker-compose.player.yml' \
-  'docker-compose.ffmpeg.yml' 'player-render-conf.py'; do
-  check_absent "$LANE" "$absent" "lane nao redigita o fileset: $absent"
+  'docker-compose.ffmpeg.yml' 'player-render-conf.py' \
+  'ANIME_DIR=${ANIME_DIR:-' 'projects/AniDeck' 'anideck-api:local'; do
+  check_absent "$LANE" "$absent" "lane nao depende do checkout/fonte do AniDeck: $absent"
 done
 check_contains "$GUARD_LIB" 'realpath -m' "lib da guarda canonicaliza com realpath -m"
 
@@ -310,14 +313,65 @@ else
   fail "servico extra no fileset: lane tinha de reprovar nomeando esperado x observado (rc=$RC)"
 fi
 drop_copy
+# --- 4i/4j. RED do contrato image-only do anideck -----------------------------
+# Manifesto sem o campo `image`: a lane nao pode cair no checkout/build de fonte.
+make_copy
+python3 - "$COPY_DIR/provision.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+lines = [l for l in open(path, encoding="utf-8")
+         if not l.lstrip().startswith("image: ghcr.io/ravileal/anideck-api:latest")]
+open(path, "w", encoding="utf-8").writelines(lines)
+PY
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q "perfil 'anideck' sem o campo 'image'"; then
+  ok "manifesto sem image do anideck: lane reprova nomeando o campo (rc=$RC)"
+else
+  fail "manifesto sem image do anideck: lane tinha de reprovar nomeando 'image' (rc=$RC)"
+fi
+drop_copy
+
+# Compose com tag local fixa em vez da variavel: o render diverge do manifesto
+# e a lane reprova nomeando esperado x observado (a assertiva nao e' tautologica).
+make_copy
+python3 - "$COPY_DIR/docker-compose.anime.yml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = "image: ${ANIME_IMAGE:-anideck-api:local}"
+if old not in text:
+    sys.exit("compose da copia sem a imagem do anideck na forma esperada")
+open(path, "w", encoding="utf-8").write(text.replace(old, "image: anideck-api:local", 1))
+PY
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE imagem do anideck esperado ghcr.io/ravileal/anideck-api:latest observado anideck-api:local'; then
+  ok "compose com tag local: lane reprova nomeando a imagem esperada x observada (rc=$RC)"
+else
+  fail "compose com tag local: lane tinha de reprovar nomeando DIVERGE imagem do anideck (rc=$RC)"
+fi
+drop_copy
+
 unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
-green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos>
-  local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" out rc
+green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos> [<imagem do anideck>]
+  local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" img="${6:-}" out rc
   out=$(E2E_FLAVOR="$f" E2E_NO_VPN=1 bash "$LANE" 2>&1); rc=$?
   if [ "$rc" = "0" ]; then ok "GREEN config-only exit 0 (flavor $f)"
   else fail "GREEN config-only exit 0 (flavor $f, veio rc=$rc)"; fi
+  if [ -n "$img" ]; then
+    if printf '%s' "$out" | grep -qF "imagem do anideck == manifesto ($img) e render sem o checkout do host"; then
+      ok "GREEN flavor $f: imagem do anideck == manifesto ($img), render sem o checkout do host"
+    else
+      fail "GREEN flavor $f: esperado 'imagem do anideck == manifesto ($img)' (veio: $(printf '%s' "$out" | grep 'imagem do anideck' || echo nenhum))"
+    fi
+  else
+    if printf '%s' "$out" | grep -qF "flavor $f sem service anideck e render sem o checkout do host"; then
+      ok "GREEN flavor $f: sem service anideck e render sem o checkout do host"
+    else
+      fail "GREEN flavor $f: esperado 'sem service anideck e render sem o checkout do host' (veio: $(printf '%s' "$out" | grep 'sem service anideck' || echo nenhum))"
+    fi
+  fi
   if printf '%s' "$out" | grep -q "binds do fileset $f == lista pinada (esperado x$exp"; then
     ok "GREEN flavor $f: binds do fileset == lista pinada (x$exp)"
   else
@@ -349,9 +403,9 @@ green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exato
     fail "GREEN flavor $f: resumo sem 'flavor=$f ... modo=config-only'"
   fi
 }
-green_flavor anideck 13 headless anime "anideck hub nginx transmission"
-green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission"
-green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission"
+green_flavor anideck 13 headless anime "anideck hub nginx transmission" "ghcr.io/ravileal/anideck-api:latest"
+green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission" ""
+green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission" ""
 unset -f green_flavor
 
 # --- 5b. VPN com fixture (sem rede): conjunto pinado inclui o service vpn -----

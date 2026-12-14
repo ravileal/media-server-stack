@@ -663,3 +663,24 @@ RS1. [done] Spec `docs/superpowers/specs/2026-12-13-retire-provision-shells.md`.
      `git diff --check` sem saída. 16 paths no commit (15 deleções + o teste de sync).
      Sem push/merge/deploy.
    - BAN-LIST: push/merge/publish/deploy, nervature, setup.sh, pipeline-sync-stack.sh, `/opt/stacks`, imagens `hub-executor:*`, subagents.
+
+# Frente provision-image-only (branch `feat/provision-image-only`, worktree `.worktrees/media-provision-image-only`) — manifesto image-only + lane
+
+PIM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-image-only.md`.
+   - [x] Step 1 (done): campo `image` do anideck no `provision.yaml`.
+     `image: ghcr.io/ravileal/anideck-api:latest` só no perfil `anideck`; plex/jellyfin
+     seguem sem o campo (as imagens deles vêm dos compose files). Prova: contrato
+     `provision-yaml` 67/0 exigindo o valor exato, a ausência nos outros dois perfis e
+     a forma de referência de registro; RED medido sem a linha (2 FAILs nomeando).
+   - [x] Step 2 (done): lane sem ANIME_DIR/checkout (ANIME_IMAGE do manifesto).
+     A lane lê `PROFILE_IMAGE` do manifesto, escreve `ANIME_IMAGE` no `.env` mínimo da
+     copia e aponta `ANIME_DIR` para `stack/anime-src` (vazio, dentro do run); o default
+     do checkout do host é derivado do próprio compose e o render reprova se citar.
+     Binds pinados não mudaram (nenhum derivava do checkout): anideck 13, plex 15,
+     jellyfin 14. Prova: `provision-e2e` 122/0 com RED de manifesto sem `image` e de
+     compose com tag local, e GREEN config-only nos três flavors (31/30/30 checks).
+   - [x] Step 3 (done): contratos verdes medidos, commit explícito, report.
+     Depois: provision-yaml **67/0**, provision-e2e **122/0**, lane 31/30/30 checks nos
+     flavors anideck/plex/jellyfin, `bash -n` limpo, `git diff --check` sem saída.
+     Report em `.superpowers/sdd/provision-image-only/report.md`. Sem push/merge/deploy.
+   - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.

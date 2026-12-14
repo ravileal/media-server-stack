@@ -33,6 +33,11 @@ profiles:
   anideck:
     media_server: anideck
     anime: true
+    # Imagem publicada da api do anideck: o provision sobe o app por imagem de
+    # registro, sem clonar nem buildar fonte. Unico perfil com app buildavel a
+    # partir de fonte hoje (plex/jellyfin ja' usam as imagens dos compose files);
+    # o engine generico do hub consome exatamente este campo.
+    image: ghcr.io/ravileal/anideck-api:latest
     compose_files:
       - docker-compose.yml
       - docker-compose.headless.yml

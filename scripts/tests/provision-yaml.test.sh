@@ -87,6 +87,7 @@ check("plex profile requires the plex_claim secret",
 FLAVOR_FIELDS = {
     "anideck": {
         "media_server": "anideck", "anime": True,
+        "image": "ghcr.io/ravileal/anideck-api:latest",
         "compose_files": ["docker-compose.yml", "docker-compose.headless.yml",
                           "docker-compose.hub.yml", "docker-compose.anime.yml"],
         "stack_flavor": "headless", "nginx_base": "nginx/nginx.conf",
@@ -102,7 +103,7 @@ FLAVOR_FIELDS = {
         "stack_flavor": "jellyfin", "nginx_base": "nginx/nginx.conf.jellyfin",
     },
 }
-PROFILE_KEYS = {"media_server", "anime", "requires_secret",
+PROFILE_KEYS = {"media_server", "anime", "requires_secret", "image",
                 "compose_files", "stack_flavor", "nginx_base"}
 for _name, _want in FLAVOR_FIELDS.items():
     _prof = profiles.get(_name) or {}
@@ -113,6 +114,12 @@ for _name, _want in FLAVOR_FIELDS.items():
           f"got={_prof.get('media_server')!r}")
     check(f"profile {_name} anime {_want['anime']}",
           _prof.get("anime") is _want["anime"], f"got={_prof.get('anime')!r}")
+    if "image" in _want:
+        check(f"profile {_name} image exactly {_want['image']} (image-only, no source build)",
+              _prof.get("image") == _want["image"], f"got={_prof.get('image')!r}")
+    else:
+        check(f"profile {_name} declares no image (only the source-buildable app carries one)",
+              "image" not in _prof, f"got={_prof.get('image')!r}")
     check(f"profile {_name} compose_files exactly the base order",
           _prof.get("compose_files") == _want["compose_files"],
           f"got={_prof.get('compose_files')!r}")
@@ -126,6 +133,11 @@ for _name, _want in FLAVOR_FIELDS.items():
     check(f"profile {_name} fileset has no vpn/nginx-conf overlay declared",
           not any("vpn" in f or f == "docker-compose.nginx-conf.yml" for f in _files),
           f"got={_files!r}")
+_anideck_image = (profiles.get("anideck") or {}).get("image") or ""
+check("anideck image is a registry reference (host/repo:tag), never a local tag",
+      isinstance(_anideck_image, str) and "/" in _anideck_image
+      and ":" in _anideck_image.rsplit("/", 1)[-1],
+      f"got={_anideck_image!r}")
 check("every compose_files entry exists in the repo",
       all(Path(f).is_file() for _p in profiles.values()
           if isinstance(_p, dict) for f in (_p.get("compose_files") or [])),
