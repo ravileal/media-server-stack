@@ -508,5 +508,64 @@ log_empty "$STATE/docker.log" "fleet-drift: no docker touch"
 log_empty "$STATE/systemctl.log" "fleet-drift: no systemctl touch"
 contains "$ERR" "unexplained drift" "fleet-drift: drift reported on stderr"
 
+# ---- fail-closed gate: counts-object format of /status ----
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"stats":{"deliveries":{"pending":1}},"pipelines":{"running":0,"succeeded":4},"activities":{"running":0}}
+JSON
+run_hub -- gate plex
+check_rc 0 "counts-object-idle"
+contains "$STATE/docker.log" "inspect" "counts-object-idle: gate proceeded to fingerprint"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":2,"succeeded":4},"activities":{"running":0}}
+JSON
+run_hub -- gate plex
+check_rc 10 "counts-object-running"
+log_empty "$STATE/docker.log" "counts-object-running: deferred before any docker call"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":0},"activity_runs":{"running":1}}
+JSON
+run_hub -- gate anime2
+check_rc 10 "counts-object-activity-runs"
+
+# ---- fail-closed gate: legacy real dashboard shape has NO pipelines key ----
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"stats":{"events_total":10,"deliveries":{"pending":1}},"topics":[],"activities":[{"slug":"poll","status":"active","last_run":{"status":"succeeded"}}],"anchors":[]}
+JSON
+run_hub -- gate plex
+check_rc 1 "missing-pipelines-key"
+log_empty "$STATE/docker.log" "missing-pipelines-key: docker untouched (fail closed, never idle)"
+contains "$ERR" "cannot parse" "missing-pipelines-key: parse failure reported"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":"soon"},"activities":{"running":0}}
+JSON
+run_hub -- gate plex
+check_rc 1 "nonnumeric-running-count"
+log_empty "$STATE/docker.log" "nonnumeric-running-count: docker untouched (never coerced to 0)"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":"banana","activities":[]}
+JSON
+run_hub -- gate host
+check_rc 1 "garbage-pipelines-format"
+log_empty "$STATE/systemctl.log" "garbage-pipelines-format: systemctl untouched"
+log_empty "$STATE/docker.log" "garbage-pipelines-format: docker untouched"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"pipelines":{"running":0}}
+JSON
+run_hub -- gate plex
+check_rc 1 "missing-activities-key"
+log_empty "$STATE/docker.log" "missing-activities-key: docker untouched (fail closed)"
+
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

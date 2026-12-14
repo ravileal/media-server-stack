@@ -43,6 +43,25 @@
 # the state file written by `snapshot`, or from the env overrides below.
 # A mismatch aborts BEFORE anything is touched (exit 11).
 #
+# /status contract (gate): the hub must publish exact running counts —
+# "pipelines": {"running": N, ...} and activity runs as a counts object
+# {"running": N} (activity_runs/activities). The legacy list shapes (array
+# of runs/activity lines with last_run.status) are still accepted when the
+# key EXISTS and the entries are objects. Anything else — key missing,
+# unrecognized format, non-numeric or negative/fractional count — is an
+# ERROR (exit 1, fail closed): an absent count is never read as idle.
+# (The legacy dashboard paginates activities and may hide a running run
+# outside the page; that is exactly why the counts contract exists.)
+#
+# After-gate boot-log check (plan Task 6): CUT in this front, declared
+# here instead of implemented. The boot logs live on different surfaces
+# per instance (docker logs for containers, systemd journal + the
+# append-only hub.log file for the host) with no bounded single read,
+# and a grep over free-form log text would be a fragile contract. The
+# gate-before (zero running) + /ready + identity layers already cover
+# the named failure modes; unexpected-recovery detection belongs to a
+# hub-side structured boot report (follow-up in the nervature repo).
+#
 # Env (never hardcoded; token only via env/file, never in argv/URL/log):
 #   PIPELINE_DOCKER   (default docker) docker CLI/stand-in
 #   PIPELINE_CURL     (default curl) curl CLI/stand-in
@@ -87,8 +106,10 @@
 #
 # Exit codes (stable):
 #   0   phase(s) ok
-#   1   generic failure (status unreachable/unparseable, fingerprint or
-#       snapshot failed, swap scheduling failed before anything changed)
+#   1   generic failure (status unreachable/unparseable — including a
+#       missing pipelines/activities count or a non-numeric count, see
+#       the /status contract above; fingerprint or snapshot failed, swap
+#       scheduling failed before anything changed)
 #   10  deferred: pipeline or activity run `running` on the target hub;
 #       nothing was touched
 #   11  drift: fingerprint diverges from the expected snapshot, or (fleet)
@@ -350,29 +371,38 @@ drift_check() { # drift_check — FP_* vs expected (state file, env wins); 0 ok,
   return 0
 }
 
-# Running-work counts from GET /status. Tolerant on purpose: pipelines may
-# be an array of runs or a counts object; activities is the dashboard
-# array (last_run.status) or a counts object; deliveries only logged.
+# Running-work counts from GET /status — FAIL CLOSED (see the /status
+# contract in the header): a missing pipelines/activities key, an
+# unrecognized format, or a non-numeric/negative/fractional count makes
+# jq error out and the gate returns 1. Never coerced to idle/0. Accepted
+# shapes, only when the key exists: a counts object {"running": N} or the
+# legacy array of run/activity objects. deliveries is logged only.
 STATUS_COUNTS_JQ='
-  def src_pipe: (.pipelines // .stats.pipelines // {});
-  def src_act: (.activities // .stats.activities // {});
-  def src_act_runs: (.activity_runs // {});
-  def count_running($x):
-    if ($x | type) == "array" then
-      ([$x[]? | select(
+  def count_running($label; $present; $x):
+    if ($present | not) then error("missing \($label)")
+    elif ($x | type) == "array" then
+      if ([$x[] | select(type != "object")] | length) > 0 then error("malformed \($label)")
+      else ([$x[] | select(
         ((.status // .state // "") == "running")
         or ((.last_run.status // "") == "running")
         or ((.run.status // "") == "running")
         or (.running == true)
-      )] | length)
+      )] | length) end
     elif ($x | type) == "object" then
-      (($x.running // $x.runs_running // $x.running_runs // 0) | tonumber)
-    else 0 end;
+      if ($x | has("running") | not) then error("\($label) counts object has no running key")
+      elif ($x.running | type) != "number" then error("\($label).running is not a number")
+      elif ($x.running < 0) or (($x.running | floor) != $x.running) then error("\($label).running is not a non-negative integer")
+      else $x.running end
+    else error("unrecognized \($label) format") end;
+  def pipe_present: ((.pipelines != null) or (.stats.pipelines != null));
+  def pipe_src: (.pipelines // .stats.pipelines);
+  def act_present: ((.activity_runs != null) or (.activities != null) or (.stats.activity_runs != null) or (.stats.activities != null));
+  def act_src: (.activity_runs // .stats.activity_runs // .activities // .stats.activities);
   def delivering_count:
-    if (.deliveries | type) == "object" then (.deliveries.delivering // 0)
-    elif (.stats.deliveries | type) == "object" then (.stats.deliveries.delivering // 0)
-    else 0 end;
-  "\([count_running(src_pipe), count_running(src_act) + count_running(src_act_runs), delivering_count] | @tsv)"
+    if (.deliveries | type) == "object" and ((.deliveries.delivering // null) | type) == "number" then .deliveries.delivering
+    elif (.stats.deliveries | type) == "object" and ((.stats.deliveries.delivering // null) | type) == "number" then .stats.deliveries.delivering
+    else -1 end;
+  "\([count_running("pipelines"; pipe_present; pipe_src), count_running("activities"; act_present; act_src), delivering_count] | @tsv)"
 '
 
 gate_instance() { # gate_instance <instance> — 0 idle, 10 deferred, 11 drift, 1 unreadable, 64 bad instance
@@ -390,8 +420,20 @@ gate_instance() { # gate_instance <instance> — 0 idle, 10 deferred, 11 drift, 
     return 1
   }
   IFS="$(printf '\t')" read -r pipe_run act_run delivering <<<"$counts"
-  case "${pipe_run:-}" in ''|*[!0-9-]*) pipe_run=0 ;; esac
-  case "${act_run:-}" in ''|*[!0-9-]*) act_run=0 ;; esac
+  # Belt and braces over the jq contract: anything non-numeric is an error,
+  # never idle (no coercion to 0 — that was the silent-idle hole).
+  case "${pipe_run:-}" in
+    ''|*[!0-9]*)
+      log "gate: pipelines running count missing/non-numeric in /status; failing closed"
+      return 1
+      ;;
+  esac
+  case "${act_run:-}" in
+    ''|*[!0-9]*)
+      log "gate: activities running count missing/non-numeric in /status; failing closed"
+      return 1
+      ;;
+  esac
   log "gate: pipelines_running=$pipe_run activities_running=$act_run deliveries_delivering=${delivering:-0}"
   if [ "${pipe_run:-0}" -gt 0 ] || [ "${act_run:-0}" -gt 0 ]; then
     log "gate: deferred, running work on $INST; nothing touched"
