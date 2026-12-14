@@ -81,7 +81,12 @@
 #   HUB_DEPLOY_HOST_BACKUP_DIR(default <host-state>/hub-deploy-backups)
 #   HUB_DEPLOY_NEW_BINARY     (required for host apply) new hub binary
 #   HUB_DEPLOY_EXPECT_IMAGE / EXPECT_IMAGE container image ref expected
-#                         after the swap (identity gate + sibling HUB_IMAGE)
+#                         after the swap (identity gate + sibling HUB_IMAGE);
+#                         REQUIRED for container apply: missing/invalid is a
+#                         usage error (exit 64) BEFORE any swap, and an image
+#                         id that stays unresolved/divergent after the swap
+#                         is a RED after-gate (rollback 12/13) — the identity
+#                         check is never bypassed by a bare /ready 200
 #   HUB_DEPLOY_<PLEX|ANIME2>_CONTAINER/_PROJECT/_STACK_DIR/_DATA_DIR
 #                         container defaults: plex hub/plex//opt/stacks/plex,
 #                         anime2 anime2-hub/anime2//opt/stacks/anime2;
@@ -560,9 +565,16 @@ sibling_up() { # sibling_up <image-ref|empty> — detached recreate of the hub s
   return 0
 }
 
-swap_container() { # swap_container — schedule the sibling recreate; 0 scheduled, 1 not touched, 64 bad ref
+swap_container() { # swap_container — schedule the sibling recreate; 0 scheduled, 1 not touched, 64 missing/invalid ref
   local desired="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
-  if [ -n "$desired" ] && ! valid_ref "$desired"; then
+  if [ -z "$desired" ]; then
+    # Usage error, decided BEFORE the swap: without an expected ref the
+    # after-gate identity check would be unverifiable, and recreating the
+    # hub first only to roll it back would be churn. Exit 64, no sibling.
+    log "swap: HUB_DEPLOY_EXPECT_IMAGE/EXPECT_IMAGE required for container apply (identity gate); nothing scheduled"
+    return 64
+  fi
+  if ! valid_ref "$desired"; then
     log "swap: invalid expected image ref: $desired"
     return 64
   fi
@@ -570,7 +582,7 @@ swap_container() { # swap_container — schedule the sibling recreate; 0 schedul
     log "swap: could not schedule the hub recreate sibling"
     return 1
   }
-  log "swap: hub recreate scheduled (project $PROJECT, expected image ${desired:-from-stack-env})"
+  log "swap: hub recreate scheduled (project $PROJECT, expected image $desired)"
   return 0
 }
 
@@ -621,17 +633,23 @@ wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 o
   local expected_id="" desired_ref=""
   if [ "$KIND" = "container" ] && [ "$mode" = "new" ]; then
     desired_ref="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
-    if [ -n "$desired_ref" ]; then
-      expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired_ref" 2>/dev/null || true)"
-      if [ -z "$expected_id" ]; then
-        log "ready: cannot resolve expected image $desired_ref to an id"
-      fi
-    else
-      log "ready: no expected image configured; identity gate limited to /ready"
+    if [ -z "$desired_ref" ]; then
+      # Defense in depth (apply exits 64 before the swap in this case):
+      # no expected ref means identity can never be proven — red after-gate.
+      log "ready: identity unverifiable, no expected image configured; failing the after-gate"
+      return 1
+    fi
+    expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired_ref" 2>/dev/null || true)"
+    if [ -z "$expected_id" ]; then
+      log "ready: expected image $desired_ref not resolved to an id yet; identity stays red until it does"
     fi
   fi
   if [ "$KIND" = "container" ] && [ "$mode" = "prev" ]; then
     expected_id="$ST_PREV_IMAGE_ID"
+    if [ -z "$expected_id" ]; then
+      log "ready: previous image id not recorded; rollback identity unverifiable, failing"
+      return 1
+    fi
   fi
   if [ "${initial:-0}" != "0" ]; then
     sleep "$initial" || true
@@ -653,9 +671,13 @@ wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 o
         id_ok=1
       fi
     else
-      if [ -z "$expected_id" ]; then
-        id_ok=1
-      else
+      # Identity is never bypassed: an unresolved expected id stays red
+      # (the sibling may still pull/resolve the image inside the window,
+      # so re-resolve while polling); a resolved id must match exactly.
+      if [ -z "$expected_id" ] && [ -n "$desired_ref" ]; then
+        expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired_ref" 2>/dev/null || true)"
+      fi
+      if [ -n "$expected_id" ]; then
         actual="$("$DOCKER" inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
         if [ -n "$actual" ] && [ "$actual" = "$expected_id" ]; then
           id_ok=1

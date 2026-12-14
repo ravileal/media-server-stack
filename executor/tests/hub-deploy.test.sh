@@ -74,7 +74,11 @@ case " $* " in
         touch "$state/ready-restored"
         ;;
       *"nervature:new"*)
-        cat "$state/expected-id" 2>/dev/null >"$state/container-image" || true
+        # image-mismatch: the recreate happens but the container stays on
+        # the old image id (identity gate must go red despite /ready 200)
+        if [ ! -e "$state/image-mismatch" ]; then
+          cat "$state/expected-id" 2>/dev/null >"$state/container-image" || true
+        fi
         ;;
     esac
     ;;
@@ -176,7 +180,7 @@ idle_status() {
 JSON
 }
 reset_fake() {
-  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped"
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch"
   printf 'sha256:prev\n' >"$STATE/prev-id"
   printf 'sha256:new\n' >"$STATE/expected-id"
   printf 'sha256:prev\n' >"$STATE/container-image"
@@ -566,6 +570,35 @@ JSON
 run_hub -- gate plex
 check_rc 1 "missing-activities-key"
 log_empty "$STATE/docker.log" "missing-activities-key: docker untouched (fail closed)"
+
+# ---- identity after apply: divergent image id goes red despite /ready 200 ----
+reset_fake
+touch "$STATE/image-mismatch"
+W="$STATE/cases/identitymismatch"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 12 "identity-mismatch"
+contains "$ERR" "identity mismatch" "identity-mismatch: after-gate reports identity, not a bare /ready pass"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:prev" "identity-mismatch: rollback restored the previous ref"
+if [ "$(cat "$STATE/container-image")" = "sha256:prev" ]; then ok "identity-mismatch: container back on the previous image id"; else fail "identity-mismatch: container-image is $(cat "$STATE/container-image")"; fi
+
+# ---- container apply without expected image: usage error 64, no swap ----
+reset_fake
+W="$STATE/cases/noexpect"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- apply plex
+check_rc 64 "apply-no-expect-image"
+contains "$ERR" "required for container apply" "apply-no-expect-image: usage error named"
+not_contains "$STATE/docker.log" "docker run" "apply-no-expect-image: no sibling scheduled (nothing swapped)"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
