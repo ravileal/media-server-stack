@@ -296,10 +296,17 @@ done
 unset _o _pool
 # Subnets ja' ocupadas no host: uma /24 que colidisse com outra rede Docker
 # passaria no `config` e explodiria no `up` ("Pool overlaps"), entao a escolha
-# e' medida, nao sorteada.
-_USED_SUBNETS=$(docker network ls -q 2>/dev/null \
-  | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null \
-  | tr ' ' '\n' | sed '/^$/d' || true)
+# e' medida, nao sorteada. FAIL-CLOSED: se nao da' para medir (daemon fora,
+# permissao, saida nao parseavel) a lane aborta AQUI nomeando a falha — tratar
+# como "nenhuma rede ocupada" alocaria uma subnet em uso, que e' o bug.
+_NET_IDS=$(docker network ls -q) \
+  || { echo "FAIL - alocacao da subnet da media_net: 'docker network ls -q' falhou (sem a lista de redes existentes a /24 seria escolhida as cegas)" >&2; exit 1; }
+_USED_SUBNETS_RAW=$(printf '%s\n' "$_NET_IDS" \
+  | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}') \
+  || { echo "FAIL - alocacao da subnet da media_net: 'docker network inspect' falhou nas redes do host (ids: $(printf '%s ' $_NET_IDS))" >&2; exit 1; }
+unset _NET_IDS
+_USED_SUBNETS=$(printf '%s\n' "$_USED_SUBNETS_RAW" | tr ' ' '\n' | sed '/^$/d')
+unset _USED_SUBNETS_RAW
 MEDIA_SUBNET_LANE=$(python3 - "$MEDIA_NET_POOLS" "$_USED_SUBNETS" <<'PY'
 import ipaddress, sys
 pools = []
@@ -316,7 +323,8 @@ for line in sys.argv[2].splitlines():
     try:
         used.append(ipaddress.ip_network(line, strict=False))
     except ValueError:
-        continue  # subnet do host que nao parseia nao bloqueia a escolha
+        # fail-closed: uma subnet que nao parseia invalida a medicao inteira
+        sys.exit(f"subnet de rede existente nao parseavel: '{line}'")
 for pool in pools:
     for host in range(256):
         cand = ipaddress.ip_network(f"{pool}.{host}.0/24")

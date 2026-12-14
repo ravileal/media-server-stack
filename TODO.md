@@ -713,4 +713,10 @@ PSNM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-subnet.md
      com binds 13/15/14 inalterados, `docker compose config` rc=0 nos três flavors com e sem
      `MEDIA_NET_SUBNET`, `bash -n` e `git diff --check` limpos.
      Report em `.superpowers/sdd/provision-subnet/report.md`. Sem push/merge/deploy.
+   - [x] Fix round 1 (done): fail-closed na alocação da subnet.
+     `docker network ls`/`inspect` deixam de engolir falha (e subnet não-parseável deixa de ser
+     ignorada): cada etapa aborta nomeada antes de alocar qualquer `/24`. Prova: contrato
+     **145/0** com 4 checks novos (RED na árvore sem o fix: 145/4 — só os 4 novos), stubs provam
+     que a lane para antes do `compose config` e do resumo; provision-yaml **67/0**, lane
+     **33/0 / 31/0 / 31/0** com binds 13/15/14.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.

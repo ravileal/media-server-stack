@@ -54,3 +54,31 @@ Estático: `bash -n` limpo em `scripts/e2e-provision.sh`, `scripts/tests/provisi
 - Alocar `/24` dentro de `172.16..172.31` é decisão desta lane, não do engine: se a frente irmã
   do nervature injetar uma `/24` fora de `172.0.0.0/8`, o whitelist `172.*` do transmission
   continua barrando o RPC — o contrato do whitelist precisa acompanhar o pool do engine.
+
+## Fix round 1 (review)
+
+1. Fail-closed na alocação: `scripts/e2e-provision.sh:300-302` suprime falha de `docker network ls/inspect` e trata como ocupação vazia, podendo alocar subnet em uso. Erro de listagem/inspeção aborta nomeado antes de alocar.
+
+### Correção
+
+- `docker network ls -q` e o `docker network inspect` das redes saíram do encadeamento com
+  `2>/dev/null … || true`: cada etapa tem `|| { echo "FAIL - alocacao da subnet da media_net:
+  …"; exit 1; }` e só depois a lista de subnets vira entrada do alocador. Uma subnet de rede
+  existente que não parseia também invalida a medição (era `continue` silencioso) — fail-closed
+  nos três pontos.
+- Contrato: dois stubs de `docker` no PATH (`network ls` falha; `network inspect` falha com a
+  lista saindo) provam que a lane aborta nomeando a etapa e **não** imprime
+  `docker compose config -q exit 0` nem o resumo do run.
+
+### Medido (fix round 1)
+
+| contrato | antes do fix | depois |
+|---|---|---|
+| `scripts/tests/provision-e2e.test.sh` | 145 checks / **4 failed** (árvore do fix sem o fix: só os 4 casos novos) | **145/0** |
+| `scripts/tests/provision-yaml.test.sh` | 67/0 | **67/0** |
+| lane anideck / plex / jellyfin | 33/0, 31/0, 31/0 | **33/0, 31/0, 31/0** (binds 13/15/14) |
+
+RED nomeado nos dois stubs: `rc=1` sem a mensagem de alocação e com o resumo/compose config
+seguindo adiante; GREEN aborta com `'docker network ls -q' falhou` e `'docker network inspect'
+falhou`, sem `docker compose config -q exit 0` e sem `RESULTADO provision-e2e`. `bash -n` limpo
+em lane e contrato, `git diff --check` sem saída.

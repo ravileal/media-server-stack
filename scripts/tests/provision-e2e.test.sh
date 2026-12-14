@@ -422,6 +422,57 @@ drop_copy
 
 unset -f make_copy drop_copy
 
+# --- 4n. fail-closed no alocador de subnet da media_net -----------------------
+# Sem a lista/inspeção das redes do host a lane nao consegue medir ocupacao:
+# tratar como "nada ocupado" alocaria uma /24 em uso. Stub de `docker` no PATH
+# reproduz o daemon fora e a lane tem de abortar nomeando — e ANTES de qualquer
+# compose config (o stub responderia 0 a ele e a lane imprimiria o resumo).
+STUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-docker-stub.XXXXXX")
+cat > "$STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"network ls"*) echo "stub: Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1 ;;
+esac
+exit 0
+STUB
+chmod +x "$STUB_DIR/docker"
+OUT=$(E2E_NO_VPN=1 PATH="$STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -qF "FAIL - alocacao da subnet da media_net: 'docker network ls -q' falhou"; then
+  ok "docker network ls falhando: lane aborta nomeando a alocacao da subnet (rc=$RC)"
+else
+  fail "docker network ls falhando: lane tinha de abortar nomeando a falha de alocacao (rc=$RC)"
+fi
+if printf '%s' "$OUT" | grep -qF 'docker compose config -q exit 0' \
+   || printf '%s' "$OUT" | grep -qF 'RESULTADO provision-e2e'; then
+  fail "docker network ls falhando: lane seguiu para o compose config em vez de abortar"
+else
+  ok "docker network ls falhando: nenhum compose config nem resumo do run (abortou antes)"
+fi
+
+# Mesma trava para o inspect: a lista sai, a medicao das subnets nao.
+cat > "$STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *"network inspect"*) echo "stub: boom no inspect" >&2; exit 1 ;;
+  *"network ls"*) echo "stubnet1" ;;
+esac
+exit 0
+STUB
+chmod +x "$STUB_DIR/docker"
+OUT=$(E2E_NO_VPN=1 PATH="$STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -qF "FAIL - alocacao da subnet da media_net: 'docker network inspect' falhou"; then
+  ok "docker network inspect falhando: lane aborta nomeando a medicao das subnets (rc=$RC)"
+else
+  fail "docker network inspect falhando: lane tinha de abortar nomeando a falha do inspect (rc=$RC)"
+fi
+if printf '%s' "$OUT" | grep -qF 'docker compose config -q exit 0' \
+   || printf '%s' "$OUT" | grep -qF 'RESULTADO provision-e2e'; then
+  fail "docker network inspect falhando: lane seguiu para o compose config em vez de abortar"
+else
+  ok "docker network inspect falhando: nenhum compose config nem resumo do run (abortou antes)"
+fi
+rm -rf "$STUB_DIR"
+
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
 green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos> [<imagem do anideck>]
   local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" img="${6:-}" out rc
