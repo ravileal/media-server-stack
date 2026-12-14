@@ -73,12 +73,26 @@ run_anime() {
 }
 
 # A lane de provision (scripts/e2e-provision.sh): renders pre-up + binds +
-# `docker compose config` em temp descartavel, sem subir nada por default.
-# E2E_NO_VPN/E2E_REAL_UP passam como no run_anime; sem E2E_REAL_UP=1 a lane
-# para no config-only e nenhum container e' criado.
+# `docker compose config` em temp descartavel. No modo `provision` e' GATE:
+# o flavor anideck (default) roda com E2E_REAL_UP=1 por padrao (up real do
+# projeto descartavel: hub+anideck+nginx+vpn+transmission, guarda de disco,
+# saude nomeada por servico e teardown assertado); plex/jellyfin seguem
+# config-only por padrao (custo de imagem), com real-up opt-in explicito via
+# E2E_REAL_UP=1. E2E_FLAVOR escolhe o perfil; E2E_KEEP=1 escapa o teardown;
+# E2E_NO_VPN=1 desliga gluetun/warp; E2E_WARP_CONF_FIXTURE semeia o warp.conf;
+# E2E_PROVISION_TMP/MinDisk/HealthTimeout seguem para a lane.
 run_provision() {
-  echo "== e2e-provision (uid $CI_UID) =="
-  as_ci "E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_REAL_UP='${E2E_REAL_UP:-}' bash scripts/e2e-provision.sh"
+  local flavor="${E2E_FLAVOR:-anideck}"
+  local real_up="${E2E_REAL_UP:-}"
+  if [ -z "$real_up" ]; then
+    case "$flavor" in
+      anideck) real_up=1 ;;
+      plex|jellyfin) real_up=0 ;;
+      *) real_up=0 ;;
+    esac
+  fi
+  echo "== e2e-provision (uid $CI_UID, flavor $flavor, real-up $real_up) =="
+  as_ci "E2E_FLAVOR='$flavor' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_REAL_UP='$real_up' E2E_KEEP='${E2E_KEEP:-}' E2E_PROVISION_KEEP='${E2E_PROVISION_KEEP:-}' E2E_WARP_CONF_FIXTURE='${E2E_WARP_CONF_FIXTURE:-}' E2E_PROVISION_TMP='${E2E_PROVISION_TMP:-}' E2E_PROVISION_UP_MIN_DISK_KB='${E2E_PROVISION_UP_MIN_DISK_KB:-}' E2E_PROVISION_HEALTH_TIMEOUT='${E2E_PROVISION_HEALTH_TIMEOUT:-}' bash scripts/e2e-provision.sh"
 }
 
 case "$WHAT" in

@@ -27,7 +27,8 @@
 #   E2E_FLAVOR=plex bash scripts/e2e-provision.sh       # config-only, flavor plex
 #   E2E_FLAVOR=jellyfin bash scripts/e2e-provision.sh   # config-only, flavor jellyfin
 #   E2E_NO_VPN=1 bash scripts/e2e-provision.sh          # sem gluetun/warp (offline)
-#   E2E_REAL_UP=1 bash scripts/e2e-provision.sh         # opt-in: up descartavel + saude
+#   E2E_REAL_UP=1 bash scripts/e2e-provision.sh         # up descartavel + saude + teardown
+#   E2E_FLAVOR=anideck bash scripts/ci-local.sh provision  # GATE: real-up anideck por padrao
 #
 # Env:
 #   E2E_FLAVOR=anideck|plex|jellyfin
@@ -35,10 +36,25 @@
 #                            (fileset do compose, --stack do events, conf base do
 #                            nginx) vem do provision.yaml — a lane nao redigita
 #                            esses valores; um flavor fora da lista e' recusado.
-#   E2E_REAL_UP=1            sobe o projeto descartavel depois do config,
-#                            espera o health do flavor (teto nomeado) e derruba
-#                            no trap mesmo em falha. Caro: pull/build de
-#                            hub/anideck/plex/jellyfin — opt-in explicito.
+#   E2E_REAL_UP=1            sobe o projeto descartavel depois do config, mede o
+#                            disco pre-up, espera a saude nomeada de CADA servico
+#                            (hub/anideck/transmission via nginx, vpn pelo health)
+#                            com deadline por servico e derruba/asserta no teardown
+#                            mesmo em falha. No `ci-local.sh provision` o flavor
+#                            anideck roda com E2E_REAL_UP=1 por padrao; plex e
+#                            jellyfin ficam opt-in por E2E_REAL_UP=1 (custo de
+#                            imagem). Caro: pull de imagens.
+#   E2E_PROVISION_UP_MIN_DISK_KB=<KiB>
+#                            piso de disco livre medido ANTES do `up` no
+#                            filesystem do temp/workdir (default 10485760 =
+#                            10 GiB). Abaixo disso aborta nomeado sem criar
+#                            container.
+#   E2E_PROVISION_HEALTH_TIMEOUT=<s>
+#                            deadline por servico na espera de saude (default 180).
+#   E2E_KEEP=1               escapa explicitamente o teardown: NAO derruba o
+#                            projeto no trap, preserva o temp e loga o comando de
+#                            down manual. Default 0 (teardown + asserts de zero
+#                            containers e portas livres sempre).
 #   E2E_NO_VPN=1             sem vpn-gluetun/netns: nao chama warp-register.py
 #                            e o upstream do nginx fica transmission:9091.
 #   E2E_WARP_CONF_FIXTURE=<path>
@@ -108,10 +124,16 @@ unset _v _val
 
 E2E_NO_VPN="${E2E_NO_VPN:-0}"
 E2E_REAL_UP="${E2E_REAL_UP:-0}"
+E2E_KEEP="${E2E_KEEP:-0}"
 E2E_PROVISION_KEEP="${E2E_PROVISION_KEEP:-0}"
 E2E_PROVISION_SIMULATE_MISSING="${E2E_PROVISION_SIMULATE_MISSING:-}"
 case "$E2E_NO_VPN" in 0|1) ;; *) echo "RECUSADO: E2E_NO_VPN='$E2E_NO_VPN' (use 0 ou 1)" >&2; exit 2 ;; esac
 case "$E2E_REAL_UP" in 0|1) ;; *) echo "RECUSADO: E2E_REAL_UP='$E2E_REAL_UP' (use 0 ou 1)" >&2; exit 2 ;; esac
+case "$E2E_KEEP" in 0|1) ;; *) echo "RECUSADO: E2E_KEEP='$E2E_KEEP' (use 0 ou 1)" >&2; exit 2 ;; esac
+UP_MIN_DISK_KB="${E2E_PROVISION_UP_MIN_DISK_KB:-10485760}"
+case "$UP_MIN_DISK_KB" in ''|*[!0-9]*) echo "RECUSADO: E2E_PROVISION_UP_MIN_DISK_KB='$UP_MIN_DISK_KB' (use inteiro em KiB)" >&2; exit 2 ;; esac
+HEALTH_TIMEOUT="${E2E_PROVISION_HEALTH_TIMEOUT:-180}"
+case "$HEALTH_TIMEOUT" in ''|*[!0-9]*|0) echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT' (use inteiro > 0 em segundos)" >&2; exit 2 ;; esac
 if [ -n "$E2E_PROVISION_SIMULATE_MISSING" ]; then
   case "$E2E_PROVISION_SIMULATE_MISSING" in
     /*|*../*|../*|*/..|..) echo "RECUSADO: E2E_PROVISION_SIMULATE_MISSING='$E2E_PROVISION_SIMULATE_MISSING' (path relativo dentro da copia)" >&2; exit 2 ;;
@@ -154,7 +176,7 @@ if pe2e_tmp_parent_is_forbidden "$TMP_PARENT"; then
 fi
 
 # Disco: esta campanha ja' encheu o host 2x. Cabeçalho honesto + piso nomeado.
-for _bin in docker python3 tar; do
+for _bin in docker python3 tar curl; do
   command -v "$_bin" >/dev/null 2>&1 || { echo "FAIL - $_bin nao encontrado no PATH (a lane precisa dele)" >&2; exit 1; }
 done
 DISK_AVAIL_KB=$(df -P "$TMP_PARENT" 2>/dev/null | awk 'NR==2 {print $4}')
@@ -355,25 +377,73 @@ fi
 RUN_DIR=""
 STACK_DIR=""
 UP_ATTEMPTED=0
+TEARDOWN_DONE=0
+EXPECTED_SVCS=""
 COMPOSE_ARGS=()
+
+# Teardown unico (trap e caminho normal): down --remove-orphans -v, auditoria
+# positiva/negativa de zero containers do projeto e portas alocadas livres.
+# E2E_KEEP=1 escapa explicitamente o teardown (nao derruba nada e preserva o
+# temp), logando o comando de down manual — inspecao fica por conta do operador.
+teardown_project() {
+  [ "$TEARDOWN_DONE" = "1" ] && return 0
+  if [ "$UP_ATTEMPTED" != "1" ] || [ -z "$STACK_DIR" ] || [ ! -d "$STACK_DIR" ]; then
+    TEARDOWN_DONE=1
+    return 0
+  fi
+  if [ "$E2E_KEEP" = "1" ]; then
+    log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT e temp $RUN_DIR preservados"
+    log "  para derrubar depois: (cd $STACK_DIR && docker compose -p $PROJECT down -v --remove-orphans)"
+    TEARDOWN_DONE=1
+    return 0
+  fi
+  if (cd "$STACK_DIR" && timeout 120 docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >"$RUN_DIR/teardown.log" 2>&1; then
+    ok "teardown: docker compose down -v --remove-orphans exit 0"
+  else
+    fail "teardown: docker compose down -v --remove-orphans falhou (log: $RUN_DIR/teardown.log)"
+    [ -s "$RUN_DIR/teardown.log" ] && tail -20 "$RUN_DIR/teardown.log" >&2
+  fi
+  _vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
+  [ -n "$_vols" ] && printf '%s\n' "$_vols" | xargs -r docker volume rm >/dev/null 2>&1 || true
+  unset _vols
+  _left=$(docker ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | wc -l)
+  if [ "${_left:-0}" = "0" ]; then
+    ok "teardown: zero containers do projeto $PROJECT"
+  else
+    fail "teardown: ${_left:-?} container(s) sobraram do projeto $PROJECT"
+    docker ps -a --format '{{.Names}} {{.Status}}' --filter "label=com.docker.compose.project=$PROJECT" >&2 2>/dev/null || true
+  fi
+  _busy_ports=""
+  for _p in "$HTTP_PORT" "$ALT_PORT" "$MEDIA_PORT_LANE"; do
+    if ! python3 -c 'import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.close()' "$_p" 2>/dev/null; then
+      _busy_ports="$_busy_ports $_p"
+    fi
+  done
+  if [ -z "$_busy_ports" ]; then
+    ok "teardown: portas alocadas livres ($HTTP_PORT/$ALT_PORT/$MEDIA_PORT_LANE)"
+  else
+    fail "teardown: portas ainda ocupadas:$_busy_ports (projeto $PROJECT)"
+  fi
+  unset _left _busy_ports _p
+  TEARDOWN_DONE=1
+  return 0
+}
 
 cleanup() {
   local rc=$?
   trap - EXIT INT TERM
-  step "teardown ($PROJECT)"
   if [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
     log "  consumo do run antes da limpeza: $(du -sh "$RUN_DIR" 2>/dev/null | cut -f1) em $RUN_DIR"
   fi
-  if [ "$UP_ATTEMPTED" = "1" ] && [ -n "$STACK_DIR" ] && [ -d "$STACK_DIR" ]; then
-    (cd "$STACK_DIR" && docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >/dev/null 2>&1 || true
-    _vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
-    [ -n "$_vols" ] && printf '%s\n' "$_vols" | xargs -r docker volume rm >/dev/null 2>&1 || true
-    _left=$(docker ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | wc -l)
-    log "  auditoria pos-down: ${_left:-0} container(s) do projeto $PROJECT"
-    if [ "${_left:-0}" != "0" ] && [ "$rc" = "0" ]; then rc=1; fi
+  if [ "$TEARDOWN_DONE" != "1" ]; then
+    step "teardown ($PROJECT)"
+    teardown_project || true
+    if [ "$TEARDOWN_DONE" = "1" ] && [ "$E2E_KEEP" != "1" ] && [ "$FAILS" != "0" ] && [ "$rc" = "0" ]; then
+      rc=1
+    fi
   fi
-  if [ "$E2E_PROVISION_KEEP" = "1" ]; then
-    log "  E2E_PROVISION_KEEP=1 — temp preservado para inspecao: $RUN_DIR"
+  if [ "$E2E_PROVISION_KEEP" = "1" ] || [ "$E2E_KEEP" = "1" ]; then
+    log "  E2E_KEEP/E2E_PROVISION_KEEP ativo — temp preservado para inspecao: $RUN_DIR"
   elif [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
     case "$RUN_DIR" in
       "$TMP_PARENT"/pe2e-*) rm -rf "$RUN_DIR" ;;
@@ -457,10 +527,17 @@ if [ "$ANIME_FLAVOR" = "1" ]; then
 fi
 
 # Diretorios que o setup.sh cria no passo 7, aqui dentro da copia.
+# hub-data/backups nasce pre-criado e gravavel: o hub roda como root no
+# container (sem `user:` no compose) e o `--backup-dir /data/backups` faria o
+# proprio hub criar o diretorio root-owned — com o runner uid 1001 o rm -rf do
+# teardown nao conseguiria apagar o temp (visto na 1a execucao real do gate:
+# two backup files root-owned sobraram e o exit virou 1 depois do verde).
 mkdir -p "$STACK_DIR/config" "$STACK_DIR/transcode" "$STACK_DIR/jellyfin/config" \
   "$STACK_DIR/sonarr/config" "$STACK_DIR/seerr/config" "$STACK_DIR/hub-data" \
+  "$STACK_DIR/hub-data/backups" \
   "$STACK_DIR/anime-data" "$STACK_DIR/transmission/config" "$RUN_DIR/bootstrap" \
   || die "mkdir dos diretorios do passo 7 na copia"
+chmod 0777 "$STACK_DIR/hub-data/backups" || die "chmod do hub-data/backups na copia"
 [ "$VPN_FLAVOR" = "gluetun" ] && mkdir -p "$STACK_DIR/vpn"
 
 # ---------------------------------------------------------------------------
@@ -751,6 +828,7 @@ if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$REN
   # A VPN habilitada acrescenta o service gluetun (regra do engine: overlay de
   # vpn depois do nginx-conf), entao ele so' entra na lista esperada nesse modo.
   [ "$VPN_FLAVOR" = "gluetun" ] && _expected_svcs="$_expected_svcs vpn"
+  EXPECTED_SVCS="$_expected_svcs"
   _svc_out=$(python3 - "$RENDERED" "$_expected_svcs" <<'PY'
 import json, sys
 data = json.load(open(sys.argv[1]))
@@ -974,63 +1052,152 @@ fi
 unset _binds_out _brc RENDERED BINDS_EXPECTED
 
 # ---------------------------------------------------------------------------
-# Opt-in: up real descartavel. Sem a flag a lane para AQUI (config-only).
+# Saude nomeada por servico: cada sonda tem deadline proprio (HEALTH_TIMEOUT,
+# default 180s) e, em timeout/falha, nomeia o servico e imprime a cauda do log
+# dele no stderr da lane — o conserto pode ser no nervature, mas o alarme tem
+# de tocar aqui nomeando o servico.
+# ---------------------------------------------------------------------------
+tail_service_logs() { # <service>
+  local svc="$1"
+  local cname="${PROJECT}-${svc}"
+  printf -- '--- cauda do log de %s (%s) ---\n' "$svc" "$cname" >&2
+  docker logs --tail 60 "$cname" 2>&1 | tail -60 >&2 || true
+  printf -- '--- fim da cauda do log de %s ---\n' "$svc" >&2
+}
+
+wait_docker_health() { # <service> <label>
+  local svc="$1" label="$2" deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) st=""
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${PROJECT}-${svc}" 2>/dev/null || true)
+    if [ "$st" = "healthy" ]; then
+      ok "saude ${svc}: ${label} healthy (teto ${HEALTH_TIMEOUT}s)"
+      return 0
+    fi
+    sleep 2
+  done
+  fail "saude ${svc}: ${label} nao ficou healthy em ${HEALTH_TIMEOUT}s (ultimo status '${st:-?}')"
+  tail_service_logs "$svc"
+  return 1
+}
+
+wait_http_code() { # <service> <label> <host> <path> <want-code>
+  local svc="$1" label="$2" host="$3" path="$4" want="$5"
+  local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) code=""
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: $host" \
+      "http://127.0.0.1:${ALT_PORT}${path}" 2>/dev/null || true)
+    if [ "$code" = "$want" ]; then
+      ok "saude ${svc}: ${label} HTTP ${want} (Host: ${host}, path ${path}, teto ${HEALTH_TIMEOUT}s)"
+      return 0
+    fi
+    sleep 2
+  done
+  fail "saude ${svc}: ${label} HTTP ${want} nao atingido em ${HEALTH_TIMEOUT}s (Host: ${host}, path ${path}, ultimo status '${code:-?}')"
+  tail_service_logs "$svc"
+  return 1
+}
+
+wait_nginx_port() {
+  local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) code=""
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:${ALT_PORT}/" 2>/dev/null || true)
+    case "$code" in
+      [1-5][0-9][0-9])
+        ok "saude nginx: porta ${ALT_PORT} respondendo (HTTP ${code}, teto ${HEALTH_TIMEOUT}s)"
+        return 0 ;;
+    esac
+    sleep 2
+  done
+  fail "saude nginx: porta ${ALT_PORT} nao respondeu em ${HEALTH_TIMEOUT}s (ultimo status '${code:-?}')"
+  tail_service_logs nginx
+  return 1
+}
+
+wait_direct_media() { # <service> <url>
+  local svc="$1" url="$2" deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) code=""
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$url" 2>/dev/null || true)
+    if [ "$code" = "200" ]; then
+      ok "saude ${svc}: HTTP 200 direto na porta (${url}, teto ${HEALTH_TIMEOUT}s)"
+      return 0
+    fi
+    sleep 2
+  done
+  fail "saude ${svc}: HTTP 200 nao atingido em ${HEALTH_TIMEOUT}s (${url}, ultimo status '${code:-?}')"
+  tail_service_logs "$svc"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Up real descartavel. Sem a flag a lane para AQUI (config-only).
 # ---------------------------------------------------------------------------
 if [ "$E2E_REAL_UP" = "1" ]; then
+  step "guarda de disco pre-up (minimo nomeado)"
+  _up_disk_avail_kb=$(df -Pk "$RUN_DIR" 2>/dev/null | awk 'NR==2 {print $4}')
+  case "$_up_disk_avail_kb" in ''|*[!0-9]*) _up_disk_avail_kb="" ;; esac
+  if [ -z "$_up_disk_avail_kb" ] || [ "$_up_disk_avail_kb" -lt "$UP_MIN_DISK_KB" ]; then
+    fail "disco insuficiente para o up real em $RUN_DIR: ${_up_disk_avail_kb:-?} KiB livres < minimo ${UP_MIN_DISK_KB} KiB (piso E2E_PROVISION_UP_MIN_DISK_KB, default 10 GiB) — nenhum container criado"
+    teardown_project
+    printf '\nRESULTADO provision-e2e: flavor=%s checks=%s failed=%s binds=%s project=%s modo=real-up\n' \
+      "$E2E_FLAVOR" "$CHECKS" "$FAILS" "$BINDS" "$PROJECT"
+    exit 1
+  fi
+  ok "disco pre-up: ${_up_disk_avail_kb} KiB livres em $RUN_DIR >= minimo ${UP_MIN_DISK_KB} KiB"
+  unset _up_disk_avail_kb
+
   step "E2E_REAL_UP=1: up descartavel do projeto $PROJECT"
   UP_ATTEMPTED=1
   _up_timeout="${E2E_PROVISION_UP_TIMEOUT:-900}"
+  _up_ok=1
   if timeout "$_up_timeout" docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" up -d >"$RUN_DIR/up.log" 2>&1; then
     ok "docker compose up -d exit 0 (teto ${_up_timeout}s)"
   else
-    fail "docker compose up -d falhou ou estourou o teto de ${_up_timeout}s (log: $RUN_DIR/up.log)"
-  fi
-  HEALTH_TIMEOUT="${E2E_PROVISION_HEALTH_TIMEOUT:-300}"
-  # Ingress do flavor: Host do media server + path que ele responde. O nginx
-  # do flavor é quem roteia (anideck/jellyfin respondem /health; o plex em
-  # /identity).
-  case "$E2E_FLAVOR" in
-    anideck) _ingress_host="anime.localhost"; _ingress_path="/health"; _health_svcs="hub anideck" ;;
-    plex) _ingress_host="plex.localhost"; _ingress_path="/identity"; _health_svcs="hub" ;;
-    jellyfin) _ingress_host="jellyfin.localhost"; _ingress_path="/health"; _health_svcs="hub" ;;
-  esac
-  _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
-  while [ "$(date +%s)" -lt "$_deadline" ]; do
-    if curl -fsS -m 5 -H "Host: $_ingress_host" "http://127.0.0.1:$ALT_PORT$_ingress_path" >/dev/null 2>&1; then _healthy=1; break; fi
-    sleep 5
-  done
-  if [ "$_healthy" = "1" ]; then ok "saude nginx (Host: $_ingress_host em $_ingress_path, teto ${HEALTH_TIMEOUT}s)"
-  else fail "saude nginx nao atingida em ${HEALTH_TIMEOUT}s (http://127.0.0.1:$ALT_PORT$_ingress_path Host: $_ingress_host)"; fi
-  for _svc in $_health_svcs; do
-    _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
-    while [ "$(date +%s)" -lt "$_deadline" ]; do
-      _st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${PROJECT}-${_svc}" 2>/dev/null || true)
-      if [ "$_st" = "healthy" ]; then _healthy=1; break; fi
-      sleep 5
+    _up_rc=$?
+    _up_ok=0
+    _bad_svcs=""
+    for _svc in $EXPECTED_SVCS; do
+      _sstat=$(docker inspect -f '{{.State.Status}}' "${PROJECT}-${_svc}" 2>/dev/null || echo ausente)
+      case "$_sstat" in
+        running) ;;
+        *) _bad_svcs="$_bad_svcs ${_svc}:${_sstat}" ;;
+      esac
     done
-    if [ "$_healthy" = "1" ]; then ok "saude ${_svc} healthy (teto ${HEALTH_TIMEOUT}s)"
-    else fail "saude ${_svc} nao atingida em ${HEALTH_TIMEOUT}s (status '${_st:-?}')"; fi
-  done
-  # Media server sem healthcheck no compose (plex/jellyfin): porta publicada
-  # direto, que é o que o operador toca no primeiro acesso.
-  if [ "$E2E_FLAVOR" = "plex" ]; then _media_url="http://127.0.0.1:$MEDIA_PORT_LANE/identity"
-  elif [ "$E2E_FLAVOR" = "jellyfin" ]; then _media_url="http://127.0.0.1:$MEDIA_PORT_LANE/health"
-  else _media_url=""; fi
-  if [ -n "$_media_url" ]; then
-    _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
-    while [ "$(date +%s)" -lt "$_deadline" ]; do
-      if curl -fsS -m 5 "$_media_url" >/dev/null 2>&1; then _healthy=1; break; fi
-      sleep 5
+    fail "docker compose up -d falhou (rc=${_up_rc}, teto ${_up_timeout}s); servicos fora do ar/wait:${_bad_svcs:- nenhum listado} (log: $RUN_DIR/up.log)"
+    [ -s "$RUN_DIR/up.log" ] && tail -60 "$RUN_DIR/up.log" >&2
+    for _svc in $EXPECTED_SVCS; do
+      case " $_bad_svcs " in
+        *" ${_svc}:"*) tail_service_logs "$_svc" ;;
+      esac
     done
-    if [ "$_healthy" = "1" ]; then ok "saude $E2E_FLAVOR direto na porta ($_media_url, teto ${HEALTH_TIMEOUT}s)"
-    else fail "saude $E2E_FLAVOR nao atingida em ${HEALTH_TIMEOUT}s ($_media_url)"; fi
+    unset _up_rc _bad_svcs _svc _sstat
   fi
-  unset _svc _deadline _healthy _st _ingress_host _ingress_path _health_svcs _media_url
+
+  if [ "$_up_ok" = "1" ]; then
+    wait_nginx_port || true
+    if [ "$VPN_FLAVOR" = "gluetun" ]; then
+      wait_docker_health vpn "VPN (gluetun healthcheck)" || true
+    fi
+    wait_http_code hub "rota do nginx" hub.localhost /health 200 || true
+    case "$E2E_FLAVOR" in
+      anideck)
+        wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true ;;
+      plex)
+        wait_direct_media plex "http://127.0.0.1:${MEDIA_PORT_LANE}/identity" || true ;;
+      jellyfin)
+        wait_direct_media jellyfin "http://127.0.0.1:${MEDIA_PORT_LANE}/health" || true ;;
+    esac
+    wait_http_code transmission "endpoint web via nginx" transmission.localhost /transmission/web/ 200 || true
+  fi
+  unset _up_timeout _up_ok
+
+  step "teardown ($PROJECT)"
+  teardown_project
 else
   log ""
   log "== config-only: E2E_REAL_UP nao setado — nenhum container foi criado."
   log "   O up real e' opt-in explicito: E2E_REAL_UP=1 bash scripts/e2e-provision.sh"
-  log "   (sobe o projeto descartavel, espera a saude do flavor $E2E_FLAVOR e derruba no trap)."
+  log "   (sobe o projeto descartavel, espera a saude nomeada de cada servico do flavor $E2E_FLAVOR e derruba/asserta no teardown)."
+  log "   No gate ci-local: bash scripts/ci-local.sh provision (flavor anideck com real-up por padrao)."
 fi
 
 printf '\nRESULTADO provision-e2e: flavor=%s checks=%s failed=%s binds=%s project=%s modo=%s\n' \
@@ -1038,5 +1205,9 @@ printf '\nRESULTADO provision-e2e: flavor=%s checks=%s failed=%s binds=%s projec
 if [ "$FAILS" != "0" ]; then
   exit 1
 fi
-log "== ok: artefatos pre-up e config validos no temp descartavel =="
+if [ "$E2E_REAL_UP" = "1" ]; then
+  log "== ok: up real, saude nomeada e teardown assertados no temp descartavel =="
+else
+  log "== ok: artefatos pre-up e config validos no temp descartavel =="
+fi
 exit 0
