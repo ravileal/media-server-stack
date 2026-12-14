@@ -764,3 +764,10 @@ PERU1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-realu
      `provision-e2e` **184/0**, `provision-yaml` **67/0**, lane config-only
      **33/0** binds=13, `bash -n` e `git diff --check` limpos.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
+
+# TODO — provision-run6 Frente K: DNS/nginx/URLs do stack de teste (branch fix/lan-composite-names, base develop 598d787, worktree ~/projects/.worktrees/media-stack-lan-composite)
+
+MEDIDO (snapshot id 169): run 37 succeeded; stack media-stack-37 no ar (nginx :1024/:32561) mas nginx resetava do host por ARP stale (vizinho .2 -> MAC da vpn apos recreate; restart do nginx relearnou e voltou 200). DNS: anideck.test.ravipc-cachy.local resolve via wt0 (NetBird) p/ 100.90.8.83:80 = nginx do ANIME2 (default anime) - marcador /api/v1/series: :80 prod = 6 series, :1024 teste = []. Nome composto AUSENTE nos server_names dos dois confs (teste: anime.test + anime.ravipc-cachy.*; anime2: anime.ravipc-cachy.*); deployado == gerado no run 37 (724ca22a). Links 127.0.0.1:<porta>: verify do engine generico (provision_engine.rs:959) + SONARR_BASE=127.0.0.1:<alt> hardcoded no engine (linha 687) - seam do engine, patch local sem publicar imagem.
+K1. [done] Render media-stack: alias anideck.localhost nos templates + compostos consecutivos <label>.<LAN>.<VPN> no lan-domain-render.py — prova: novo scripts/tests/test_lan_domain_render.py RED->GREEN + nginx-port80-routes verde.
+K2. [done] Engine (nervature, local nao publicado): SONARR_BASE/verify LAN-aware via access_label do profile provision.yaml — prova: cargo test provision_engine; sem push de imagem/hub.
+K3. [in progress] Merge/publish media-stack; UM run setup-apply no hub local 8097 (inputs base + LAN_DOMAIN=test) ate succeeded; stack gerado MANTIDO de pe (nome/portas/URL LAN composta no contrato); conferencia somente-leitura do anime2.

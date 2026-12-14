@@ -82,7 +82,7 @@ http {
     # ESTA rota da' 502; o resto do nginx sobe normal (resolver em runtime, como as outras).
     server {
         listen 80;
-        server_name anime.localhost;
+        server_name anime.localhost anideck.localhost anideck.test.ravipc-cachy.local anime.test.ravipc-cachy.local;
 
         location / {
             set $anime_upstream anideck:8481;
