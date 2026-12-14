@@ -98,8 +98,7 @@ FLAVOR_FIELDS = {
     },
     "jellyfin": {
         "media_server": "jellyfin", "anime": False,
-        "compose_files": ["docker-compose.yml", "docker-compose.jellyfin.yml",
-                          "docker-compose.hub.yml"],
+        "compose_files": ["docker-compose.jellyfin.yml", "docker-compose.hub.yml"],
         "stack_flavor": "jellyfin", "nginx_base": "nginx/nginx.conf.jellyfin",
     },
 }

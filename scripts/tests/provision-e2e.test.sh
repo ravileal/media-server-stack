@@ -60,6 +60,7 @@ for needle in \
   '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
+  'servico de outro media server' \
   'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
@@ -243,11 +244,32 @@ if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/jell
 else
   fail "jellyfin sem jellyfin/config: lane tinha de reprovar nomeando DIVERGE faltando stack/jellyfin/config (rc=$RC)"
 fi
+
+# --- 4g. RED do outro media server: devolver docker-compose.yml (base Plex) ao
+# fileset do jellyfin reprova nomeando o servico plex no config resolvido.
+make_copy
+python3 - "$COPY_DIR/provision.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = ("      - docker-compose.jellyfin.yml\n"
+       "      - docker-compose.hub.yml\n")
+if old not in text:
+    sys.exit("manifesto da copia sem o fileset do jellyfin na forma esperada")
+open(path, "w", encoding="utf-8").write(text.replace(old, "      - docker-compose.yml\n" + old))
+PY
+OUT=$(E2E_FLAVOR=jellyfin E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'servico de outro media server no config do flavor jellyfin: plex'; then
+  ok "jellyfin com docker-compose.yml de volta: reprova nomeando plex no config (rc=$RC)"
+else
+  fail "jellyfin com docker-compose.yml de volta: lane tinha de reprovar nomeando plex no config (rc=$RC)"
+fi
+drop_copy
 unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
-green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN>
-  local f="$1" exp="$2" stack="$3" lan="$4" out rc
+green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN> <servico> <proibidos>
+  local f="$1" exp="$2" stack="$3" lan="$4" svc="$5" forbid="$6" out rc bad
   out=$(E2E_FLAVOR="$f" E2E_NO_VPN=1 bash "$LANE" 2>&1); rc=$?
   if [ "$rc" = "0" ]; then ok "GREEN config-only exit 0 (flavor $f)"
   else fail "GREEN config-only exit 0 (flavor $f, veio rc=$rc)"; fi
@@ -256,6 +278,18 @@ green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN>
   else
     fail "GREEN flavor $f: esperado 'binds do fileset $f == lista pinada (esperado x$exp' (veio: $(printf '%s' "$out" | grep 'binds do fileset' || echo nenhum))"
   fi
+  if printf '%s' "$out" | grep -q "servico do flavor no config: $svc"; then
+    ok "GREEN flavor $f: servico do flavor no config ($svc)"
+  else
+    fail "GREEN flavor $f: servico do flavor ausente do config ($svc)"
+  fi
+  for bad in $forbid; do
+    if printf '%s' "$out" | grep -q "sem servico de outro media server no config ($bad ausente)"; then
+      ok "GREEN flavor $f: outro media server fora do config ($bad ausente)"
+    else
+      fail "GREEN flavor $f: o config trouxe outro media server ($bad deveria estar ausente)"
+    fi
+  done
   if printf '%s' "$out" | grep -q "events: ./events.json gerado (stack=$stack"; then
     ok "GREEN flavor $f: events renderizado com --stack $stack (do manifesto)"
   else
@@ -277,9 +311,9 @@ green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN>
     fail "GREEN flavor $f: resumo sem 'flavor=$f ... modo=config-only'"
   fi
 }
-green_flavor anideck 13 headless anime
-green_flavor plex 15 plex plex
-green_flavor jellyfin 17 jellyfin jellyfin
+green_flavor anideck 13 headless anime anideck "plex jellyfin"
+green_flavor plex 15 plex plex plex "jellyfin"
+green_flavor jellyfin 14 jellyfin jellyfin jellyfin "plex"
 unset -f green_flavor
 
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?

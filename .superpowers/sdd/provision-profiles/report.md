@@ -42,7 +42,8 @@ portas de produção ou mídia real; nenhum container foi criado.
   (4,4 s de user time; roda a lane 12× em cópia temporária).
 - Lane config-only, `E2E_NO_VPN=1`: anideck `checks=29 binds=13`; plex
   `checks=28 binds=15`; jellyfin `checks=28 binds=17` — todos exit 0, temp
-  removido no teardown (`3,0M` por run).
+  removido no teardown (`3,0M` por run). *(Rodada 0; os números atuais do
+  jellyfin estão em "Fix round 1 — Resolvido": 30/14.)*
 - Lane default (com VPN/warp): anideck `checks=33 binds=14`, exit 0.
 - RED antes do verde (medido contra a base `c2e76cf` com os testes novos):
   - manifesto antigo × contrato novo → `CHECKS=63 FAILS=9`, um FAIL nomeado
@@ -72,16 +73,11 @@ portas de produção ou mídia real; nenhum container foi criado.
 
 ## Concerns
 
-1. **`docker-compose.jellyfin.yml` não é overlay de `docker-compose.yml`** — o
-   próprio header diz que "troca o Plex pelo Jellyfin", e o `setup.sh` troca a
-   base (`COMPOSE_F="-f docker-compose.jellyfin.yml"`). Com a lista do spec
-   (`[docker-compose.yml, docker-compose.jellyfin.yml, docker-compose.hub.yml]`)
-   o render inclui **os dois** media servers: medido `services:
-   hub,jellyfin,nginx,plex,seerr,sonarr,transmission` e 17 binds contra 15 do
-   plex. A frente irmã no nervature, consumindo essa lista, sobe plex junto com
-   jellyfin. Não corrigi sozinho porque muda o contrato: a correção é remover
-   `docker-compose.yml` da lista do jellyfin **ou** pôr `profiles: ["media"]` no
-   `plex` da base. A lista ficou exatamente como o spec pediu.
+1. **`docker-compose.jellyfin.yml` não é overlay de `docker-compose.yml`** —
+   resolvido na rodada 1 de fix (seção abaixo): a lista do jellyfin passou a ser
+   `[docker-compose.jellyfin.yml, docker-compose.hub.yml]`, o `plex` saiu do
+   config resolvido e o binds do flavor caíram de 17 para 14. O texto original
+   do finding (lista do spec com a base) fica no histórico do commit.
 2. **Overlays de PTBR/player/ffmpeg fora do fileset declarado**: a lista do
    spec para anideck tem 4 arquivos; `docker-compose.translator.yml`,
    `docker-compose.player.yml` e `docker-compose.ffmpeg.yml` não entram, então
@@ -90,3 +86,38 @@ portas de produção ou mídia real; nenhum container foi criado.
    manifesto tem de crescer — o engine não inventa overlay.
 3. `scripts/ci-local.sh` não repassa `E2E_FLAVOR` (fora dos owner paths); o
    modo `provision` do ci-local continua cobrindo só o anideck.
+
+## Fix round 1 (review)
+
+1. Blocking: `profiles.jellyfin.compose_files` incluía `docker-compose.yml` (Plex) + `docker-compose.jellyfin.yml`; o setup ESCOLHE um ou outro (`setup.sh:1135-1143`) e o jellyfin.yml é standalone. Corrigir para `[docker-compose.jellyfin.yml, docker-compose.hub.yml]` e pinar binds/serviços do fileset corrigido na lane.
+
+### Resolvido (medido)
+
+- `provision.yaml`: `profiles.jellyfin.compose_files = [docker-compose.jellyfin.yml,
+  docker-compose.hub.yml]` (o arquivo standalone escolhe o flavor; a base Plex
+  não entra). O anideck e o plex não mudaram.
+- Lane: lista pinada do jellyfin rederivada do compose real —
+  `docker compose -f docker-compose.jellyfin.yml -f docker-compose.hub.yml -f
+  docker-compose.nginx-conf.yml config` agora resolve **6 services**
+  (`hub,jellyfin,nginx,seerr,sonarr,transmission`, **sem `plex`**) e **14
+  binds** sem VPN (15 com `stack/vpn`): bootstrap ×1, downloads ×2, media ×2,
+  events.json ×1, hub-data ×1, jellyfin/config ×1, nginx ×1, nginx.generated.conf
+  ×1, proxy.json ×1, seerr/config ×1, sonarr/config ×1, transmission/config ×1.
+  Saíram `stack/config` e `stack/transcode` (eram do plex) e media voltou de ×3
+  para ×2.
+- Lane ganhou assertiva genérica de media server único: o serviço do flavor tem
+  de estar no config resolvido e os outros (`plex`/`jellyfin`/nenhum no anideck)
+  não podem. Contratos: `provision-yaml` com a lista exata nova; `provision-e2e`
+  com a assertiva de serviços, o RED 4g (devolver `docker-compose.yml` ao
+  fileset do jellyfin) e a contagem nova.
+- Medido (config-only, `E2E_NO_VPN=1`): anideck `checks=32 binds=13`; plex
+  `checks=30 binds=15`; jellyfin `checks=30 binds=14` — todos exit 0. Default
+  com warp: anideck `36/14`; jellyfin `34/15`. `provision-yaml` 63/63 exit 0;
+  `provision-e2e` **97 checks, 0 failed** exit 0 (eram 88).
+- RED nomeado: `provision-yaml` novo contra a lista antiga → `FAIL - profile
+  jellyfin compose_files exactly the base order :: got=['docker-compose.yml',
+  'docker-compose.jellyfin.yml', 'docker-compose.hub.yml']` (1 FAIL); RED 4g →
+  lane exit 1 com `servico de outro media server no config do flavor jellyfin:
+  plex`.
+- Continua não executado: `E2E_REAL_UP=1` em qualquer flavor (opt-in, imagem
+  ~1 GB); sem push/merge/deploy; nada de nervature/`setup.sh`.

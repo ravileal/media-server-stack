@@ -575,6 +575,31 @@ fi
 
 RENDERED="$RUN_DIR/compose-rendered.json"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$RENDERED" 2>"$RUN_DIR/compose-render.err"; then
+  # Um media server por flavor: o config resolvido nao pode trazer o outro. O
+  # docker-compose.jellyfin.yml TROCA a base (e' standalone, como no setup.sh);
+  # com docker-compose.yml junto o plex subia junto com o jellyfin.
+  _services=$(python3 - "$RENDERED" <<'PY'
+import json, sys
+print(" ".join(sorted((json.load(open(sys.argv[1])).get("services") or {}))))
+PY
+  ) || _services=""
+  case "$E2E_FLAVOR" in
+    anideck) _want_svc="anideck"; _forbid_svcs="plex jellyfin" ;;
+    plex) _want_svc="plex"; _forbid_svcs="jellyfin" ;;
+    jellyfin) _want_svc="jellyfin"; _forbid_svcs="plex" ;;
+  esac
+  case " $_services " in
+    *" $_want_svc "*) ok "servico do flavor no config: $_want_svc (services: $_services)" ;;
+    *) fail "servico do flavor ausente do config: $_want_svc (services: ${_services:-?})" ;;
+  esac
+  for _bad in $_forbid_svcs; do
+    case " $_services " in
+      *" $_bad "*) fail "servico de outro media server no config do flavor $E2E_FLAVOR: $_bad (services: $_services)" ;;
+      *) ok "sem servico de outro media server no config ($_bad ausente)" ;;
+    esac
+  done
+  unset _services _want_svc _forbid_svcs _bad
+
   # Lista PINADA dos binds do fileset DE CADA FLAVOR (path relativo ao run +
   # tipo + multiplicidade entre services, derivada do fileset declarado no
   # provision.yaml; com VPN `stack/vpn` soma 1 bind bruto). Igualdade exata de
@@ -617,8 +642,7 @@ EXPECTED = {
     "jellyfin": {
         "bootstrap": ("dir", 1),
         "downloads": ("dir", 2),
-        "media": ("dir", 3),
-        "stack/config": ("dir", 1),
+        "media": ("dir", 2),
         "stack/events.json": ("file", 1),
         "stack/hub-data": ("dir", 1),
         "stack/jellyfin/config": ("dir", 1),
@@ -627,7 +651,6 @@ EXPECTED = {
         "stack/proxy.json": ("file", 1),
         "stack/seerr/config": ("dir", 1),
         "stack/sonarr/config": ("dir", 1),
-        "stack/transcode": ("dir", 1),
         "stack/transmission/config": ("dir", 1),
     },
 }

@@ -52,8 +52,10 @@ profiles:
   jellyfin:
     media_server: jellyfin
     anime: false
+    # compose_files replaces the base for this profile: docker-compose.jellyfin.yml
+    # is a standalone flavor file (it swaps Plex for Jellyfin), so it must not be
+    # combined with docker-compose.yml -- otherwise both media servers come up.
     compose_files:
-      - docker-compose.yml
       - docker-compose.jellyfin.yml
       - docker-compose.hub.yml
     stack_flavor: jellyfin
