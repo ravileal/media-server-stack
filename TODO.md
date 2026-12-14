@@ -662,5 +662,4 @@ RS1. [done] Spec `docs/superpowers/specs/2026-12-13-retire-provision-shells.md`.
      pipeline-sync-local 16/0, pipeline-writable-root 7/0, `bash -n` limpo e
      `git diff --check` sem saída. 16 paths no commit (15 deleções + o teste de sync).
      Sem push/merge/deploy.
-   - [ ] Step 3 (pending): contratos verdes restantes, commit explícito, report.
    - BAN-LIST: push/merge/publish/deploy, nervature, setup.sh, pipeline-sync-stack.sh, `/opt/stacks`, imagens `hub-executor:*`, subagents.

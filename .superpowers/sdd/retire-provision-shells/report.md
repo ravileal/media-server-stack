@@ -84,3 +84,9 @@ sync). `bash -n` limpo nos `.sh` tocados e `git diff --check` sem saída.
 - Perda de cobertura: os 13 testes removidos cobriam comportamentos exclusivos
   do shell (sudo/keepalive, progresso de seções, binds, env-unbound). O equivalente
   no engine é coberto pelas suítes do nervature, não por este repo.
+
+## Fix 2026-12-14
+
+`TODO.md` (RS1) tinha o Step 3 em duplicata — a linha `[x] done` com as contagens
+e uma `[ ] pending` residual logo abaixo. A linha pendente foi removida; a entrada
+`done` intacta é a única fonte de status. Nenhum script ou teste tocado.
