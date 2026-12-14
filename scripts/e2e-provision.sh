@@ -7,10 +7,13 @@
 # transmission/config/settings.json ausente num clone limpo, o conf do nginx
 # fora da cadeia de renders, vpn/warp.conf faltando para o gluetun. Este E2E
 # mora aqui de proposito: numa copia temporaria e descartavel do repo, gera
-# os artefatos pre-up do flavor AniDeck/headless pelos MESMOS scripts/render
-# que o setup.sh usa, asserta bind-source por bind-source (arquivo vs
-# diretorio) e valida `docker compose config -q` — tudo antes de qualquer
-# container existir. O nervature segue generico; nada de media-stack la'.
+# os artefatos pre-up do flavor pedido (anideck|plex|jellyfin) pelos MESMOS
+# scripts/render que o setup.sh usa, asserta bind-source por bind-source
+# (arquivo vs diretorio) e valida `docker compose config -q` — tudo antes de
+# qualquer container existir. O fileset, o `--stack` do events e o conf base do
+# nginx vem do provision.yaml (o mesmo manifesto que o engine do hub consome):
+# esta lane nao tem uma segunda copia dessas decisoes. O nervature segue
+# generico; nada de media-stack la'.
 #
 # Por que shell e nao o harness .mjs (e2e-tc.mjs/journey-lib): os renders do
 # setup ja' sao python/sed orquestrados em shell (setup.sh §5b/§6), e esta
@@ -20,17 +23,28 @@
 # (aqui: trap), recusa de producao.
 #
 # Uso:
-#   bash scripts/e2e-provision.sh                  # config-only (default)
-#   E2E_NO_VPN=1 bash scripts/e2e-provision.sh     # sem gluetun/warp (offline)
-#   E2E_REAL_UP=1 bash scripts/e2e-provision.sh    # opt-in: up descartavel + saude
+#   bash scripts/e2e-provision.sh                       # config-only, flavor anideck
+#   E2E_FLAVOR=plex bash scripts/e2e-provision.sh       # config-only, flavor plex
+#   E2E_FLAVOR=jellyfin bash scripts/e2e-provision.sh   # config-only, flavor jellyfin
+#   E2E_NO_VPN=1 bash scripts/e2e-provision.sh          # sem gluetun/warp (offline)
+#   E2E_REAL_UP=1 bash scripts/e2e-provision.sh         # opt-in: up descartavel + saude
 #
 # Env:
+#   E2E_FLAVOR=anideck|plex|jellyfin
+#                            perfil da lane (default anideck). Todo dado de flavor
+#                            (fileset do compose, --stack do events, conf base do
+#                            nginx) vem do provision.yaml — a lane nao redigita
+#                            esses valores; um flavor fora da lista e' recusado.
 #   E2E_REAL_UP=1            sobe o projeto descartavel depois do config,
-#                            espera nginx/hub/anideck (teto nomeado) e derruba
+#                            espera o health do flavor (teto nomeado) e derruba
 #                            no trap mesmo em falha. Caro: pull/build de
-#                            hub/anideck/player/translator — opt-in explicito.
+#                            hub/anideck/plex/jellyfin — opt-in explicito.
 #   E2E_NO_VPN=1             sem vpn-gluetun/netns: nao chama warp-register.py
 #                            e o upstream do nginx fica transmission:9091.
+#   E2E_WARP_CONF_FIXTURE=<path>
+#                            sembra o vpn/warp.conf com o arquivo dado e pula o
+#                            registo WARP real (idempotente). Path inexistente
+#                            falha nomeadamente antes de qualquer render.
 #   E2E_PROVISION_SIMULATE_MISSING=<path-relativo>
 #                            remove o artefato da copia depois dos renders —
 #                            a costura do RED nomeado (teste de contrato).
@@ -92,13 +106,25 @@ if [ -n "$E2E_PROVISION_SIMULATE_MISSING" ]; then
     /*|*../*|../*|*/..|..) echo "RECUSADO: E2E_PROVISION_SIMULATE_MISSING='$E2E_PROVISION_SIMULATE_MISSING' (path relativo dentro da copia)" >&2; exit 2 ;;
   esac
 fi
+# Fixture do vpn/warp.conf: semeia o arquivo na copia e o caminho idempotente
+# do warp-register o preserva sem chamar a rede. Path invalido falha AQUI,
+# antes de qualquer temp/render.
+E2E_WARP_CONF_FIXTURE="${E2E_WARP_CONF_FIXTURE:-}"
+if [ -n "$E2E_WARP_CONF_FIXTURE" ]; then
+  if [ ! -f "$E2E_WARP_CONF_FIXTURE" ]; then
+    echo "FAIL - E2E_WARP_CONF_FIXTURE='$E2E_WARP_CONF_FIXTURE' nao existe (esperado path de um arquivo de conf WireGuard)" >&2
+    exit 1
+  fi
+  E2E_WARP_CONF_FIXTURE="$(cd "$(dirname "$E2E_WARP_CONF_FIXTURE")" && pwd)/$(basename "$E2E_WARP_CONF_FIXTURE")"
+fi
 
-# Flavor fixado da lane (o dos runs 21/22): AniDeck/headless completo.
-STACK_FLAVOR=headless
-ANIME_FLAVOR=1
-HUB_FLAVOR=1
-PTBR_FLAVOR=1
-PLAYER_FLAVOR=1
+# Flavor da lane: so' o NOME e' validado aqui (antes de qualquer temp). Os dados
+# do perfil vem do provision.yaml, lidos mais abaixo depois do check de bins.
+E2E_FLAVOR="${E2E_FLAVOR:-anideck}"
+case "$E2E_FLAVOR" in
+  anideck|plex|jellyfin) ;;
+  *) echo "RECUSADO: E2E_FLAVOR='$E2E_FLAVOR' — use 'anideck', 'plex' ou 'jellyfin'." >&2; exit 2 ;;
+esac
 LAN_DOMAIN_LANE="${E2E_PROVISION_LAN_DOMAIN:-e2e.local}"
 WHITELIST_LANE="127.0.0.1,::1,172.*"
 if [ "$E2E_NO_VPN" = "1" ]; then VPN_FLAVOR=none; else VPN_FLAVOR=gluetun; fi
@@ -128,6 +154,78 @@ if [ -z "$DISK_AVAIL_KB" ] || [ "$DISK_AVAIL_KB" -lt "$MIN_DISK_KB" ]; then
 fi
 
 # Id unico do run: projeto/portas/diretorio proprios, nunca anime2.
+# ---------------------------------------------------------------------------
+# Dados do flavor: o provision.yaml e' a fonte unica (o mesmo arquivo que o
+# engine generico do hub consome). A lane NAO redigita fileset/--stack/conf
+# base — se o manifesto mudar, esta lane muda junto ou reprova nomeando.
+# ---------------------------------------------------------------------------
+MANIFEST="$ROOT/provision.yaml"
+[ -f "$MANIFEST" ] || { echo "FAIL - manifesto ausente: $MANIFEST (a lane precisa dele p/ o flavor $E2E_FLAVOR)" >&2; exit 1; }
+_MANIFEST_OUT=$(python3 - "$MANIFEST" "$E2E_FLAVOR" <<'PY'
+import sys, yaml
+path, name = sys.argv[1], sys.argv[2]
+try:
+    spec = yaml.safe_load(open(path, encoding="utf-8")) or {}
+except Exception as exc:  # noqa: BLE001 - report, never traceback
+    sys.exit(f"manifesto ilegivel em {path}: {exc}")
+prof = (spec.get("profiles") or {}).get(name)
+if not isinstance(prof, dict):
+    sys.exit(f"perfil '{name}' ausente em {path}")
+def field(key):
+    val = prof.get(key)
+    if not isinstance(val, str) or not val:
+        sys.exit(f"perfil '{name}': campo '{key}' ausente ou vazio em {path}")
+    return val
+files = prof.get("compose_files")
+if not (isinstance(files, list) and files and all(isinstance(f, str) and f for f in files)):
+    sys.exit(f"perfil '{name}': campo 'compose_files' ausente ou vazio em {path}")
+print("PROFILE_STACK=" + field("stack_flavor"))
+print("PROFILE_NGINX_BASE=" + field("nginx_base"))
+print("PROFILE_ANIME=" + ("1" if prof.get("anime") is True else "0"))
+print("PROFILE_FILES=" + " ".join(files))
+PY
+) || { echo "FAIL - leitura do perfil '$E2E_FLAVOR' em $MANIFEST falhou (motivo acima)" >&2; exit 1; }
+STACK_FLAVOR=""; NGINX_BASE=""; PROFILE_ANIME=""; PROFILE_FILES=""
+while IFS='=' read -r _k _v; do
+  case "$_k" in
+    PROFILE_STACK) STACK_FLAVOR="$_v" ;;
+    PROFILE_NGINX_BASE) NGINX_BASE="$_v" ;;
+    PROFILE_ANIME) PROFILE_ANIME="$_v" ;;
+    PROFILE_FILES) PROFILE_FILES="$_v" ;;
+  esac
+done <<< "$_MANIFEST_OUT"
+unset _MANIFEST_OUT _k _v
+for _need in STACK_FLAVOR NGINX_BASE PROFILE_FILES; do
+  [ -n "${!_need}" ] || { echo "FAIL - manifesto: $MANIFEST sem $_need p/ o perfil $E2E_FLAVOR" >&2; exit 1; }
+done
+unset _need
+for _f in $PROFILE_FILES; do
+  case "$_f" in
+    docker-compose*.yml) ;;
+    *) echo "FAIL - compose_files do perfil '$E2E_FLAVOR' com nome inesperado: '$_f'" >&2; exit 1 ;;
+  esac
+  [ -f "$ROOT/$_f" ] || { echo "FAIL - compose_files do perfil '$E2E_FLAVOR' cita $_f, que nao existe em $ROOT" >&2; exit 1; }
+done
+unset _f
+case "$NGINX_BASE" in
+  nginx/*) ;;
+  *) echo "FAIL - nginx_base do perfil '$E2E_FLAVOR' fora de nginx/: '$NGINX_BASE'" >&2; exit 1 ;;
+esac
+[ -f "$ROOT/$NGINX_BASE" ] || { echo "FAIL - nginx_base do perfil '$E2E_FLAVOR' nao existe: $NGINX_BASE" >&2; exit 1; }
+
+# Features do flavor derivadas do manifesto: com anime=true entram o anideck
+# como biblioteca e os topicos do anime (e o sonarr sai, como no setup §5b).
+# PTBR/PLAYER ficam 0 porque os overlays deles nao estao no fileset declarado.
+ANIME_FLAVOR="$PROFILE_ANIME"
+HUB_FLAVOR=1
+PTBR_FLAVOR=0
+PLAYER_FLAVOR=0
+if [ "$ANIME_FLAVOR" = "1" ]; then
+  EVENTS_EXTRA=(--with anideck --anime --without sonarr)
+else
+  EVENTS_EXTRA=()
+fi
+
 RUN_ID="pe2e-$(date +%s)-$$-${RANDOM}"
 PROJECT="${E2E_PROVISION_PROJECT:-$RUN_ID}"
 case "$PROJECT" in
@@ -141,14 +239,14 @@ free_port() {
 }
 HTTP_PORT=$(free_port)
 ALT_PORT=$(free_port)
-PLEX_PORT_LANE=$(free_port)
-for _p in "$HTTP_PORT" "$ALT_PORT" "$PLEX_PORT_LANE"; do
+MEDIA_PORT_LANE=$(free_port)
+for _p in "$HTTP_PORT" "$ALT_PORT" "$MEDIA_PORT_LANE"; do
   case "$_p" in
     80|32400|32560|8096|9091|8481) echo "FAIL - porta de producao sorteada: $_p" >&2; exit 1 ;;
   esac
 done
-if [ "$HTTP_PORT" = "$ALT_PORT" ] || [ "$HTTP_PORT" = "$PLEX_PORT_LANE" ] || [ "$ALT_PORT" = "$PLEX_PORT_LANE" ]; then
-  echo "FAIL - portas repetidas: http=$HTTP_PORT alt=$ALT_PORT plex=$PLEX_PORT_LANE" >&2; exit 1
+if [ "$HTTP_PORT" = "$ALT_PORT" ] || [ "$HTTP_PORT" = "$MEDIA_PORT_LANE" ] || [ "$ALT_PORT" = "$MEDIA_PORT_LANE" ]; then
+  echo "FAIL - portas repetidas: http=$HTTP_PORT alt=$ALT_PORT media=$MEDIA_PORT_LANE" >&2; exit 1
 fi
 
 RUN_DIR=""
@@ -192,7 +290,9 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 log "== E2E provision (dominio media-stack) em $RUN_DIR"
-log "  projeto=$PROJECT flavor=$STACK_FLAVOR vpn=$VPN_FLAVOR portas: nginx=$HTTP_PORT/$ALT_PORT plex=$PLEX_PORT_LANE"
+log "  projeto=$PROJECT perfil=$E2E_FLAVOR stack=$STACK_FLAVOR vpn=$VPN_FLAVOR portas: nginx=$HTTP_PORT/$ALT_PORT media=$MEDIA_PORT_LANE"
+log "  fileset do manifesto: $PROFILE_FILES + docker-compose.nginx-conf.yml$([ "$VPN_FLAVOR" = "gluetun" ] && echo ' + vpn-gluetun/netns')"
+log "  nginx_base: $NGINX_BASE"
 log "  disco livre em $TMP_PARENT: ${DISK_AVAIL_KB} KiB (piso ${MIN_DISK_KB} KiB)"
 log "  base: $ROOT (leitura; a copia e' o alvo de toda escrita)"
 
@@ -245,8 +345,19 @@ else
   TRANSMISSION_HOST_LANE="transmission"
   VPN_PROXY_LANE=""
 fi
-COMPOSE_FILE_LANE="docker-compose.yml:docker-compose.headless.yml:docker-compose.hub.yml:docker-compose.anime.yml:docker-compose.ffmpeg.yml:docker-compose.translator.yml:docker-compose.player.yml:docker-compose.nginx-conf.yml"
-[ "$VPN_FLAVOR" = "gluetun" ] && COMPOSE_FILE_LANE="$COMPOSE_FILE_LANE:docker-compose.vpn-gluetun.yml:docker-compose.vpn-netns.yml"
+# Fileset do flavor: base declarada no manifesto, nginx-conf sempre por ultimo
+# e os overlays da VPN depois (regra do engine — o manifesto nao declara isso).
+COMPOSE_FILES_LANE=()
+for _f in $PROFILE_FILES; do COMPOSE_FILES_LANE+=("$_f"); done
+COMPOSE_FILES_LANE+=(docker-compose.nginx-conf.yml)
+[ "$VPN_FLAVOR" = "gluetun" ] && COMPOSE_FILES_LANE+=(docker-compose.vpn-gluetun.yml docker-compose.vpn-netns.yml)
+COMPOSE_ARGS=()
+COMPOSE_FILE_LANE=""
+for _f in "${COMPOSE_FILES_LANE[@]}"; do
+  COMPOSE_ARGS+=(-f "$_f")
+  COMPOSE_FILE_LANE="${COMPOSE_FILE_LANE:+$COMPOSE_FILE_LANE:}$_f"
+done
+unset _f
 
 cat > "$STACK_DIR/.env" <<EOF
 PUID=$(id -u)
@@ -266,11 +377,10 @@ NAME_PREFIX=$NAME_PREFIX_LANE
 COMPOSE_PROJECT_NAME=$PROJECT
 NGINX_HTTP_PORT=$HTTP_PORT
 NGINX_ALT_PORT=$ALT_PORT
-PLEX_PORT=$PLEX_PORT_LANE
-JELLYFIN_HTTP_PORT=$PLEX_PORT_LANE
+PLEX_PORT=$MEDIA_PORT_LANE
+JELLYFIN_HTTP_PORT=$MEDIA_PORT_LANE
 JELLYFIN_PORT=8096
 COMPOSE_FILE=$COMPOSE_FILE_LANE
-COMPOSE_PROFILES=ffmpeg-player
 ANIME_IMAGE=${ANIME_IMAGE:-anideck-api:local}
 ANIME_DIR=${ANIME_DIR:-$HOME/projects/AniDeck}
 ANIME_DATA=$STACK_DIR/anime-data
@@ -292,19 +402,10 @@ VPN_CONF=vpn/warp.conf
 VPN_CONF_FILE=/vpn/warp.conf
 EOF
 
-# Fileset na MESMA ordem do setup.sh para este flavor (nginx-conf por ultimo
-# entre os nao-vpn; vpn-gluetun+netns depois, como no passo da VPN).
-COMPOSE_ARGS=(
-  -f docker-compose.yml
-  -f docker-compose.headless.yml
-  -f docker-compose.hub.yml
-  -f docker-compose.anime.yml
-  -f docker-compose.ffmpeg.yml
-  -f docker-compose.translator.yml
-  -f docker-compose.player.yml
-  -f docker-compose.nginx-conf.yml
-)
-[ "$VPN_FLAVOR" = "gluetun" ] && COMPOSE_ARGS+=(-f docker-compose.vpn-gluetun.yml -f docker-compose.vpn-netns.yml)
+# Fileset do flavor: base declarada no manifesto, nginx-conf sempre por ultimo
+# (o COMPOSE_ARGS foi montado acima, na mesma ordem do .env).
+# O setup.sh declara o mesmo racional: `-f` substitui a lista default, por isso
+# os files sao sempre explicitos e na ordem.
 
 # ---------------------------------------------------------------------------
 # Os renders do setup, na copia, com os mesmos scripts e argumentos.
@@ -312,21 +413,29 @@ COMPOSE_ARGS=(
 step "renders pre-up (mesmos scripts do setup.sh)"
 cd "$STACK_DIR" || die "cd $STACK_DIR"
 
-# events.json (setup.sh:856): flavor headless + translator + anideck, sem sonarr.
+# events.json (setup.sh:856): --stack do flavor declarado no manifesto + os
+# extras do anime quando o perfil declara anime=true.
 python3 scripts/events-render.py scripts/events.json ./events.json \
-  --stack "$STACK_FLAVOR" --with translator --with anideck --anime --without sonarr \
-  || die "render de events.json via scripts/events-render.py falhou"
+  --stack "$STACK_FLAVOR" "${EVENTS_EXTRA[@]}" \
+  || die "render de events.json via scripts/events-render.py falhou (--stack $STACK_FLAVOR)"
 
 # proxy.json: o hub monta o arquivo mesmo com PROXY=0 (journey-lib/env.mjs) —
 # a lane copia incondicionalmente para o bind nunca nascer como diretorio.
 rm -rf ./proxy.json
 cp scripts/proxy.json ./proxy.json || die "copia de proxy.json de scripts/proxy.json falhou"
 
-# vpn/warp.conf (idempotente no script): gluetun sem ele morre no boot.
+# vpn/warp.conf (idempotente no script): gluetun sem ele morre no boot. Com
+# E2E_WARP_CONF_FIXTURE o arquivo nasce da fixture (material dummy) e o registo
+# real do WARP nao roda — o caminho sem rede e' o que o contrato exercita.
 if [ "$VPN_FLAVOR" = "gluetun" ]; then
   mkdir -p vpn
+  if [ -n "$E2E_WARP_CONF_FIXTURE" ]; then
+    cp "$E2E_WARP_CONF_FIXTURE" vpn/warp.conf \
+      || die "copia da fixture $E2E_WARP_CONF_FIXTURE para vpn/warp.conf falhou"
+    log "  vpn/warp.conf semeado da fixture ($E2E_WARP_CONF_FIXTURE) — sem chamada de rede"
+  fi
   python3 scripts/warp-register.py --out vpn/warp.conf \
-    || die "vpn/warp.conf via scripts/warp-register.py falhou (rede p/ Cloudflare? rode com E2E_NO_VPN=1 p/ o modo sem VPN)"
+    || die "vpn/warp.conf via scripts/warp-register.py falhou (rede p/ Cloudflare? rode com E2E_NO_VPN=1 ou semeie E2E_WARP_CONF_FIXTURE)"
 fi
 
 # transmission/config/settings.json (setup §6): template + whitelist.
@@ -335,23 +444,22 @@ sed -e "s|__LAN_WHITELIST__|$WHITELIST_LANE|g" -e "s|__VPN_PROXY__|$VPN_PROXY_LA
   transmission/settings.template.json > transmission/config/settings.json \
   || die "render de transmission/config/settings.json do template falhou"
 
-# nginx (setup §5b): player -> lan-domain -> headless -> netns. O conf do
-# flavor (nginx/nginx.conf) nunca e' editado; so' os intermediarios da copia.
-SRC_CONF="nginx/nginx.conf"
-if [ "$PLAYER_FLAVOR" = "1" ]; then
-  python3 scripts/player-render-conf.py "$SRC_CONF" nginx/nginx.player.conf \
-    || die "cadeia nginx: scripts/player-render-conf.py falhou"
-  SRC_CONF="nginx/nginx.player.conf"
-fi
+# nginx (setup §5b): base do flavor -> lan-domain -> headless (so' no headless)
+# -> netns. O conf do flavor (nginx_base do manifesto) nunca e' editado; so' os
+# intermediarios da copia. Player/PTBR ficam fora: os overlays deles nao estao
+# no fileset declarado no manifesto.
+SRC_CONF="$NGINX_BASE"
 # SUFIXO VAZIO explicito (espelha o engine): derivar sufixo do projeto
 # descartavel pe2e-<id> geraria nomes LAN que o deploy real nunca emite.
 LAN_DOMAIN_SUFFIX="" python3 scripts/lan-domain-render.py \
   "$SRC_CONF" nginx/nginx.lan.conf "$LAN_DOMAIN_LANE" \
-  || die "cadeia nginx: scripts/lan-domain-render.py falhou (LAN_DOMAIN=$LAN_DOMAIN_LANE)"
+  || die "cadeia nginx: scripts/lan-domain-render.py falhou (LAN_DOMAIN=$LAN_DOMAIN_LANE, base=$NGINX_BASE)"
 SRC_CONF="nginx/nginx.lan.conf"
-python3 scripts/headless-render-conf.py "$SRC_CONF" nginx/nginx.headless.conf \
-  || die "cadeia nginx: scripts/headless-render-conf.py falhou"
-SRC_CONF="nginx/nginx.headless.conf"
+if [ "$STACK_FLAVOR" = "headless" ]; then
+  python3 scripts/headless-render-conf.py "$SRC_CONF" nginx/nginx.headless.conf \
+    || die "cadeia nginx: scripts/headless-render-conf.py falhou"
+  SRC_CONF="nginx/nginx.headless.conf"
+fi
 if [ "$VPN_FLAVOR" = "gluetun" ]; then
   sed 's|set \$tr_upstream transmission:9091;|set $tr_upstream vpn:9091;|' "$SRC_CONF" > nginx/nginx.generated.conf \
     || die "cadeia nginx: sed do netns (upstream transmission->vpn) falhou"
@@ -381,9 +489,10 @@ for _f in events.json proxy.json transmission/config/settings.json nginx/nginx.g
   assert_file "$_f"
 done
 [ "$VPN_FLAVOR" = "gluetun" ] && assert_file vpn/warp.conf
-for _d in hub-data anime-data transmission/config executor/scripts; do
+for _d in hub-data transmission/config executor/scripts; do
   assert_dir "$_d"
 done
+[ "$ANIME_FLAVOR" = "1" ] && assert_dir anime-data
 [ "$VPN_FLAVOR" = "gluetun" ] && assert_dir vpn
 unset _f _d
 
@@ -421,17 +530,59 @@ else
   else fail "nginx/nginx.generated.conf sem 'set \$tr_upstream transmission:9091;'"; fi
 fi
 _defaults=$(grep -cE '^[[:space:]]*listen[[:space:]]+80[[:space:]]+default_server[[:space:]]*;' "$STACK_DIR/nginx/nginx.generated.conf" || true)
-if [ "$_defaults" = "1" ]; then ok "nginx.generated.conf com exatamente 1 default_server (headless)"
-else fail "nginx.generated.conf com $_defaults default_server (esperado 1)"; fi
+if [ "$_defaults" = "1" ]; then ok "nginx.generated.conf com exatamente 1 default_server (flavor $E2E_FLAVOR)"
+else fail "nginx.generated.conf com $_defaults default_server (esperado 1, flavor $E2E_FLAVOR)"; fi
 unset _defaults
-if grep -Fq "anime.${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com nome LAN sem sufixo: anime.${LAN_DOMAIN_LANE}"
-else fail "nginx/nginx.generated.conf sem anime.${LAN_DOMAIN_LANE} (sufixo LAN deveria ser vazio)"; fi
-if grep -Fq "player.${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com nome LAN sem sufixo: player.${LAN_DOMAIN_LANE}"
-else fail "nginx/nginx.generated.conf sem player.${LAN_DOMAIN_LANE} (sufixo LAN deveria ser vazio)"; fi
-if grep -Fq 'player.localhost' "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com a rota player.localhost (player-render)"
-else fail "nginx/nginx.generated.conf sem player.localhost"; fi
-if cmp -s "$ROOT/nginx/nginx.conf" "$STACK_DIR/nginx/nginx.conf"; then ok "conf do flavor nginx/nginx.conf intacto (cadeia so' leu)"
-else fail "nginx/nginx.conf do flavor foi editado na copia"; fi
+# O default_server tem de estar no bloco do media server DESTE flavor: no
+# headless o render move o default do bloco do plex para o do anideck (IP:porta
+# sem Host nao pode cair num upstream que o flavor nao tem).
+case "$STACK_FLAVOR" in
+  headless) DEFAULT_SERVER_NAME="anime.localhost"; LAN_SERVER_NAME="anime" ;;
+  plex) DEFAULT_SERVER_NAME="plex.localhost"; LAN_SERVER_NAME="plex" ;;
+  jellyfin) DEFAULT_SERVER_NAME="jellyfin.localhost"; LAN_SERVER_NAME="jellyfin" ;;
+esac
+_DEFAULT_BLOCK=$(python3 - "$STACK_DIR/nginx/nginx.generated.conf" <<'PY'
+import re, sys
+blocks, cur, started = [], {"names": [], "default": False}, False
+for line in open(sys.argv[1], encoding="utf-8"):
+    if re.match(r"\s*server\s*\{", line):
+        if started:
+            blocks.append(cur)
+        cur, started = {"names": [], "default": False}, True
+        continue
+    if not started:
+        continue
+    m = re.match(r"\s*server_name\s+([^;]+);", line)
+    if m:
+        cur["names"].extend(m.group(1).split())
+    if re.match(r"\s*listen\s+.*default_server", line):
+        cur["default"] = True
+if started:
+    blocks.append(cur)
+print(" | ".join(" ".join(b["names"]) for b in blocks if b["default"]))
+PY
+) || _DEFAULT_BLOCK=""
+if printf '%s' "$_DEFAULT_BLOCK" | grep -Fq "$DEFAULT_SERVER_NAME"; then
+  ok "default_server no bloco do flavor: $DEFAULT_SERVER_NAME"
+else fail "default_server fora do bloco $DEFAULT_SERVER_NAME (bloco(s): '${_DEFAULT_BLOCK:-?}')"; fi
+unset _DEFAULT_BLOCK
+if grep -Fq "${LAN_SERVER_NAME}.${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then
+  ok "nginx.generated.conf com nome LAN sem sufixo: ${LAN_SERVER_NAME}.${LAN_DOMAIN_LANE}"
+else fail "nginx/nginx.generated.conf sem ${LAN_SERVER_NAME}.${LAN_DOMAIN_LANE} (sufixo LAN deveria ser vazio)"; fi
+# Proveniencia da base: cada conf tem um marcador que o outro nao tem
+# (couple.localhost so' existe em nginx.conf; litefin-seerr so' no jellyfin).
+if [ "$STACK_FLAVOR" = "jellyfin" ]; then
+  OWN_MARK="litefin-seerr"; OTHER_MARK="couple.localhost"
+else
+  OWN_MARK="couple.localhost"; OTHER_MARK="litefin-seerr"
+fi
+if grep -Fq "$OWN_MARK" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "conf gerado veio da base do flavor (marcador $OWN_MARK)"
+else fail "conf gerado sem o marcador $OWN_MARK (base $NGINX_BASE nao foi a origem?)"; fi
+if grep -Fq "$OTHER_MARK" "$STACK_DIR/nginx/nginx.generated.conf"; then fail "conf gerado com marcador de OUTRA base: $OTHER_MARK (esperado flavor $E2E_FLAVOR)"
+else ok "conf gerado sem o marcador da outra base ($OTHER_MARK)"; fi
+unset OWN_MARK OTHER_MARK
+if cmp -s "$ROOT/$NGINX_BASE" "$STACK_DIR/$NGINX_BASE"; then ok "conf do flavor $NGINX_BASE intacto (cadeia so' leu)"
+else fail "$NGINX_BASE do flavor foi editado na copia"; fi
 
 # ---------------------------------------------------------------------------
 # docker compose config -q + binds do fileset contra a lista pinada.
@@ -446,29 +597,106 @@ fi
 
 RENDERED="$RUN_DIR/compose-rendered.json"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$RENDERED" 2>"$RUN_DIR/compose-render.err"; then
-  # Lista PINADA dos binds do fileset AniDeck (path relativo ao run + tipo +
-  # multiplicidade entre services: media x4, downloads x3, o resto x1; com VPN
-  # `stack/vpn` soma o 17o bind bruto). Igualdade exata de MULTICONJUNTO
-  # (path+tipo): faltando, extra, multiplicidade maior/menor ou tipo errado
-  # reprova nomeando o path e esperado x observado (prefixo DIVERGE).
-  _binds_out=$(python3 - "$RENDERED" "$RUN_DIR" "$VPN_FLAVOR" <<'PY'
+  # Conjunto EXATO de services resolvidos por flavor, pinado a partir do
+  # `docker compose config` do fileset declarado: servico a mais OU a menos
+  # reprova nomeando esperado vs observado. Isto e' o que pega o
+  # docker-compose.jellyfin.yml somado a base Plex (o jellyfin.yml TROCA a base,
+  # como no setup.sh) e qualquer overlay que entre sem contrato.
+  case "$E2E_FLAVOR" in
+    anideck) _expected_svcs="anideck hub nginx transmission" ;;
+    plex) _expected_svcs="hub nginx plex seerr sonarr transmission" ;;
+    jellyfin) _expected_svcs="hub jellyfin nginx seerr sonarr transmission" ;;
+  esac
+  # A VPN habilitada acrescenta o service gluetun (regra do engine: overlay de
+  # vpn depois do nginx-conf), entao ele so' entra na lista esperada nesse modo.
+  [ "$VPN_FLAVOR" = "gluetun" ] && _expected_svcs="$_expected_svcs vpn"
+  _svc_out=$(python3 - "$RENDERED" "$_expected_svcs" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+obs = sorted(data.get("services") or {})
+exp = sorted(sys.argv[2].split())
+print("OBSERVED=" + " ".join(obs))
+print("EXPECTED=" + " ".join(exp))
+if obs == exp:
+    print("MATCH=1")
+else:
+    print("MATCH=0")
+    extra = [s for s in obs if s not in exp]
+    missing = [s for s in exp if s not in obs]
+    if extra:
+        print("DIVERGE servico a mais: " + " ".join(extra))
+    if missing:
+        print("DIVERGE servico a menos: " + " ".join(missing))
+PY
+  ) || _svc_out=""
+  _obs_svcs=$(printf '%s\n' "$_svc_out" | sed -n 's/^OBSERVED=//p')
+  if printf '%s\n' "$_svc_out" | grep -qx 'MATCH=1'; then
+    ok "services do flavor == lista pinada ($_expected_svcs)"
+  else
+    fail "services do flavor divergem: esperado '$_expected_svcs' observado '${_obs_svcs:-?}'"
+    printf '%s\n' "$_svc_out" | grep '^DIVERGE' >&2 || true
+    [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
+  fi
+  unset _expected_svcs _svc_out _obs_svcs
+
+  # Lista PINADA dos binds do fileset DE CADA FLAVOR (path relativo ao run +
+  # tipo + multiplicidade entre services, derivada do fileset declarado no
+  # provision.yaml; com VPN `stack/vpn` soma 1 bind bruto). Igualdade exata de
+  # MULTICONJUNTO (path+tipo): faltando, extra, multiplicidade maior/menor ou
+  # tipo errado reprova nomeando o path e esperado x observado (DIVERGE).
+  _binds_out=$(python3 - "$RENDERED" "$RUN_DIR" "$VPN_FLAVOR" "$E2E_FLAVOR" <<'PY'
 import json, os, sys
 from collections import Counter
-rendered, run_dir, vpn = sys.argv[1], sys.argv[2], sys.argv[3]
+rendered, run_dir, vpn, flavor = sys.argv[1:5]
 data = json.load(open(rendered))
-expected = {
-    "bootstrap": ("dir", 1),
-    "downloads": ("dir", 3),
-    "media": ("dir", 4),
-    "stack/anime-data": ("dir", 1),
-    "stack/events.json": ("file", 1),
-    "stack/hub-data": ("dir", 1),
-    "stack/nginx": ("dir", 1),
-    "stack/nginx/nginx.generated.conf": ("file", 1),
-    "stack/proxy.json": ("file", 1),
-    "stack/transmission/config": ("dir", 1),
-    "stack/transmission/on-torrent-done.sh": ("file", 1),
+EXPECTED = {
+    "anideck": {
+        "bootstrap": ("dir", 1),
+        "downloads": ("dir", 2),
+        "media": ("dir", 2),
+        "stack/anime-data": ("dir", 1),
+        "stack/events.json": ("file", 1),
+        "stack/hub-data": ("dir", 1),
+        "stack/nginx": ("dir", 1),
+        "stack/nginx/nginx.generated.conf": ("file", 1),
+        "stack/proxy.json": ("file", 1),
+        "stack/transmission/config": ("dir", 1),
+        "stack/transmission/on-torrent-done.sh": ("file", 1),
+    },
+    "plex": {
+        "bootstrap": ("dir", 1),
+        "downloads": ("dir", 2),
+        "media": ("dir", 2),
+        "stack/config": ("dir", 1),
+        "stack/events.json": ("file", 1),
+        "stack/hub-data": ("dir", 1),
+        "stack/nginx": ("dir", 1),
+        "stack/nginx/nginx.generated.conf": ("file", 1),
+        "stack/proxy.json": ("file", 1),
+        "stack/seerr/config": ("dir", 1),
+        "stack/sonarr/config": ("dir", 1),
+        "stack/transcode": ("dir", 1),
+        "stack/transmission/config": ("dir", 1),
+    },
+    "jellyfin": {
+        "bootstrap": ("dir", 1),
+        "downloads": ("dir", 2),
+        "media": ("dir", 2),
+        "stack/events.json": ("file", 1),
+        "stack/hub-data": ("dir", 1),
+        "stack/jellyfin/config": ("dir", 1),
+        "stack/nginx": ("dir", 1),
+        "stack/nginx/nginx.generated.conf": ("file", 1),
+        "stack/proxy.json": ("file", 1),
+        "stack/seerr/config": ("dir", 1),
+        "stack/sonarr/config": ("dir", 1),
+        "stack/transmission/config": ("dir", 1),
+    },
 }
+if flavor not in EXPECTED:
+    print(f"DIVERGE flavor sem lista pinada: {flavor}")
+    sys.exit(1)
+expected = dict(EXPECTED[flavor])
 if vpn == "gluetun":
     expected["stack/vpn"] = ("dir", 1)
 exp = Counter()
@@ -506,6 +734,7 @@ for rel in sorted({r for r, _k in exp} | {r for r, _k in obs}):
         else:
             problems.append(f"DIVERGE multiplicidade menor {rel} ({kind}) esperado x{e} observado x{o}")
 print(f"BINDS={raw}")
+print(f"EXPECTED={sum(exp.values())}")
 for p in problems:
     print(p)
 sys.exit(1 if problems else 0)
@@ -517,13 +746,14 @@ else
 fi
 if [ "$_brc" = "0" ]; then
   BINDS=$(printf '%s\n' "$_binds_out" | sed -n 's/^BINDS=//p')
-  ok "binds do fileset == lista pinada (17 com VPN, 16 sem; binds=${BINDS:-0} brutos)"
+  BINDS_EXPECTED=$(printf '%s\n' "$_binds_out" | sed -n 's/^EXPECTED=//p')
+  ok "binds do fileset $E2E_FLAVOR == lista pinada (esperado x$BINDS_EXPECTED, binds=${BINDS:-0} brutos)"
 else
-  fail "binds do fileset divergem da lista pinada:"
+  fail "binds do fileset $E2E_FLAVOR divergem da lista pinada:"
   printf '%s\n' "$_binds_out" | grep '^DIVERGE' >&2 || true
   [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
 fi
-unset _binds_out _brc RENDERED
+unset _binds_out _brc RENDERED BINDS_EXPECTED
 
 # ---------------------------------------------------------------------------
 # Opt-in: up real descartavel. Sem a flag a lane para AQUI (config-only).
@@ -538,15 +768,22 @@ if [ "$E2E_REAL_UP" = "1" ]; then
     fail "docker compose up -d falhou ou estourou o teto de ${_up_timeout}s (log: $RUN_DIR/up.log)"
   fi
   HEALTH_TIMEOUT="${E2E_PROVISION_HEALTH_TIMEOUT:-300}"
-  # nginx pelo ingress (Host anime.localhost, como o wait do e2e-tc).
+  # Ingress do flavor: Host do media server + path que ele responde. O nginx
+  # do flavor é quem roteia (anideck/jellyfin respondem /health; o plex em
+  # /identity).
+  case "$E2E_FLAVOR" in
+    anideck) _ingress_host="anime.localhost"; _ingress_path="/health"; _health_svcs="hub anideck" ;;
+    plex) _ingress_host="plex.localhost"; _ingress_path="/identity"; _health_svcs="hub" ;;
+    jellyfin) _ingress_host="jellyfin.localhost"; _ingress_path="/health"; _health_svcs="hub" ;;
+  esac
   _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
   while [ "$(date +%s)" -lt "$_deadline" ]; do
-    if curl -fsS -m 5 -H 'Host: anime.localhost' "http://127.0.0.1:$ALT_PORT/health" >/dev/null 2>&1; then _healthy=1; break; fi
+    if curl -fsS -m 5 -H "Host: $_ingress_host" "http://127.0.0.1:$ALT_PORT$_ingress_path" >/dev/null 2>&1; then _healthy=1; break; fi
     sleep 5
   done
-  if [ "$_healthy" = "1" ]; then ok "saude nginx (Host: anime.localhost em /health, teto ${HEALTH_TIMEOUT}s)"
-  else fail "saude nginx nao atingida em ${HEALTH_TIMEOUT}s (http://127.0.0.1:$ALT_PORT/health Host: anime.localhost)"; fi
-  for _svc in hub anideck; do
+  if [ "$_healthy" = "1" ]; then ok "saude nginx (Host: $_ingress_host em $_ingress_path, teto ${HEALTH_TIMEOUT}s)"
+  else fail "saude nginx nao atingida em ${HEALTH_TIMEOUT}s (http://127.0.0.1:$ALT_PORT$_ingress_path Host: $_ingress_host)"; fi
+  for _svc in $_health_svcs; do
     _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
     while [ "$(date +%s)" -lt "$_deadline" ]; do
       _st=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "${PROJECT}-${_svc}" 2>/dev/null || true)
@@ -556,16 +793,30 @@ if [ "$E2E_REAL_UP" = "1" ]; then
     if [ "$_healthy" = "1" ]; then ok "saude ${_svc} healthy (teto ${HEALTH_TIMEOUT}s)"
     else fail "saude ${_svc} nao atingida em ${HEALTH_TIMEOUT}s (status '${_st:-?}')"; fi
   done
-  unset _svc _deadline _healthy _st
+  # Media server sem healthcheck no compose (plex/jellyfin): porta publicada
+  # direto, que é o que o operador toca no primeiro acesso.
+  if [ "$E2E_FLAVOR" = "plex" ]; then _media_url="http://127.0.0.1:$MEDIA_PORT_LANE/identity"
+  elif [ "$E2E_FLAVOR" = "jellyfin" ]; then _media_url="http://127.0.0.1:$MEDIA_PORT_LANE/health"
+  else _media_url=""; fi
+  if [ -n "$_media_url" ]; then
+    _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); _healthy=0
+    while [ "$(date +%s)" -lt "$_deadline" ]; do
+      if curl -fsS -m 5 "$_media_url" >/dev/null 2>&1; then _healthy=1; break; fi
+      sleep 5
+    done
+    if [ "$_healthy" = "1" ]; then ok "saude $E2E_FLAVOR direto na porta ($_media_url, teto ${HEALTH_TIMEOUT}s)"
+    else fail "saude $E2E_FLAVOR nao atingida em ${HEALTH_TIMEOUT}s ($_media_url)"; fi
+  fi
+  unset _svc _deadline _healthy _st _ingress_host _ingress_path _health_svcs _media_url
 else
   log ""
   log "== config-only: E2E_REAL_UP nao setado — nenhum container foi criado."
   log "   O up real e' opt-in explicito: E2E_REAL_UP=1 bash scripts/e2e-provision.sh"
-  log "   (sobe o projeto descartavel, espera a saude de nginx/hub/anideck e derruba no trap)."
+  log "   (sobe o projeto descartavel, espera a saude do flavor $E2E_FLAVOR e derruba no trap)."
 fi
 
-printf '\nRESULTADO provision-e2e: checks=%s failed=%s binds=%s project=%s modo=%s\n' \
-  "$CHECKS" "$FAILS" "$BINDS" "$PROJECT" "$([ "$E2E_REAL_UP" = "1" ] && echo real-up || echo config-only)"
+printf '\nRESULTADO provision-e2e: flavor=%s checks=%s failed=%s binds=%s project=%s modo=%s\n' \
+  "$E2E_FLAVOR" "$CHECKS" "$FAILS" "$BINDS" "$PROJECT" "$([ "$E2E_REAL_UP" = "1" ] && echo real-up || echo config-only)"
 if [ "$FAILS" != "0" ]; then
   exit 1
 fi

@@ -3,13 +3,15 @@
 # provision-e2e.test.sh — contrato leve da lane scripts/e2e-provision.sh
 #
 # A lane prova, numa copia temporaria e descartavel do repo, que os artefatos
-# pre-up do flavor AniDeck/headless existem com o tipo certo ANTES de qualquer
-# `docker compose up` (events.json regular — nunca diretorio criado pelo
-# daemon —, transmission/config/settings.json do template, a cadeia do conf
-# do nginx, vpn/warp.conf, binds de diretorio). Este teste pinos o contrato:
-# recusa de producao, flags, lista de artefatos, RED nomeado sem um artefato
-# e GREEN config-only. Nao sobe container nenhum: E2E_NO_VPN=1 nos runs
-# dinamicos (o caminho com warp e' exercitado pela lane default, fora daqui).
+# pre-up do flavor pedido (anideck|plex|jellyfin) existem com o tipo certo
+# ANTES de qualquer `docker compose up` (events.json regular — nunca diretorio
+# criado pelo daemon —, transmission/config/settings.json do template, a cadeia
+# do conf do nginx a partir da base do flavor, vpn/warp.conf, binds pinados de
+# cada fileset). Este teste pinos o contrato: recusa de producao, recusa de
+# flavor invalido nomeada, flags, lista de artefatos, RED nomeado sem um
+# artefato/sem um bind e GREEN config-only NOS TRES flavors. Nao sobe container
+# nenhum: E2E_NO_VPN=1 nos runs dinamicos (o caminho com warp e' exercitado
+# pela lane default, fora daqui).
 # ============================================================
 set -uo pipefail
 
@@ -39,6 +41,9 @@ fail() { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); printf 'FAIL - %s\n' "$1"; }
 check_contains() { # <file> <literal> <label>
   if grep -Fq -- "$2" "$1" 2>/dev/null; then ok "$3"; else fail "$3 (ausente em $1: $2)"; fi
 }
+check_absent() { # <file> <literal> <label>
+  if grep -Fq -- "$2" "$1" 2>/dev/null; then fail "$3 (nao deveria citar $2 em $1)"; else ok "$3"; fi
+}
 
 # --- 1. a lane existe, e' executavel e sintaticamente valida -----------------
 if [ -x "$LANE" ]; then ok "lane $LANE existe e e' executavel"; else fail "lane $LANE existe e e' executavel"; fi
@@ -46,17 +51,71 @@ if bash -n "$LANE" 2>/dev/null; then ok "bash -n na lane"; else fail "bash -n na
 
 # --- 2. contrato estatico: renders do proprio setup, artefatos, flags --------
 for needle in \
-  'events-render.py' 'player-render-conf.py' 'lan-domain-render.py' \
+  'events-render.py' 'lan-domain-render.py' \
   'headless-render-conf.py' 'warp-register.py' 'settings.template.json' \
   'nginx/nginx.generated.conf' 'transmission/config/settings.json' \
   'events.json' 'proxy.json' 'vpn/warp.conf' 'hub-data' 'anime-data' \
-  'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
+  'E2E_FLAVOR' 'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
+  'E2E_WARP_CONF_FIXTURE' \
+  'provision.yaml' 'compose_files' 'stack_flavor' 'nginx_base' \
+  '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
+  'services do flavor == lista pinada' 'DIVERGE servico a mais' \
   'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
+# O fileset/--stack/conf base vem do manifesto: a lane nao pode redigitar a
+# lista antiga (nem o render do player, que nao esta no fileset declarado).
+for absent in 'docker-compose.translator.yml' 'docker-compose.player.yml' \
+  'docker-compose.ffmpeg.yml' 'player-render-conf.py'; do
+  check_absent "$LANE" "$absent" "lane nao redigita o fileset: $absent"
+done
 check_contains "$GUARD_LIB" 'realpath -m' "lib da guarda canonicaliza com realpath -m"
+
+# --- 2b. flavor invalido e' recusado pelo nome, antes de qualquer temp -------
+for bad in emby headless; do
+  _before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  OUT=$(E2E_FLAVOR="$bad" bash "$LANE" 2>&1); RC=$?
+  _after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q "E2E_FLAVOR" && printf '%s' "$OUT" | grep -q -- "$bad" \
+     && printf '%s' "$OUT" | grep -q 'anideck.*plex.*jellyfin' && [ "$_before" = "$_after" ]; then
+    ok "recusa E2E_FLAVOR=$bad (exit 2 nomeando o valor e os tres flavors, nada criado)"
+  else
+    fail "recusa E2E_FLAVOR=$bad (esperado exit 2 nomeando '$bad'; veio rc=$RC, antes=$_before depois=$_after)"
+  fi
+done
+unset _before _after
+
+# Fixture de vpn/warp.conf: material dummy sintaticamente plausivel (o
+# warp-register e' idempotente e preserva o arquivo, sem rede). O modo
+# config-only nao sobe gluetun, entao isto basta para exercitar o flavor+VPN.
+WARP_FIXTURE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-warpfix.XXXXXX")
+cat > "$WARP_FIXTURE_DIR/warp.conf" <<'WARPCONF'
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 172.16.0.2/32
+DNS = 1.1.1.1
+MTU = 1280
+
+[Peer]
+PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 162.159.192.1:2408
+WARPCONF
+WARP_FIXTURE="$WARP_FIXTURE_DIR/warp.conf"
+
+# --- 2c. fixture inexistente falha nomeadamente antes de qualquer render -----
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(E2E_WARP_CONF_FIXTURE="$WARP_FIXTURE_DIR/nao-existe.conf" bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'E2E_WARP_CONF_FIXTURE' \
+   && printf '%s' "$OUT" | grep -q 'nao existe' && [ "$_before" = "$_after" ]; then
+  ok "fixture de warp inexistente: falha nomeando ANTES de qualquer render (rc=$RC, nada criado)"
+else
+  fail "fixture de warp inexistente: esperado FAIL nomeando antes do render (rc=$RC, antes=$_before depois=$_after)"
+fi
+unset _before _after
 
 # --- 3. recusa de producao (dinamico, antes de criar qualquer temp) ----------
 OUT=$(COMPOSE_PROJECT_NAME=anime2 bash "$LANE" 2>&1); RC=$?
@@ -167,32 +226,167 @@ fi
 drop_copy
 
 make_copy
-# media 5x em vez de 4 (mount extra no hub): multiplicidade MAIOR do mesmo path+tipo.
-sed -i '/\/data\/proxy\.json:ro/a\      - ${MEDIA_DIR}:/animes' "$COPY_DIR/docker-compose.hub.yml"
+# bind do anime fora (anideck): o path some do multiconjunto e a lane nomeia.
+sed -i '\|on-torrent-done\.sh:/config/on-torrent-done\.sh:ro|d' "$COPY_DIR/docker-compose.anime.yml"
 OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
-if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade maior media (dir) esperado x4 observado x5'; then
-  ok "fileset com media x5: lane da copia reprova nomeando DIVERGE multiplicidade maior media (rc=$RC)"
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/transmission/on-torrent-done.sh (file)'; then
+  ok "fileset sem o bind on-torrent-done.sh: lane reprova nomeando DIVERGE faltando (rc=$RC)"
 else
-  fail "fileset com media x5: lane da copia tinha de reprovar com DIVERGE multiplicidade maior media esperado x4 observado x5 (rc=$RC)"
+  fail "fileset sem o bind on-torrent-done.sh: lane tinha de reprovar nomeando DIVERGE faltando stack/transmission/on-torrent-done.sh (rc=$RC)"
 fi
 drop_copy
 
 make_copy
-# media 3x em vez de 4 (mount do translator fora): multiplicidade MENOR.
-grep -vF -- '${MEDIA_DIR}:/animes' "$COPY_DIR/docker-compose.translator.yml" > "$COPY_DIR/.translator.tmp"
-mv "$COPY_DIR/.translator.tmp" "$COPY_DIR/docker-compose.translator.yml"
+# media 3x em vez de 2 (anideck): multiplicidade MAIOR do mesmo path+tipo.
+sed -i '\|on-torrent-done\.sh:/config/on-torrent-done\.sh:ro|a\      - ${MEDIA_DIR}:/animes-extra' "$COPY_DIR/docker-compose.anime.yml"
 OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
-if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade menor media (dir) esperado x4 observado x3'; then
-  ok "fileset com media x3: lane da copia reprova nomeando DIVERGE multiplicidade menor media (rc=$RC)"
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade maior media (dir) esperado x2 observado x3'; then
+  ok "fileset com media x3: lane da copia reprova nomeando DIVERGE multiplicidade maior media (rc=$RC)"
 else
-  fail "fileset com media x3: lane da copia tinha de reprovar com DIVERGE multiplicidade menor media esperado x4 observado x3 (rc=$RC)"
+  fail "fileset com media x3: lane da copia tinha de reprovar com DIVERGE multiplicidade maior media esperado x2 observado x3 (rc=$RC)"
+fi
+drop_copy
+
+make_copy
+# media 1x em vez de 2 (mount do anideck fora): multiplicidade MENOR — a
+# segunda ocorrencia exata de `${MEDIA_DIR}:/animes` (a do anideck) sai.
+awk '/^      - \$\{MEDIA_DIR\}:\/animes$/ { n++; if (n == 2) next } { print }' \
+  "$COPY_DIR/docker-compose.anime.yml" > "$COPY_DIR/.anime.tmp"
+mv "$COPY_DIR/.anime.tmp" "$COPY_DIR/docker-compose.anime.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade menor media (dir) esperado x2 observado x1'; then
+  ok "fileset com media x1: lane da copia reprova nomeando DIVERGE multiplicidade menor media (rc=$RC)"
+else
+  fail "fileset com media x1: lane da copia tinha de reprovar com DIVERGE multiplicidade menor media esperado x2 observado x1 (rc=$RC)"
+fi
+drop_copy
+
+# --- 4f. RED por flavor: o bind pinado de cada fileset e' cobrado pelo nome ---
+OUT=$(E2E_FLAVOR=plex E2E_NO_VPN=1 E2E_PROVISION_SIMULATE_MISSING=config bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/config (dir)'; then
+  ok "plex sem stack/config: reprova nomeando o bind do flavor (rc=$RC)"
+else
+  fail "plex sem stack/config: lane tinha de reprovar nomeando DIVERGE faltando stack/config (rc=$RC)"
+fi
+
+OUT=$(E2E_FLAVOR=jellyfin E2E_NO_VPN=1 E2E_PROVISION_SIMULATE_MISSING=jellyfin/config bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/jellyfin/config (dir)'; then
+  ok "jellyfin sem jellyfin/config: reprova nomeando o bind do flavor (rc=$RC)"
+else
+  fail "jellyfin sem jellyfin/config: lane tinha de reprovar nomeando DIVERGE faltando stack/jellyfin/config (rc=$RC)"
+fi
+
+# --- 4g. RED do conjunto exato: devolver docker-compose.yml (base Plex) ao
+# fileset do jellyfin vira servico A MAIS e reprova nomeando esperado x observado.
+make_copy
+python3 - "$COPY_DIR/provision.yaml" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old = ("      - docker-compose.jellyfin.yml\n"
+       "      - docker-compose.hub.yml\n")
+if old not in text:
+    sys.exit("manifesto da copia sem o fileset do jellyfin na forma esperada")
+open(path, "w", encoding="utf-8").write(text.replace(old, "      - docker-compose.yml\n" + old))
+PY
+OUT=$(E2E_FLAVOR=jellyfin E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'services do flavor divergem: esperado ' \
+   && printf '%s' "$OUT" | grep -q 'DIVERGE servico a mais: plex'; then
+  ok "jellyfin com docker-compose.yml de volta: reprova nomeando servico a mais plex (rc=$RC)"
+else
+  fail "jellyfin com docker-compose.yml de volta: lane tinha de reprovar nomeando servico a mais plex (rc=$RC)"
+fi
+drop_copy
+
+# --- 4h. RED de servico extra injetado no fileset de teste --------------------
+make_copy
+sed -i '/^services:$/a\  extra-e2e:\n    image: nginx:latest\n    networks:\n      - media_net' \
+  "$COPY_DIR/docker-compose.hub.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'services do flavor divergem: esperado .anideck hub nginx transmission' \
+   && printf '%s' "$OUT" | grep -q 'DIVERGE servico a mais: extra-e2e'; then
+  ok "servico extra no fileset: lane reprova nomeando esperado x observado (rc=$RC)"
+else
+  fail "servico extra no fileset: lane tinha de reprovar nomeando esperado x observado (rc=$RC)"
 fi
 drop_copy
 unset -f make_copy drop_copy
 
-# --- 5. GREEN config-only (sem E2E_REAL_UP a lane para no config) ------------
+# --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
+green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos>
+  local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" out rc
+  out=$(E2E_FLAVOR="$f" E2E_NO_VPN=1 bash "$LANE" 2>&1); rc=$?
+  if [ "$rc" = "0" ]; then ok "GREEN config-only exit 0 (flavor $f)"
+  else fail "GREEN config-only exit 0 (flavor $f, veio rc=$rc)"; fi
+  if printf '%s' "$out" | grep -q "binds do fileset $f == lista pinada (esperado x$exp"; then
+    ok "GREEN flavor $f: binds do fileset == lista pinada (x$exp)"
+  else
+    fail "GREEN flavor $f: esperado 'binds do fileset $f == lista pinada (esperado x$exp' (veio: $(printf '%s' "$out" | grep 'binds do fileset' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -qF "services do flavor == lista pinada ($svcs)"; then
+    ok "GREEN flavor $f: services do flavor == lista pinada ($svcs)"
+  else
+    fail "GREEN flavor $f: esperado 'services do flavor == lista pinada ($svcs)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -q "events: ./events.json gerado (stack=$stack"; then
+    ok "GREEN flavor $f: events renderizado com --stack $stack (do manifesto)"
+  else
+    fail "GREEN flavor $f: events nao renderizou com --stack $stack"
+  fi
+  if printf '%s' "$out" | grep -q "default_server no bloco do flavor: $lan.localhost"; then
+    ok "GREEN flavor $f: default_server no bloco do flavor ($lan.localhost)"
+  else
+    fail "GREEN flavor $f: default_server nao esta no bloco $lan.localhost"
+  fi
+  if printf '%s' "$out" | grep -q "$lan.e2e.local"; then
+    ok "GREEN flavor $f: nome LAN sem sufixo ($lan.e2e.local, LAN_DOMAIN_SUFFIX vazio)"
+  else
+    fail "GREEN flavor $f: esperado $lan.e2e.local no output (sufixo LAN deveria ser vazio)"
+  fi
+  if printf '%s' "$out" | grep -q "RESULTADO provision-e2e: flavor=$f .*modo=config-only"; then
+    ok "GREEN flavor $f: resumo declara flavor e modo config-only"
+  else
+    fail "GREEN flavor $f: resumo sem 'flavor=$f ... modo=config-only'"
+  fi
+}
+green_flavor anideck 13 headless anime "anideck hub nginx transmission"
+green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission"
+green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission"
+unset -f green_flavor
+
+# --- 5b. VPN com fixture (sem rede): conjunto pinado inclui o service vpn -----
+# Caminho real de registo do WARP (sem fixture): exercitado historicamente pelo
+# default anideck, NAO entra no contrato — os casos daqui nao dependem de rede.
+vpn_flavor() { # <flavor> <binds brutos> <services exatos>
+  local f="$1" exp="$2" svcs="$3" out rc
+  out=$(E2E_FLAVOR="$f" E2E_WARP_CONF_FIXTURE="$WARP_FIXTURE" bash "$LANE" 2>&1); rc=$?
+  if [ "$rc" = "0" ]; then ok "GREEN VPN+fixture exit 0 (flavor $f)"
+  else fail "GREEN VPN+fixture exit 0 (flavor $f, veio rc=$rc)"; fi
+  if printf '%s' "$out" | grep -qF "services do flavor == lista pinada ($svcs vpn)"; then
+    ok "GREEN VPN+fixture flavor $f: services incluem vpn ($svcs vpn)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado 'services do flavor == lista pinada ($svcs vpn)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -q "binds do fileset $f == lista pinada (esperado x$exp"; then
+    ok "GREEN VPN+fixture flavor $f: binds com stack/vpn (x$exp)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado binds x$exp (veio: $(printf '%s' "$out" | grep 'binds do fileset' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -q 'semeado da fixture' \
+     && ! printf '%s' "$out" | grep -q 'warp.conf written'; then
+    ok "GREEN VPN+fixture flavor $f: warp.conf veio da fixture (sem registo real)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado seed da fixture e nenhum 'warp.conf written'"
+  fi
+}
+vpn_flavor anideck 14 "anideck hub nginx transmission"
+vpn_flavor plex 16 "hub nginx plex seerr sonarr transmission"
+vpn_flavor jellyfin 15 "hub jellyfin nginx seerr sonarr transmission"
+unset -f vpn_flavor
+rm -rf "$WARP_FIXTURE_DIR"
+
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?
-if [ "$RC" = "0" ]; then ok "GREEN config-only exit 0"; else fail "GREEN config-only exit 0 (veio rc=$RC)"; fi
+if [ "$RC" = "0" ]; then ok "GREEN config-only exit 0 (default anideck)"; else fail "GREEN config-only exit 0 (veio rc=$RC)"; fi
 if printf '%s' "$OUT" | grep -qi 'config-only'; then
   ok "output declara o modo config-only"
 else
@@ -202,11 +396,6 @@ if printf '%s' "$OUT" | grep -q 'E2E_REAL_UP'; then
   ok "output nomeia E2E_REAL_UP como o opt-in do up real"
 else
   fail "output nomeia E2E_REAL_UP como o opt-in do up real"
-fi
-if printf '%s' "$OUT" | grep -q 'anime.e2e.local'; then
-  ok "nomes LAN sem sufixo no GREEN (LAN_DOMAIN_SUFFIX vazio)"
-else
-  fail "nomes LAN sem sufixo no GREEN (esperado anime.e2e.local no output)"
 fi
 
 # --- 6. ci-local: modo novo sem quebrar os existentes ------------------------
