@@ -17,6 +17,19 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 LANE="$ROOT/scripts/e2e-provision.sh"
 CI_LOCAL="$ROOT/scripts/ci-local.sh"
+GUARD_LIB="$ROOT/scripts/e2e-provision-guard.sh"
+
+# Guarda do pai do temp DESTE teste: a MESMA lib da lane, aplicada ao
+# ${TMPDIR:-/tmp} sob o qual a copia do caso 4c nasce — antes de qualquer
+# mktemp. Com TMPDIR dentro de /opt/stacks o teste sai 2 sem criar nada.
+source "$GUARD_LIB"
+TEST_TMP_PARENT_RAW="${TMPDIR:-/tmp}"
+TEST_TMP_PARENT=$(pe2e_canonical_tmp_parent "$TEST_TMP_PARENT_RAW")
+if pe2e_tmp_parent_is_forbidden "$TEST_TMP_PARENT"; then
+  printf 'RECUSADO: TMPDIR=%s (resolvido: %s) dentro de /opt/stacks — o teste de contrato nao cria copia em producao.\n' \
+    "$TEST_TMP_PARENT_RAW" "$TEST_TMP_PARENT" >&2
+  exit 2
+fi
 
 FAILS=0
 CHECKS=0
@@ -39,9 +52,11 @@ for needle in \
   'events.json' 'proxy.json' 'vpn/warp.conf' 'hub-data' 'anime-data' \
   'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
-  'LAN_DOMAIN_SUFFIX=""' 'realpath -m' 'DIVERGE' '"stack/proxy.json"'; do
+  'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
+  'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
+check_contains "$GUARD_LIB" 'realpath -m' "lib da guarda canonicaliza com realpath -m"
 
 # --- 3. recusa de producao (dinamico, antes de criar qualquer temp) ----------
 OUT=$(COMPOSE_PROJECT_NAME=anime2 bash "$LANE" 2>&1); RC=$?
@@ -81,6 +96,39 @@ if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q '/opt/stacks/anime2'; then
 else
   fail "recusa TMPDIR em /opt/stacks/anime2 (rc=$RC)"
 fi
+
+# Pai via symlink: componente existente linkando para dentro de /opt/stacks.
+LINK_CASE_PARENT=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-linkcase.XXXXXX")
+ln -s /opt/stacks/anime2 "$LINK_CASE_PARENT/link"
+_before=$(ls -d /opt/stacks/anime2/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(E2E_PROVISION_TMP="$LINK_CASE_PARENT/link/sub" bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d /opt/stacks/anime2/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' && printf '%s' "$OUT" | grep -q '/opt/stacks/anime2' && [ "$_before" = "$_after" ]; then
+  ok "recusa pai via symlink para /opt/stacks/anime2 (exit 2, nada criado la')"
+else
+  fail "recusa pai via symlink para /opt/stacks/anime2 (rc=$RC, antes=$_before depois=$_after)"
+fi
+rm -rf "$LINK_CASE_PARENT"
+
+# Pai inexistente sob /opt/stacks: a recusa vem antes de existir qualquer coisa.
+NONEXIST_PARENT=/opt/stacks/anime2/pe2e-does-not-exist
+OUT=$(E2E_PROVISION_TMP="$NONEXIST_PARENT/sub" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' && printf '%s' "$OUT" | grep -q '/opt/stacks/anime2' && [ ! -e "$NONEXIST_PARENT" ]; then
+  ok "recusa pai inexistente sob /opt/stacks/anime2 (exit 2, nada criado)"
+else
+  fail "recusa pai inexistente sob /opt/stacks/anime2 (rc=$RC, existe=$([ -e "$NONEXIST_PARENT" ] && echo sim || echo nao))"
+fi
+unset NONEXIST_PARENT
+
+# O proprio teste: com TMPDIR proibido, sai 2 na guarda antes de qualquer copia.
+_before=$(ls -d /opt/stacks/anime2/pe2e-contract-copy.* 2>/dev/null | wc -l)
+OUT=$(TMPDIR=/opt/stacks/anime2 bash "$HERE/provision-e2e.test.sh" 2>&1); RC=$?
+_after=$(ls -d /opt/stacks/anime2/pe2e-contract-copy.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' && [ "$_before" = "$_after" ]; then
+  ok "o proprio teste recusa TMPDIR em /opt/stacks/anime2 (exit 2, nenhuma copia la')"
+else
+  fail "o proprio teste recusa TMPDIR em /opt/stacks/anime2 (rc=$RC, antes=$_before depois=$_after)"
+fi
 unset _before _after
 
 # --- 4. RED nomeado: um artefato removido derruba a lane nomeando o path -----
@@ -99,11 +147,16 @@ else
   fail "bind pinado: sem stack/proxy.json a lane tinha de reprovar com DIVERGE stack/proxy.json (rc=$RC)"
 fi
 
-# --- 4c. bind removido do FILESET numa copia de teste reprova nomeando-o ------
-COPY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-contract-copy.XXXXXX")
-trap 'rm -rf "$COPY_DIR"' EXIT
-(cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
-  | tar -xf - -C "$COPY_DIR"
+# --- 4c/4d/4e. binds do FILESET mutados numa copia de teste reprovam nomeando --
+make_copy() {
+  COPY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-contract-copy.XXXXXX")
+  trap 'rm -rf "$COPY_DIR"' EXIT
+  (cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
+    | tar -xf - -C "$COPY_DIR"
+}
+drop_copy() { rm -rf "$COPY_DIR"; trap - EXIT; unset COPY_DIR; }
+
+make_copy
 sed -i '/\/data\/proxy\.json:ro/d' "$COPY_DIR/docker-compose.hub.yml"
 OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
 if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/proxy.json'; then
@@ -111,9 +164,31 @@ if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/prox
 else
   fail "fileset sem o bind proxy.json: lane da copia tinha de reprovar nomeando DIVERGE faltando stack/proxy.json (rc=$RC)"
 fi
-rm -rf "$COPY_DIR"
-trap - EXIT
-unset COPY_DIR
+drop_copy
+
+make_copy
+# media 5x em vez de 4 (mount extra no hub): multiplicidade MAIOR do mesmo path+tipo.
+sed -i '/\/data\/proxy\.json:ro/a\      - ${MEDIA_DIR}:/animes' "$COPY_DIR/docker-compose.hub.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade maior media (dir) esperado x4 observado x5'; then
+  ok "fileset com media x5: lane da copia reprova nomeando DIVERGE multiplicidade maior media (rc=$RC)"
+else
+  fail "fileset com media x5: lane da copia tinha de reprovar com DIVERGE multiplicidade maior media esperado x4 observado x5 (rc=$RC)"
+fi
+drop_copy
+
+make_copy
+# media 3x em vez de 4 (mount do translator fora): multiplicidade MENOR.
+grep -vF -- '${MEDIA_DIR}:/animes' "$COPY_DIR/docker-compose.translator.yml" > "$COPY_DIR/.translator.tmp"
+mv "$COPY_DIR/.translator.tmp" "$COPY_DIR/docker-compose.translator.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE multiplicidade menor media (dir) esperado x4 observado x3'; then
+  ok "fileset com media x3: lane da copia reprova nomeando DIVERGE multiplicidade menor media (rc=$RC)"
+else
+  fail "fileset com media x3: lane da copia tinha de reprovar com DIVERGE multiplicidade menor media esperado x4 observado x3 (rc=$RC)"
+fi
+drop_copy
+unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only (sem E2E_REAL_UP a lane para no config) ------------
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?

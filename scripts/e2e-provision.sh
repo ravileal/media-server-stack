@@ -46,6 +46,9 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 
+# Guarda do pai do temp: lib unica, a mesma que o teste de contrato consome.
+source "$HERE/e2e-provision-guard.sh"
+
 log()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
 
@@ -104,19 +107,14 @@ if [ "$E2E_NO_VPN" = "1" ]; then VPN_FLAVOR=none; else VPN_FLAVOR=gluetun; fi
 # dentro de /opt/stacks (direto, via `..` ou via symlink) e' recusado aqui,
 # senao o mktemp escreveria no stack de producao antes de qualquer teardown.
 TMP_PARENT_RAW="${E2E_PROVISION_TMP:-${TMPDIR:-/tmp}}"
-if command -v realpath >/dev/null 2>&1; then
-  TMP_PARENT=$(realpath -m "$TMP_PARENT_RAW")
-else
-  TMP_PARENT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP_PARENT_RAW")
-fi
+TMP_PARENT=$(pe2e_canonical_tmp_parent "$TMP_PARENT_RAW")
 case "$TMP_PARENT" in
   /) ;;
   */) TMP_PARENT="${TMP_PARENT%/}" ;;
 esac
-case "$TMP_PARENT" in
-  /opt/stacks|/opt/stacks/*)
-    refuse "pai do temp '$TMP_PARENT_RAW' (resolvido: $TMP_PARENT) dentro de /opt/stacks" ;;
-esac
+if pe2e_tmp_parent_is_forbidden "$TMP_PARENT"; then
+  refuse "pai do temp '$TMP_PARENT_RAW' (resolvido: $TMP_PARENT) dentro de /opt/stacks"
+fi
 
 # Disco: esta campanha ja' encheu o host 2x. Cabeçalho honesto + piso nomeado.
 for _bin in docker python3 tar; do
@@ -450,9 +448,9 @@ RENDERED="$RUN_DIR/compose-rendered.json"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$RENDERED" 2>"$RUN_DIR/compose-render.err"; then
   # Lista PINADA dos binds do fileset AniDeck (path relativo ao run + tipo +
   # multiplicidade entre services: media x4, downloads x3, o resto x1; com VPN
-  # `stack/vpn` soma o 17o bind bruto). Igualdade exata de conjunto com
-  # multiplicidade: bind a menos, a mais ou com tipo errado reprova nomeando
-  # o path divergente (prefixo DIVERGE).
+  # `stack/vpn` soma o 17o bind bruto). Igualdade exata de MULTICONJUNTO
+  # (path+tipo): faltando, extra, multiplicidade maior/menor ou tipo errado
+  # reprova nomeando o path e esperado x observado (prefixo DIVERGE).
   _binds_out=$(python3 - "$RENDERED" "$RUN_DIR" "$VPN_FLAVOR" <<'PY'
 import json, os, sys
 from collections import Counter
@@ -490,16 +488,23 @@ for svc, spec in sorted((data.get("services") or {}).items()):
         kind = "file" if os.path.isfile(src) else "dir" if os.path.isdir(src) else "missing"
         obs[(rel, kind)] += 1
 problems = []
-for (rel, kind), n in sorted((exp - obs).items()):
-    seen = [k for (r, k) in obs if r == rel]
-    if seen and "missing" not in seen:
-        problems.append(f"DIVERGE tipo {rel}: esperado {kind}, observado {seen[0]}")
-    else:
-        problems.append(f"DIVERGE faltando {rel} ({kind}) esperado x{n} observado x{obs.get((rel, kind), 0)}")
-for (rel, kind), n in sorted((obs - exp).items()):
-    if any(r == rel for r, _k in exp):
-        continue  # ja' nomeado como divergencia de tipo acima
-    problems.append(f"DIVERGE extra {rel} ({kind}) x{n}")
+for rel in sorted({r for r, _k in exp} | {r for r, _k in obs}):
+    for kind in ("file", "dir", "missing"):
+        e = exp.get((rel, kind), 0)
+        o = obs.get((rel, kind), 0)
+        if e == o:
+            continue
+        if kind == "missing":
+            ek = next((k for r, k in exp if r == rel), "?")
+            problems.append(f"DIVERGE faltando {rel} ({ek}) esperado x{exp.get((rel, ek), 0)} observado x0")
+        elif e == 0:
+            problems.append(f"DIVERGE extra {rel} ({kind}) esperado x0 observado x{o}")
+        elif o == 0:
+            problems.append(f"DIVERGE faltando {rel} ({kind}) esperado x{e} observado x0")
+        elif o > e:
+            problems.append(f"DIVERGE multiplicidade maior {rel} ({kind}) esperado x{e} observado x{o}")
+        else:
+            problems.append(f"DIVERGE multiplicidade menor {rel} ({kind}) esperado x{e} observado x{o}")
 print(f"BINDS={raw}")
 for p in problems:
     print(p)

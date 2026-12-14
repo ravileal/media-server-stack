@@ -158,3 +158,45 @@ Medido nesta rodada (nada de up real):
 
 Teardown limpo em todas as rodadas (nenhum `/tmp/pe2e-run.*` sobrando);
 consumo 2,9M/run. `E2E_REAL_UP=1` segue opt-in não executado.
+
+## Fix round 2 (re-review)
+
+1. Guarda do pai ok na lane, mas o próprio teste de contrato cria cópia sob `${TMPDIR}` sem validar (`scripts/tests/provision-e2e.test.sh:61-83`) — com TMPDIR em /opt/stacks/anime2 o teste escreve lá. Aplicar a mesma guarda no teste e cobrir pai via symlink e pai inexistente.
+2. Binds pinados: extras com mesmo path/tipo (multiplicidade maior, ex. `media` 5x em vez de 4) são ignorados (`scripts/e2e-provision.sh:493-502`) — comparar multiconjuntos path+tipo.
+
+## Fix round 2 — o que mudou e o medido
+
+1. **Guarda compartilhada no teste.** A canonicalização/recusa do pai do temp
+   saiu da lane para `scripts/e2e-provision-guard.sh` (só funções:
+   `pe2e_canonical_tmp_parent`, `pe2e_tmp_parent_is_forbidden`), consumida
+   via `source` pela lane **e** pelo teste — uma lógica só, sem duplicar. O
+   teste aplica a guarda ao próprio `${TMPDIR:-/tmp}` antes de qualquer
+   `mktemp`: com `TMPDIR` proibido sai 2 nomeando `RECUSADO` sem criar cópia
+   (provado por recursão contando `pe2e-contract-copy.*` em
+   `/opt/stacks/anime2` antes/depois). Casos novos na lane: pai via symlink
+   (componente existente linkando para `/opt/stacks/anime2`, com sufixo
+   inexistente) e pai inexistente sob `/opt/stacks/anime2` — ambos exit 2
+   nomeando a recusa, com nada criado no destino proibido (o inexistente
+   continua inexistente).
+2. **Binds como multiconjunto.** A comparação agora é por `(path, tipo)` com
+   contagens esperado×observado: faltando, extra, tipo errado e
+   multiplicidade maior/menor reprovam nomeando path e contagens
+   (`DIVERGE multiplicidade maior media (dir) esperado x4 observado x5`).
+   RED pré-fix medido antes do fix: fileset de teste com `media` montado 5×
+   passava na lane antiga com exit 0 (binds=17 brutos) — o extra de mesmo
+   path/tipo era ignorado pela varredura antiga.
+
+Medido nesta rodada (nada de up real):
+
+| Prova | Comando | Resultado |
+|---|---|---|
+| RED pré-fix multiplicidade | cópia com mount `media` extra no hub, lane antiga | exit 0 — checks=28 failed=0 binds=17 (bug: extra ignorado) |
+| GREEN default (warp+netns) | `bash scripts/e2e-provision.sh` | **exit 0 — checks=32 failed=0 binds=17** |
+| GREEN sem VPN | `E2E_NO_VPN=1 bash scripts/e2e-provision.sh` | **exit 0 — checks=28 failed=0 binds=16** |
+| RED multiplicidade maior | contrato, caso 4d (`media`×5 na cópia) | exit 1 — `DIVERGE multiplicidade maior media (dir) esperado x4 observado x5` |
+| RED multiplicidade menor | contrato, caso 4e (`media`×3 na cópia) | exit 1 — `DIVERGE multiplicidade menor media (dir) esperado x4 observado x3` |
+| Contrato | `bash scripts/tests/provision-e2e.test.sh` | **exit 0 — 56 checks, 0 failed** |
+
+Teardown limpo em todas as rodadas (nenhum `pe2e-run.*`, `pe2e-contract-copy.*`
+ou `pe2e-linkcase.*` sobrando, nem em `/opt/stacks/anime2`).
+`E2E_REAL_UP=1` segue opt-in não executado.
