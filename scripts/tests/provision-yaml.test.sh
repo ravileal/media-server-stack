@@ -61,7 +61,9 @@ check("product default anideck", prod.get("default") == "anideck",
 check("product options exactly anideck/plex/jellyfin",
       prod.get("options") == ["anideck", "plex", "jellyfin"],
       f"got={prod.get('options')!r}")
-check("no headless anywhere in provision.yaml", "headless" not in ytext)
+check("headless is not a user-facing product (no option, no profile key)",
+      "headless" not in (prod.get("options") or []) and "headless" not in profiles,
+      f"options={(prod.get('options') or [])!r} profiles={sorted(profiles)}")
 lan = inp.get("lan_domain") or {}
 check("lan_domain optional", lan.get("required") is not True,
       f"required={lan.get('required')!r}")
@@ -79,6 +81,60 @@ check("every profile is a non-empty mapping",
 check("plex profile requires the plex_claim secret",
       (profiles.get("plex") or {}).get("requires_secret") == "plex_claim",
       f"got={(profiles.get('plex') or {}).get('requires_secret')!r}")
+
+# Per-profile data the generic engine consumes (names are a contract with the
+# nervature engine: exact values and order, nothing extra).
+FLAVOR_FIELDS = {
+    "anideck": {
+        "media_server": "anideck", "anime": True,
+        "compose_files": ["docker-compose.yml", "docker-compose.headless.yml",
+                          "docker-compose.hub.yml", "docker-compose.anime.yml"],
+        "stack_flavor": "headless", "nginx_base": "nginx/nginx.conf",
+    },
+    "plex": {
+        "media_server": "plex", "anime": False,
+        "compose_files": ["docker-compose.yml", "docker-compose.hub.yml"],
+        "stack_flavor": "plex", "nginx_base": "nginx/nginx.conf",
+    },
+    "jellyfin": {
+        "media_server": "jellyfin", "anime": False,
+        "compose_files": ["docker-compose.yml", "docker-compose.jellyfin.yml",
+                          "docker-compose.hub.yml"],
+        "stack_flavor": "jellyfin", "nginx_base": "nginx/nginx.conf.jellyfin",
+    },
+}
+PROFILE_KEYS = {"media_server", "anime", "requires_secret",
+                "compose_files", "stack_flavor", "nginx_base"}
+for _name, _want in FLAVOR_FIELDS.items():
+    _prof = profiles.get(_name) or {}
+    check(f"profile {_name} keys subset of the declared vocabulary",
+          set(_prof) <= PROFILE_KEYS, f"keys={sorted(_prof)}")
+    check(f"profile {_name} media_server {_want['media_server']}",
+          _prof.get("media_server") == _want["media_server"],
+          f"got={_prof.get('media_server')!r}")
+    check(f"profile {_name} anime {_want['anime']}",
+          _prof.get("anime") is _want["anime"], f"got={_prof.get('anime')!r}")
+    check(f"profile {_name} compose_files exactly the base order",
+          _prof.get("compose_files") == _want["compose_files"],
+          f"got={_prof.get('compose_files')!r}")
+    check(f"profile {_name} stack_flavor {_want['stack_flavor']}",
+          _prof.get("stack_flavor") == _want["stack_flavor"],
+          f"got={_prof.get('stack_flavor')!r}")
+    check(f"profile {_name} nginx_base {_want['nginx_base']}",
+          _prof.get("nginx_base") == _want["nginx_base"],
+          f"got={_prof.get('nginx_base')!r}")
+    _files = _prof.get("compose_files") or []
+    check(f"profile {_name} fileset has no vpn/nginx-conf overlay declared",
+          not any("vpn" in f or f == "docker-compose.nginx-conf.yml" for f in _files),
+          f"got={_files!r}")
+check("every compose_files entry exists in the repo",
+      all(Path(f).is_file() for _p in profiles.values()
+          if isinstance(_p, dict) for f in (_p.get("compose_files") or [])),
+      f"missing={[f for _p in profiles.values() if isinstance(_p, dict) for f in (_p.get('compose_files') or []) if not Path(f).is_file()]!r}")
+check("every nginx_base exists in the repo",
+      all(Path(_p.get("nginx_base")).is_file() for _p in profiles.values()
+          if isinstance(_p, dict) and _p.get("nginx_base")),
+      f"got={sorted({str(_p.get('nginx_base')) for _p in profiles.values() if isinstance(_p, dict)})}")
 check("per-run project_name media-stack-{run_id}",
       execution.get("project_name") == "media-stack-{run_id}",
       f"got={execution.get('project_name')!r}")

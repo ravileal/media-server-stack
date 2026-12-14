@@ -24,17 +24,40 @@ inputs:
     required: false
     when: product=plex
 
+# Per-profile data consumed by the generic engine. `compose_files` is the
+# ordered BASE list only: the engine prepends nothing and appends the vpn
+# overlays when vpn is enabled plus docker-compose.nginx-conf.yml last.
+# `stack_flavor` is the value of `--stack` in the events render.
+# `nginx_base` is the conf the nginx render chain starts from.
 profiles:
   anideck:
     media_server: anideck
     anime: true
+    compose_files:
+      - docker-compose.yml
+      - docker-compose.headless.yml
+      - docker-compose.hub.yml
+      - docker-compose.anime.yml
+    stack_flavor: headless
+    nginx_base: nginx/nginx.conf
   plex:
     media_server: plex
     anime: false
     requires_secret: plex_claim
+    compose_files:
+      - docker-compose.yml
+      - docker-compose.hub.yml
+    stack_flavor: plex
+    nginx_base: nginx/nginx.conf
   jellyfin:
     media_server: jellyfin
     anime: false
+    compose_files:
+      - docker-compose.yml
+      - docker-compose.jellyfin.yml
+      - docker-compose.hub.yml
+    stack_flavor: jellyfin
+    nginx_base: nginx/nginx.conf.jellyfin
 
 execution:
   isolation: per-run
