@@ -683,4 +683,10 @@ PIM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-image-only
      Depois: provision-yaml **67/0**, provision-e2e **122/0**, lane 31/30/30 checks nos
      flavors anideck/plex/jellyfin, `bash -n` limpo, `git diff --check` sem saída.
      Report em `.superpowers/sdd/provision-image-only/report.md`. Sem push/merge/deploy.
+   - [x] Fix round 1 (done): contexto vazio do anideck garantido.
+     A lane apaga e recria `<copia>/anime-src` depois da cópia (guarda `realpath`:
+     só o alvo exato, senão `RECUSADO` sem apagar) e asserta o vazio contando o resíduo.
+     Caso 4k do contrato planta `anime-src/lixo.txt`, roda com `E2E_PROVISION_KEEP=1` e
+     prova lane verde + dir vazio no run. Depois: provision-yaml **67/0**, provision-e2e
+     **125/0** (RED sem o `rm -rf`: 125/3), lane anideck **32/0**, binds 13.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.

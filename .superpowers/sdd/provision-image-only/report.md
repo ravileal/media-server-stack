@@ -73,3 +73,34 @@ projeto `anime2`, portas de produção e mídia real intocados; nenhum subagent.
   declarado no manifesto, então o consumo real fica do outro lado.
 - `scripts/ci-local.sh` (modo `anime`, e2e-tc) ainda usa `ANIME_DIR` do HOME para o up
   real — fora do owner path desta frente e não coberto por ela.
+
+## Fix round 1 (review)
+
+1. Lane não garante contexto vazio: a cópia inclui o working tree e `mkdir -p` não esvazia `anime-src` pré-existente (`scripts/e2e-provision.sh:336-349,437-441`). Remover o alvo dentro da cópia temp validada antes de criar o dir vazio, com caso de contrato (arquivo plantado no anime-src da cópia some / lane reprova se não esvaziar).
+
+### Resolução (rodada 1)
+
+Semântica escolhida: **esvazia sempre**. Depois da cópia para o temp (e antes do
+`.env`), a lane resolve `$STACK_DIR/anime-src` e só apaga se o caminho canônico for
+exatamente `<stack da cópia>/anime-src`; qualquer outro alvo sai com `RECUSADO` (exit 2)
+sem apagar nada. Em seguida recria vazio e asserta o vazio com contagem do resíduo:
+
+- `ok - context do anideck vazio na copia (residuo: N entrada(s) removida(s))`.
+
+O `mkdir -p` duplicado do bloco do `.env` saiu (a decisão agora é única, na recriação).
+
+Contrato novo em `scripts/tests/provision-e2e.test.sh` (caso 4k): copia de teste com
+`anime-src/lixo.txt` plantado, `E2E_PROVISION_KEEP=1`, e três assertivas — lane verde,
+resíduo contado como 1 e removido, e `stack/anime-src` do run preservado **vazio**.
+
+Medições:
+
+| medição | antes do fix | depois |
+| --- | --- | --- |
+| `provision-yaml.test.sh` | 67/0 | **67/0** |
+| `provision-e2e.test.sh` | 122/0 | **125/0** |
+| lane config-only anideck | 31/0, 13 binds | **32/0, 13 binds** |
+
+RED medido: com o `rm -rf` do alvo desligado numa cópia da lane, o caso 4k reprova em
+3 assertivas (`125 checks, 3 failed`) — incluindo `stack/anime-src ... (1 entrada(s)
+restante(s))`. Caminho feliz sem resíduo não mudou binds (13) nem services.

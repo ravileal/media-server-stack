@@ -351,6 +351,31 @@ else
 fi
 drop_copy
 
+# --- 4k. context do anideck: residuo plantado na copia e' esvaziado, nao herdado
+# A lane copia o working tree; um `anime-src/` pre-existente com conteudo nao
+# pode virar o context do build (image-only promete context vazio). Semantica
+# escolhida: esvazia SEMPRE — o run preservado tem de terminar com o diretorio
+# vazio, e o caminho feliz (sem residuo) nao muda binds/contagens.
+make_copy
+mkdir -p "$COPY_DIR/anime-src"
+printf 'residuo\n' > "$COPY_DIR/anime-src/lixo.txt"
+OUT=$(E2E_NO_VPN=1 E2E_PROVISION_KEEP=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+RUN_PATH=$(printf '%s\n' "$OUT" | sed -n 's/.*temp preservado para inspecao: //p' | tail -1)
+if [ "$RC" = "0" ]; then ok "context do anideck: lane passa com residuo plantado na copia (rc=0)"
+else fail "context do anideck: lane com residuo plantado tinha de passar (rc=$RC)"; fi
+if printf '%s' "$OUT" | grep -qF 'context do anideck vazio na copia (residuo: 1 entrada(s) removida(s))'; then
+  ok "context do anideck: residuo contado e removido (1 entrada)"
+else
+  fail "context do anideck: esperado 'context do anideck vazio na copia (residuo: 1 entrada(s) removida(s))' (veio: $(printf '%s' "$OUT" | grep 'context do anideck' || echo nenhum))"
+fi
+if [ -n "$RUN_PATH" ] && [ -d "$RUN_PATH/stack/anime-src" ] && [ -z "$(ls -A "$RUN_PATH/stack/anime-src" 2>/dev/null)" ]; then
+  ok "context do anideck: stack/anime-src do run preservado vazio (lixo.txt nao herdado)"
+else
+  fail "context do anideck: stack/anime-src do run nao ficou vazio (path='${RUN_PATH:-?}')"
+fi
+[ -n "$RUN_PATH" ] && rm -rf "$RUN_PATH"
+drop_copy
+
 unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------

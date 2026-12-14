@@ -355,6 +355,32 @@ for _clean in events.json proxy.json transmission/config/settings.json nginx/ngi
 done
 unset _clean
 
+# Image-only do anideck: o working tree pode ja' ter um `anime-src/` com
+# conteudo (rodada anterior, residuo do operador) e a copia o herdaria. O
+# context do build TEM de nascer vazio, entao o alvo dentro da copia e'
+# apagado e recriado — somente ele, somente depois de provar que o caminho
+# resolvido e' exatamente `<stack da copia>/anime-src`; qualquer outro alvo e'
+# recusado nomeadamente em vez de apagado.
+if [ "$ANIME_FLAVOR" = "1" ]; then
+  ANIME_SRC_COPY="$STACK_DIR/anime-src"
+  _src_canon=$(realpath -m "$ANIME_SRC_COPY")
+  _stack_canon=$(realpath -m "$STACK_DIR")
+  case "$_src_canon" in
+    "$_stack_canon"/anime-src) ;;
+    *) echo "RECUSADO: context do anideck '$_src_canon' fora da copia validada '$_stack_canon' — nada e' apagado" >&2; exit 2 ;;
+  esac
+  _anime_resid=$(find "$ANIME_SRC_COPY" -mindepth 1 2>/dev/null | wc -l)
+  rm -rf -- "$ANIME_SRC_COPY" || die "remocao do context herdado do anideck: $ANIME_SRC_COPY"
+  mkdir -p "$ANIME_SRC_COPY" || die "mkdir do context vazio do anideck na copia"
+  _anime_left=$(find "$ANIME_SRC_COPY" -mindepth 1 2>/dev/null | wc -l)
+  if [ -d "$ANIME_SRC_COPY" ] && [ "$_anime_left" = "0" ]; then
+    ok "context do anideck vazio na copia (residuo: ${_anime_resid} entrada(s) removida(s))"
+  else
+    fail "context do anideck nao ficou vazio na copia: $ANIME_SRC_COPY (${_anime_left} entrada(s) restante(s))"
+  fi
+  unset _src_canon _stack_canon _anime_resid _anime_left
+fi
+
 # Diretorios que o setup.sh cria no passo 7, aqui dentro da copia.
 mkdir -p "$STACK_DIR/config" "$STACK_DIR/transcode" "$STACK_DIR/jellyfin/config" \
   "$STACK_DIR/sonarr/config" "$STACK_DIR/seerr/config" "$STACK_DIR/hub-data" \
@@ -430,11 +456,11 @@ VPN_CONF=vpn/warp.conf
 VPN_CONF_FILE=/vpn/warp.conf
 EOF
 
-# Image-only do anideck: a imagem vem do manifesto e o context do build aponta
-# para um diretorio vazio DENTRO da copia — nenhum caminho do checkout do host
-# entra no .env nem no render, e o `up` sem `--build` puxa a imagem publicada.
+# Image-only do anideck: a imagem vem do manifesto e o context do build
+# aponta para o diretorio vazio ja' recriado acima — nenhum caminho do
+# checkout do host entra no .env nem no render, e o `up` sem `--build`
+# puxa a imagem publicada.
 if [ "$ANIME_FLAVOR" = "1" ]; then
-  mkdir -p "$STACK_DIR/anime-src" || die "mkdir do context vazio do anideck na copia"
   cat >> "$STACK_DIR/.env" <<EOF
 ANIME_IMAGE=$ANIME_IMAGE_LANE
 ANIME_DIR=$STACK_DIR/anime-src
