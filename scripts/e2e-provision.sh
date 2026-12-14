@@ -575,30 +575,47 @@ fi
 
 RENDERED="$RUN_DIR/compose-rendered.json"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$RENDERED" 2>"$RUN_DIR/compose-render.err"; then
-  # Um media server por flavor: o config resolvido nao pode trazer o outro. O
-  # docker-compose.jellyfin.yml TROCA a base (e' standalone, como no setup.sh);
-  # com docker-compose.yml junto o plex subia junto com o jellyfin.
-  _services=$(python3 - "$RENDERED" <<'PY'
-import json, sys
-print(" ".join(sorted((json.load(open(sys.argv[1])).get("services") or {}))))
-PY
-  ) || _services=""
+  # Conjunto EXATO de services resolvidos por flavor, pinado a partir do
+  # `docker compose config` do fileset declarado: servico a mais OU a menos
+  # reprova nomeando esperado vs observado. Isto e' o que pega o
+  # docker-compose.jellyfin.yml somado a base Plex (o jellyfin.yml TROCA a base,
+  # como no setup.sh) e qualquer overlay que entre sem contrato.
   case "$E2E_FLAVOR" in
-    anideck) _want_svc="anideck"; _forbid_svcs="plex jellyfin" ;;
-    plex) _want_svc="plex"; _forbid_svcs="jellyfin" ;;
-    jellyfin) _want_svc="jellyfin"; _forbid_svcs="plex" ;;
+    anideck) _expected_svcs="anideck hub nginx transmission" ;;
+    plex) _expected_svcs="hub nginx plex seerr sonarr transmission" ;;
+    jellyfin) _expected_svcs="hub jellyfin nginx seerr sonarr transmission" ;;
   esac
-  case " $_services " in
-    *" $_want_svc "*) ok "servico do flavor no config: $_want_svc (services: $_services)" ;;
-    *) fail "servico do flavor ausente do config: $_want_svc (services: ${_services:-?})" ;;
-  esac
-  for _bad in $_forbid_svcs; do
-    case " $_services " in
-      *" $_bad "*) fail "servico de outro media server no config do flavor $E2E_FLAVOR: $_bad (services: $_services)" ;;
-      *) ok "sem servico de outro media server no config ($_bad ausente)" ;;
-    esac
-  done
-  unset _services _want_svc _forbid_svcs _bad
+  # A VPN habilitada acrescenta o service gluetun (regra do engine: overlay de
+  # vpn depois do nginx-conf), entao ele so' entra na lista esperada nesse modo.
+  [ "$VPN_FLAVOR" = "gluetun" ] && _expected_svcs="$_expected_svcs vpn"
+  _svc_out=$(python3 - "$RENDERED" "$_expected_svcs" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+obs = sorted(data.get("services") or {})
+exp = sorted(sys.argv[2].split())
+print("OBSERVED=" + " ".join(obs))
+print("EXPECTED=" + " ".join(exp))
+if obs == exp:
+    print("MATCH=1")
+else:
+    print("MATCH=0")
+    extra = [s for s in obs if s not in exp]
+    missing = [s for s in exp if s not in obs]
+    if extra:
+        print("DIVERGE servico a mais: " + " ".join(extra))
+    if missing:
+        print("DIVERGE servico a menos: " + " ".join(missing))
+PY
+  ) || _svc_out=""
+  _obs_svcs=$(printf '%s\n' "$_svc_out" | sed -n 's/^OBSERVED=//p')
+  if printf '%s\n' "$_svc_out" | grep -qx 'MATCH=1'; then
+    ok "services do flavor == lista pinada ($_expected_svcs)"
+  else
+    fail "services do flavor divergem: esperado '$_expected_svcs' observado '${_obs_svcs:-?}'"
+    printf '%s\n' "$_svc_out" | grep '^DIVERGE' >&2 || true
+    [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
+  fi
+  unset _expected_svcs _svc_out _obs_svcs
 
   # Lista PINADA dos binds do fileset DE CADA FLAVOR (path relativo ao run +
   # tipo + multiplicidade entre services, derivada do fileset declarado no

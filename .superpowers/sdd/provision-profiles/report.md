@@ -121,3 +121,34 @@ portas de produção ou mídia real; nenhum container foi criado.
   plex`.
 - Continua não executado: `E2E_REAL_UP=1` em qualquer flavor (opt-in, imagem
   ~1 GB); sem push/merge/deploy; nada de nervature/`setup.sh`.
+
+## Fix round 2 (review)
+
+1. A lane só exigia presença do media server do flavor e ausência do outro.
+2. Resolvido: conjunto EXATO de services resolvidos por flavor, pinado no código
+   a partir do `docker compose config` já capturado:
+   - anideck: `anideck hub nginx transmission`;
+   - plex: `hub nginx plex seerr sonarr transmission`;
+   - jellyfin: `hub jellyfin nginx seerr sonarr transmission`.
+   Com VPN habilitada o service `vpn` (gluetun) entra na lista esperada — ele é
+   acrescentado pelo overlay, não pelo fileset declarado. Divergência reprova
+   nomeando esperado × observado e, no stderr, `DIVERGE servico a mais: <nome>`
+   ou `DIVERGE servico a menos: <nome>`.
+3. Medido: `provision-yaml` 63/63 exit 0; `provision-e2e` **95 checks, 0
+   failed** exit 0 (eram 97: os 9 checks de presença/ausência viraram 1 por
+   flavor, +2 RED). Lanes config-only `E2E_NO_VPN=1`: anideck `30/13`, plex
+   `29/15`, jellyfin `29/14`; com VPN/warp: anideck `34/14`, plex `33/16`,
+   jellyfin `33/15` — todos exit 0, teardown ok.
+4. RED nomeado: injetar `extra-e2e` no `docker-compose.hub.yml` da cópia →
+   exit 1 com `services do flavor divergem: esperado 'anideck hub nginx
+   transmission' observado 'anideck extra-e2e hub nginx transmission'` +
+   `DIVERGE servico a mais: extra-e2e`; e o 4g (base Plex de volta no fileset
+   do jellyfin) reprova com `DIVERGE servico a mais: plex`. O caso com VPN
+   pegou o próprio furo do pin: antes de somar `vpn` à lista, a lane reprovava
+   o up com VPN (`failed=1`, observado `... transmission vpn`), agora verde.
+5. Continua não executado: `E2E_REAL_UP=1` em qualquer flavor (opt-in, imagem
+   ~1 GB); sem push/merge/deploy; nada de nervature/`setup.sh`.
+
+## Fix round 2 (re-review)
+
+1. A lane só exige presença do media server do flavor e ausência do outro (`scripts/e2e-provision.sh:586-599`); falta pinar o conjunto EXATO de serviços resolvidos (6 no jellyfin) — serviço extra não nomeado reprovaria hoje.

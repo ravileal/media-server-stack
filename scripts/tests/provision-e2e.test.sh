@@ -60,7 +60,7 @@ for needle in \
   '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
-  'servico de outro media server' \
+  'services do flavor == lista pinada' 'DIVERGE servico a mais' \
   'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
@@ -245,8 +245,8 @@ else
   fail "jellyfin sem jellyfin/config: lane tinha de reprovar nomeando DIVERGE faltando stack/jellyfin/config (rc=$RC)"
 fi
 
-# --- 4g. RED do outro media server: devolver docker-compose.yml (base Plex) ao
-# fileset do jellyfin reprova nomeando o servico plex no config resolvido.
+# --- 4g. RED do conjunto exato: devolver docker-compose.yml (base Plex) ao
+# fileset do jellyfin vira servico A MAIS e reprova nomeando esperado x observado.
 make_copy
 python3 - "$COPY_DIR/provision.yaml" <<'PY'
 import sys
@@ -259,17 +259,31 @@ if old not in text:
 open(path, "w", encoding="utf-8").write(text.replace(old, "      - docker-compose.yml\n" + old))
 PY
 OUT=$(E2E_FLAVOR=jellyfin E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
-if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'servico de outro media server no config do flavor jellyfin: plex'; then
-  ok "jellyfin com docker-compose.yml de volta: reprova nomeando plex no config (rc=$RC)"
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'services do flavor divergem: esperado ' \
+   && printf '%s' "$OUT" | grep -q 'DIVERGE servico a mais: plex'; then
+  ok "jellyfin com docker-compose.yml de volta: reprova nomeando servico a mais plex (rc=$RC)"
 else
-  fail "jellyfin com docker-compose.yml de volta: lane tinha de reprovar nomeando plex no config (rc=$RC)"
+  fail "jellyfin com docker-compose.yml de volta: lane tinha de reprovar nomeando servico a mais plex (rc=$RC)"
+fi
+drop_copy
+
+# --- 4h. RED de servico extra injetado no fileset de teste --------------------
+make_copy
+sed -i '/^services:$/a\  extra-e2e:\n    image: nginx:latest\n    networks:\n      - media_net' \
+  "$COPY_DIR/docker-compose.hub.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'services do flavor divergem: esperado .anideck hub nginx transmission' \
+   && printf '%s' "$OUT" | grep -q 'DIVERGE servico a mais: extra-e2e'; then
+  ok "servico extra no fileset: lane reprova nomeando esperado x observado (rc=$RC)"
+else
+  fail "servico extra no fileset: lane tinha de reprovar nomeando esperado x observado (rc=$RC)"
 fi
 drop_copy
 unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
-green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN> <servico> <proibidos>
-  local f="$1" exp="$2" stack="$3" lan="$4" svc="$5" forbid="$6" out rc bad
+green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos>
+  local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" out rc
   out=$(E2E_FLAVOR="$f" E2E_NO_VPN=1 bash "$LANE" 2>&1); rc=$?
   if [ "$rc" = "0" ]; then ok "GREEN config-only exit 0 (flavor $f)"
   else fail "GREEN config-only exit 0 (flavor $f, veio rc=$rc)"; fi
@@ -278,18 +292,11 @@ green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN> <servico
   else
     fail "GREEN flavor $f: esperado 'binds do fileset $f == lista pinada (esperado x$exp' (veio: $(printf '%s' "$out" | grep 'binds do fileset' || echo nenhum))"
   fi
-  if printf '%s' "$out" | grep -q "servico do flavor no config: $svc"; then
-    ok "GREEN flavor $f: servico do flavor no config ($svc)"
+  if printf '%s' "$out" | grep -qF "services do flavor == lista pinada ($svcs)"; then
+    ok "GREEN flavor $f: services do flavor == lista pinada ($svcs)"
   else
-    fail "GREEN flavor $f: servico do flavor ausente do config ($svc)"
+    fail "GREEN flavor $f: esperado 'services do flavor == lista pinada ($svcs)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
   fi
-  for bad in $forbid; do
-    if printf '%s' "$out" | grep -q "sem servico de outro media server no config ($bad ausente)"; then
-      ok "GREEN flavor $f: outro media server fora do config ($bad ausente)"
-    else
-      fail "GREEN flavor $f: o config trouxe outro media server ($bad deveria estar ausente)"
-    fi
-  done
   if printf '%s' "$out" | grep -q "events: ./events.json gerado (stack=$stack"; then
     ok "GREEN flavor $f: events renderizado com --stack $stack (do manifesto)"
   else
@@ -311,9 +318,9 @@ green_flavor() { # <flavor> <binds brutos> <stack do events> <nome LAN> <servico
     fail "GREEN flavor $f: resumo sem 'flavor=$f ... modo=config-only'"
   fi
 }
-green_flavor anideck 13 headless anime anideck "plex jellyfin"
-green_flavor plex 15 plex plex plex "jellyfin"
-green_flavor jellyfin 14 jellyfin jellyfin jellyfin "plex"
+green_flavor anideck 13 headless anime "anideck hub nginx transmission"
+green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission"
+green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission"
 unset -f green_flavor
 
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?
