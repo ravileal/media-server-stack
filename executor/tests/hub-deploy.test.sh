@@ -46,6 +46,9 @@ case " $* " in
     ;;
   *" exec "*)
     if [ -e "$state/fail-exec" ]; then echo "fake docker: exec failed" >&2; exit 1; fi
+    # drift-after-snapshot: arm the StartedAt flip counter at snapshot time
+    # (snapshot fingerprint = count 1, apply recheck = count 2 -> flipped)
+    if [ -e "$state/drift-after-snapshot" ]; then printf '0' >"$state/drift-flip-count"; fi
     last="${!#}"
     case "$last" in
       *"VACUUM INTO"*)
@@ -59,6 +62,13 @@ case " $* " in
   *" inspect "*)
     case "$fmt" in
       *StartedAt*)
+        if [ -f "$state/drift-flip-count" ]; then
+          fn=$(cat "$state/drift-flip-count" 2>/dev/null || echo 0); fn=$((fn + 1)); printf '%s' "$fn" >"$state/drift-flip-count"
+          if [ "$fn" -ge 2 ]; then
+            printf '2099-01-01T00:00:00.000000000Z\n' >"$state/started-hub"
+            printf '2099-01-01T00:00:00.000000000Z\n' >"$state/started-anime2-hub"
+          fi
+        fi
         cname="${!#}"
         if [ -f "$state/started-$cname" ]; then
           cat "$state/started-$cname"
@@ -132,6 +142,10 @@ state="${FAKE_STATE:?}"
 line="systemctl"; for a in "$@"; do line="$line $a"; done
 printf '%s\n' "$line" >>"$state/systemctl.log"
 printf '%s\n' "$line" >>"$state/events.log"
+# a plain `start` (rollback path) brings the hub back: /ready recovers
+case " $* " in
+  *" start "*) touch "$state/ready-restored" ;;
+esac
 exit 0
 EOF
 cat >"$STATE/bin/sqlite3" <<'EOF'
@@ -194,7 +208,7 @@ idle_status() {
 JSON
 }
 reset_fake() {
-  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE"/started-*
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE/drift-after-snapshot" "$STATE/drift-flip-count" "$STATE"/started-*
   printf 'sha256:prev\n' >"$STATE/prev-id"
   printf 'sha256:new\n' >"$STATE/expected-id"
   printf 'sha256:prev\n' >"$STATE/container-image"
@@ -219,6 +233,16 @@ sidecar_ok() { # sidecar_ok <dbfile> <label>
   recorded="$(awk '{print $1}' "$f.sha256")"
   actual="$(sha256sum -- "$f" | awk '{print $1}')"
   if [ "$recorded" = "$actual" ] && [ -n "$recorded" ]; then ok "$2"; else fail "$2 (sidecar mismatch)"; fi
+}
+
+write_realistic_run_sh() { # write_realistic_run_sh <path> — plausible live run.sh
+  cat >"$1" <<'EOS'
+#!/bin/sh
+# Host Nervature instance (mesh node host-hub). Token read from the 0600 file.
+STATE=/home/ravi/.local/state/nervature
+TOK=$(cat "$STATE/mesh-token")
+exec "$STATE/nervature-bin" --port 8097 --db "$STATE/nervature.db" --stream-journal-path "$STATE/stream-journal.jsonl" --config "$STATE/events.json" --mesh-name host-hub --mesh-namespace host --mesh-token "$TOK" --mesh-public-url http://172.23.0.1:8097 --mesh-registry "$STATE/mesh-registry.json" --nginx-host-mode --docker-socket /var/run/docker.sock --executor-scripts /home/ravi/projects/couple-finance/nerv/scripts --executor-stack-dir /home/ravi/projects/media-stack
+EOS
 }
 
 # ---- Task 4 static contract: compose hub carries the 90s stop ceiling ----
@@ -309,9 +333,9 @@ not_contains "$STATE/docker.log" "docker run" "snapshot-container: no swap durin
 reset_fake
 W="$STATE/cases/snaph"; mkdir -p "$W/hoststate" "$W/state"
 printf 'old-binary\n' >"$W/hoststate/nervature-bin"
-# run.sh carries 18 argv tokens after the binary in the live host install;
-# here it is a marker file the deploy must never rewrite or print.
-printf '#!/bin/sh\n# argv-marker-do-not-print\nexec "$STATE/nervature-bin" --port 8097 --db "$STATE/nervature.db" --stream-journal-path "$STATE/stream-journal.jsonl" --config "$STATE/events.json" --mesh-name host-hub --mesh-namespace host --mesh-token "$TOK" --mesh-public-url http://172.23.0.1:8097 --mesh-registry "$STATE/mesh-registry.json" --nginx-host-mode --docker-socket /var/run/docker.sock --executor-scripts /x/scripts --executor-stack-dir /x/stack\n' >"$W/hoststate/run.sh"
+# run.sh is a realistic live-shaped file (STATE + TOK + full exec argv);
+# the deploy must never rewrite it or print its content.
+write_realistic_run_sh "$W/hoststate/run.sh"
 cp "$W/hoststate/run.sh" "$W/run.sh.before"
 printf 'db\n' >"$W/hoststate/nervature.db"
 run_hub \
@@ -332,7 +356,7 @@ fi
 if cmp -s "$W/run.sh.before" "$W/hoststate/run.sh"; then ok "snapshot-host: run.sh untouched by snapshot"; else fail "snapshot-host: run.sh changed"; fi
 contains "$W/state/host.state" "RUN_SH_SHA=" "snapshot-host: run.sh fingerprint retained (non-empty checked below)"
 if grep -q '^RUN_SH_SHA=[0-9a-f]\{64\}$' "$W/state/host.state"; then ok "snapshot-host: RUN_SH_SHA is a sha256"; else fail "snapshot-host: RUN_SH_SHA malformed"; fi
-not_contains "$ERR" "argv-marker-do-not-print" "snapshot-host: run.sh content never printed"
+not_contains "$ERR" 'nervature-bin" --port 8097' "snapshot-host: run.sh content never printed"
 
 # ---- apply deferred: running work propagates exit 10 before snapshot ----
 reset_fake
@@ -433,7 +457,7 @@ log_empty "$STATE/systemctl.log" "rollback-bad: systemctl untouched after mismat
 reset_fake
 W="$STATE/cases/hostapply"; mkdir -p "$W/hoststate" "$W/state"
 printf 'old-binary\n' >"$W/hoststate/nervature-bin"
-printf '#!/bin/sh\n# argv-marker-do-not-print\nexec "$STATE/nervature-bin" --port 8097 --db "$STATE/nervature.db" --stream-journal-path "$STATE/stream-journal.jsonl" --config "$STATE/events.json" --mesh-name host-hub --mesh-namespace host --mesh-token "$TOK" --mesh-public-url http://172.23.0.1:8097 --mesh-registry "$STATE/mesh-registry.json" --nginx-host-mode --docker-socket /var/run/docker.sock --executor-scripts /x/scripts --executor-stack-dir /x/stack\n' >"$W/hoststate/run.sh"
+write_realistic_run_sh "$W/hoststate/run.sh"
 cp "$W/hoststate/run.sh" "$W/run.sh.before"
 printf 'db\n' >"$W/hoststate/nervature.db"
 printf 'new-binary\n' >"$W/nervature-bin.new"
@@ -450,7 +474,7 @@ if grep -Fq "old-binary" "$W/state/host.prev-bin"; then ok "host-apply: previous
 contains "$STATE/systemctl.log" "restart nervature.service" "host-apply: systemctl --user restart issued"
 contains "$STATE/sqlite3.log" ".backup" "host-apply: host snapshot via sqlite3 .backup"
 log_empty "$STATE/docker.log" "host-apply: docker untouched on the host path"
-if grep -Fq "argv-marker-do-not-print" "$ERR" "$OUT"; then fail "host-apply: run.sh content leaked to output"; else ok "host-apply: run.sh content never printed"; fi
+if grep -Fq 'nervature-bin" --port 8097' "$ERR" "$OUT"; then fail "host-apply: run.sh content leaked to output"; else ok "host-apply: run.sh content never printed"; fi
 snap="$(ls "$W"/backups/hub-deploy-host-*.db 2>/dev/null | head -1)"
 sidecar_ok "$snap" "host-apply: snapshot sidecar matches"
 
@@ -461,7 +485,7 @@ cat >"$STATE/rollout.json" <<'JSON'
 JSON
 W="$STATE/cases/fleetok"; mkdir -p "$W/data/backups" "$W/state" "$W/plexstack" "$W/anime2stack" "$W/hoststate"
 printf 'old-binary\n' >"$W/hoststate/nervature-bin"
-printf '#!/bin/sh\nexec "$STATE/nervature-bin" --port 8097 --db x\n' >"$W/hoststate/run.sh"
+write_realistic_run_sh "$W/hoststate/run.sh"
 printf 'db\n' >"$W/hoststate/nervature.db"
 printf 'new-binary\n' >"$W/nervature-bin.new"
 run_hub \
@@ -654,7 +678,7 @@ W="$STATE/cases/fleetmidway"; mkdir -p "$W/data/backups" "$W/state" "$W/plexstac
 printf 'INSTANCE=plex\nEXPECTED_STARTED_AT=%s\n' "$T0" >"$W/state/plex.state"
 printf 'INSTANCE=anime2\nEXPECTED_STARTED_AT=%s\n' "$T0" >"$W/state/anime2.state"
 printf 'old-binary\n' >"$W/hoststate/nervature-bin"
-printf '#!/bin/sh\nexec "$STATE/nervature-bin" --port 8097 --db x\n' >"$W/hoststate/run.sh"
+write_realistic_run_sh "$W/hoststate/run.sh"
 printf 'db\n' >"$W/hoststate/nervature.db"
 printf 'new-binary\n' >"$W/nervature-bin.new"
 run_hub \
@@ -678,6 +702,76 @@ not_contains "$ERR" "fleet: applying host" "fleet-midway-drift: leader never rea
 log_empty "$STATE/systemctl.log" "fleet-midway-drift: leader untouched (no restart)"
 runs="$(grep -c "docker run" "$STATE/docker.log" || true)"
 if [ "$runs" = "1" ]; then ok "fleet-midway-drift: exactly one sibling recreation (plex only)"; else fail "fleet-midway-drift: docker run count=$runs"; fi
+
+# ---- snapshot failure (fail-exec): apply aborts 1 without any swap ----
+reset_fake
+touch "$STATE/fail-exec"
+W="$STATE/cases/failexec"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 1 "apply-snapshot-fail"
+contains "$STATE/docker.log" "docker exec" "apply-snapshot-fail: snapshot attempted via docker exec"
+not_contains "$STATE/docker.log" "docker run" "apply-snapshot-fail: no swap scheduled after failed snapshot"
+contains "$ERR" "snapshot failed" "apply-snapshot-fail: abort reported"
+
+# ---- host rollback: /ready red -> prev binary + snapshot restored, exit 12 ----
+reset_fake
+touch "$STATE/ready-fail"
+W="$STATE/cases/hostrollback"; mkdir -p "$W/hoststate" "$W/state"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+write_realistic_run_sh "$W/hoststate/run.sh"
+cp "$W/hoststate/run.sh" "$W/run.sh.before"
+printf 'db-original\n' >"$W/hoststate/nervature.db"
+printf 'new-binary\n' >"$W/nervature-bin.new"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  -- apply host
+check_rc 12 "host-rollback"
+if grep -Fq "old-binary" "$W/hoststate/nervature-bin"; then ok "host-rollback: previous binary restored live"; else fail "host-rollback: live binary is not the previous one"; fi
+if cmp -s "$W/run.sh.before" "$W/hoststate/run.sh"; then ok "host-rollback: run.sh byte-identical before/after"; else fail "host-rollback: run.sh changed"; fi
+if grep -Fq "fake-host-db" "$W/hoststate/nervature.db"; then ok "host-rollback: live DB restored from the snapshot"; else fail "host-rollback: live DB not restored from snapshot"; fi
+contains "$STATE/systemctl.log" "stop nervature.service" "host-rollback: unit stopped before restore"
+contains "$STATE/systemctl.log" "start nervature.service" "host-rollback: unit started on the previous binary"
+contains "$ERR" "rolled back" "host-rollback: rollback reported"
+
+# ---- invalid invocation: exit 64, nothing touched ----
+reset_fake
+run_hub -- gate bogus
+check_rc 64 "invalid-instance"
+contains "$ERR" "unknown instance" "invalid-instance: named on stderr"
+log_empty "$STATE/docker.log" "invalid-instance: docker untouched"
+log_empty "$STATE/curl.log" "invalid-instance: no HTTP call"
+
+run_hub --
+check_rc 64 "invalid-no-phase"
+contains "$ERR" "usage:" "invalid-no-phase: usage printed"
+
+run_hub -- frobnicate plex
+check_rc 64 "invalid-phase"
+
+# ---- drift in the snapshot->swap recheck: abort 11 without swapping ----
+reset_fake
+touch "$STATE/drift-after-snapshot"
+W="$STATE/cases/driftrecheck"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 11 "drift-recheck"
+contains "$STATE/docker.log" "VACUUM INTO" "drift-recheck: snapshot was taken"
+not_contains "$STATE/docker.log" "docker run" "drift-recheck: no swap after the recheck drift"
+contains "$ERR" "drift after snapshot" "drift-recheck: recheck abort reported"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
