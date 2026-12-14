@@ -749,4 +749,11 @@ PERU1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-realu
      removido, disco `/var/tmp` 26.667.544 → 26.663.244 KiB (consumo do run
      4,7 M). `bash -n` e `git diff --check` limpos. Report em
      `.superpowers/sdd/provision-e2e-realup/report.md`. Sem push/merge/deploy.
+   - [x] Fix round 1 (done): teto de 180s no timeout de saude + higiene de escopo.
+     `E2E_PROVISION_HEALTH_TIMEOUT > 180` agora sai `RECUSADO` exit 2 nomeando o
+     teto de 180s antes de temp/container (RED: 181 saia 0; depois: 181 exit 2,
+     180 aceito). Report registra o spec como artefato documental acompanhante
+     do gestor fora dos owner paths de codigo, preservado intacto. Prova:
+     `provision-e2e` **181/0**, `provision-yaml` **67/0**, lane config-only
+     **33/0** binds=13, gate real verde anterior mantido (nao reexecutado).
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.

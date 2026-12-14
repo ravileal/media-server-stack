@@ -69,7 +69,7 @@ for needle in \
   'services do flavor == lista pinada' 'DIVERGE servico a mais' \
   'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior' \
   'E2E_PROVISION_UP_MIN_DISK_KB' 'disco insuficiente para o up real' \
-  'E2E_PROVISION_HEALTH_TIMEOUT' 'E2E_KEEP' \
+  'E2E_PROVISION_HEALTH_TIMEOUT' 'acima do teto de 180s' 'E2E_KEEP' \
   'teardown: zero containers do projeto' 'teardown: portas alocadas livres' \
   'cauda do log de' 'wait_http_code hub' 'transmission/web' \
   'E2E_KEEP=1 — teardown pulado explicitamente'; do
@@ -98,6 +98,28 @@ for bad in emby headless; do
   fi
 done
 unset _before _after
+
+# --- 2d. teto do timeout de saude: >180 recusado nomeado ANTES de qualquer temp
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=181 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' \
+   && printf '%s' "$OUT" | grep -q 'E2E_PROVISION_HEALTH_TIMEOUT' \
+   && printf '%s' "$OUT" | grep -q '181' \
+   && printf '%s' "$OUT" | grep -q 'teto de 180s' \
+   && ! printf '%s' "$OUT" | grep -q 'RESULTADO provision-e2e' \
+   && [ "$_before" = "$_after" ]; then
+  ok "timeout de saude 181: recusa exit 2 nomeando o teto de 180s antes de criar temp/container"
+else
+  fail "timeout de saude 181: esperado exit 2 nomeando teto de 180s (rc=$RC, antes=$_before depois=$_after)"
+fi
+unset _before _after
+OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=180 bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -q 'modo=config-only'; then
+  ok "timeout de saude 180: valor de fronteira aceito (exit 0 config-only)"
+else
+  fail "timeout de saude 180: tinha de ser aceito (rc=$RC)"
+fi
 
 # Fixture de vpn/warp.conf: material dummy sintaticamente plausivel (o
 # warp-register e' idempotente e preserva o arquivo, sem rede). O modo

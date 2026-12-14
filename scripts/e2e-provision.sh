@@ -50,7 +50,8 @@
 #                            10 GiB). Abaixo disso aborta nomeado sem criar
 #                            container.
 #   E2E_PROVISION_HEALTH_TIMEOUT=<s>
-#                            deadline por servico na espera de saude (default 180).
+#                            deadline por servico na espera de saude (default 180;
+#                            aceita 1..180, acima de 180 e' recusado exit 2).
 #   E2E_KEEP=1               escapa explicitamente o teardown: NAO derruba o
 #                            projeto no trap, preserva o temp e loga o comando de
 #                            down manual. Default 0 (teardown + asserts de zero
@@ -134,6 +135,10 @@ UP_MIN_DISK_KB="${E2E_PROVISION_UP_MIN_DISK_KB:-10485760}"
 case "$UP_MIN_DISK_KB" in ''|*[!0-9]*) echo "RECUSADO: E2E_PROVISION_UP_MIN_DISK_KB='$UP_MIN_DISK_KB' (use inteiro em KiB)" >&2; exit 2 ;; esac
 HEALTH_TIMEOUT="${E2E_PROVISION_HEALTH_TIMEOUT:-180}"
 case "$HEALTH_TIMEOUT" in ''|*[!0-9]*|0) echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT' (use inteiro > 0 em segundos)" >&2; exit 2 ;; esac
+if [ "$HEALTH_TIMEOUT" -gt 180 ]; then
+  echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT' acima do teto de 180s (use 1..180)" >&2
+  exit 2
+fi
 if [ -n "$E2E_PROVISION_SIMULATE_MISSING" ]; then
   case "$E2E_PROVISION_SIMULATE_MISSING" in
     /*|*../*|../*|*/..|..) echo "RECUSADO: E2E_PROVISION_SIMULATE_MISSING='$E2E_PROVISION_SIMULATE_MISSING' (path relativo dentro da copia)" >&2; exit 2 ;;

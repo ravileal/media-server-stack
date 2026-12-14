@@ -103,3 +103,38 @@ asserção de teardown (zero containers + portas livres), salvo `E2E_KEEP=1`.
 - O gate real rodou com imagens locais já presentes; cenário de imagem errada
   no registro é coberto pela falha nomeada do `up`/saúde (stub) e será pego
   quando o ambiente precisar de pull.
+
+## Fix round 1 (review)
+
+1. `E2E_PROVISION_HEALTH_TIMEOUT` aceita qualquer inteiro positivo (`scripts/e2e-provision.sh:135-136,1068-1128`) — valores >180 furam o teto do spec. Rejeitar nomeadamente acima de 180 com caso de contrato.
+2. Higiene de escopo: o spec `docs/superpowers/specs/2026-12-13-provision-e2e-realup.md` (doc do gestor que acompanha a frente) entra como artefato documental acompanhante nomeado aqui no report — nenhum código fora dos owners.
+
+## Fix round 1 — o que mudou e o medido
+
+1. **Teto de 180s no timeout de saude.** `scripts/e2e-provision.sh` agora
+   valida `E2E_PROVISION_HEALTH_TIMEOUT` na faixa `1..180` antes de qualquer
+   temp/up: valor acima de 180 sai `RECUSADO` (exit 2) nomeando o teto de
+   180s; o header documenta a faixa e o default 180. RED medido antes do fix:
+   `E2E_PROVISION_HEALTH_TIMEOUT=181` em config-only saia 0. Depois do fix:
+   `181` sai 2 com `RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='181' acima do teto
+   de 180s (use 1..180)`, sem criar temp/container; `180` (fronteira) segue
+   aceito. O contrato ganhou o caso 2d (181 recusado com antes/depois de
+   `pe2e-run.*` iguais e sem `RESULTADO`; 180 aceito em config-only) e a
+   needle estatica do teto.
+2. **Higiene de escopo no report.** Registrado: o arquivo
+   `docs/superpowers/specs/2026-12-13-provision-e2e-realup.md` e' artefato
+   documental acompanhante do gestor, fora dos owner paths de codigo; ele foi
+   preservado intacto (sem apagar, sem reescrever historico) e nenhum codigo
+   fora dos owners foi tocado nesta rodada.
+
+Medido nesta rodada de fix (gate real verde anterior nao foi reexecutado,
+conforme instrucao; contrato cobre o caso novo):
+
+| Prova | Comando | Resultado |
+|---|---|---|
+| RED do teto (antes do fix) | `E2E_PROVISION_HEALTH_TIMEOUT=181` config-only | exit 0 (bug reproduzido) |
+| Teto 181 (depois do fix) | `E2E_PROVISION_TMP=/var/tmp E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=181 bash scripts/e2e-provision.sh` | **exit 2** — `RECUSADO ... acima do teto de 180s` |
+| Lane config-only (fronteira 180) | `E2E_PROVISION_TMP=/var/tmp E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=180 bash scripts/e2e-provision.sh` | **exit 0 — checks=33 failed=0 binds=13 modo=config-only** |
+| Contrato provision-e2e | `TMPDIR=/var/tmp bash scripts/tests/provision-e2e.test.sh` | **exit 0 — 181 checks, 0 failed** |
+| Contrato provision-yaml | `bash scripts/tests/provision-yaml.test.sh` | **exit 0 — 67 checks, 0 failed** |
+| `bash -n` / `git diff --check` | lane e teste | limpos |
