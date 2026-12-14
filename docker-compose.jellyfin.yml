@@ -165,7 +165,7 @@ networks:
     # RPC com 403 (run 32).
     ipam:
       config:
-        - subnet: ${MEDIA_NET_SUBNET:-172.31.0.0/24}
+        - subnet: ${MEDIA_NET_SUBNET:-}
   ingress:
     external: true
     name: ingress
