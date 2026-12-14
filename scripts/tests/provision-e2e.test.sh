@@ -11,7 +11,9 @@
 # flavor invalido nomeada, flags, lista de artefatos, RED nomeado sem um
 # artefato/sem um bind e GREEN config-only NOS TRES flavors. Nao sobe container
 # nenhum: E2E_NO_VPN=1 nos runs dinamicos (o caminho com warp e' exercitado
-# pela lane default, fora daqui).
+# pela lane default, fora daqui). O caminho real-up e' exercitado com stubs de
+# docker/curl (sem container real): disco pre-up, saude nomeada, teardown
+# assertado, falha nomeada com cauda de log e skip de teardown com E2E_KEEP=1.
 # ============================================================
 set -uo pipefail
 
@@ -65,7 +67,12 @@ for needle in \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
   'services do flavor == lista pinada' 'DIVERGE servico a mais' \
-  'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior'; do
+  'e2e-provision-guard.sh' 'pe2e_canonical_tmp_parent' 'multiplicidade maior' \
+  'E2E_PROVISION_UP_MIN_DISK_KB' 'disco insuficiente para o up real' \
+  'E2E_PROVISION_HEALTH_TIMEOUT' 'acima do teto de 180s' 'E2E_KEEP' \
+  'teardown: zero containers do projeto' 'teardown: portas alocadas livres' \
+  'cauda do log de' 'wait_http_code hub' 'transmission/web' \
+  'E2E_KEEP=1 — teardown pulado explicitamente'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
 # O fileset/--stack/conf base vem do manifesto: a lane nao pode redigitar a
@@ -91,6 +98,36 @@ for bad in emby headless; do
   fi
 done
 unset _before _after
+
+# --- 2d. teto do timeout de saude: >180 recusado nomeado ANTES de qualquer temp
+# Inclui valor gigante (overflow do inteiro do Bash) e zeros a esquerda
+# (normalizacao obrigatoria: 000181 reprova, 000180 aceita).
+for _bad_to in 181 9999999999999999999999 000181; do
+  _before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT="$_bad_to" bash "$LANE" 2>&1); RC=$?
+  _after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' \
+     && printf '%s' "$OUT" | grep -q 'E2E_PROVISION_HEALTH_TIMEOUT' \
+     && printf '%s' "$OUT" | grep -qF -- "$_bad_to" \
+     && printf '%s' "$OUT" | grep -q 'teto de 180s' \
+     && ! printf '%s' "$OUT" | grep -q 'integer expected' \
+     && ! printf '%s' "$OUT" | grep -q 'RESULTADO provision-e2e' \
+     && [ "$_before" = "$_after" ]; then
+    ok "timeout de saude $_bad_to: recusa exit 2 nomeando o teto de 180s antes de criar temp/container"
+  else
+    fail "timeout de saude $_bad_to: esperado exit 2 nomeando teto de 180s sem erro de inteiro (rc=$RC, antes=$_before depois=$_after)"
+  fi
+done
+unset _before _after _bad_to
+for _ok_to in 180 000180; do
+  OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT="$_ok_to" bash "$LANE" 2>&1); RC=$?
+  if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -q 'modo=config-only'; then
+    ok "timeout de saude $_ok_to: valor aceito (exit 0 config-only)"
+  else
+    fail "timeout de saude $_ok_to: tinha de ser aceito (rc=$RC)"
+  fi
+done
+unset _ok_to
 
 # Fixture de vpn/warp.conf: material dummy sintaticamente plausivel (o
 # warp-register e' idempotente e preserva o arquivo, sem rede). O modo
@@ -473,6 +510,148 @@ else
 fi
 rm -rf "$STUB_DIR"
 
+# --- 4o. guarda de disco pre-up: abaixo do piso aborta nomeada sem container --
+# Sem tocar em container: o teto absurdo reprova ANTES do `up`; o output tem de
+# nomear o piso e o resumo nao pode ter passado por `up -d`.
+OUT=$(E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_PROVISION_UP_MIN_DISK_KB=999999999999 bash "$LANE" 2>&1); RC=$?
+_PROJ=$(printf '%s\n' "$OUT" | sed -n 's/^  projeto=\([^ ]*\) .*/\1/p' | head -1)
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'disco insuficiente para o up real' \
+   && printf '%s' "$OUT" | grep -q '999999999999 KiB' \
+   && printf '%s' "$OUT" | grep -q 'nenhum container criado' \
+   && ! printf '%s' "$OUT" | grep -q 'docker compose up -d exit 0' \
+   && [ "${_PROJ:-}" != "" ]; then
+  _left_up=$(docker ps -a --format '{{.Names}}' --filter "label=com.docker.compose.project=$_PROJ" 2>/dev/null | wc -l)
+  if [ "${_left_up:-0}" = "0" ]; then
+    ok "disco insuficiente pre-up: aborta nomeado sem criar container (rc=$RC, projeto $_PROJ)"
+  else
+    fail "disco insuficiente pre-up: criou ${_left_up} container(s) do projeto $_PROJ"
+  fi
+else
+  fail "disco insuficiente pre-up: esperado FAIL nomeando o piso e nenhum up (rc=$RC)"
+fi
+unset _PROJ _left_up
+
+# --- 4p/4q/4r. real-up com stubs de docker/curl (sem container real): --------
+# O docker stub delega tudo ao /usr/bin/docker EXCETO `compose up/down`,
+# `volume ls`, `ps -a`, `inspect` de container e `logs`; o curl stub responde
+# 200. Assim a lane roda renders/config reais e exercita o caminho real-up
+# (disco, saude nomeada, teardown assertado, falha nomeada, E2E_KEEP) sem
+# subir container nenhum.
+REAL_STUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-realup-stub.XXXXXX")
+REAL_STUB_LOG="$REAL_STUB_DIR/docker.calls"
+cat > "$REAL_STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  compose)
+    case " $* " in
+      *" up -d "*)
+        if [ "${STUB_UP_FAIL:-0}" = "1" ]; then
+          echo "Error response from daemon: pull access denied for ghcr.io/ravileal/nervature:local" >&2
+          exit 1
+        fi
+        exit 0 ;;
+      *" down "*)
+        exit 0 ;;
+    esac
+    exec /usr/bin/docker "$@" ;;
+  volume) exit 0 ;;
+  ps) exit 0 ;;
+  inspect)
+    case "${@: -1}" in
+      *-hub) [ "${STUB_UP_FAIL:-0}" = "1" ] && echo restarting || echo running ;;
+      *) echo running ;;
+    esac
+    exit 0 ;;
+  logs)
+    echo "stub log line for ${@: -1}"
+    exit 0 ;;
+  *) exec /usr/bin/docker "$@" ;;
+esac
+STUB
+cat > "$REAL_STUB_DIR/curl" <<'STUB'
+#!/usr/bin/env bash
+echo 200
+exit 0
+STUB
+chmod +x "$REAL_STUB_DIR/docker" "$REAL_STUB_DIR/curl"
+
+# 4p. GREEN do caminho real-up: disco pre-up, saude nomeada por servico (hub na
+# rota do nginx, anideck 200 na raiz via nginx, transmission no endpoint web,
+# nginx na porta) e teardown assertado (zero containers, portas livres).
+: > "$REAL_STUB_LOG"
+OUT=$(PATH="$REAL_STUB_DIR:$PATH" STUB_LOG="$REAL_STUB_LOG" E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_PROVISION_HEALTH_TIMEOUT=5 bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "0" ]; then ok "real-up stub: exit 0 (rc=0)"; else fail "real-up stub: esperado exit 0 (rc=$RC)"; fi
+if printf '%s' "$OUT" | grep -q 'disco pre-up:' && printf '%s' "$OUT" | grep -q 'KiB livres em'; then
+  ok "real-up stub: guarda de disco pre-up medida e logada"
+else fail "real-up stub: sem linha 'disco pre-up: ... KiB livres em'"; fi
+if printf '%s' "$OUT" | grep -q 'docker compose up -d exit 0'; then
+  ok "real-up stub: up -d registrado"
+else fail "real-up stub: sem 'docker compose up -d exit 0'"; fi
+for _svcprobe in \
+  'saude nginx: porta .* respondendo' \
+  'saude hub: rota do nginx HTTP 200' \
+  'saude anideck: raiz via nginx HTTP 200' \
+  'saude transmission: endpoint web via nginx HTTP 200'; do
+  if printf '%s' "$OUT" | grep -qE "$_svcprobe"; then ok "real-up stub: saude nomeada ($_svcprobe)"
+  else fail "real-up stub: saude nomeada ausente ($_svcprobe)"; fi
+done
+unset _svcprobe
+if printf '%s' "$OUT" | grep -qF 'teardown: zero containers do projeto' \
+   && printf '%s' "$OUT" | grep -qF 'teardown: portas alocadas livres'; then
+  ok "real-up stub: teardown assertou zero containers e portas livres"
+else fail "real-up stub: asserts de teardown ausentes"; fi
+if grep -qE 'compose .* down -v --remove-orphans' "$REAL_STUB_LOG"; then
+  ok "real-up stub: teardown chamou down -v --remove-orphans"
+else fail "real-up stub: nao chamou down -v --remove-orphans (chamadas: $(tr '\n' ';' < "$REAL_STUB_LOG"))"; fi
+if printf '%s' "$OUT" | grep -qF 'ok: temp removido'; then
+  ok "real-up stub: temp removido no fim"
+else fail "real-up stub: temp nao removido no fim"; fi
+
+# 4q. FAIL nomeado + cauda de log: up falha com hub em restarting -> a lane
+# reprova nomeando hub, imprime a cauda do log dele no stderr e ainda derruba o
+# projeto no teardown (down chamado + audit de zero containers).
+: > "$REAL_STUB_LOG"
+OUT=$(PATH="$REAL_STUB_DIR:$PATH" STUB_LOG="$REAL_STUB_LOG" STUB_UP_FAIL=1 E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_PROVISION_HEALTH_TIMEOUT=5 bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'docker compose up -d falhou' \
+   && printf '%s' "$OUT" | grep -q 'hub:restarting'; then
+  ok "real-up stub falha: reprova nomeando o servico hub (rc=$RC)"
+else fail "real-up stub falha: esperado exit!=0 nomeando hub:restarting (rc=$RC)"; fi
+if printf '%s' "$OUT" | grep -qF -- '--- cauda do log de hub' \
+   && printf '%s' "$OUT" | grep -qF 'stub log line for'; then
+  ok "real-up stub falha: imprime cauda do log do hub no stderr"
+else fail "real-up stub falha: sem cauda do log do hub"; fi
+if grep -qE 'compose .* down -v --remove-orphans' "$REAL_STUB_LOG" \
+   && printf '%s' "$OUT" | grep -qF 'teardown: zero containers do projeto'; then
+  ok "real-up stub falha: teardown roda mesmo em falha"
+else fail "real-up stub falha: teardown nao rodou em falha"; fi
+
+# 4r. E2E_KEEP=1 escapa explicitamente o teardown: nao chama down, nao asserta
+# zero containers, loga o comando manual e preserva o temp para inspecao.
+: > "$REAL_STUB_LOG"
+OUT=$(PATH="$REAL_STUB_DIR:$PATH" STUB_LOG="$REAL_STUB_LOG" E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_KEEP=1 E2E_PROVISION_HEALTH_TIMEOUT=5 bash "$LANE" 2>&1); RC=$?
+_KEEP_TMP=$(printf '%s\n' "$OUT" | sed -n 's/.*temp preservado para inspecao: //p' | tail -1)
+if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -qF 'E2E_KEEP=1 — teardown pulado explicitamente'; then
+  ok "E2E_KEEP=1: pula teardown explicitamente (rc=0)"
+else fail "E2E_KEEP=1: esperado skip explicitamente com rc=0 (rc=$RC)"; fi
+if ! grep -qE 'compose .* down' "$REAL_STUB_LOG" \
+   && ! printf '%s' "$OUT" | grep -qF 'teardown: zero containers do projeto'; then
+  ok "E2E_KEEP=1: nao chama down nem asserta zero containers (negativa)"
+else fail "E2E_KEEP=1: chamou down/assertou teardown indevidamente"; fi
+if [ -n "$_KEEP_TMP" ] && [ -d "$_KEEP_TMP" ]; then
+  ok "E2E_KEEP=1: temp preservado para inspecao ($_KEEP_TMP)"
+else fail "E2E_KEEP=1: temp nao preservado (path='${_KEEP_TMP:-?}')"; fi
+_BACKUP_DIR="$_KEEP_TMP/stack/hub-data/backups"
+if [ -d "$_BACKUP_DIR" ] && [ "$(stat -c %a "$_BACKUP_DIR" 2>/dev/null || echo ?)" = "777" ]; then
+  ok "temp: hub-data/backups nasce pre-criado 0777 (hub root nao bloqueia o rm do runner 1001)"
+else
+  fail "temp: hub-data/backups ausente ou sem modo 777 (path=$_BACKUP_DIR modo=$(stat -c %a "$_BACKUP_DIR" 2>/dev/null || echo ?))"
+fi
+unset _BACKUP_DIR
+[ -n "$_KEEP_TMP" ] && rm -rf "$_KEEP_TMP"
+unset _KEEP_TMP
+rm -rf "$REAL_STUB_DIR"
+
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
 green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exatos> [<imagem do anideck>]
   local f="$1" exp="$2" stack="$3" lan="$4" svcs="$5" img="${6:-}" out rc
@@ -637,6 +816,11 @@ fi
 # --- 6. ci-local: modo novo sem quebrar os existentes ------------------------
 check_contains "$CI_LOCAL" 'run_provision' "ci-local define run_provision"
 check_contains "$CI_LOCAL" 'provision)' "ci-local tem o modo provision"
+check_contains "$CI_LOCAL" 'anideck) real_up=1 ;;' "ci-local provision: anideck roda real-up por padrao"
+check_contains "$CI_LOCAL" 'plex|jellyfin) real_up=0 ;;' "ci-local provision: plex/jellyfin seguem opt-in"
+check_contains "$CI_LOCAL" "E2E_REAL_UP='\$real_up'" "ci-local provision passa o real-up decidido por flavor"
+check_contains "$CI_LOCAL" "E2E_FLAVOR='\$flavor'" "ci-local provision repassa o flavor escolhido"
+check_contains "$CI_LOCAL" "E2E_KEEP='\${E2E_KEEP:-}'" "ci-local provision repassa E2E_KEEP"
 for mode in 'journey)' 'cases)' 'anime)' 'run_journey' 'run_cases' 'run_anime'; do
   check_contains "$CI_LOCAL" "$mode" "ci-local mantem: $mode"
 done

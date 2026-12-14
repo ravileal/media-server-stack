@@ -720,3 +720,47 @@ PSNM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-subnet.md
      que a lane para antes do `compose config` e do resumo; provision-yaml **67/0**, lane
      **33/0 / 31/0 / 31/0** com binds 13/15/14.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
+
+# Frente provision-e2e-realup (branch `feat/provision-e2e-realup`, worktree `.worktrees/media-provision-e2e-realup`) — real-up como gate
+
+PERU1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-realup.md`.
+   - [x] Step 1 (done): gate real-up do anideck no modo `ci-local provision`.
+     `ci-local.sh` decide `real_up=1` por padrão no flavor anideck (plex/jellyfin
+     opt-in por `E2E_REAL_UP=1`) e repassa flavor/KEEP/fixture/tmp/disk/health;
+     lane mede disco pré-up (`E2E_PROVISION_UP_MIN_DISK_KB`, default 10 GiB) e
+     aborta nomeada sem container; saúde nomeada por serviço com deadline de 180 s
+     (nginx na porta, hub `/health` via nginx, anideck `/` 200 via nginx,
+     transmission `/transmission/web/` via nginx, vpn healthcheck) com cauda de
+     log do serviço no stderr; teardown no trap e no caminho normal com down
+     `-v --remove-orphans`, assert de zero containers e portas livres; `E2E_KEEP=1`
+     escapa explicitamente e preserva o temp.
+   - [x] Step 2 (done): contrato cobre gate/disco/skip de teardown com KEEP.
+     Prova: `TMPDIR=/var/tmp bash scripts/tests/provision-e2e.test.sh` → 177/0
+     (estáticos novos, disco insuficiente nomeado sem container, real-up com stubs
+     de docker/curl provando saúde nomeada + teardown assertado, falha de up com
+     hub nomeado + cauda de log + teardown em falha, `E2E_KEEP=1` sem down e com
+     temp preservado); `provision-yaml` 67/0.
+   - [x] Step 3 (done): execução real medida + commit explícito + report.
+     Contrato `provision-yaml` **67/0**, `provision-e2e` **178/0** (RED na base:
+     178/28), gate real via `E2E_PROVISION_TMP=/var/tmp bash scripts/ci-local.sh
+     provision` **exit 0 em 47 s, 47/0, binds=14**, WARP real registrado,
+     serviços nomeados saudáveis (nginx, vpn, hub, anideck, transmission),
+     URLs 200 conferidas, teardown com zero containers + portas livres + temp
+     removido, disco `/var/tmp` 26.667.544 → 26.663.244 KiB (consumo do run
+     4,7 M). `bash -n` e `git diff --check` limpos. Report em
+     `.superpowers/sdd/provision-e2e-realup/report.md`. Sem push/merge/deploy.
+   - [x] Fix round 1 (done): teto de 180s no timeout de saude + higiene de escopo.
+     `E2E_PROVISION_HEALTH_TIMEOUT > 180` agora sai `RECUSADO` exit 2 nomeando o
+     teto de 180s antes de temp/container (RED: 181 saia 0; depois: 181 exit 2,
+     180 aceito). Report registra o spec como artefato documental acompanhante
+     do gestor fora dos owner paths de codigo, preservado intacto. Prova:
+     `provision-e2e` **181/0**, `provision-yaml` **67/0**, lane config-only
+     **33/0** binds=13, gate real verde anterior mantido (nao reexecutado).
+   - [x] Fix round 3 (done): teto do timeout sem overflow numerico.
+     Normaliza zeros a esquerda e recusa por tamanho (>3 digitos) ou valor
+     seguro >180 antes de qualquer `[ -gt ]`; valor gigante agora sai exit 2
+     nomeando o teto (RED: saia 0 com `integer expected`). Contrato cobre
+     gigante, `181`, `000181` recusados e `180`/`000180` aceitos. Prova:
+     `provision-e2e` **184/0**, `provision-yaml` **67/0**, lane config-only
+     **33/0** binds=13, `bash -n` e `git diff --check` limpos.
+   - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
