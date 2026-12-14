@@ -191,6 +191,9 @@ done <"$STATE/plex.tsv"
 
 extra=""
 for name in "${TEMPLATE_LOCALHOST[@]+"${TEMPLATE_LOCALHOST[@]}"}"; do
+  # anideck.localhost e' alias declarado da Frente K (nome do servico no
+  # bloco anime) — excecao unica ao contrato B, destino conferido na secao C.
+  [ "$name" = "anideck.localhost" ] && continue
   if [ -z "${PLEX_LOCALHOST[$name]+set}" ]; then
     extra="$extra $name"
   fi
@@ -210,6 +213,7 @@ EXPECTED[plex.localhost]="$HOST_IP:32400"
 EXPECTED[sonarr.localhost]="$HOST_IP:8091"
 EXPECTED[transmission.localhost]="transmission:9091"
 EXPECTED[anime.localhost]="anideck:8481"
+EXPECTED[anideck.localhost]="anideck:8481"
 EXPECTED[jellyfin.localhost]="$HOST_IP:8496"
 EXPECTED[hub2.localhost]="$HOST_IP:8495"
 EXPECTED[transmission2.localhost]="$HOST_IP:8491"
@@ -226,7 +230,7 @@ EXPECTED[nerv.localhost]="$HOST_IP:8097"
 # Production names must never fall back to a container of the anime2 stack.
 PRODUCTION_NAMES="plex.localhost sonarr.localhost qbittorrent.localhost seerr.localhost jellyfin.localhost couple.localhost nerv.localhost"
 
-for name in plex.localhost sonarr.localhost transmission.localhost anime.localhost \
+for name in plex.localhost sonarr.localhost transmission.localhost anime.localhost anideck.localhost \
   jellyfin.localhost hub2.localhost transmission2.localhost plex2.localhost \
   sonarr3.localhost player.localhost qbittorrent.localhost seerr.localhost \
   hub.localhost couple.localhost anime2.localhost nerv.localhost; do
@@ -359,6 +363,8 @@ declare -A RENDERED_EXPECT=(
   ["plex.$LAN_DOMAIN"]="$HOST_IP:32400"
   ["transmission.$LAN_DOMAIN"]="transmission:9091"
   ["hub.$LAN_DOMAIN"]="hub:8095"
+  ["anideck2.$LAN_DOMAIN"]="anideck:8481"
+  ["anideck2.$LAN_DOMAIN.$VPN_DOMAIN"]="anideck:8481"
   [player.localhost]="player:8080"
   ["player.$LAN_DOMAIN"]="player:8080"
 )
