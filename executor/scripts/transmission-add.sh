@@ -8,9 +8,11 @@
 # hands it to the download client.
 #
 # Input: EVENT_HUB_EVENT (JSON) with download_id, magnet or torrent_url,
-#        info_hash, title, series_id, season, episodes, narrow_to_episodes and an
-#        optional `dir` (destination inside the client; in-place mode sends the
-#        final series folder) (docs/contracts.md: "download.queued").
+#        info_hash, title, series_id, season, episodes, narrow_to_episodes, an
+#        optional `active_episodes` (S71: the hash full active set, used as the
+#        selection target when present) and an optional `dir` (destination
+#        inside the client; in-place mode sends the final series folder)
+#        (docs/contracts.md: "download.queued").
 # APIs by env (never hardcoded):
 #   TRANSMISSION_URL  (default http://transmission:9091/transmission/rpc)
 #   TRANSMISSION_USER / TRANSMISSION_PASS (empty = no auth)
@@ -61,11 +63,11 @@
 # same hash, treated the same way (the disk never gets two copies).
 #
 # Narrowing (narrow_to_episodes: true): add paused, obtain the file list from
-# the client, select only the files that name the event's episodes, then start.
-# The selection is a UNION with what is already wanted (a second grab of the
-# same pack adds the new episode), except that Transmission's default "all
-# files wanted" right after an add is not a selection and is replaced by the
-# matching set.
+# the client, select only the files that name the selection target, then start.
+# The target is the published ACTIVE SET (`active_episodes` when the event
+# carries it, else `episodes` — S71) and the selection REPLACES the wanted set:
+# never a union with whatever the client already wants, which is how an
+# already-imported episode's file used to stay wanted forever (f708547e).
 #
 # Why the torrent is started before the selection: Transmission does NOT
 # announce or exchange metadata for a stopped torrent, so a magnet added
@@ -182,6 +184,21 @@ EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
     end
 ' 2>/dev/null || echo '[]')
 EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
+
+# S71: the api publishes the hash active set on every grab/retry; when it is
+# present it is the selection target (applied as replace in build_selection).
+# Older publishers without the field fall back to the row's own episodes.
+ACTIVE_EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
+  (.active_episodes // [])
+  | if type == "array"
+    then map(select(type == "number" and . == floor and . >= 0))
+    else []
+    end
+' 2>/dev/null || echo '[]')
+if [ "$(printf '%s' "$ACTIVE_EPISODES_JSON" | jq -r 'length')" -gt 0 ]; then
+  EPISODES_JSON="$ACTIVE_EPISODES_JSON"
+  EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
+fi
 
 # Destination, in priority order: the event's own `dir` (the tracker decides the
 # series folder), then ANIME_DOWNLOAD_DIR, then the anime flow default. The source
@@ -400,22 +417,14 @@ guard_stop() {
 }
 trap 'guard_stop || true; rm -rf "$WORK_DIR"' EXIT
 
-# Computes the union selection and applies torrent-set.
-# 0 = applied (or, in dry-run, would be), 3 = no file names the episodes,
-# 1 = RPC failure.
+# Computes the selection (the published active set, S71) and applies torrent-set
+# as REPLACE: exactly the files naming the target episodes, whatever the client
+# wanted before. 0 = applied (or, in dry-run, would be), 3 = no file names the
+# episodes, 1 = RPC failure.
 build_selection() {  # build_selection <torrent-get-json>
-  local torrent_json="$1" names new current wanted unwanted all body resp result
+  local torrent_json="$1" names new wanted unwanted all body resp result
   SELECT_TOTAL=$(printf '%s' "$torrent_json" | jq -r '.arguments.torrents[0].files | length')
   [ "${SELECT_TOTAL:-0}" -gt 0 ] || return 3
-
-  current=$(printf '%s' "$torrent_json" | jq -c \
-    '[.arguments.torrents[0].fileStats // [] | to_entries[] | select(.value.wanted == true) | .key]')
-  # Transmission starts every torrent with all files wanted. That default is
-  # not a user selection and must not defeat the narrowing; a proper subset is
-  # a real selection and is unioned with the new episodes (T19.3).
-  if [ "$(printf '%s' "$current" | jq -r 'length')" -ge "$SELECT_TOTAL" ]; then
-    current='[]'
-  fi
 
   names=$(printf '%s' "$torrent_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
   new=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
@@ -424,8 +433,7 @@ build_selection() {  # build_selection <torrent-get-json>
     return 3
   fi
 
-  wanted=$(jq -nc --argjson current "$current" --argjson new "$new" \
-    '$current + $new | unique | sort')
+  wanted=$(printf '%s' "$new" | jq -c 'unique | sort')
   unwanted=$(jq -nc --argjson wanted "$wanted" --argjson total "$SELECT_TOTAL" \
     '[range(0; $total)] - $wanted')
   all=$(jq -nc --argjson total "$SELECT_TOTAL" '[range(0; $total)]')

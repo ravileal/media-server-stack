@@ -9,7 +9,8 @@
 #
 # Input: EVENT_HUB_EVENT (JSON) com download_id, info_hash e UMA das formas:
 #   files:    [3,4,5]  indices 0-based; SUBSTITUI a selecao (modal da fila)
-#   episodes: [4]      soma os arquivos desses episodios (T19.3)
+#   episodes: [1,4]    o CONJUNTO ATIVO CHEIO do hash publicado pelo api (S71);
+#                      SUBSTITUI a selecao pelos arquivos desses episodios
 #        docs/contracts.md: "download.files-selected". As duas juntas (ou
 #        nenhuma) -> event invalido, exit 2.
 # APIs por env (nunca fixas no codigo):
@@ -219,21 +220,17 @@ if [ "$MODE" = "files" ]; then
   wanted_sorted=$(printf '%s' "$wanted" | jq -c 'sort')
   log_suffix=""
 else
-  # Union: a second grab of the same pack adds the new episode to what was
-  # already wanted. Transmission's default "all files wanted" is not a user
-  # selection, so it is replaced by the matching set (T19.3).
-  current_for_union="$current"
-  if [ "$(printf '%s' "$current" | jq -r 'length')" -ge "$total" ]; then
-    current_for_union='[]'
-  fi
+  # Replace (S71): `episodes` is the hash full active set published by the api,
+  # so the wanted set becomes exactly the files naming it — never a union with
+  # whatever the client already wanted (an imported episode's file used to
+  # stay wanted forever that way, f708547e).
   names=$(printf '%s' "$files_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
   matched=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
   if [ "$(printf '%s' "$matched" | jq -r 'length')" -eq 0 ]; then
     log "no-file: none of $total files names episode(s) $EPISODES_LABEL — nothing to select (download_id=${DOWNLOAD_ID:-?})"
     exit 0
   fi
-  wanted=$(jq -nc --argjson current "$current_for_union" --argjson matched "$matched" \
-    '$current + $matched | unique | sort')
+  wanted=$(printf '%s' "$matched" | jq -c 'unique | sort')
   wanted_sorted=$(printf '%s' "$wanted" | jq -c '.')
   log_suffix=" (episodes $EPISODES_LABEL)"
 fi

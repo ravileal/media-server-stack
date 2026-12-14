@@ -100,7 +100,7 @@ foi feita, sai 0 com uma line explicando.
 | `jellyfin-refresh` | `media.imported`, `series.removed`, `file.removed` | sincroniza o Jellyfin: refresh no import; apaga o item (series por tvdb_id, ep por path) e restarts o Sonarr no SeriesDelete |
 | `plex-refresh` | `media.imported`, `series.removed`, `file.removed` | flavor plex: scan da biblioteca (`GET /library/sections/all/refresh`) no import e na remoção — o scan do Plex pruna o item cujo file sumiu; o render do `events.json` mantém só um dos dois refresh por deploy |
 | `transmission-add` | `download.queued` (anime-tracker) | adds o torrent do event no Transmission (`download-dir` = `dir` do event ou `ANIME_DOWNLOAD_DIR`, `paused=false`, label `anime-tracker`), sem duplicar; com `narrow_to_episodes` baixa só os arquivos dos episódios pedidos |
-| `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` substitui, `episodes` soma |
+| `transmission-select-files` | `download.files-selected` (anime-tracker) | aplica a seleção de arquivos do pack: `files` e `episodes` (conjunto ativo cheio) substituem |
 | `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados (com `ANIME_INPLACE=1` mantém o dado, que é o arquivo da biblioteca); campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 | `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
@@ -145,12 +145,13 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
   metadados de um magnet — medido: parado 36 s = 0 peers/0 files; o mesmo torrent iniciado =
   metadados em 6 s), espera a lista (`torrent-get` a cada 1 s ate
   `TRANSMISSION_ADD_METADATA_TIMEOUT`, 40 s), calcula os índices com
-  `scripts/lib/episode-files.sh` e aplica `torrent-set` com `files-wanted` = índices atuais ∪
-  novos, `files-unwanted` = o resto e `priority-normal` = todos. A janela entre o start e o
-  `torrent-set` e' de um poll (~1 s) e e' o unico preco de descobrir a lista sem baixar o pack.
-  A união e proposital: um segundo grab do mesmo pack **soma** o episódio novo ao que ja estava
-  querido, nunca substitui. O default do Transmission depois do add (todos os arquivos `wanted`)
-  nao conta como selecao e e substituido pelo conjunto que casa. Log de sucesso:
+  `scripts/lib/episode-files.sh` e aplica `torrent-set` com `files-wanted` = os arquivos que
+  nomeiam o conjunto alvo, `files-unwanted` = o resto e `priority-normal` = todos. A janela
+  entre o start e o `torrent-set` e' de um poll (~1 s) e e' o unico preco de descobrir a lista
+  sem baixar o pack. O conjunto alvo e' o **conjunto ativo cheio do hash** publicado pelo api
+  em `active_episodes` (S71; sem o campo, `episodes` da row) e a selecao **substitui** o wanted
+  atual — nunca une com ele: um episodio ja importado nao pode continuar querido so porque o
+  cliente ja o trazia assim (f708547e). Log de sucesso:
   `selected: <k> of <n> files (episodes 3) name="<torrent>"`.
 - **Contrato do narrowing: aplica ou falha alto.** Se a selecao nao pode ser aplicada — metadados
   que nao chegam (`narrow-failed: metadata-unavailable`), nenhum arquivo nomeando o episodio
@@ -179,9 +180,9 @@ Ponta de download do anime-tracker: recebe o event `download.queued`
   com nenhum arquivo retenta para sempre (de proposito: o delivery fica **falhando**, nao
   "sucesso com o pack inteiro"), e cada retry reconcilia a selecao no caminho `already-added`.
 
-*Prova*: `tests/transmission-add.test.sh` (43 checks, curl/RPC falsos) cobre handshake unico,
+*Prova*: `tests/transmission-add.test.sh` (curl/RPC falsos) cobre handshake unico,
 selecao no caminho `already-added`, timeout de metadados deixando o torrent pausado com exit 3,
-`no-file` com a lista de arquivos no log, extras nunca casando, uniao do segundo episodio,
+`no-file` com a lista de arquivos no log, extras nunca casando, conjunto ativo como replace do segundo episodio,
 `narrow_to_episodes=false`, o modo dry-run e o destino do `dir` do event (in-place). O mesmo teste
 rodado contra o script anterior **falha em 14 dos 37 checks originais** — ele fixa exatamente o
 comportamento que deixou o pack passar.
@@ -194,7 +195,7 @@ Aplica a selecao de arquivos de um pack publicada pelo anime-tracker
 | forma | efeito |
 |---|---|
 | `files: [3,4,5]` | **substitui** a selecao (modal da fila) |
-| `episodes: [4]` | **soma** os arquivos que nomeiam esses episódios a selecao atual |
+| `episodes: [1,4]` | **substitui** a selecao pelos arquivos que nomeiam esses episodios (conjunto ativo cheio do hash, S71) |
 
 As duas juntas (ou nenhuma) → **exit 2**. No modo `episodes` o torrent pode ainda nao estar no
 cliente (o add acabou de ser publicado): o command espera ate
