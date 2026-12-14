@@ -1,0 +1,70 @@
+# Declarative provision manifest of the media-stack (consumed by the hub
+# provision engine). Declarations only: no shell, no secret values, no
+# user-chosen ports/project/destination -- those are derived per run.
+schema: provision/v1
+
+inputs:
+  media_dir:
+    type: text
+    required: true
+    default: $cwd
+  product:
+    type: select
+    required: true
+    default: anideck
+    options:
+      - anideck
+      - plex
+      - jellyfin
+  lan_domain:
+    type: text
+    required: false
+  plex_claim:
+    type: secret
+    required: false
+    when: product=plex
+
+profiles:
+  anideck:
+    media_server: anideck
+    anime: true
+  plex:
+    media_server: plex
+    anime: false
+    requires_secret: plex_claim
+  jellyfin:
+    media_server: jellyfin
+    anime: false
+
+execution:
+  isolation: per-run
+  project_name: media-stack-{run_id}
+  ports:
+    http:
+      preferred: 80
+      fallback: next-free
+    alt:
+      preferred: 32560
+      fallback: next-free
+  teardown:
+    enabled: true
+    scope: per-run
+
+environments:
+  local:
+    stack_dir: null
+    project_name: null
+  anime2:
+    stack_dir: /opt/stacks/anime2
+    project_name: anime2
+
+stages:
+  - name: provision
+    action: provision_stack
+    timeout_ms: 1800000
+  - name: sync-stack
+    action: sync_stack
+    timeout_ms: 900000
+  - name: verify
+    action: verify_stack
+    timeout_ms: 300000

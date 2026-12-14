@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# Contract test for provision.yaml + slim nerv.json (Task 5, provision engine).
+# Shell + python only: no Rust build, no docker. Exit 0 iff every check passes.
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+
+python3 - <<'PY'
+import json
+import sys
+from pathlib import Path
+
+checks = 0
+fails = 0
+
+def check(name, ok, detail=""):
+    global checks, fails
+    checks += 1
+    if ok:
+        print(f"ok - {name}")
+    else:
+        fails += 1
+        print(f"FAIL - {name}" + (f" :: {detail}" if detail else ""))
+
+REMOVED = ["NGINX_HTTP_PORT", "NGINX_ALT_PORT", "NAME_PREFIX",
+           "COMPOSE_PROJECT_NAME", "STACK_DIR"]
+CATALOG = {"provision_stack", "sync_stack", "verify_stack"}
+
+# ---------- provision.yaml ----------
+ypath = Path("provision.yaml")
+ytext = ypath.read_text() if ypath.exists() else ""
+check("provision.yaml exists", ypath.exists())
+spec = None
+if ypath.exists():
+    try:
+        import yaml
+        spec = yaml.safe_load(ytext)
+        check("provision.yaml parses as YAML mapping", isinstance(spec, dict),
+              f"type={type(spec).__name__}")
+    except Exception as e:  # noqa: BLE001 - contract test reports, never crashes silently
+        check("provision.yaml parses as YAML mapping", False, str(e))
+if not isinstance(spec, dict):
+    spec = {}
+inp = spec.get("inputs") or {}
+profiles = spec.get("profiles") or {}
+execution = spec.get("execution") or {}
+envs = spec.get("environments") or {}
+stages = spec.get("stages") or []
+
+check("top-level keys exactly schema/inputs/profiles/execution/environments/stages",
+      set(spec) == {"schema", "inputs", "profiles", "execution", "environments", "stages"},
+      f"got={sorted(spec)}")
+check("schema declared", isinstance(spec.get("schema"), str) and bool(spec.get("schema")))
+check("input set exactly media_dir/product/lan_domain/plex_claim",
+      set(inp) == {"media_dir", "product", "lan_domain", "plex_claim"},
+      f"got={sorted(inp)}")
+check("media_dir default $cwd", (inp.get("media_dir") or {}).get("default") == "$cwd",
+      f"got={(inp.get('media_dir') or {}).get('default')!r}")
+prod = inp.get("product") or {}
+check("product default anideck", prod.get("default") == "anideck",
+      f"got={prod.get('default')!r}")
+check("product options exactly anideck/plex/jellyfin",
+      prod.get("options") == ["anideck", "plex", "jellyfin"],
+      f"got={prod.get('options')!r}")
+check("no headless anywhere in provision.yaml", "headless" not in ytext)
+lan = inp.get("lan_domain") or {}
+check("lan_domain optional", lan.get("required") is not True,
+      f"required={lan.get('required')!r}")
+claim = inp.get("plex_claim") or {}
+check("plex_claim declared as secret", claim.get("type") == "secret",
+      f"type={claim.get('type')!r}")
+check("plex_claim carries no value/default", "value" not in claim and "default" not in claim,
+      f"keys={sorted(claim)}")
+check("plex_claim keys subset of type/required/when",
+      set(claim) <= {"type", "required", "when"}, f"keys={sorted(claim)}")
+check("profile set exactly anideck/plex/jellyfin",
+      set(profiles) == {"anideck", "plex", "jellyfin"}, f"got={sorted(profiles)}")
+check("every profile is a non-empty mapping",
+      all(isinstance(v, dict) and bool(v) for v in profiles.values()))
+check("plex profile requires the plex_claim secret",
+      (profiles.get("plex") or {}).get("requires_secret") == "plex_claim",
+      f"got={(profiles.get('plex') or {}).get('requires_secret')!r}")
+check("per-run project_name media-stack-{run_id}",
+      execution.get("project_name") == "media-stack-{run_id}",
+      f"got={execution.get('project_name')!r}")
+ports = execution.get("ports") or {}
+def port(name):
+    p = ports.get(name) or {}
+    return p.get("preferred"), p.get("fallback")
+check("http preferred port 80", port("http")[0] == 80, f"got={port('http')}")
+check("alt preferred port 32560", port("alt")[0] == 32560, f"got={port('alt')}")
+check("both ports fallback next-free",
+      port("http")[1] == "next-free" and port("alt")[1] == "next-free",
+      f"http={port('http')} alt={port('alt')}")
+teardown = execution.get("teardown") or {}
+check("teardown declared per-run",
+      teardown.get("enabled") is True and teardown.get("scope") == "per-run",
+      f"got={teardown!r}")
+check("environments exactly local/anime2", set(envs) == {"local", "anime2"},
+      f"got={sorted(envs)}")
+anime2 = envs.get("anime2") or {}
+check("anime2 environment carries production stack_dir",
+      anime2.get("stack_dir") == "/opt/stacks/anime2", f"got={anime2.get('stack_dir')!r}")
+check("anime2 environment carries production project_name",
+      anime2.get("project_name") == "anime2", f"got={anime2.get('project_name')!r}")
+local = envs.get("local") or {}
+check("local environment carries no production values",
+      not local.get("stack_dir") and not local.get("project_name"), f"got={local!r}")
+check("stage names exactly provision/sync-stack/verify",
+      [s.get("name") for s in stages if isinstance(s, dict)] == ["provision", "sync-stack", "verify"],
+      f"got={[s.get('name') for s in stages if isinstance(s, dict)]!r}")
+actions = [(s.get("action") if isinstance(s, dict) else None) for s in stages]
+check("stage actions exactly the builtin catalog in order",
+      actions == ["provision_stack", "sync_stack", "verify_stack"] and set(actions) <= CATALOG,
+      f"got={actions!r}")
+check("every stage timeout_ms positive",
+      all(isinstance(s, dict) and isinstance(s.get("timeout_ms"), int) and s["timeout_ms"] > 0
+          for s in stages) and len(stages) == 3)
+def keys_deep(node):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield k
+            yield from keys_deep(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from keys_deep(v)
+check("no shell/command keys anywhere in provision.yaml",
+      not ({"command", "shell", "exec", "script"} & set(keys_deep(spec))))
+check("no derived input names in provision.yaml text",
+      all(n not in ytext for n in REMOVED))
+
+# ---------- nerv.json ----------
+npath = Path("nerv.json")
+ntext = npath.read_text() if npath.exists() else ""
+nerv = None
+try:
+    nerv = json.loads(ntext)
+    check("nerv.json parses as JSON", isinstance(nerv, dict))
+except Exception as e:  # noqa: BLE001
+    check("nerv.json parses as JSON", False, str(e))
+if not isinstance(nerv, dict):
+    nerv = {}
+pipes = nerv.get("pipelines") or []
+pipe = pipes[0] if pipes and isinstance(pipes[0], dict) else {}
+check("pipeline identity kept (namespace/slug/name)",
+      nerv.get("namespace") == "media-stack" and pipe.get("slug") == "setup-apply"
+      and pipe.get("name") == "Media stack setup (declarative)",
+      f"ns={nerv.get('namespace')!r} slug={pipe.get('slug')!r} name={pipe.get('name')!r}")
+check("executor_source kept verbatim",
+      (pipe.get("executor_source") or {}) == {
+          "url": "https://github.com/ravileal/media-server-stack.git",
+          "ref": "develop", "scripts_path": "executor/scripts"},
+      f"got={pipe.get('executor_source')!r}")
+ninputs = pipe.get("inputs") or []
+check("nerv.json input set exactly MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM",
+      [i.get("name") for i in ninputs if isinstance(i, dict)]
+      == ["MEDIA_DIR", "STACK", "LAN_DOMAIN", "PLEX_CLAIM"],
+      f"got={[i.get('name') for i in ninputs if isinstance(i, dict)]!r}")
+check("no derived input name anywhere in nerv.json",
+      all(n not in ntext for n in REMOVED))
+by_name = {i.get("name"): i for i in ninputs if isinstance(i, dict)}
+stack_in = by_name.get("STACK") or {}
+check("STACK default anideck, options without headless",
+      stack_in.get("default") == "anideck"
+      and [o.get("value", o) if isinstance(o, dict) else o for o in (stack_in.get("options") or [])]
+      == ["anideck", "plex", "jellyfin"],
+      f"got={stack_in.get('default')!r} {stack_in.get('options')!r}")
+claim_in = by_name.get("PLEX_CLAIM") or {}
+check("PLEX_CLAIM secret with no stored value",
+      claim_in.get("kind") == "secret" and "default" not in claim_in and "value" not in claim_in)
+nstages = pipe.get("stages") or []
+check("nerv.json stage names kept provision/sync-stack/verify",
+      [s.get("name") for s in nstages if isinstance(s, dict)] == ["provision", "sync-stack", "verify"],
+      f"got={[s.get('name') for s in nstages if isinstance(s, dict)]!r}")
+nactions = [(s.get("action") if isinstance(s, dict) else None) for s in nstages]
+check("nerv.json stages point at builtin actions, no command key",
+      nactions == ["provision_stack", "sync_stack", "verify_stack"]
+      and all("command" not in s for s in nstages if isinstance(s, dict)),
+      f"got={nactions!r}")
+check("nerv.json stage timeouts preserved 1800000/900000/300000",
+      [s.get("timeout_ms") for s in nstages if isinstance(s, dict)] == [1800000, 900000, 300000],
+      f"got={[s.get('timeout_ms') for s in nstages if isinstance(s, dict)]!r}")
+
+print(f"CHECKS={checks} FAILS={fails}")
+sys.exit(1 if fails else 0)
+PY
