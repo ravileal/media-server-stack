@@ -70,12 +70,13 @@
 #   E2E_PROVISION_KEEP=1     derruba os containers mas mantem o temp p/ inspecao.
 #   E2E_PROVISION_TMP=<dir>  pai do tempdir (default ${TMPDIR:-/tmp}).
 #   E2E_PROVISION_MEDIA_POOL=<a.b>[,<c.d>]
-#                            pools de teste (default: 172.16..172.31, todos dentro
-#                            do `172.*` do whitelist do transmission) de onde a
-#                            lane aloca a /24 LIVRE da media_net. A lane mede as
-#                            subnets ja' ocupadas no host e injeta MEDIA_NET_SUBNET
-#                            no .env minimo — o mesmo papel do engine, que aloca
-#                            uma /24 por run.
+#                            pools primarios de teste (default: 172.16..172.31,
+#                            todos dentro do `172.*` do whitelist do transmission)
+#                            de onde a lane aloca a /24 LIVRE da media_net;
+#                            esgotados, cai para o primeiro /16 livre de
+#                            10.0.0.0/8. A lane mede as subnets ja' ocupadas no
+#                            host e injeta MEDIA_NET_SUBNET no .env minimo — o
+#                            mesmo papel do engine, que aloca uma subnet por run.
 #   HUB_IMAGE                repassado ao .env minimo, como no setup.
 #   ANIME_IMAGE/ANIME_DIR    NAO vem do ambiente: o flavor anideck sobe pela
 #                            imagem publicada do provision.yaml e o `context` do
@@ -312,15 +313,19 @@ NAME_PREFIX_LANE="${PROJECT}-"
 
 # ---------------------------------------------------------------------------
 # Subnet da media_net: o compose aceita MEDIA_NET_SUBNET (IPAM explicito) e a
-# lane injeta uma /24 LIVRE medida no host — papel do engine, que aloca uma /24
-# por run. Sem subnet fixa o Docker sorteia um /20 (run 32: 192.168.48.0/20) e o
-# whitelist do transmission, gerado com `172.*`, barra o RPC com 403. O assert
-# do config resolvido exige EXATAMENTE esta subnet na media_net.
+# lane injeta uma subnet LIVRE medida no host — papel do engine, que aloca uma
+# subnet por run. Sem subnet fixa o Docker sorteia um /20 (run 32:
+# 192.168.48.0/20) e o whitelist do transmission, gerado com `172.*`, barra o
+# RPC com 403. O assert do config resolvido exige EXATAMENTE esta subnet na
+# media_net.
 # ---------------------------------------------------------------------------
-# Pool de teste: as /16 de 172.16 a 172.31 ficam DENTRO do `172.*` que o
-# whitelist do transmission usa (fora disso o RPC seria barrado por desenho) e
-# fora do pool automatico do Docker quando livre. Host com as 16 tomadas falha
-# nomeando em vez de sortear. Override: E2E_PROVISION_MEDIA_POOL=<a.b>[,<c.d>].
+# Pool primario de teste: as /16 de 172.16 a 172.31 ficam DENTRO do `172.*`
+# que o whitelist do transmission usa (fora disso o RPC seria barrado por
+# desenho) e fora do pool automatico do Docker quando livre. Esgotadas as /24
+# (host onde cada rede Docker ocupa um /16 inteiro), a lane cai para o primeiro
+# /16 livre de 10.0.0.0/8 sem overlap com qualquer rede existente (/20, /24
+# contam como ocupadas). Exaustao dos dois pools falha nomeando antes do up.
+# Override do pool primario: E2E_PROVISION_MEDIA_POOL=<a.b>[,<c.d>].
 if [ -n "${E2E_PROVISION_MEDIA_POOL:-}" ]; then
   MEDIA_NET_POOLS="${E2E_PROVISION_MEDIA_POOL//,/ }"
 else
@@ -372,9 +377,15 @@ for pool in pools:
             continue
         print(f"{pool}.{host}.0/24")
         sys.exit(0)
-sys.exit(f"nenhuma /24 livre nos pools {sys.argv[1].strip()}")
+for second in range(256):
+    cand = ipaddress.ip_network(f"10.{second}.0.0/16")
+    if any(cand.overlaps(u) for u in used):
+        continue
+    print(f"10.{second}.0.0/16")
+    sys.exit(0)
+sys.exit(f"nenhuma /24 livre nos pools {sys.argv[1].strip()} nem /16 livre em 10.0.0.0/8")
 PY
-) || { echo "FAIL - alocacao da subnet de teste nos pools $MEDIA_NET_POOL_LABEL falhou (motivo acima)" >&2; exit 1; }
+) || { echo "FAIL - alocacao da subnet de teste nos pools $MEDIA_NET_POOL_LABEL e no fallback 10.0.0.0/8 falhou (motivo acima)" >&2; exit 1; }
 unset _USED_SUBNETS MEDIA_NET_POOL_LABEL
 
 free_port() {
@@ -484,7 +495,7 @@ log "== E2E provision (dominio media-stack) em $RUN_DIR"
 log "  projeto=$PROJECT perfil=$E2E_FLAVOR stack=$STACK_FLAVOR vpn=$VPN_FLAVOR portas: nginx=$HTTP_PORT/$ALT_PORT media=$MEDIA_PORT_LANE"
 log "  fileset do manifesto: $PROFILE_FILES + docker-compose.nginx-conf.yml$([ "$VPN_FLAVOR" = "gluetun" ] && echo ' + vpn-gluetun/netns')"
 log "  nginx_base: $NGINX_BASE"
-log "  media_net: $MEDIA_SUBNET_LANE (/24 livre medido no host, injetada como MEDIA_NET_SUBNET)"
+log "  media_net: $MEDIA_SUBNET_LANE (subnet livre medida no host, injetada como MEDIA_NET_SUBNET)"
 log "  imagem do anideck: ${ANIME_IMAGE_LANE:-nenhuma (flavor sem app buildavel; nada de build de fonte)}"
 log "  disco livre em $TMP_PARENT: ${DISK_AVAIL_KB} KiB (piso ${MIN_DISK_KB} KiB)"
 log "  base: $ROOT (leitura; a copia e' o alvo de toda escrita)"
@@ -876,8 +887,8 @@ PY
   fi
   unset _expected_svcs _svc_out _obs_svcs
 
-  # Subnet da media_net: o `config` resolvido tem de carregar EXATAMENTE a /24
-  # que a lane injetou (e nenhuma outra) — e' o que prova que o IPAM le
+  # Subnet da media_net: o `config` resolvido tem de carregar EXATAMENTE a
+  # subnet que a lane injetou (e nenhuma outra) — e' o que prova que o IPAM le
   # MEDIA_NET_SUBNET em vez de o Docker sortear um /20. Asserção dupla: a subnet
   # esperada presente e o conjunto sem subnet extra/divergente.
   _media_out=$(python3 - "$RENDERED" "$MEDIA_SUBNET_LANE" "$PROJECT" <<'PY'

@@ -510,6 +510,84 @@ else
 fi
 rm -rf "$STUB_DIR"
 
+# --- 4n-bis. pool expandido: fallback /16 de 10.0.0.0/8 ----------------------
+# Host onde cada rede Docker ocupa um /16 inteiro esgota 172.16..172.31: a
+# lane tem de cair para o primeiro /16 livre de 10.0.0.0/8 e o config
+# resolvido tem de carregar essa subnet. Overlap parcial (/20, /24) conta como
+# ocupada; exaustao dos dois pools aborta nomeada antes do run/up.
+FALLBACK_STUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-fallback-stub.XXXXXX")
+cat > "$FALLBACK_STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  "network ls -q") echo stubnet1 ;;
+  *"network inspect"*) cat "$STUB_SUBNETS_FILE" ;;
+  *) exec /usr/bin/docker "$@" ;;
+esac
+STUB
+chmod +x "$FALLBACK_STUB_DIR/docker"
+FULL172_FILE="$FALLBACK_STUB_DIR/full172.txt"
+: > "$FULL172_FILE"
+for _o in $(seq 16 31); do printf '172.%s.0.0/16\n' "$_o" >> "$FULL172_FILE"; done
+unset _o
+
+OUT=$(E2E_NO_VPN=1 STUB_SUBNETS_FILE="$FULL172_FILE" PATH="$FALLBACK_STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "0" ] \
+   && printf '%s' "$OUT" | grep -qF 'media_net com a subnet injetada (10.0.0.0/16) e sem subnet extra' \
+   && printf '%s' "$OUT" | grep -qF 'media_net: 10.0.0.0/16'; then
+  ok "172.16..31 ocupados: lane cai para 10.0.0.0/16 livre e o config resolve essa subnet (rc=0)"
+else
+  fail "172.16..31 ocupados: esperado fallback 10.0.0.0/16 no config (rc=$RC; media=$(printf '%s' "$OUT" | grep 'media_net' | tr '\n' ' '))"
+fi
+if printf '%s' "$OUT" | grep -qE 'media_net com a subnet injetada \(172\.'; then
+  fail "172.16..31 ocupados: lane ainda alocou /24 em 172 (nao podia)"
+else
+  ok "172.16..31 ocupados: nenhuma /24 em 172 alocada"
+fi
+
+PARTIAL_FILE="$FALLBACK_STUB_DIR/partial.txt"
+{ cat "$FULL172_FILE"; printf '10.0.0.0/20\n10.1.2.0/24\n'; } > "$PARTIAL_FILE"
+OUT=$(E2E_NO_VPN=1 STUB_SUBNETS_FILE="$PARTIAL_FILE" PATH="$FALLBACK_STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "0" ] \
+   && printf '%s' "$OUT" | grep -qF 'media_net com a subnet injetada (10.2.0.0/16) e sem subnet extra'; then
+  ok "overlap parcial em 10.0.0.0/16 e 10.1.0.0/16: lane pula para 10.2.0.0/16 (rc=0)"
+else
+  fail "overlap parcial em 10.*: esperado 10.2.0.0/16 (rc=$RC; media=$(printf '%s' "$OUT" | grep 'media_net' | tr '\n' ' '))"
+fi
+if printf '%s' "$OUT" | grep -qE 'media_net com a subnet injetada \(10\.(0|1)\.'; then
+  fail "overlap parcial em 10.*: lane alocou /16 sobreposto a rede existente"
+else
+  ok "overlap parcial em 10.*: nenhum /16 sobreposto alocado"
+fi
+
+EXHAUST_FILE="$FALLBACK_STUB_DIR/exhaust.txt"
+{ cat "$FULL172_FILE"; printf '10.0.0.0/8\n'; } > "$EXHAUST_FILE"
+OUT=$(E2E_NO_VPN=1 STUB_SUBNETS_FILE="$EXHAUST_FILE" PATH="$FALLBACK_STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] \
+   && printf '%s' "$OUT" | grep -qF 'FAIL - alocacao da subnet de teste' \
+   && printf '%s' "$OUT" | grep -q 'nenhuma /24 livre' \
+   && printf '%s' "$OUT" | grep -qF '10.0.0.0/8'; then
+  ok "exaustao total de 172/16 e 10/8: lane aborta nomeada (rc=$RC)"
+else
+  fail "exaustao total: esperado FAIL nomeado dos dois pools (rc=$RC)"
+fi
+if printf '%s' "$OUT" | grep -q '== E2E provision' \
+   || printf '%s' "$OUT" | grep -q 'RESULTADO provision-e2e'; then
+  fail "exaustao total: lane seguiu para o run em vez de abortar antes"
+else
+  ok "exaustao total: abortou antes de criar run/copia"
+fi
+
+PARTIAL172_FILE="$FALLBACK_STUB_DIR/partial172.txt"
+printf '172.16.0.0/20\n' > "$PARTIAL172_FILE"
+OUT=$(E2E_NO_VPN=1 E2E_PROVISION_MEDIA_POOL=172.16 STUB_SUBNETS_FILE="$PARTIAL172_FILE" PATH="$FALLBACK_STUB_DIR:$PATH" bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "0" ] \
+   && printf '%s' "$OUT" | grep -qF 'media_net com a subnet injetada (172.16.16.0/24) e sem subnet extra'; then
+  ok "overlap parcial em 172.16.0.0/20: primeira /24 livre e 172.16.16.0/24 (rc=0)"
+else
+  fail "overlap parcial em 172.16.0.0/20: esperado 172.16.16.0/24 (rc=$RC; media=$(printf '%s' "$OUT" | grep 'media_net' | tr '\n' ' '))"
+fi
+rm -rf "$FALLBACK_STUB_DIR"
+
 # --- 4o. guarda de disco pre-up: abaixo do piso aborta nomeada sem container --
 # Sem tocar em container: o teto absurdo reprova ANTES do `up`; o output tem de
 # nomear o piso e o resumo nao pode ter passado por `up -d`.
@@ -681,10 +759,10 @@ green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exato
   else
     fail "GREEN flavor $f: esperado 'services do flavor == lista pinada ($svcs)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
   fi
-  if printf '%s' "$out" | grep -qF "media_net com a subnet injetada (172."; then
+  if printf '%s' "$out" | grep -qE "media_net com a subnet injetada \((172\.[0-9.]+/24|10\.[0-9.]+/16)\)"; then
     ok "GREEN flavor $f: media_net com a subnet injetada e sem subnet extra"
   else
-    fail "GREEN flavor $f: esperado 'media_net com a subnet injetada (172.' (veio: $(printf '%s' "$out" | grep 'media_net' || echo nenhum))"
+    fail "GREEN flavor $f: esperado 'media_net com a subnet injetada (172.*/24 ou 10.*/16)' (veio: $(printf '%s' "$out" | grep 'media_net' || echo nenhum))"
   fi
   if printf '%s' "$out" | grep -q "events: ./events.json gerado (stack=$stack"; then
     ok "GREEN flavor $f: events renderizado com --stack $stack (do manifesto)"
