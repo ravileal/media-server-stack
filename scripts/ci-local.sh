@@ -5,7 +5,7 @@
 # checkout (1000) e o runner (1001) — bind do SQLite sem permissão e cache ilegível na cópia do
 # stack. Rodando como 1000 o teste passa e mente; como 1001 ele reproduz o runner.
 #
-# Uso: scripts/ci-local.sh [journey|cases|anime|all]
+# Uso: scripts/ci-local.sh [journey|cases|anime|provision|all]
 set -euo pipefail
 
 CI_UID="${CI_UID:-1001}"
@@ -72,12 +72,22 @@ run_anime() {
   as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_KEEP='${E2E_KEEP:-}' node scripts/e2e-tc.mjs"
 }
 
+# A lane de provision (scripts/e2e-provision.sh): renders pre-up + binds +
+# `docker compose config` em temp descartavel, sem subir nada por default.
+# E2E_NO_VPN/E2E_REAL_UP passam como no run_anime; sem E2E_REAL_UP=1 a lane
+# para no config-only e nenhum container e' criado.
+run_provision() {
+  echo "== e2e-provision (uid $CI_UID) =="
+  as_ci "E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_REAL_UP='${E2E_REAL_UP:-}' bash scripts/e2e-provision.sh"
+}
+
 case "$WHAT" in
   journey) run_journey ;;
   cases) run_cases ;;
   anime) run_anime ;;
+  provision) run_provision ;;
   all) run_journey; run_cases; run_anime ;;
-  *) echo "uso: $0 [journey|cases|anime|all]" >&2; exit 2 ;;
+  *) echo "uso: $0 [journey|cases|anime|provision|all]" >&2; exit 2 ;;
 esac
 
 echo "== ok: passou com o uid do runner =="
