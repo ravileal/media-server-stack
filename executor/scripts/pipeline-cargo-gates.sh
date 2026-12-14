@@ -120,8 +120,8 @@ trap cleanup_build_dir EXIT
 # The test container needs the shared marker helper. Copy it into the volume
 # through stdin (never argv, never stdout) and fail loudly if the copy breaks;
 # stdout here stays clean because `cat > file` prints nothing.
-if ! "$DOCKER" run -i --rm -v "$VOLUME:/work" "$GIT_IMAGE" \
-       sh -c 'cat > /work/pipeline-progress.sh' < "$SCRIPT_DIR/pipeline-progress.sh"; then
+if ! "$DOCKER" run -i --rm --entrypoint sh -v "$VOLUME:/work" "$GIT_IMAGE" \
+       -c 'cat > /work/pipeline-progress.sh' < "$SCRIPT_DIR/pipeline-progress.sh"; then
   log "could not copy progress helper into volume $VOLUME"
   exit 1
 fi
