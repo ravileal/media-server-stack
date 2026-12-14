@@ -756,4 +756,11 @@ PERU1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-realu
      do gestor fora dos owner paths de codigo, preservado intacto. Prova:
      `provision-e2e` **181/0**, `provision-yaml` **67/0**, lane config-only
      **33/0** binds=13, gate real verde anterior mantido (nao reexecutado).
+   - [x] Fix round 3 (done): teto do timeout sem overflow numerico.
+     Normaliza zeros a esquerda e recusa por tamanho (>3 digitos) ou valor
+     seguro >180 antes de qualquer `[ -gt ]`; valor gigante agora sai exit 2
+     nomeando o teto (RED: saia 0 com `integer expected`). Contrato cobre
+     gigante, `181`, `000181` recusados e `180`/`000180` aceitos. Prova:
+     `provision-e2e` **184/0**, `provision-yaml` **67/0**, lane config-only
+     **33/0** binds=13, `bash -n` e `git diff --check` limpos.
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.

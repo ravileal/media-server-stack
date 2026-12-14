@@ -51,7 +51,9 @@
 #                            container.
 #   E2E_PROVISION_HEALTH_TIMEOUT=<s>
 #                            deadline por servico na espera de saude (default 180;
-#                            aceita 1..180, acima de 180 e' recusado exit 2).
+#                            aceita 1..180 com zeros a esquerda normalizados,
+#                            acima de 180 e' recusado exit 2 sem comparar o
+#                            valor bruto gigante em aritmetica do shell).
 #   E2E_KEEP=1               escapa explicitamente o teardown: NAO derruba o
 #                            projeto no trap, preserva o temp e loga o comando de
 #                            down manual. Default 0 (teardown + asserts de zero
@@ -133,12 +135,23 @@ case "$E2E_REAL_UP" in 0|1) ;; *) echo "RECUSADO: E2E_REAL_UP='$E2E_REAL_UP' (us
 case "$E2E_KEEP" in 0|1) ;; *) echo "RECUSADO: E2E_KEEP='$E2E_KEEP' (use 0 ou 1)" >&2; exit 2 ;; esac
 UP_MIN_DISK_KB="${E2E_PROVISION_UP_MIN_DISK_KB:-10485760}"
 case "$UP_MIN_DISK_KB" in ''|*[!0-9]*) echo "RECUSADO: E2E_PROVISION_UP_MIN_DISK_KB='$UP_MIN_DISK_KB' (use inteiro em KiB)" >&2; exit 2 ;; esac
-HEALTH_TIMEOUT="${E2E_PROVISION_HEALTH_TIMEOUT:-180}"
-case "$HEALTH_TIMEOUT" in ''|*[!0-9]*|0) echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT' (use inteiro > 0 em segundos)" >&2; exit 2 ;; esac
-if [ "$HEALTH_TIMEOUT" -gt 180 ]; then
-  echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT' acima do teto de 180s (use 1..180)" >&2
+HEALTH_TIMEOUT_RAW="${E2E_PROVISION_HEALTH_TIMEOUT:-180}"
+case "$HEALTH_TIMEOUT_RAW" in ''|*[!0-9]*) echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT_RAW' (use inteiro entre 1 e 180 segundos)" >&2; exit 2 ;; esac
+# Normaliza zeros a esquerda ANTES de qualquer comparacao numerica: um valor
+# gigante nao pode estourar o limite inteiro do Bash em `[ ... -gt 180 ]` e
+# escapar da recusa. Depois do strip, >3 digitos reprova por tamanho; so'
+# valores com ate 3 digitos (<=999) chegam ao `-gt 180`, sem overflow.
+if [[ "$HEALTH_TIMEOUT_RAW" =~ ^0*(.*)$ ]]; then
+  HEALTH_TIMEOUT_NORM="${BASH_REMATCH[1]}"
+else
+  HEALTH_TIMEOUT_NORM="$HEALTH_TIMEOUT_RAW"
+fi
+[ -n "$HEALTH_TIMEOUT_NORM" ] || HEALTH_TIMEOUT_NORM=0
+if [ "$HEALTH_TIMEOUT_NORM" = "0" ] || [ "${#HEALTH_TIMEOUT_NORM}" -gt 3 ] || [ "$HEALTH_TIMEOUT_NORM" -gt 180 ]; then
+  echo "RECUSADO: E2E_PROVISION_HEALTH_TIMEOUT='$HEALTH_TIMEOUT_RAW' acima do teto de 180s (use 1..180)" >&2
   exit 2
 fi
+HEALTH_TIMEOUT="$HEALTH_TIMEOUT_NORM"
 if [ -n "$E2E_PROVISION_SIMULATE_MISSING" ]; then
   case "$E2E_PROVISION_SIMULATE_MISSING" in
     /*|*../*|../*|*/..|..) echo "RECUSADO: E2E_PROVISION_SIMULATE_MISSING='$E2E_PROVISION_SIMULATE_MISSING' (path relativo dentro da copia)" >&2; exit 2 ;;

@@ -138,3 +138,32 @@ conforme instrucao; contrato cobre o caso novo):
 | Contrato provision-e2e | `TMPDIR=/var/tmp bash scripts/tests/provision-e2e.test.sh` | **exit 0 — 181 checks, 0 failed** |
 | Contrato provision-yaml | `bash scripts/tests/provision-yaml.test.sh` | **exit 0 — 67 checks, 0 failed** |
 | `bash -n` / `git diff --check` | lane e teste | limpos |
+
+## Fix round 3 (re-review)
+
+1. Valor numérico enorme pode estourar o limite inteiro do Bash em `[ "$HEALTH_TIMEOUT" -gt 180 ]` e seguir sem recusa nomeada. Comparar sem overflow: normalizar zeros à esquerda, rejeitar por comprimento (>3 dígitos) ou valor seguro ≤999.
+
+## Fix round 3 — o que mudou e o medido
+
+1. **Teto sem overflow.** `scripts/e2e-provision.sh` valida primeiro que
+   `E2E_PROVISION_HEALTH_TIMEOUT` e' so' digitos, normaliza zeros a esquerda
+   via regex (`^0*(.*)$`; vazio vira `0`) e recusa com exit 2 nomeando o teto
+   de 180s antes de qualquer temp/up quando o normalizado e' `0`, tem mais de
+   3 digitos (reprova por tamanho) ou, com ate 3 digitos (<=999, seguro), e'
+   maior que 180. Nenhuma comparacao aritmetica roda sobre o valor bruto:
+   `HEALTH_TIMEOUT` recebe o valor normalizado ao final. RED antes do fix:
+   `9999999999999999999999` em config-only emitia `integer expected` e saia
+   0. Depois: exit 2 com `RECUSADO ... acima do teto de 180s`, sem temp criado.
+2. **Contrato 2d ampliado.** Loop de recusa cobre `181`, o valor gigante
+   `9999999999999999999999` e `000181` (exit 2 nomeando teto, sem
+   `integer expected`, sem `RESULTADO`, contagem de `pe2e-run.*` inalterada);
+   aceites cobrem `180` e `000180` (exit 0 config-only).
+
+| Prova | Comando | Resultado |
+|---|---|---|
+| RED do overflow (antes do fix) | `E2E_PROVISION_HEALTH_TIMEOUT=9999999999999999999999` config-only | exit 0 com `integer expected` (bug reproduzido) |
+| Valor gigante (depois do fix) | `E2E_PROVISION_TMP=/var/tmp E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=9999999999999999999999 bash scripts/e2e-provision.sh` | **exit 2** — `RECUSADO ... acima do teto de 180s` |
+| Lane config-only (`000180` normalizado) | `E2E_PROVISION_TMP=/var/tmp E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=000180 bash scripts/e2e-provision.sh` | **exit 0 — checks=33 failed=0 binds=13 modo=config-only** |
+| Contrato provision-e2e | `TMPDIR=/var/tmp bash scripts/tests/provision-e2e.test.sh` | **exit 0 — 184 checks, 0 failed** |
+| Contrato provision-yaml | `bash scripts/tests/provision-yaml.test.sh` | **exit 0 — 67 checks, 0 failed** |
+| `bash -n` / `git diff --check` | lane e teste | limpos |

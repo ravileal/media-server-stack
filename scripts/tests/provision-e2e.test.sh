@@ -100,26 +100,34 @@ done
 unset _before _after
 
 # --- 2d. teto do timeout de saude: >180 recusado nomeado ANTES de qualquer temp
-_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
-OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=181 bash "$LANE" 2>&1); RC=$?
-_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
-if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' \
-   && printf '%s' "$OUT" | grep -q 'E2E_PROVISION_HEALTH_TIMEOUT' \
-   && printf '%s' "$OUT" | grep -q '181' \
-   && printf '%s' "$OUT" | grep -q 'teto de 180s' \
-   && ! printf '%s' "$OUT" | grep -q 'RESULTADO provision-e2e' \
-   && [ "$_before" = "$_after" ]; then
-  ok "timeout de saude 181: recusa exit 2 nomeando o teto de 180s antes de criar temp/container"
-else
-  fail "timeout de saude 181: esperado exit 2 nomeando teto de 180s (rc=$RC, antes=$_before depois=$_after)"
-fi
-unset _before _after
-OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT=180 bash "$LANE" 2>&1); RC=$?
-if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -q 'modo=config-only'; then
-  ok "timeout de saude 180: valor de fronteira aceito (exit 0 config-only)"
-else
-  fail "timeout de saude 180: tinha de ser aceito (rc=$RC)"
-fi
+# Inclui valor gigante (overflow do inteiro do Bash) e zeros a esquerda
+# (normalizacao obrigatoria: 000181 reprova, 000180 aceita).
+for _bad_to in 181 9999999999999999999999 000181; do
+  _before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT="$_bad_to" bash "$LANE" 2>&1); RC=$?
+  _after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' \
+     && printf '%s' "$OUT" | grep -q 'E2E_PROVISION_HEALTH_TIMEOUT' \
+     && printf '%s' "$OUT" | grep -qF -- "$_bad_to" \
+     && printf '%s' "$OUT" | grep -q 'teto de 180s' \
+     && ! printf '%s' "$OUT" | grep -q 'integer expected' \
+     && ! printf '%s' "$OUT" | grep -q 'RESULTADO provision-e2e' \
+     && [ "$_before" = "$_after" ]; then
+    ok "timeout de saude $_bad_to: recusa exit 2 nomeando o teto de 180s antes de criar temp/container"
+  else
+    fail "timeout de saude $_bad_to: esperado exit 2 nomeando teto de 180s sem erro de inteiro (rc=$RC, antes=$_before depois=$_after)"
+  fi
+done
+unset _before _after _bad_to
+for _ok_to in 180 000180; do
+  OUT=$(E2E_NO_VPN=1 E2E_PROVISION_HEALTH_TIMEOUT="$_ok_to" bash "$LANE" 2>&1); RC=$?
+  if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -q 'modo=config-only'; then
+    ok "timeout de saude $_ok_to: valor aceito (exit 0 config-only)"
+  else
+    fail "timeout de saude $_ok_to: tinha de ser aceito (rc=$RC)"
+  fi
+done
+unset _ok_to
 
 # Fixture de vpn/warp.conf: material dummy sintaticamente plausivel (o
 # warp-register e' idempotente e preserva o arquivo, sem rede). O modo
