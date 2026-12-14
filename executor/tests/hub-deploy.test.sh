@@ -58,7 +58,14 @@ case " $* " in
     ;;
   *" inspect "*)
     case "$fmt" in
-      *StartedAt*) cat "$state/started" 2>/dev/null || printf '2026-12-14T00:00:00.000000000Z\n' ;;
+      *StartedAt*)
+        cname="${!#}"
+        if [ -f "$state/started-$cname" ]; then
+          cat "$state/started-$cname"
+        else
+          cat "$state/started" 2>/dev/null || printf '2026-12-14T00:00:00.000000000Z\n'
+        fi
+        ;;
       *RestartCount*) cat "$state/restarts" 2>/dev/null || printf '0\n' ;;
       *Config.Image*) cat "$state/config-image" 2>/dev/null || printf 'nervature:prev\n' ;;
       *".Image"*) cat "$state/container-image" 2>/dev/null || printf 'sha256:prev\n' ;;
@@ -81,6 +88,13 @@ case " $* " in
         fi
         ;;
     esac
+    # drift-second-node: an external actor recreates the anime2 hub right
+    # after the plex sibling runs (mid-fleet drift, after the precheck)
+    if [ -e "$state/drift-second-node" ]; then
+      case " $* " in
+        *" -p plex "*) printf '2099-01-01T00:00:00.000000000Z\n' >"$state/started-anime2-hub" ;;
+      esac
+    fi
     ;;
   *" cp "*)
     src="$2"; dst="$3"; rel="${dst#*:}"; rel="${rel#/data}"
@@ -180,7 +194,7 @@ idle_status() {
 JSON
 }
 reset_fake() {
-  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch"
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE"/started-*
   printf 'sha256:prev\n' >"$STATE/prev-id"
   printf 'sha256:new\n' >"$STATE/expected-id"
   printf 'sha256:prev\n' >"$STATE/container-image"
@@ -599,6 +613,71 @@ run_hub \
 check_rc 64 "apply-no-expect-image"
 contains "$ERR" "required for container apply" "apply-no-expect-image: usage error named"
 not_contains "$STATE/docker.log" "docker run" "apply-no-expect-image: no sibling scheduled (nothing swapped)"
+
+# ---- fleet precheck: drift on the 2nd node aborts BEFORE publish ----
+reset_fake
+cat >"$STATE/rollout.json" <<'JSON'
+{"desired":{"version":"v1"},"leader_node_id":"host-node","nodes":[{"node_id":"host-node","name":"host-hub","namespace":"host","role":"leader","suggested_step":90,"drift":"ok","app_version":"v1","public_url":"http://fake-host"},{"node_id":"anime2-node","name":"anime2-hub","namespace":"anime2","role":"member","suggested_step":20,"drift":"ok","app_version":"v1","public_url":"http://fake-anime2"},{"node_id":"plex-node","name":"plex-hub","namespace":"plex","role":"member","suggested_step":10,"drift":"ok","app_version":"v1","public_url":"http://fake-plex"}]}
+JSON
+T0="2026-12-14T00:00:00.000000000Z"
+printf '%s\n' "$T0" >"$STATE/started-hub"
+printf '%s\n' "$T0" >"$STATE/started-anime2-hub"
+W="$STATE/cases/fleetprecheck"; mkdir -p "$W/data/backups" "$W/state" "$W/plexstack" "$W/anime2stack"
+printf 'INSTANCE=plex\nEXPECTED_STARTED_AT=%s\n' "$T0" >"$W/state/plex.state"
+printf 'INSTANCE=anime2\nEXPECTED_STARTED_AT=1999-01-01T00:00:00.000000000Z\n' >"$W/state/anime2.state"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_ANIME2_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/plexstack" \
+  HUB_DEPLOY_ANIME2_STACK_DIR="$W/anime2stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_LEADER_URL="http://fake-leader" \
+  -- fleet v2
+check_rc 11 "fleet-precheck-drift"
+contains "$ERR" "prechecking anime2" "fleet-precheck-drift: precheck reached the 2nd node"
+contains "$ERR" "precheck of anime2 returned 11" "fleet-precheck-drift: precheck abort reported"
+not_contains "$STATE/curl.log" "PUT" "fleet-precheck-drift: nothing published"
+not_contains "$STATE/docker.log" "docker run" "fleet-precheck-drift: no recreate scheduled"
+log_empty "$STATE/systemctl.log" "fleet-precheck-drift: leader untouched"
+
+# ---- fleet midway drift: 1st node swapped stays, leader never reached ----
+reset_fake
+touch "$STATE/drift-second-node"
+cat >"$STATE/rollout.json" <<'JSON'
+{"desired":{"version":"v1"},"leader_node_id":"host-node","nodes":[{"node_id":"host-node","name":"host-hub","namespace":"host","role":"leader","suggested_step":90,"drift":"ok","app_version":"v1","public_url":"http://fake-host"},{"node_id":"anime2-node","name":"anime2-hub","namespace":"anime2","role":"member","suggested_step":20,"drift":"ok","app_version":"v1","public_url":"http://fake-anime2"},{"node_id":"plex-node","name":"plex-hub","namespace":"plex","role":"member","suggested_step":10,"drift":"ok","app_version":"v1","public_url":"http://fake-plex"}]}
+JSON
+printf '%s\n' "$T0" >"$STATE/started-hub"
+printf '%s\n' "$T0" >"$STATE/started-anime2-hub"
+W="$STATE/cases/fleetmidway"; mkdir -p "$W/data/backups" "$W/state" "$W/plexstack" "$W/anime2stack" "$W/hoststate"
+printf 'INSTANCE=plex\nEXPECTED_STARTED_AT=%s\n' "$T0" >"$W/state/plex.state"
+printf 'INSTANCE=anime2\nEXPECTED_STARTED_AT=%s\n' "$T0" >"$W/state/anime2.state"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+printf '#!/bin/sh\nexec "$STATE/nervature-bin" --port 8097 --db x\n' >"$W/hoststate/run.sh"
+printf 'db\n' >"$W/hoststate/nervature.db"
+printf 'new-binary\n' >"$W/nervature-bin.new"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_ANIME2_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/plexstack" \
+  HUB_DEPLOY_ANIME2_STACK_DIR="$W/anime2stack" \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  HUB_DEPLOY_LEADER_URL="http://fake-leader" \
+  -- fleet v2
+check_rc 11 "fleet-midway-drift"
+contains "$STATE/curl.log" "PUT" "fleet-midway-drift: publish happened before the apply loop"
+contains "$ERR" "apply: plex swapped and ready" "fleet-midway-drift: 1st node applied and stays applied"
+contains "$ERR" "stay applied" "fleet-midway-drift: no-compensation abort reported"
+not_contains "$ERR" "fleet: applying host" "fleet-midway-drift: leader never reached"
+log_empty "$STATE/systemctl.log" "fleet-midway-drift: leader untouched (no restart)"
+runs="$(grep -c "docker run" "$STATE/docker.log" || true)"
+if [ "$runs" = "1" ]; then ok "fleet-midway-drift: exactly one sibling recreation (plex only)"; else fail "fleet-midway-drift: docker run count=$runs"; fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

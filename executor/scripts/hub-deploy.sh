@@ -26,6 +26,15 @@
 #   - fleet publish: a single PUT /mesh/release on the leader hub; the
 #     mesh fans the release out to trusted peers by itself.
 #
+# Fleet abort semantics: BEFORE publishing, every node is prechecked
+# read-only with the full gate (idle /status counts + drift fingerprint
+# against its state). Any precheck red aborts the whole fleet with that
+# gate code (10/11/1) — nothing published, nothing applied. Once the
+# publish/apply loop starts there is NO fleet compensation: if a later
+# node's apply goes red, the nodes already swapped STAY swapped, the
+# remaining nodes (the leader included, when not yet reached) are left
+# untouched, and the fleet returns that node's exit code.
+#
 # Snapshot (one-shot, before any swap):
 #   - host:      sqlite3 <db> ".backup <dest>" + <dest>.sha256 sidecar, and
 #                a retained copy of the previous binary next to the state.
@@ -905,6 +914,30 @@ fleet_main() { # fleet_main <desired-version> — publish via mesh, members firs
     return 1
   }
   local image_ref="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+  # Fleet precheck (read-only, BEFORE publish): the full gate — idle
+  # counts + drift fingerprint — for EVERY node. Any red aborts the whole
+  # fleet with the gate code before anything is published or applied.
+  local name="" ns="" role="" step="" drift="" nodeid="" url="" inst="" rc=0
+  while IFS='|' read -r name ns role step drift nodeid url; do
+    [ -n "${name}${ns}" ] || continue
+    inst="$(map_node "$name" "$ns")" || {
+      log "fleet: cannot map mesh node name=$name namespace=$ns to an instance; aborting before publish"
+      return 1
+    }
+    if [ "$inst" != "host" ] && [ -z "$image_ref" ]; then
+      log "fleet: HUB_DEPLOY_EXPECT_IMAGE/EXPECT_IMAGE required to apply container node $inst; aborting before publish"
+      return 64
+    fi
+    FLEET_BASE_URL="$url"
+    log "fleet: prechecking $inst (node $name role $role step $step)"
+    rc=0
+    gate_instance "$inst" || rc=$?
+    FLEET_BASE_URL=""
+    if [ "$rc" -ne 0 ]; then
+      log "fleet: precheck of $inst returned $rc; aborting fleet before publish (nothing published, nothing applied)"
+      return "$rc"
+    fi
+  done <<<"$rows"
   local payload=""
   payload="$(jq -cn --arg version "$version" --arg image "$image_ref" '{version:$version, image:$image}')" || return 1
   log "fleet: publishing desired version $version via $leader_url/mesh/release"
@@ -925,7 +958,7 @@ fleet_main() { # fleet_main <desired-version> — publish via mesh, members firs
     apply_instance "$inst" || rc=$?
     FLEET_BASE_URL=""
     if [ "$rc" -ne 0 ]; then
-      log "fleet: $inst returned $rc; aborting fleet, later nodes untouched"
+      log "fleet: $inst returned $rc; aborting fleet — nodes already applied stay applied (no fleet compensation), later nodes untouched"
       return "$rc"
     fi
   done <<<"$rows"
