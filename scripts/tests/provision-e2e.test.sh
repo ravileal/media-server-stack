@@ -59,6 +59,8 @@ for needle in \
   'E2E_WARP_CONF_FIXTURE' \
   'provision.yaml' 'compose_files' 'stack_flavor' 'nginx_base' \
   'PROFILE_IMAGE' 'ANIME_SRC_HOST' 'imagem do anideck' 'checkout do host' 'anime-src' \
+  'MEDIA_NET_SUBNET' 'MEDIA_SUBNET_LANE' 'E2E_PROVISION_MEDIA_POOL' \
+  'media_net com a subnet injetada' 'DIVERGE media_net' \
   '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
   'LAN_DOMAIN_SUFFIX=""' 'DIVERGE' '"stack/proxy.json"' \
@@ -376,6 +378,48 @@ fi
 [ -n "$RUN_PATH" ] && rm -rf "$RUN_PATH"
 drop_copy
 
+# --- 4l/4m. RED do contrato da subnet da media_net ---------------------------
+# Sem IPAM no compose base (o estado da falha real do run 32: o Docker sorteia
+# um /20) a lane reprova nomeando a ausencia da subnet.
+make_copy
+python3 - "$COPY_DIR/docker-compose.yml" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+new = re.sub(r"\n    ipam:\n      config:\n        - subnet: [^\n]*\n", "\n", text, count=1)
+if new == text:
+    sys.exit("compose da copia sem o bloco ipam da media_net na forma esperada")
+open(path, "w", encoding="utf-8").write(new)
+PY
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE media_net sem subnet no render'; then
+  ok "media_net sem IPAM: lane reprova nomeando a subnet ausente (rc=$RC)"
+else
+  fail "media_net sem IPAM: lane tinha de reprovar nomeando 'DIVERGE media_net sem subnet no render' (rc=$RC)"
+fi
+drop_copy
+
+# IPAM fixo ignorando a variavel: a subnet injetada nao chega ao render e a lane
+# reprova com esperado x observado (a assertiva nao e' tautologica).
+make_copy
+python3 - "$COPY_DIR/docker-compose.yml" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+new = re.sub(r"- subnet: \$\{MEDIA_NET_SUBNET:-[^}]*\}",
+             "- subnet: 10.55.0.0/24", text, count=1)
+if new == text:
+    sys.exit("compose da copia sem o subnet parametrizavel na forma esperada")
+open(path, "w", encoding="utf-8").write(new)
+PY
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -qE 'DIVERGE media_net subnet esperado [0-9.]+/[0-9]+ observado 10\.55\.0\.0/24'; then
+  ok "media_net com subnet fixa: lane reprova nomeando esperado x observado (rc=$RC)"
+else
+  fail "media_net com subnet fixa: lane tinha de reprovar nomeando DIVERGE media_net subnet esperado x observado (rc=$RC)"
+fi
+drop_copy
+
 unset -f make_copy drop_copy
 
 # --- 5. GREEN config-only NOS TRES flavors (sem E2E_REAL_UP) ----------------
@@ -407,6 +451,11 @@ green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exato
   else
     fail "GREEN flavor $f: esperado 'services do flavor == lista pinada ($svcs)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
   fi
+  if printf '%s' "$out" | grep -qF "media_net com a subnet injetada (172."; then
+    ok "GREEN flavor $f: media_net com a subnet injetada e sem subnet extra"
+  else
+    fail "GREEN flavor $f: esperado 'media_net com a subnet injetada (172.' (veio: $(printf '%s' "$out" | grep 'media_net' || echo nenhum))"
+  fi
   if printf '%s' "$out" | grep -q "events: ./events.json gerado (stack=$stack"; then
     ok "GREEN flavor $f: events renderizado com --stack $stack (do manifesto)"
   else
@@ -432,6 +481,63 @@ green_flavor anideck 13 headless anime "anideck hub nginx transmission" "ghcr.io
 green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission" ""
 green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission" ""
 unset -f green_flavor
+
+# --- 5c. compose aceita MEDIA_NET_SUBNET setada E nao setada (default) -------
+# Os tres filesets do manifesto renderizam nos dois modos: com a variavel no
+# ambiente a media_net carrega a subnet injetada; sem ela cai no default
+# 172.31.0.0/24 (o comportamento do uso manual/setup). Nada sobe: e' `config`.
+SUBNET_COPY=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-subnet.XXXXXX")
+trap 'rm -rf "$SUBNET_COPY"' EXIT
+(cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
+  | tar -xf - -C "$SUBNET_COPY"
+mkdir -p "$SUBNET_COPY/media" "$SUBNET_COPY/downloads" "$SUBNET_COPY/hub-data"
+printf '%s\n' \
+  "MEDIA_DIR=$SUBNET_COPY/media" \
+  "DOWNLOAD_DIR=$SUBNET_COPY/downloads" \
+  "STACK=headless" "ANIME=1" "HUB=1" "PTBR_SUBS=0" "PLAYER=0" "VPN=none" \
+  "NAME_PREFIX=e2e-subnet-" "COMPOSE_PROJECT_NAME=e2e-subnet" \
+  "ANIME_DATA=$SUBNET_COPY/media" "HUB_DATA=$SUBNET_COPY/hub-data" \
+  "HUB_EVENTS=$SUBNET_COPY/events.json" "HUB_PROXY_FILE=$SUBNET_COPY/proxy.json" \
+  "HUB_SCRIPTS_DIR=$SUBNET_COPY/executor/scripts" \
+  "MEDIA_NET_SUBNET=" > "$SUBNET_COPY/.env"
+_SUBNET_ROWS=$(python3 - "$SUBNET_COPY" <<'PY'
+import json, os, subprocess, sys, yaml
+root = sys.argv[1]
+spec = yaml.safe_load(open(os.path.join(root, "provision.yaml"), encoding="utf-8"))
+for flavor, prof in (spec.get("profiles") or {}).items():
+    files = list(prof.get("compose_files") or []) + ["docker-compose.nginx-conf.yml"]
+    args = ["docker", "compose", "--project-directory", root]
+    for f in files:
+        args += ["-f", os.path.join(root, f)]
+    for mode, want in (("setada", "172.16.77.0/24"), ("nao-setada", "172.31.0.0/24")):
+        env = {k: v for k, v in os.environ.items() if k != "MEDIA_NET_SUBNET"}
+        if mode == "setada":
+            env["MEDIA_NET_SUBNET"] = want
+        p = subprocess.run(args + ["config", "--format", "json"], cwd=root, env=env,
+                           capture_output=True, text=True)
+        subnet = ""
+        if p.returncode == 0:
+            try:
+                data = json.loads(p.stdout)
+                net = (data.get("networks") or {}).get("media_net") or {}
+                cfg = (net.get("ipam") or {}).get("config") or []
+                subnet = " ".join(c.get("subnet") or "" for c in cfg if isinstance(c, dict))
+            except Exception:  # noqa: BLE001 - report como divergencia, nunca traceback
+                subnet = "?"
+        print(f"{flavor}|{mode}|{p.returncode}|{subnet}|{want}")
+PY
+)
+while IFS='|' read -r _f _m _rc _sub _want; do
+  [ -n "$_f" ] || continue
+  if [ "$_rc" = "0" ] && [ "$_sub" = "$_want" ]; then
+    ok "compose config flavor $_f com MEDIA_NET_SUBNET $_m: media_net=$_want (rc=0)"
+  else
+    fail "compose config flavor $_f com MEDIA_NET_SUBNET $_m: esperado $_want, veio rc=$_rc subnet='${_sub:-?}'"
+  fi
+done <<< "$_SUBNET_ROWS"
+unset _SUBNET_ROWS _f _m _rc _sub _want
+rm -rf "$SUBNET_COPY"
+trap - EXIT
 
 # --- 5b. VPN com fixture (sem rede): conjunto pinado inclui o service vpn -----
 # Caminho real de registo do WARP (sem fixture): exercitado historicamente pelo

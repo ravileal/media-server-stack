@@ -50,6 +50,13 @@
 #                            a costura do RED nomeado (teste de contrato).
 #   E2E_PROVISION_KEEP=1     derruba os containers mas mantem o temp p/ inspecao.
 #   E2E_PROVISION_TMP=<dir>  pai do tempdir (default ${TMPDIR:-/tmp}).
+#   E2E_PROVISION_MEDIA_POOL=<a.b>[,<c.d>]
+#                            pools de teste (default: 172.16..172.31, todos dentro
+#                            do `172.*` do whitelist do transmission) de onde a
+#                            lane aloca a /24 LIVRE da media_net. A lane mede as
+#                            subnets ja' ocupadas no host e injeta MEDIA_NET_SUBNET
+#                            no .env minimo — o mesmo papel do engine, que aloca
+#                            uma /24 por run.
 #   HUB_IMAGE                repassado ao .env minimo, como no setup.
 #   ANIME_IMAGE/ANIME_DIR    NAO vem do ambiente: o flavor anideck sobe pela
 #                            imagem publicada do provision.yaml e o `context` do
@@ -263,6 +270,65 @@ case "$PROJECT" in
 esac
 NAME_PREFIX_LANE="${PROJECT}-"
 
+# ---------------------------------------------------------------------------
+# Subnet da media_net: o compose aceita MEDIA_NET_SUBNET (IPAM explicito) e a
+# lane injeta uma /24 LIVRE medida no host — papel do engine, que aloca uma /24
+# por run. Sem subnet fixa o Docker sorteia um /20 (run 32: 192.168.48.0/20) e o
+# whitelist do transmission, gerado com `172.*`, barra o RPC com 403. O assert
+# do config resolvido exige EXATAMENTE esta subnet na media_net.
+# ---------------------------------------------------------------------------
+# Pool de teste: as /16 de 172.16 a 172.31 ficam DENTRO do `172.*` que o
+# whitelist do transmission usa (fora disso o RPC seria barrado por desenho) e
+# fora do pool automatico do Docker quando livre. Host com as 16 tomadas falha
+# nomeando em vez de sortear. Override: E2E_PROVISION_MEDIA_POOL=<a.b>[,<c.d>].
+if [ -n "${E2E_PROVISION_MEDIA_POOL:-}" ]; then
+  MEDIA_NET_POOLS="${E2E_PROVISION_MEDIA_POOL//,/ }"
+else
+  MEDIA_NET_POOLS=""
+  for _o in $(seq 16 31); do MEDIA_NET_POOLS="$MEDIA_NET_POOLS 172.$_o"; done
+fi
+for _pool in $MEDIA_NET_POOLS; do
+  case "$_pool" in
+    172.*) MEDIA_NET_POOL_LABEL="$MEDIA_NET_POOLS" ;;
+    *) echo "RECUSADO: E2E_PROVISION_MEDIA_POOL='$_pool' fora de 172.0.0.0/8 — o whitelist do transmission e' '172.*'" >&2; exit 2 ;;
+  esac
+done
+unset _o _pool
+# Subnets ja' ocupadas no host: uma /24 que colidisse com outra rede Docker
+# passaria no `config` e explodiria no `up` ("Pool overlaps"), entao a escolha
+# e' medida, nao sorteada.
+_USED_SUBNETS=$(docker network ls -q 2>/dev/null \
+  | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null \
+  | tr ' ' '\n' | sed '/^$/d' || true)
+MEDIA_SUBNET_LANE=$(python3 - "$MEDIA_NET_POOLS" "$_USED_SUBNETS" <<'PY'
+import ipaddress, sys
+pools = []
+for pool in sys.argv[1].split():
+    octets = pool.split(".")
+    if len(octets) != 2 or not all(o.isdigit() and 0 <= int(o) <= 255 for o in octets):
+        sys.exit(f"pool '{pool}' nao e' dois octetos (0-255)")
+    pools.append(pool)
+used = []
+for line in sys.argv[2].splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        used.append(ipaddress.ip_network(line, strict=False))
+    except ValueError:
+        continue  # subnet do host que nao parseia nao bloqueia a escolha
+for pool in pools:
+    for host in range(256):
+        cand = ipaddress.ip_network(f"{pool}.{host}.0/24")
+        if any(cand.overlaps(u) for u in used):
+            continue
+        print(f"{pool}.{host}.0/24")
+        sys.exit(0)
+sys.exit(f"nenhuma /24 livre nos pools {sys.argv[1].strip()}")
+PY
+) || { echo "FAIL - alocacao da subnet de teste nos pools $MEDIA_NET_POOL_LABEL falhou (motivo acima)" >&2; exit 1; }
+unset _USED_SUBNETS MEDIA_NET_POOL_LABEL
+
 free_port() {
   python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
 }
@@ -322,6 +388,7 @@ log "== E2E provision (dominio media-stack) em $RUN_DIR"
 log "  projeto=$PROJECT perfil=$E2E_FLAVOR stack=$STACK_FLAVOR vpn=$VPN_FLAVOR portas: nginx=$HTTP_PORT/$ALT_PORT media=$MEDIA_PORT_LANE"
 log "  fileset do manifesto: $PROFILE_FILES + docker-compose.nginx-conf.yml$([ "$VPN_FLAVOR" = "gluetun" ] && echo ' + vpn-gluetun/netns')"
 log "  nginx_base: $NGINX_BASE"
+log "  media_net: $MEDIA_SUBNET_LANE (/24 livre medido no host, injetada como MEDIA_NET_SUBNET)"
 log "  imagem do anideck: ${ANIME_IMAGE_LANE:-nenhuma (flavor sem app buildavel; nada de build de fonte)}"
 log "  disco livre em $TMP_PARENT: ${DISK_AVAIL_KB} KiB (piso ${MIN_DISK_KB} KiB)"
 log "  base: $ROOT (leitura; a copia e' o alvo de toda escrita)"
@@ -449,6 +516,7 @@ HUB_PROXY_FILE=$STACK_DIR/proxy.json
 HUB_EXECUTOR_NETWORK=${PROJECT}_media_net
 HUB_EXECUTOR_BOOTSTRAP_DIR=$RUN_DIR/bootstrap
 PROXY_SUBNET=10.99.0.0/24
+MEDIA_NET_SUBNET=$MEDIA_SUBNET_LANE
 TRANSMISSION_URL=$TRANSMISSION_URL_LANE
 TRANSMISSION_HOST=$TRANSMISSION_HOST_LANE
 VPN=$VPN_FLAVOR
@@ -703,6 +771,41 @@ PY
     [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
   fi
   unset _expected_svcs _svc_out _obs_svcs
+
+  # Subnet da media_net: o `config` resolvido tem de carregar EXATAMENTE a /24
+  # que a lane injetou (e nenhuma outra) — e' o que prova que o IPAM le
+  # MEDIA_NET_SUBNET em vez de o Docker sortear um /20. Asserção dupla: a subnet
+  # esperada presente e o conjunto sem subnet extra/divergente.
+  _media_out=$(python3 - "$RENDERED" "$MEDIA_SUBNET_LANE" "$PROJECT" <<'PY'
+import json, sys
+rendered, want, project = sys.argv[1:4]
+data = json.load(open(rendered))
+net = (data.get("networks") or {}).get("media_net") or {}
+cfg = ((net.get("ipam") or {}).get("config") or [])
+subnets = [c.get("subnet") for c in cfg if isinstance(c, dict) and c.get("subnet")]
+problems = []
+if not subnets:
+    problems.append(f"DIVERGE media_net sem subnet no render (esperado {want})")
+elif subnets != [want]:
+    problems.append(f"DIVERGE media_net subnet esperado {want} observado {' '.join(subnets)}")
+name = net.get("name") or ""
+if name != f"{project}_media_net":
+    problems.append(f"DIVERGE media_net nome esperado {project}_media_net observado {name or '?'}")
+print("MEDIA_NET=" + (" ".join(subnets) or "?"))
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+)
+  _mrc=$?
+  if [ "$_mrc" = "0" ]; then
+    ok "media_net com a subnet injetada ($MEDIA_SUBNET_LANE) e sem subnet extra"
+  else
+    fail "media_net nao carrega a subnet injetada ($MEDIA_SUBNET_LANE):"
+    printf '%s\n' "$_media_out" | grep '^DIVERGE' >&2 || true
+    [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
+  fi
+  unset _media_out _mrc
 
   # Image-only: a imagem resolvida do anideck tem de ser EXATAMENTE a do
   # manifesto e o render nao pode citar o checkout do host (nem como context de

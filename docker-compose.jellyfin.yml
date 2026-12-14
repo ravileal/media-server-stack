@@ -159,6 +159,13 @@ volumes:
 networks:
   media_net:
     driver: bridge
+    # Mesma subnet parametrizavel da base Plex (MEDIA_NET_SUBNET): este arquivo e'
+    # o fileset de BASE do flavor jellyfin, entao a decisao mora aqui tambem. Sem
+    # IPAM o Docker sorteia um /20 e o whitelist `172.*` do transmission barra o
+    # RPC com 403 (run 32).
+    ipam:
+      config:
+        - subnet: ${MEDIA_NET_SUBNET:-172.31.0.0/24}
   ingress:
     external: true
     name: ingress
