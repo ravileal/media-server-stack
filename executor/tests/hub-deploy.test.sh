@@ -1,0 +1,317 @@
+#!/bin/bash
+# Contract of hub-deploy.sh with fake docker/curl/systemctl/sqlite3:
+# gate defers on running work (exit 10) before touching docker, aborts on
+# drift (exit 11), snapshot writes DB + sha256 sidecar + state file.
+# Later phases (apply/rollback/fleet) extend this harness in the same pattern.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT="$HERE/../scripts/hub-deploy.sh"
+REPO_ROOT="$HERE/../.."
+FAILS=0; CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+check_rc() { # check_rc <expected> <label>
+  if [ "$RC" = "$1" ]; then ok "$2: exit $1"; else fail "$2: exit $RC (expected $1)"; fi
+}
+[ -x "$SCRIPT" ] || { printf 'FAIL - %s missing or not executable\n' "$SCRIPT"; exit 1; }
+
+STATE=$(mktemp -d "${TMPDIR:-/tmp}/hub-deploy-test.XXXXXX")
+trap 'rm -rf "$STATE"' EXIT
+mkdir -p "$STATE/bin" "$STATE/cases"
+export FAKE_STATE="$STATE"
+
+# ---------------- fakes ----------------
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+line="docker"; for a in "$@"; do line="$line $a"; done
+printf '%s\n' "$line" >>"$state/docker.log"
+printf '%s\n' "$line" >>"$state/events.log"
+cdata="${FAKE_CONTAINER_DATA_DIR:-$state/container-data}"
+fmt=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--format" ] || [ "$prev" = "-f" ]; then fmt="$a"; fi
+  prev="$a"
+done
+case " $* " in
+  *" image inspect "*)
+    ref="${!#}"
+    case "$ref" in
+      *new*) cat "$state/expected-id" 2>/dev/null || printf 'sha256:new\n' ;;
+      *prev*) cat "$state/prev-id" 2>/dev/null || printf 'sha256:prev\n' ;;
+      *) cat "$state/container-image" 2>/dev/null || printf 'sha256:prev\n' ;;
+    esac
+    ;;
+  *" exec "*)
+    if [ -e "$state/fail-exec" ]; then echo "fake docker: exec failed" >&2; exit 1; fi
+    last="${!#}"
+    case "$last" in
+      *"VACUUM INTO"*)
+        dest="${last#*VACUUM INTO \'}"; dest="${dest%\'}"
+        rel="${dest#/data}"
+        mkdir -p "$(dirname -- "$cdata$rel")"
+        printf 'fake-db-snapshot\n' >"$cdata$rel"
+        ;;
+    esac
+    ;;
+  *" inspect "*)
+    case "$fmt" in
+      *StartedAt*) cat "$state/started" 2>/dev/null || printf '2026-12-14T00:00:00.000000000Z\n' ;;
+      *RestartCount*) cat "$state/restarts" 2>/dev/null || printf '0\n' ;;
+      *Config.Image*) cat "$state/config-image" 2>/dev/null || printf 'nervature:prev\n' ;;
+      *".Image"*) cat "$state/container-image" 2>/dev/null || printf 'sha256:prev\n' ;;
+      *) printf 'sha256:unknown\n' ;;
+    esac
+    ;;
+  *" run "*)
+    if [ -e "$state/fail-run" ]; then echo "fake docker: run failed" >&2; exit 1; fi
+    case " $* " in
+      *"HUB_IMAGE=nervature:prev"*)
+        cat "$state/prev-id" 2>/dev/null || printf 'sha256:prev\n' >"$state/container-image"
+        cat "$state/prev-id" 2>/dev/null >"$state/container-image" || true
+        touch "$state/ready-restored"
+        ;;
+      *"nervature:new"*)
+        cat "$state/expected-id" 2>/dev/null >"$state/container-image" || true
+        ;;
+    esac
+    ;;
+  *" cp "*)
+    src="$2"; dst="$3"; rel="${dst#*:}"; rel="${rel#/data}"
+    mkdir -p "$cdata"
+    cp "$src" "$cdata/nervature.db"
+    ;;
+  *" stop "*) touch "$state/stopped" ;;
+esac
+exit 0
+EOF
+cat >"$STATE/bin/curl" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+line="curl"; for a in "$@"; do line="$line $a"; done
+printf '%s\n' "$line" >>"$state/curl.log"
+printf '%s\n' "$line" >>"$state/events.log"
+url="${!#}"
+case "$url" in
+  */status) cat "$state/status.json" ;;
+  */ready)
+    if [ -e "$state/ready-fail" ] && [ ! -e "$state/ready-restored" ]; then
+      printf '{"ready":false,"reason":"fake down"}\n'; exit 22
+    fi
+    printf '{"ready":true}\n'
+    ;;
+  */mesh/rollout) cat "$state/rollout.json" ;;
+  */mesh/release) printf '{"ok":true}\n' ;;
+  *) printf '{}\n' ;;
+esac
+exit 0
+EOF
+cat >"$STATE/bin/systemctl" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+line="systemctl"; for a in "$@"; do line="$line $a"; done
+printf '%s\n' "$line" >>"$state/systemctl.log"
+printf '%s\n' "$line" >>"$state/events.log"
+exit 0
+EOF
+cat >"$STATE/bin/sqlite3" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+line="sqlite3"; for a in "$@"; do line="$line $a"; done
+printf '%s\n' "$line" >>"$state/sqlite3.log"
+printf '%s\n' "$line" >>"$state/events.log"
+last="${!#}"
+case "$last" in
+  ".backup "*)
+    dest="${last#.backup }"
+    mkdir -p "$(dirname -- "$dest")"
+    printf 'fake-host-db\n' >"$dest"
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$STATE/bin/docker" "$STATE/bin/curl" "$STATE/bin/systemctl" "$STATE/bin/sqlite3"
+
+OUT="$STATE/out"; ERR="$STATE/err"; RC=0
+run_hub() {
+  # run_hub <VAR=val ...> -- <script args...>
+  : >"$STATE/docker.log"; : >"$STATE/curl.log"; : >"$STATE/systemctl.log"
+  : >"$STATE/sqlite3.log"; : >"$STATE/events.log"
+  set +e
+  (
+    unset EXPECT_IMAGE FAKE_CONTAINER_DATA_DIR FLEET_BASE_URL \
+      HUB_DEPLOY_URL HUB_DEPLOY_HOST_URL HUB_DEPLOY_PLEX_URL HUB_DEPLOY_ANIME2_URL \
+      HUB_DEPLOY_STATE_DIR HUB_DEPLOY_HOST_STATE_DIR HUB_DEPLOY_HOST_BINARY \
+      HUB_DEPLOY_HOST_RUN_SH HUB_DEPLOY_HOST_DB HUB_DEPLOY_HOST_UNIT \
+      HUB_DEPLOY_HOST_BACKUP_DIR HUB_DEPLOY_NEW_BINARY HUB_DEPLOY_EXPECT_IMAGE \
+      HUB_DEPLOY_PLEX_CONTAINER HUB_DEPLOY_PLEX_PROJECT HUB_DEPLOY_PLEX_STACK_DIR \
+      HUB_DEPLOY_PLEX_DATA_DIR HUB_DEPLOY_ANIME2_CONTAINER HUB_DEPLOY_ANIME2_PROJECT \
+      HUB_DEPLOY_ANIME2_STACK_DIR HUB_DEPLOY_ANIME2_DATA_DIR \
+      HUB_DEPLOY_CONTAINER HUB_DEPLOY_STACK_DIR HUB_DEPLOY_DATA_DIR \
+      HUB_DEPLOY_EXPECTED_STARTED_AT HUB_DEPLOY_EXPECTED_RESTARTS \
+      HUB_DEPLOY_EXPECTED_BINARY_SHA256 HUB_DEPLOY_LEADER_URL \
+      HUB_DEPLOY_READY_TRIES HUB_DEPLOY_READY_DELAY HUB_DEPLOY_INITIAL_DELAY
+    export FAKE_STATE="$STATE"
+    export PIPELINE_DOCKER="$STATE/bin/docker"
+    export PIPELINE_CURL="$STATE/bin/curl"
+    export HUB_DEPLOY_SYSTEMCTL="$STATE/bin/systemctl"
+    export HUB_DEPLOY_SQLITE3="$STATE/bin/sqlite3"
+    export HUB_DEPLOY_READY_TRIES="${HUB_DEPLOY_READY_TRIES:-3}"
+    export HUB_DEPLOY_READY_DELAY=0
+    export HUB_DEPLOY_INITIAL_DELAY=0
+    while [ "$1" != "--" ]; do export "$1"; shift; done
+    shift
+    bash "$SCRIPT" "$@"
+  ) >"$OUT" 2>"$ERR"
+  RC=$?
+  set -e
+}
+
+idle_status() {
+  cat >"$STATE/status.json" <<'JSON'
+{"hub":{"version":"1.0.0"},"stats":{"deliveries":{"pending":2}},"deliveries":{"delivering":0},"pipelines":[{"id":1,"status":"succeeded"}],"activities":[{"slug":"poll","status":"active","last_run":{"status":"succeeded"}}]}
+JSON
+}
+reset_fake() {
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped"
+  printf 'sha256:prev\n' >"$STATE/prev-id"
+  printf 'sha256:new\n' >"$STATE/expected-id"
+  printf 'sha256:prev\n' >"$STATE/container-image"
+  printf 'nervature:prev\n' >"$STATE/config-image"
+  printf '2026-12-14T00:00:00.000000000Z\n' >"$STATE/started"
+  printf '0\n' >"$STATE/restarts"
+  idle_status
+}
+
+contains() { # contains <file> <fixed-string> <label>
+  if grep -Fq -- "$2" "$1" 2>/dev/null; then ok "$3"; else fail "$3 (missing '$2' in $1)"; fi
+}
+not_contains() { # not_contains <file> <fixed-string> <label>
+  if grep -Fq -- "$2" "$1" 2>/dev/null; then fail "$3 (unexpected '$2' in $1)"; else ok "$3"; fi
+}
+log_empty() { # log_empty <file> <label>
+  if [ ! -s "$1" ]; then ok "$2"; else fail "$2 ($1 not empty)"; fi
+}
+sidecar_ok() { # sidecar_ok <dbfile> <label>
+  local f="$1" recorded actual
+  if [ ! -f "$f.sha256" ]; then fail "$2 (no sidecar for $f)"; return; fi
+  recorded="$(awk '{print $1}' "$f.sha256")"
+  actual="$(sha256sum -- "$f" | awk '{print $1}')"
+  if [ "$recorded" = "$actual" ] && [ -n "$recorded" ]; then ok "$2"; else fail "$2 (sidecar mismatch)"; fi
+}
+
+# ---- Task 4 static contract: compose hub carries the 90s stop ceiling ----
+COMPOSE="$REPO_ROOT/docker-compose.hub.yml"
+if grep -q '^    stop_grace_period: 90s$' "$COMPOSE"; then
+  ok "compose: hub service carries stop_grace_period 90s"
+else
+  fail "compose: stop_grace_period 90s missing"
+fi
+stop_line="$(grep -n 'stop_grace_period' "$COMPOSE" | head -1 | cut -d: -f1)"
+cmd_line="$(grep -n '^    command:' "$COMPOSE" | head -1 | cut -d: -f1)"
+if [ -n "$stop_line" ] && [ -n "$cmd_line" ] && [ "$stop_line" -lt "$cmd_line" ]; then
+  ok "compose: stop_grace_period sits inside the hub service (before its command)"
+else
+  fail "compose: stop_grace_period position (${stop_line:-none} vs command ${cmd_line:-none})"
+fi
+
+# ---- (a) pipeline running in /status -> gate exit 10, docker untouched ----
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"deliveries":{"delivering":1},"pipelines":[{"id":7,"status":"running"}],"activities":[]}
+JSON
+run_hub -- gate plex
+check_rc 10 "defer-pipeline"
+log_empty "$STATE/docker.log" "defer-pipeline: no docker call before the defer decision"
+contains "$STATE/curl.log" "/status" "defer-pipeline: gate read /status"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"deliveries":{},"pipelines":[{"id":7,"status":"queued"}],"activities":[{"slug":"poll","status":"active","last_run":{"status":"running"}}]}
+JSON
+run_hub -- gate anime2
+check_rc 10 "defer-activity"
+log_empty "$STATE/docker.log" "defer-activity: no docker call before the defer decision"
+
+# ---- happy gate: idle /status, no expected fingerprint ----
+reset_fake
+run_hub -- gate plex
+check_rc 0 "gate-idle"
+contains "$STATE/docker.log" "inspect" "gate-idle: container fingerprinted via inspect"
+
+# ---- (b) drift: StartedAt diverges from expected -> exit 11, read-only ----
+reset_fake
+run_hub HUB_DEPLOY_EXPECTED_STARTED_AT="2030-01-01T00:00:00.000000000Z" -- gate anime2
+check_rc 11 "drift-startedat"
+contains "$STATE/docker.log" "inspect" "drift-startedat: fingerprint read via inspect"
+if grep -Eq 'docker (run|exec|cp|stop) ' "$STATE/docker.log"; then
+  fail "drift-startedat: mutating docker command recorded"
+else
+  ok "drift-startedat: no mutating docker command"
+fi
+log_empty "$STATE/systemctl.log" "drift-startedat: systemctl untouched"
+
+# ---- (b2) drift on host: binary sha256 diverges -> exit 11 ----
+reset_fake
+W="$STATE/cases/drifthost"; mkdir -p "$W/hoststate"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+printf '#!/bin/sh\nexec nervature-bin a1 a2\n' >"$W/hoststate/run.sh"
+printf 'db\n' >"$W/hoststate/nervature.db"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECTED_BINARY_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  -- gate host
+check_rc 11 "drift-host-binary"
+log_empty "$STATE/systemctl.log" "drift-host-binary: systemctl untouched"
+log_empty "$STATE/sqlite3.log" "drift-host-binary: sqlite3 untouched"
+
+# ---- (c-lite) snapshot container: VACUUM INTO + sidecar + state ----
+reset_fake
+W="$STATE/cases/snapc"; mkdir -p "$W/data/backups" "$W/state"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- snapshot plex
+check_rc 0 "snapshot-container"
+snap="$(ls "$W"/data/backups/hub-deploy-plex-*.db 2>/dev/null | head -1)"
+if [ -n "$snap" ] && [ -f "$snap" ]; then ok "snapshot-container: backup file created in data dir"; else fail "snapshot-container: backup file missing"; snap="$W/data/backups/none.db"; fi
+sidecar_ok "$snap" "snapshot-container: .sha256 sidecar matches backup"
+contains "$STATE/docker.log" "VACUUM INTO" "snapshot-container: VACUUM INTO via docker exec"
+contains "$W/state/plex.state" "PREV_REF=nervature:prev" "snapshot-container: previous image ref retained in state"
+contains "$W/state/plex.state" "EXPECTED_STARTED_AT=2026-12-14T00:00:00.000000000Z" "snapshot-container: drift fingerprint retained in state"
+not_contains "$STATE/docker.log" "docker run" "snapshot-container: no swap during snapshot"
+
+# ---- snapshot host: sqlite3 .backup + sidecar + retained previous binary ----
+reset_fake
+W="$STATE/cases/snaph"; mkdir -p "$W/hoststate" "$W/state"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+# run.sh carries 18 argv tokens after the binary in the live host install;
+# here it is a marker file the deploy must never rewrite or print.
+printf '#!/bin/sh\n# argv-marker-do-not-print\nexec "$STATE/nervature-bin" --port 8097 --db "$STATE/nervature.db" --stream-journal-path "$STATE/stream-journal.jsonl" --config "$STATE/events.json" --mesh-name host-hub --mesh-namespace host --mesh-token "$TOK" --mesh-public-url http://172.23.0.1:8097 --mesh-registry "$STATE/mesh-registry.json" --nginx-host-mode --docker-socket /var/run/docker.sock --executor-scripts /x/scripts --executor-stack-dir /x/stack\n' >"$W/hoststate/run.sh"
+cp "$W/hoststate/run.sh" "$W/run.sh.before"
+printf 'db\n' >"$W/hoststate/nervature.db"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- snapshot host
+check_rc 0 "snapshot-host"
+snap="$(ls "$W"/backups/hub-deploy-host-*.db 2>/dev/null | head -1)"
+if [ -n "$snap" ] && [ -f "$snap" ]; then ok "snapshot-host: .backup file created"; else fail "snapshot-host: .backup file missing"; snap="$W/backups/none.db"; fi
+sidecar_ok "$snap" "snapshot-host: .sha256 sidecar matches backup"
+contains "$STATE/sqlite3.log" ".backup" "snapshot-host: sqlite3 .backup used"
+if [ -f "$W/state/host.prev-bin" ] && grep -Fq "old-binary" "$W/state/host.prev-bin"; then
+  ok "snapshot-host: previous binary retained"
+else
+  fail "snapshot-host: previous binary not retained"
+fi
+if cmp -s "$W/run.sh.before" "$W/hoststate/run.sh"; then ok "snapshot-host: run.sh untouched by snapshot"; else fail "snapshot-host: run.sh changed"; fi
+contains "$W/state/host.state" "RUN_SH_SHA=" "snapshot-host: run.sh fingerprint retained (non-empty checked below)"
+if grep -q '^RUN_SH_SHA=[0-9a-f]\{64\}$' "$W/state/host.state"; then ok "snapshot-host: RUN_SH_SHA is a sha256"; else fail "snapshot-host: RUN_SH_SHA malformed"; fi
+not_contains "$ERR" "argv-marker-do-not-print" "snapshot-host: run.sh content never printed"
+
+printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
+[ "$FAILS" -eq 0 ] || exit 1
