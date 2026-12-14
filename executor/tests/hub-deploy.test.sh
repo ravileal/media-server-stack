@@ -1,8 +1,10 @@
 #!/bin/bash
 # Contract of hub-deploy.sh with fake docker/curl/systemctl/sqlite3:
 # gate defers on running work (exit 10) before touching docker, aborts on
-# drift (exit 11), snapshot writes DB + sha256 sidecar + state file.
-# Later phases (apply/rollback/fleet) extend this harness in the same pattern.
+# drift (exit 11), snapshot writes DB + sha256 sidecar + state file, a clean
+# apply runs gate->snapshot->swap->/ready, a red after-gate rolls back
+# (exit 12) and a divergent snapshot sha256 refuses the restore (exit 13).
+# The host path proves run.sh stays byte-identical across the swap.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$HERE/../scripts/hub-deploy.sh"
@@ -312,6 +314,126 @@ if cmp -s "$W/run.sh.before" "$W/hoststate/run.sh"; then ok "snapshot-host: run.
 contains "$W/state/host.state" "RUN_SH_SHA=" "snapshot-host: run.sh fingerprint retained (non-empty checked below)"
 if grep -q '^RUN_SH_SHA=[0-9a-f]\{64\}$' "$W/state/host.state"; then ok "snapshot-host: RUN_SH_SHA is a sha256"; else fail "snapshot-host: RUN_SH_SHA malformed"; fi
 not_contains "$ERR" "argv-marker-do-not-print" "snapshot-host: run.sh content never printed"
+
+# ---- apply deferred: running work propagates exit 10 before snapshot ----
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"deliveries":{},"pipelines":[{"id":9,"status":"running"}],"activities":[]}
+JSON
+W="$STATE/cases/applydefer"; mkdir -p "$W/state"
+run_hub \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 10 "apply-defer"
+log_empty "$STATE/docker.log" "apply-defer: no docker call (no snapshot, no swap)"
+if [ ! -e "$W/state/plex.state" ]; then ok "apply-defer: no state/snapshot written"; else fail "apply-defer: state written despite defer"; fi
+
+line_of() { grep -nF -- "$2" "$1" 2>/dev/null | head -1 | cut -d: -f1; }
+
+# ---- (c) clean swap: gate -> snapshot -> swap -> /ready, exit 0 ----
+reset_fake
+W="$STATE/cases/applyclean"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 0 "apply-clean"
+if [ "$(cat "$STATE/container-image")" = "sha256:new" ]; then ok "apply-clean: container runs the new image id"; else fail "apply-clean: container-image is $(cat "$STATE/container-image")"; fi
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:new" "apply-clean: sibling recreate pins the new image"
+snap="$(ls "$W"/data/backups/hub-deploy-plex-*.db 2>/dev/null | head -1)"
+if [ -n "$snap" ] && [ -f "$snap" ]; then ok "apply-clean: snapshot taken before swap"; else fail "apply-clean: snapshot missing"; snap="$W/data/backups/none.db"; fi
+sidecar_ok "$snap" "apply-clean: snapshot sidecar matches"
+g1="$(line_of "$ERR" "phase gate:")"; g2="$(line_of "$ERR" "phase snapshot:")"
+g3="$(line_of "$ERR" "phase swap:")"; g4="$(line_of "$ERR" "phase ready:")"
+if [ -n "$g1" ] && [ -n "$g2" ] && [ -n "$g3" ] && [ -n "$g4" ] && [ "$g1" -lt "$g2" ] && [ "$g2" -lt "$g3" ] && [ "$g3" -lt "$g4" ]; then
+  ok "apply-clean: stderr phases in order gate<snapshot<swap<ready"
+else
+  fail "apply-clean: phase order ($g1,$g2,$g3,$g4)"
+fi
+e1="$(line_of "$STATE/events.log" "/status")"; e2="$(line_of "$STATE/events.log" "VACUUM INTO")"
+e3="$(line_of "$STATE/events.log" "docker run")"; e4="$(line_of "$STATE/events.log" "/ready")"
+if [ -n "$e1" ] && [ -n "$e2" ] && [ -n "$e3" ] && [ -n "$e4" ] && [ "$e1" -lt "$e2" ] && [ "$e2" -lt "$e3" ] && [ "$e3" -lt "$e4" ]; then
+  ok "apply-clean: events in order status<snapshot<recreate<ready"
+else
+  fail "apply-clean: event order ($e1,$e2,$e3,$e4)"
+fi
+not_contains "$ERR" "rolled back" "apply-clean: no rollback on the happy path"
+if [ ! -s "$OUT" ]; then ok "apply-clean: stdout stays empty (reserved)"; else fail "apply-clean: stdout not empty"; fi
+
+# ---- (d) /ready never 200: rollback restores snapshot+prev, exit 12 ----
+reset_fake
+touch "$STATE/ready-fail"
+W="$STATE/cases/applyrollback"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  -- apply plex
+check_rc 12 "apply-rollback"
+contains "$STATE/docker.log" "docker cp " "apply-rollback: snapshot copied back into the container"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:prev" "apply-rollback: previous image ref restored via sibling"
+contains "$ERR" "rolled back" "apply-rollback: rollback reported on stderr"
+if [ -f "$W/data/nervature.db" ] && grep -Fq "fake-db-snapshot" "$W/data/nervature.db"; then
+  ok "apply-rollback: DB file restored from the snapshot"
+else
+  fail "apply-rollback: restored DB missing or wrong content"
+fi
+if [ "$(cat "$STATE/container-image")" = "sha256:prev" ]; then ok "apply-rollback: container back on the previous image id"; else fail "apply-rollback: container-image is $(cat "$STATE/container-image")"; fi
+
+# ---- (e) divergent snapshot sha256 at restore -> exit 13, nothing restored ----
+reset_fake
+W="$STATE/cases/rollbackbad"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- snapshot plex
+check_rc 0 "rollback-bad: snapshot setup"
+snap="$(ls "$W"/data/backups/hub-deploy-plex-*.db 2>/dev/null | head -1)"
+printf 'corrupted\n' >>"$snap"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- rollback plex
+check_rc 13 "rollback-bad"
+contains "$ERR" "snapshot sha256 mismatch" "rollback-bad: mismatch reported"
+log_empty "$STATE/docker.log" "rollback-bad: no docker restore command after mismatch"
+log_empty "$STATE/systemctl.log" "rollback-bad: systemctl untouched after mismatch"
+
+# ---- (f) host apply: atomic swap, systemctl restart, run.sh byte-identical ----
+reset_fake
+W="$STATE/cases/hostapply"; mkdir -p "$W/hoststate" "$W/state"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+printf '#!/bin/sh\n# argv-marker-do-not-print\nexec "$STATE/nervature-bin" --port 8097 --db "$STATE/nervature.db" --stream-journal-path "$STATE/stream-journal.jsonl" --config "$STATE/events.json" --mesh-name host-hub --mesh-namespace host --mesh-token "$TOK" --mesh-public-url http://172.23.0.1:8097 --mesh-registry "$STATE/mesh-registry.json" --nginx-host-mode --docker-socket /var/run/docker.sock --executor-scripts /x/scripts --executor-stack-dir /x/stack\n' >"$W/hoststate/run.sh"
+cp "$W/hoststate/run.sh" "$W/run.sh.before"
+printf 'db\n' >"$W/hoststate/nervature.db"
+printf 'new-binary\n' >"$W/nervature-bin.new"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  -- apply host
+check_rc 0 "host-apply"
+if cmp -s "$W/run.sh.before" "$W/hoststate/run.sh"; then ok "host-apply: run.sh byte-identical before/after (argv preserved, never regenerated)"; else fail "host-apply: run.sh changed"; fi
+if grep -Fq "new-binary" "$W/hoststate/nervature-bin"; then ok "host-apply: live binary is the new one"; else fail "host-apply: live binary not swapped"; fi
+if grep -Fq "old-binary" "$W/state/host.prev-bin"; then ok "host-apply: previous binary retained for rollback"; else fail "host-apply: previous binary missing"; fi
+contains "$STATE/systemctl.log" "restart nervature.service" "host-apply: systemctl --user restart issued"
+contains "$STATE/sqlite3.log" ".backup" "host-apply: host snapshot via sqlite3 .backup"
+log_empty "$STATE/docker.log" "host-apply: docker untouched on the host path"
+if grep -Fq "argv-marker-do-not-print" "$ERR" "$OUT"; then fail "host-apply: run.sh content leaked to output"; else ok "host-apply: run.sh content never printed"; fi
+snap="$(ls "$W"/backups/hub-deploy-host-*.db 2>/dev/null | head -1)"
+sidecar_ok "$snap" "host-apply: snapshot sidecar matches"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

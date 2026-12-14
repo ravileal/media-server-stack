@@ -76,6 +76,9 @@
 #   HUB_DEPLOY_EXPECTED_STARTED_AT / _EXPECTED_RESTARTS /
 #   HUB_DEPLOY_EXPECTED_BINARY_SHA256  expected drift fingerprint (gate)
 #   HUB_DEPLOY_HTTP_TIMEOUT (default 5)
+#   HUB_DEPLOY_SIBLING_DELAY (default 3) stagger inside the detached sibling
+#   HUB_DEPLOY_READY_TRIES (default 30) / _READY_DELAY (default 2) /
+#   HUB_DEPLOY_INITIAL_DELAY (default 5) after-gate /ready polling
 #   HUB_DEPLOY_LEADER_URL  (default http://127.0.0.1:8097) fleet leader hub
 #   HUB_DEPLOY_MESH_TOKEN / HUB_DEPLOY_MESH_TOKEN_FILE
 #                         mesh token for PUT /mesh/release (header
@@ -91,6 +94,10 @@
 #   11  drift: fingerprint diverges from the expected snapshot, or (fleet)
 #       a node already drifts from the current desired version; nothing
 #       was touched (fleet: no publish, no apply)
+#   12  after-gate went red and the rollback restored the previous
+#       reference + snapshot (standalone `rollback`: previous version
+#       restored and ready)
+#   13  rollback failed; manual recovery needed, report on stderr
 #   64  invalid invocation (unknown phase/instance, missing argument or
 #       required env); nothing was touched
 #
@@ -394,8 +401,8 @@ gate_instance() { # gate_instance <instance> — 0 idle, 10 deferred, 11 drift, 
     log "gate: cannot fingerprint $INST"
     return 1
   }
-  drift_check
-  rc=$?
+  rc=0
+  drift_check || rc=$?
   if [ "$rc" -eq 11 ]; then
     log "gate: drift abort on $INST; nothing touched"
     return 11
@@ -480,6 +487,278 @@ snapshot_instance() { # snapshot_instance <instance> — DB backup + sidecar + s
   return 0
 }
 
+valid_ref() { # valid_ref <image-ref> — safe to embed in the sibling command
+  case "${1:-}" in
+    ''|-*) return 1 ;;
+    *[!A-Za-z0-9._/:@-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+sibling_up() { # sibling_up <image-ref|empty> — detached recreate of the hub service
+  local ref="$1" cmd="" file_args="" f
+  local -a _files=()
+  IFS=':' read -r -a _files <<<"$FILES_CHAIN"
+  for f in "${_files[@]}"; do
+    [ -n "$f" ] || continue
+    file_args="$file_args -f $f"
+  done
+  cmd="sleep ${HUB_DEPLOY_SIBLING_DELAY:-3}; "
+  if [ -n "$ref" ]; then
+    cmd+="HUB_IMAGE=$ref "
+  fi
+  cmd+="docker compose -p $PROJECT --project-directory $STACK_DIR --env-file $STACK_DIR/.env$file_args up -d --no-deps --force-recreate $CONTAINER_SERVICE"
+  local -a run_args=(run -d --rm --entrypoint sh)
+  if [ -n "$ref" ]; then
+    run_args+=(-e "HUB_IMAGE=$ref")
+  fi
+  run_args+=(-v /var/run/docker.sock:/var/run/docker.sock
+    -v "$STACK_DIR:$STACK_DIR" -w "$STACK_DIR" docker:27-cli -c "$cmd")
+  "$DOCKER" "${run_args[@]}" >/dev/null || return 1
+  return 0
+}
+
+swap_container() { # swap_container — schedule the sibling recreate; 0 scheduled, 1 not touched, 64 bad ref
+  local desired="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+  if [ -n "$desired" ] && ! valid_ref "$desired"; then
+    log "swap: invalid expected image ref: $desired"
+    return 64
+  fi
+  sibling_up "$desired" || {
+    log "swap: could not schedule the hub recreate sibling"
+    return 1
+  }
+  log "swap: hub recreate scheduled (project $PROJECT, expected image ${desired:-from-stack-env})"
+  return 0
+}
+
+swap_host() { # swap_host — atomic binary swap + restart; 0 ok, 1 untouched, 2 touched (needs rollback), 64 nothing touched
+  local new_bin="${HUB_DEPLOY_NEW_BINARY:-}"
+  [ -n "$new_bin" ] && [ -f "$new_bin" ] || {
+    log "swap: HUB_DEPLOY_NEW_BINARY missing or not a file; nothing touched"
+    return 64
+  }
+  ST_DESIRED_BINARY_SHA="$(sha256_of "$new_bin")" || return 1
+  write_state || return 1
+  local dir tmp
+  dir="$(dirname -- "$HOST_BINARY")"
+  tmp="$(mktemp "$dir/.nervature-bin.new.XXXXXX")" || return 1
+  if ! cp -- "$new_bin" "$tmp"; then
+    rm -f "$tmp"
+    log "swap: cannot stage new binary next to $HOST_BINARY; nothing touched"
+    return 1
+  fi
+  chmod 0755 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! mv -- "$tmp" "$HOST_BINARY"; then
+    rm -f "$tmp"
+    log "swap: atomic mv of the new binary failed; nothing touched"
+    return 1
+  fi
+  # From here on the live binary is the new one: failures face the after-gate
+  # and roll back. run.sh is only ever read (sha256), never rewritten.
+  if [ -n "$ST_RUN_SH_SHA" ] && [ -f "$HOST_RUN_SH" ]; then
+    local now_run=""
+    now_run="$(sha256_of "$HOST_RUN_SH" 2>/dev/null || true)"
+    if [ "$now_run" != "$ST_RUN_SH_SHA" ]; then
+      log "swap: run.sh changed during the swap (sha256 mismatch); rolling back"
+      return 2
+    fi
+  fi
+  "$SYSTEMCTL" --user restart "$HOST_UNIT" || {
+    log "swap: systemctl --user restart $HOST_UNIT failed; rolling back"
+    return 2
+  }
+  return 0
+}
+
+wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 ok, 1 never
+  local mode="$1"
+  local tries="${HUB_DEPLOY_READY_TRIES:-30}"
+  local delay="${HUB_DEPLOY_READY_DELAY:-2}"
+  local initial="${HUB_DEPLOY_INITIAL_DELAY:-5}"
+  local expected_id="" desired_ref=""
+  if [ "$KIND" = "container" ] && [ "$mode" = "new" ]; then
+    desired_ref="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+    if [ -n "$desired_ref" ]; then
+      expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired_ref" 2>/dev/null || true)"
+      if [ -z "$expected_id" ]; then
+        log "ready: cannot resolve expected image $desired_ref to an id"
+      fi
+    else
+      log "ready: no expected image configured; identity gate limited to /ready"
+    fi
+  fi
+  if [ "$KIND" = "container" ] && [ "$mode" = "prev" ]; then
+    expected_id="$ST_PREV_IMAGE_ID"
+  fi
+  if [ "${initial:-0}" != "0" ]; then
+    sleep "$initial" || true
+  fi
+  local i ready_ok id_ok actual live_sha
+  for i in $(seq 1 "$tries"); do
+    ready_ok=0
+    id_ok=0
+    if "$CURL" -fsS --max-time 3 "$BASE_URL/ready" >/dev/null 2>&1; then
+      ready_ok=1
+    fi
+    if [ "$KIND" = "host" ]; then
+      live_sha="$(sha256_of "$HOST_BINARY" 2>/dev/null || true)"
+      if [ "$mode" = "new" ]; then
+        if [ -n "$ST_DESIRED_BINARY_SHA" ] && [ "$live_sha" = "$ST_DESIRED_BINARY_SHA" ]; then
+          id_ok=1
+        fi
+      elif [ -n "$ST_PREV_BINARY_SHA" ] && [ "$live_sha" = "$ST_PREV_BINARY_SHA" ]; then
+        id_ok=1
+      fi
+    else
+      if [ -z "$expected_id" ]; then
+        id_ok=1
+      else
+        actual="$("$DOCKER" inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
+        if [ -n "$actual" ] && [ "$actual" = "$expected_id" ]; then
+          id_ok=1
+        fi
+      fi
+    fi
+    if [ "$ready_ok" -eq 1 ] && [ "$id_ok" -eq 1 ]; then
+      log "ready: $INST ready and identity ok ($mode, try $i/$tries)"
+      return 0
+    fi
+    sleep "$delay" || true
+  done
+  log "ready: $INST not ready or identity mismatch after $tries tries (mode $mode)"
+  return 1
+}
+
+rollback_instance() { # rollback_instance <instance> — 0 restored, 1 failed, 64 bad instance
+  local inst="$1"
+  instance_config "$inst" || return 64
+  load_state
+  log "phase rollback: instance=$INST"
+  if [ -z "$ST_SNAPSHOT_DB" ]; then
+    log "rollback: no snapshot recorded for $INST; cannot restore"
+    return 1
+  fi
+  # The snapshot hash is verified BEFORE any mutating command: a divergent
+  # snapshot means refusing to touch the running instance at all.
+  if ! verify_snapshot "$ST_SNAPSHOT_DB" "$ST_SNAPSHOT_SHA"; then
+    log "rollback: snapshot sha256 mismatch ($ST_SNAPSHOT_DB); refusing to restore anything"
+    return 1
+  fi
+  log "rollback: snapshot sha256 verified: $ST_SNAPSHOT_DB"
+  if [ "$KIND" = "host" ]; then
+    local prev_bin="$STATE_DIR/$INST.prev-bin"
+    [ -f "$prev_bin" ] || {
+      log "rollback: previous binary was not retained ($prev_bin)"
+      return 1
+    }
+    "$SYSTEMCTL" --user stop "$HOST_UNIT" || {
+      log "rollback: systemctl --user stop $HOST_UNIT failed"
+      return 1
+    }
+    local dir tmp
+    dir="$(dirname -- "$HOST_BINARY")"
+    tmp="$(mktemp "$dir/.nervature-bin.rollback.XXXXXX")" || return 1
+    if ! cp -- "$prev_bin" "$tmp" || ! chmod 0755 "$tmp" || ! mv -- "$tmp" "$HOST_BINARY"; then
+      rm -f "$tmp"
+      log "rollback: cannot restore the previous binary"
+      return 1
+    fi
+    tmp="$(mktemp "$(dirname -- "$HOST_DB")/.nervature-db.rollback.XXXXXX")" || return 1
+    if ! cp -- "$ST_SNAPSHOT_DB" "$tmp" || ! mv -- "$tmp" "$HOST_DB"; then
+      rm -f "$tmp"
+      log "rollback: cannot restore the snapshot DB over $HOST_DB"
+      return 1
+    fi
+    "$SYSTEMCTL" --user start "$HOST_UNIT" || {
+      log "rollback: systemctl --user start $HOST_UNIT failed"
+      return 1
+    }
+    wait_ready prev || {
+      log "rollback: previous version did not become ready on $INST"
+      return 1
+    }
+  else
+    "$DOCKER" stop "$CONTAINER" >/dev/null || {
+      log "rollback: docker stop $CONTAINER failed"
+      return 1
+    }
+    "$DOCKER" cp "$ST_SNAPSHOT_DB" "$CONTAINER:$CONTAINER_DB" || {
+      log "rollback: docker cp of the snapshot into $CONTAINER failed"
+      return 1
+    }
+    local prev_ref="${ST_PREV_REF:-$ST_PREV_IMAGE_ID}"
+    if [ -n "$prev_ref" ] && ! valid_ref "$prev_ref"; then
+      prev_ref="$ST_PREV_IMAGE_ID"
+    fi
+    sibling_up "$prev_ref" || {
+      log "rollback: cannot schedule the recreate on the previous ref (${prev_ref:-none})"
+      return 1
+    }
+    wait_ready prev || {
+      log "rollback: previous version did not become ready on $INST"
+      return 1
+    }
+  fi
+  log "rollback: $INST restored to the previous reference and snapshot"
+  return 0
+}
+
+apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> after-gate (rollback on red)
+  local inst="$1" rc=0
+  gate_instance "$inst" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  rc=0
+  snapshot_instance "$inst" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    log "apply: snapshot failed on $INST; nothing swapped"
+    return 1
+  fi
+  # Drift recheck in the snapshot->swap window: another actor recreating
+  # the instance between the two phases aborts before we touch anything.
+  instance_config "$inst" || return 64
+  load_state
+  current_fingerprint || {
+    log "apply: cannot fingerprint $INST after snapshot"
+    return 1
+  }
+  rc=0
+  drift_check || rc=$?
+  if [ "$rc" -eq 11 ]; then
+    log "apply: drift after snapshot on $INST; aborting before swap"
+    return 11
+  fi
+  [ "$rc" -eq 0 ] || return 1
+  log "phase swap: instance=$INST"
+  rc=0
+  if [ "$KIND" = "host" ]; then
+    swap_host || rc=$?
+  else
+    swap_container || rc=$?
+  fi
+  if [ "$rc" -eq 64 ]; then
+    return 64
+  fi
+  if [ "$rc" -eq 1 ]; then
+    log "apply: swap of $INST failed before anything changed"
+    return 1
+  fi
+  # rc 0: swapped cleanly. rc 2: swapped but restart/run.sh check failed.
+  # Both face the same after-gate, which rolls back when red.
+  log "phase ready: instance=$INST"
+  if wait_ready new; then
+    log "apply: $INST swapped and ready"
+    return 0
+  fi
+  log "apply: after-gate red on $INST; rolling back"
+  if rollback_instance "$inst"; then
+    log "apply: $INST rolled back to the previous version"
+    return 12
+  fi
+  log "apply: ROLLBACK FAILED on $INST; manual recovery needed (see state $STATE_FILE)"
+  return 13
+}
+
 usage() {
   {
     printf '%s\n' "usage: hub-deploy.sh <gate|snapshot|apply|rollback|fleet> ..."
@@ -492,18 +771,32 @@ usage() {
 }
 
 main() {
-  local phase="${1:-}" arg="${2:-}"
+  local phase="${1:-}" arg="${2:-}" rc=0
   case "$phase" in
     gate)
       [ -n "$arg" ] || { usage; return 64; }
-      gate_instance "$arg"
+      gate_instance "$arg" || rc=$?
       ;;
     snapshot)
       [ -n "$arg" ] || { usage; return 64; }
-      snapshot_instance "$arg"
+      snapshot_instance "$arg" || rc=$?
       ;;
-    apply|rollback|fleet)
-      log "phase $phase is not implemented in this build yet"
+    apply)
+      [ -n "$arg" ] || { usage; return 64; }
+      apply_instance "$arg" || rc=$?
+      ;;
+    rollback)
+      [ -n "$arg" ] || { usage; return 64; }
+      rollback_instance "$arg" || rc=$?
+      # Standalone rollback mirrors the apply codes: 12 restored, 13 failed.
+      if [ "$rc" -eq 0 ]; then
+        rc=12
+      elif [ "$rc" -ne 64 ]; then
+        rc=13
+      fi
+      ;;
+    fleet)
+      log "phase fleet is not implemented in this build yet"
       return 64
       ;;
     *)
@@ -511,6 +804,7 @@ main() {
       return 64
       ;;
   esac
+  return "$rc"
 }
 
-main "$@"
+main "$@" || exit $?
