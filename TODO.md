@@ -644,3 +644,22 @@ PPM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-profiles.m
 
 HD-D1. [done] Tetos vivos aplicados com backup `*.bak-smooth-20261214T105605Z`: `stop_grace_period: 90s` nos composes hub vivos (plex+anime2, `docker compose config` OK), `HUB_IMAGE=nervature:local-3e5d495` nos dois `.env` (anime2 via sibling root), `hub-deploy.sh` copiado para `/opt/stacks/{anime2,plex}/executor/scripts/` (sha identico ao repo). Gates vivos: host `hub-deploy.sh gate host` exit 0 (idle, contagens exatas); containers `/ready` 200 + `/status` com `pipelines`/`activity_runs` por IP apos a troca (gate por nome DNS do host falha fechado `cannot read` — o script roda no contexto executor, onde resolve). Rotas pos-deploy: nerv/anime/couple 200, transmission 301, couple `/health` ok. Sem push.
 HD-D2. [done] Dogfood do `hub-deploy apply` nas 3 instancias (2026-12-14, imagem `nervature:local-974e0a4`): anime2, plex e host com exit 0 (gate idle por contagens exatas -> snapshot do script com .sha256 -> swap -> `/ready`+identidade). Notas operacionais: (1) rodar do host exige `HUB_DEPLOY_<INST>_URL=http://<IP:porta>` (DNS de servico so resolve na rede do executor) e dirs `hub-data/backups` gravaveis pelo usuario do script (no vivo ficaram 0777 via sibling root — follow-up: sidecar do snapshot escrito dentro do exec do container, para rodar sem chmod); (2) o apply nao edita `.env` — `HUB_IMAGE` vivo foi atualizado manualmente nas duas stacks para a tag nova persistir. Sem push nesta nota (push do codigo em HD-D1).
+
+# Frente retire-provision-shells (branch `feat/retire-provision-shells`, worktree `.worktrees/media-retire-shells`)
+
+RS1. [done] Spec `docs/superpowers/specs/2026-12-13-retire-provision-shells.md`.
+   - [x] Step 1 (done): deletar provision/verify shell + testes dedicados.
+     Baseline antes: provision-yaml 63/0, provision-e2e 109/0, pipeline-sync-stack 8/0,
+     pipeline-sync-local 16/0, pipeline-writable-root 19/0.
+     Saíram via `git rm`: `pipeline-provision-stack.sh`, `pipeline-verify-stack.sh` + 13 testes
+     (11 `pipeline-provision-*`, `pipeline-verify-stack`, `pipeline-verify-local`).
+   - [x] Step 2 (done): limpar referências vivas (CI/runner) sem reescrever histórico.
+     `scripts/ci-local.sh` não enumera as suítes (sem mudança); `pipeline-writable-root.test.sh`
+     ficou só com a metade de sync (provision saiu; 7/0). Referências vivas restantes: zero —
+     sobraram pontos históricos (TODO antigo, `setup.sh:20`, spec nginx-port-80).
+   - [x] Step 3 (done): contratos verdes restantes, commit explícito, report.
+     Depois: provision-yaml 63/0, provision-e2e 109/0, pipeline-sync-stack 8/0,
+     pipeline-sync-local 16/0, pipeline-writable-root 7/0, `bash -n` limpo e
+     `git diff --check` sem saída. 16 paths no commit (15 deleções + o teste de sync).
+     Sem push/merge/deploy.
+   - BAN-LIST: push/merge/publish/deploy, nervature, setup.sh, pipeline-sync-stack.sh, `/opt/stacks`, imagens `hub-executor:*`, subagents.
