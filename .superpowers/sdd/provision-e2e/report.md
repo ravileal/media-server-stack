@@ -111,3 +111,50 @@ lane declara no output que parou no config-only.
   `.env` para o `config` — nenhum build acontece no modo provado.
 - Nada de push/merge/publish/deploy; `setup.sh`, nervature e imagens
   `hub-executor:*` intocados (`git diff --stat` só nos paths do contrato).
+
+## Fix round 1 (review)
+
+1. Critical: `TMPDIR`/`E2E_PROVISION_TMP` sem recusa para `/opt/stacks`/`anime2` — `mktemp` escreveria ali antes do teardown. Validar o pai resolvido antes de criar o temp.
+2. Important: lane deriva `LAN_DOMAIN_SUFFIX` do projeto descartável; o contrato (espelhar o engine) exige `""` explícito.
+3. Important: parser de binds só imprime a contagem observada; pinar a lista esperada (17 binds com tipos) e falhar nomeando divergência.
+
+## Fix round 1 — o que mudou e o medido
+
+1. **Guarda do pai do temp (Critical).** O pai efetivo (`E2E_PROVISION_TMP`,
+   senão `TMPDIR`, senão `/tmp`) é canonicalizado com `realpath -m` (fallback
+   `os.path.realpath`) e recusado com exit 2 se resolvido para `/opt/stacks`
+   ou qualquer nível abaixo — antes de qualquer `mktemp`, disco ou cópia. O
+   contrato cobre os três caminhos (`E2E_PROVISION_TMP=/opt/stacks/anime2`,
+   via `..`, e `TMPDIR=/opt/stacks/anime2`), todos exit 2 nomeando a recusa e
+   com a contagem de `pe2e-run.*` em `/opt/stacks/anime2` inalterada
+   (antes/depois iguais). RED pré-fix medido sem tocar produção: com o pai
+   sendo um symlink em `/tmp` apontando para um alvo de teste, a lane antiga
+   criava o temp sob ele e saía 0 — a guarda nova fecha essa classe (o
+   `realpath -m` resolve o symlink antes de testar o prefixo).
+2. **`LAN_DOMAIN_SUFFIX=""` explícito.** A derivação a partir do projeto
+   descartável saiu; o render lan-domain recebe o sufixo vazio, como o
+   engine. As asserções existentes foram ajustadas para os nomes exatos sem
+   sufixo (`anime.e2e.local`, `player.e2e.local`) — o bloco explícito
+   `anime2.*` do template continua legítimo e não é confundido com sufixo.
+3. **Binds pinados.** A lista esperada exata (path relativo ao run + tipo +
+   multiplicidade entre services — `media`×4, `downloads`×3, resto ×1;
+   `stack/vpn` soma o 17º bruto com VPN) é comparada por igualdade de
+   `Counter` com o fileset resolvido: faltando, extra ou tipo errado reprova
+   nomeando o path (`DIVERGE ...`). O contrato prova a divergência das duas
+   formas: removendo `proxy.json` da cópia da lane e removendo o volume
+   `proxy.json` do `docker-compose.hub.yml` numa cópia de teste do repo
+   (lane da cópia reprova nomeando `DIVERGE faltando stack/proxy.json`).
+
+Medido nesta rodada (nada de up real):
+
+| Prova | Comando | Resultado |
+|---|---|---|
+| RED pré-fix (sonda symlink em `/tmp`) | lane antiga com pai via symlink | exit 0 criando temp sob o pai (guarda ausente) |
+| GREEN default (warp+netns) | `bash scripts/e2e-provision.sh` | **exit 0 — checks=32 failed=0 binds=17** |
+| GREEN sem VPN | `E2E_NO_VPN=1 bash scripts/e2e-provision.sh` | **exit 0 — checks=28 failed=0 binds=16** |
+| RED bind (artefato) | `E2E_NO_VPN=1 E2E_PROVISION_SIMULATE_MISSING=proxy.json ...` | exit 1 — `DIVERGE faltando stack/proxy.json (file) esperado x1 observado x0` |
+| RED bind (fileset) | contrato, caso 4c (cópia sem o volume) | exit 1 na lane da cópia — `DIVERGE faltando stack/proxy.json` |
+| Contrato | `bash scripts/tests/provision-e2e.test.sh` | **exit 0 — 48 checks, 0 failed** |
+
+Teardown limpo em todas as rodadas (nenhum `/tmp/pe2e-run.*` sobrando);
+consumo 2,9M/run. `E2E_REAL_UP=1` segue opt-in não executado.

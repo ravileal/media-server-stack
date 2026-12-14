@@ -38,7 +38,8 @@ for needle in \
   'nginx/nginx.generated.conf' 'transmission/config/settings.json' \
   'events.json' 'proxy.json' 'vpn/warp.conf' 'hub-data' 'anime-data' \
   'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
-  'config -q' 'trap' 'down' 'anime2' '/opt/stacks'; do
+  'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
+  'LAN_DOMAIN_SUFFIX=""' 'realpath -m' 'DIVERGE' '"stack/proxy.json"'; do
   check_contains "$LANE" "$needle" "lane cita: $needle"
 done
 
@@ -57,6 +58,31 @@ else
   fail "recusa MEDIA_DIR em /opt/stacks (esperado exit 2 nomeando /opt/stacks; veio rc=$RC)"
 fi
 
+# --- 3b. guarda do pai do temp: /opt/stacks recusado antes de qualquer mktemp
+_before=$(ls -d /opt/stacks/anime2/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(E2E_PROVISION_TMP=/opt/stacks/anime2 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d /opt/stacks/anime2/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'RECUSADO' && printf '%s' "$OUT" | grep -q '/opt/stacks/anime2' && [ "$_before" = "$_after" ]; then
+  ok "recusa pai do temp em /opt/stacks/anime2 (exit 2, nada criado la')"
+else
+  fail "recusa pai do temp em /opt/stacks/anime2 (rc=$RC, antes=$_before depois=$_after)"
+fi
+
+OUT=$(E2E_PROVISION_TMP=/opt/stacks/../stacks/anime2 bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q '/opt/stacks'; then
+  ok "recusa pai do temp via '..' para /opt/stacks (exit 2 nomeando)"
+else
+  fail "recusa pai do temp via '..' para /opt/stacks (rc=$RC)"
+fi
+
+OUT=$(env -u E2E_PROVISION_TMP TMPDIR=/opt/stacks/anime2 bash "$LANE" 2>&1); RC=$?
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q '/opt/stacks/anime2'; then
+  ok "recusa TMPDIR em /opt/stacks/anime2 (exit 2 nomeando)"
+else
+  fail "recusa TMPDIR em /opt/stacks/anime2 (rc=$RC)"
+fi
+unset _before _after
+
 # --- 4. RED nomeado: um artefato removido derruba a lane nomeando o path -----
 OUT=$(E2E_NO_VPN=1 E2E_PROVISION_SIMULATE_MISSING=events.json bash "$LANE" 2>&1); RC=$?
 if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'events.json'; then
@@ -64,6 +90,30 @@ if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'events.json'; then
 else
   fail "RED sem events.json: lane tinha de falhar nomeando events.json (rc=$RC)"
 fi
+
+# --- 4b. bind pinado: remover um bind do fileset reprova nomeando a divergencia
+OUT=$(E2E_NO_VPN=1 E2E_PROVISION_SIMULATE_MISSING=proxy.json bash "$LANE" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE' && printf '%s' "$OUT" | grep -q 'stack/proxy.json'; then
+  ok "bind pinado: sem stack/proxy.json a lane reprova nomeando DIVERGE (rc=$RC)"
+else
+  fail "bind pinado: sem stack/proxy.json a lane tinha de reprovar com DIVERGE stack/proxy.json (rc=$RC)"
+fi
+
+# --- 4c. bind removido do FILESET numa copia de teste reprova nomeando-o ------
+COPY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-contract-copy.XXXXXX")
+trap 'rm -rf "$COPY_DIR"' EXIT
+(cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
+  | tar -xf - -C "$COPY_DIR"
+sed -i '/\/data\/proxy\.json:ro/d' "$COPY_DIR/docker-compose.hub.yml"
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE faltando stack/proxy.json'; then
+  ok "fileset sem o bind proxy.json: lane da copia reprova nomeando DIVERGE faltando stack/proxy.json (rc=$RC)"
+else
+  fail "fileset sem o bind proxy.json: lane da copia tinha de reprovar nomeando DIVERGE faltando stack/proxy.json (rc=$RC)"
+fi
+rm -rf "$COPY_DIR"
+trap - EXIT
+unset COPY_DIR
 
 # --- 5. GREEN config-only (sem E2E_REAL_UP a lane para no config) ------------
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?
@@ -77,6 +127,11 @@ if printf '%s' "$OUT" | grep -q 'E2E_REAL_UP'; then
   ok "output nomeia E2E_REAL_UP como o opt-in do up real"
 else
   fail "output nomeia E2E_REAL_UP como o opt-in do up real"
+fi
+if printf '%s' "$OUT" | grep -q 'anime.e2e.local'; then
+  ok "nomes LAN sem sufixo no GREEN (LAN_DOMAIN_SUFFIX vazio)"
+else
+  fail "nomes LAN sem sufixo no GREEN (esperado anime.e2e.local no output)"
 fi
 
 # --- 6. ci-local: modo novo sem quebrar os existentes ------------------------

@@ -100,8 +100,23 @@ LAN_DOMAIN_LANE="${E2E_PROVISION_LAN_DOMAIN:-e2e.local}"
 WHITELIST_LANE="127.0.0.1,::1,172.*"
 if [ "$E2E_NO_VPN" = "1" ]; then VPN_FLAVOR=none; else VPN_FLAVOR=gluetun; fi
 
-TMP_PARENT="${E2E_PROVISION_TMP:-${TMPDIR:-/tmp}}"
-TMP_PARENT="${TMP_PARENT%/}"
+# Pai do temp: resolvido e canonicalizado ANTES de qualquer mktemp — um pai
+# dentro de /opt/stacks (direto, via `..` ou via symlink) e' recusado aqui,
+# senao o mktemp escreveria no stack de producao antes de qualquer teardown.
+TMP_PARENT_RAW="${E2E_PROVISION_TMP:-${TMPDIR:-/tmp}}"
+if command -v realpath >/dev/null 2>&1; then
+  TMP_PARENT=$(realpath -m "$TMP_PARENT_RAW")
+else
+  TMP_PARENT=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$TMP_PARENT_RAW")
+fi
+case "$TMP_PARENT" in
+  /) ;;
+  */) TMP_PARENT="${TMP_PARENT%/}" ;;
+esac
+case "$TMP_PARENT" in
+  /opt/stacks|/opt/stacks/*)
+    refuse "pai do temp '$TMP_PARENT_RAW' (resolvido: $TMP_PARENT) dentro de /opt/stacks" ;;
+esac
 
 # Disco: esta campanha ja' encheu o host 2x. Cabeçalho honesto + piso nomeado.
 for _bin in docker python3 tar; do
@@ -330,9 +345,9 @@ if [ "$PLAYER_FLAVOR" = "1" ]; then
     || die "cadeia nginx: scripts/player-render-conf.py falhou"
   SRC_CONF="nginx/nginx.player.conf"
 fi
-LAN_DOMAIN_SUFFIX_LANE="${NAME_PREFIX_LANE%-}"
-LAN_DOMAIN_SUFFIX_LANE="${LAN_DOMAIN_SUFFIX_LANE##*[!0-9]}"
-LAN_DOMAIN_SUFFIX="$LAN_DOMAIN_SUFFIX_LANE" python3 scripts/lan-domain-render.py \
+# SUFIXO VAZIO explicito (espelha o engine): derivar sufixo do projeto
+# descartavel pe2e-<id> geraria nomes LAN que o deploy real nunca emite.
+LAN_DOMAIN_SUFFIX="" python3 scripts/lan-domain-render.py \
   "$SRC_CONF" nginx/nginx.lan.conf "$LAN_DOMAIN_LANE" \
   || die "cadeia nginx: scripts/lan-domain-render.py falhou (LAN_DOMAIN=$LAN_DOMAIN_LANE)"
 SRC_CONF="nginx/nginx.lan.conf"
@@ -411,15 +426,17 @@ _defaults=$(grep -cE '^[[:space:]]*listen[[:space:]]+80[[:space:]]+default_serve
 if [ "$_defaults" = "1" ]; then ok "nginx.generated.conf com exatamente 1 default_server (headless)"
 else fail "nginx.generated.conf com $_defaults default_server (esperado 1)"; fi
 unset _defaults
-if grep -Fq ".${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com nomes .${LAN_DOMAIN_LANE} (lan-domain)"
-else fail "nginx/nginx.generated.conf sem nomes .${LAN_DOMAIN_LANE}"; fi
+if grep -Fq "anime.${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com nome LAN sem sufixo: anime.${LAN_DOMAIN_LANE}"
+else fail "nginx/nginx.generated.conf sem anime.${LAN_DOMAIN_LANE} (sufixo LAN deveria ser vazio)"; fi
+if grep -Fq "player.${LAN_DOMAIN_LANE}" "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com nome LAN sem sufixo: player.${LAN_DOMAIN_LANE}"
+else fail "nginx/nginx.generated.conf sem player.${LAN_DOMAIN_LANE} (sufixo LAN deveria ser vazio)"; fi
 if grep -Fq 'player.localhost' "$STACK_DIR/nginx/nginx.generated.conf"; then ok "nginx.generated.conf com a rota player.localhost (player-render)"
 else fail "nginx/nginx.generated.conf sem player.localhost"; fi
 if cmp -s "$ROOT/nginx/nginx.conf" "$STACK_DIR/nginx/nginx.conf"; then ok "conf do flavor nginx/nginx.conf intacto (cadeia so' leu)"
 else fail "nginx/nginx.conf do flavor foi editado na copia"; fi
 
 # ---------------------------------------------------------------------------
-# docker compose config -q + parse generico dos binds do fileset resolvido.
+# docker compose config -q + binds do fileset contra a lista pinada.
 # ---------------------------------------------------------------------------
 step "docker compose config -q (projeto descartavel $PROJECT)"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config -q >"$RUN_DIR/compose-config.log" 2>&1; then
@@ -431,11 +448,36 @@ fi
 
 RENDERED="$RUN_DIR/compose-rendered.json"
 if docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" config --format json >"$RENDERED" 2>"$RUN_DIR/compose-render.err"; then
-  _binds_out=$(python3 - "$RENDERED" "$RUN_DIR" <<'PY'
-import json, os, re, sys
-rendered, run_dir = sys.argv[1], sys.argv[2]
+  # Lista PINADA dos binds do fileset AniDeck (path relativo ao run + tipo +
+  # multiplicidade entre services: media x4, downloads x3, o resto x1; com VPN
+  # `stack/vpn` soma o 17o bind bruto). Igualdade exata de conjunto com
+  # multiplicidade: bind a menos, a mais ou com tipo errado reprova nomeando
+  # o path divergente (prefixo DIVERGE).
+  _binds_out=$(python3 - "$RENDERED" "$RUN_DIR" "$VPN_FLAVOR" <<'PY'
+import json, os, sys
+from collections import Counter
+rendered, run_dir, vpn = sys.argv[1], sys.argv[2], sys.argv[3]
 data = json.load(open(rendered))
-missing, total = [], 0
+expected = {
+    "bootstrap": ("dir", 1),
+    "downloads": ("dir", 3),
+    "media": ("dir", 4),
+    "stack/anime-data": ("dir", 1),
+    "stack/events.json": ("file", 1),
+    "stack/hub-data": ("dir", 1),
+    "stack/nginx": ("dir", 1),
+    "stack/nginx/nginx.generated.conf": ("file", 1),
+    "stack/proxy.json": ("file", 1),
+    "stack/transmission/config": ("dir", 1),
+    "stack/transmission/on-torrent-done.sh": ("file", 1),
+}
+if vpn == "gluetun":
+    expected["stack/vpn"] = ("dir", 1)
+exp = Counter()
+for rel, (kind, n) in expected.items():
+    exp[(rel, kind)] += n
+obs = Counter()
+raw = 0
 for svc, spec in sorted((data.get("services") or {}).items()):
     for vol in spec.get("volumes") or []:
         if vol.get("type") != "bind":
@@ -443,16 +485,25 @@ for svc, spec in sorted((data.get("services") or {}).items()):
         src = vol.get("source") or ""
         if not (src == run_dir or src.startswith(run_dir + os.sep)):
             continue  # socket do host etc: fora do run, fora desta lane
-        total += 1
-        is_file = bool(re.search(r'\.(json|conf|sh|db|sock)$', os.path.basename(src)))
-        if is_file and not os.path.isfile(src):
-            missing.append(f"{svc}: {src} (esperado arquivo)")
-        elif not is_file and not os.path.isdir(src):
-            missing.append(f"{svc}: {src} (esperado diretorio)")
-print(f"BINDS={total}")
-for m in missing:
-    print(f"MISSING {m}")
-sys.exit(1 if missing else 0)
+        raw += 1
+        rel = os.path.relpath(src, run_dir)
+        kind = "file" if os.path.isfile(src) else "dir" if os.path.isdir(src) else "missing"
+        obs[(rel, kind)] += 1
+problems = []
+for (rel, kind), n in sorted((exp - obs).items()):
+    seen = [k for (r, k) in obs if r == rel]
+    if seen and "missing" not in seen:
+        problems.append(f"DIVERGE tipo {rel}: esperado {kind}, observado {seen[0]}")
+    else:
+        problems.append(f"DIVERGE faltando {rel} ({kind}) esperado x{n} observado x{obs.get((rel, kind), 0)}")
+for (rel, kind), n in sorted((obs - exp).items()):
+    if any(r == rel for r, _k in exp):
+        continue  # ja' nomeado como divergencia de tipo acima
+    problems.append(f"DIVERGE extra {rel} ({kind}) x{n}")
+print(f"BINDS={raw}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
 PY
 )
   _brc=$?
@@ -461,10 +512,10 @@ else
 fi
 if [ "$_brc" = "0" ]; then
   BINDS=$(printf '%s\n' "$_binds_out" | sed -n 's/^BINDS=//p')
-  ok "bind-sources do fileset sob o run existem com o tipo certo (binds=${BINDS:-0})"
+  ok "binds do fileset == lista pinada (17 com VPN, 16 sem; binds=${BINDS:-0} brutos)"
 else
-  fail "bind-sources do fileset faltando ou com tipo errado:"
-  printf '%s\n' "$_binds_out" | grep '^MISSING' >&2 || true
+  fail "binds do fileset divergem da lista pinada:"
+  printf '%s\n' "$_binds_out" | grep '^DIVERGE' >&2 || true
   [ -s "$RUN_DIR/compose-render.err" ] && tail -5 "$RUN_DIR/compose-render.err" >&2
 fi
 unset _binds_out _brc RENDERED
