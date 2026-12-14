@@ -147,8 +147,8 @@ check("both ports fallback next-free",
       port("http")[1] == "next-free" and port("alt")[1] == "next-free",
       f"http={port('http')} alt={port('alt')}")
 teardown = execution.get("teardown") or {}
-check("teardown declared per-run",
-      teardown.get("enabled") is True and teardown.get("scope") == "per-run",
+check("teardown declared per-run but disabled (persistent by default)",
+      teardown.get("enabled") is False and teardown.get("scope") == "per-run",
       f"got={teardown!r}")
 check("environments exactly local/anime2", set(envs) == {"local", "anime2"},
       f"got={sorted(envs)}")

@@ -71,8 +71,10 @@ execution:
     alt:
       preferred: 32560
       fallback: next-free
+  # Persistente por padrão: o stack provisionado fica de pé após o verify
+  # (sucesso inclusive); teardown só religando explicitamente por run/política.
   teardown:
-    enabled: true
+    enabled: false
     scope: per-run
 
 environments:
