@@ -152,3 +152,37 @@ portas de produção ou mídia real; nenhum container foi criado.
 ## Fix round 2 (re-review)
 
 1. A lane só exige presença do media server do flavor e ausência do outro (`scripts/e2e-provision.sh:586-599`); falta pinar o conjunto EXATO de serviços resolvidos (6 no jellyfin) — serviço extra não nomeado reprovaria hoje.
+
+## Fix round 3 (re-review)
+
+1. Caso VPN sem cobertura determinística em plex/jellyfin: registro WARP real retornou 401 e a lane parou antes da validação de serviços; suíte roda greens com E2E_NO_VPN=1. Semear `vpn/warp.conf` fixture (sintaticamente válida, chaves dummy) via env da lane nos casos VPN do contrato — config-only não sobe o gluetun, então material dummy não é executado; o caminho de registro real continua coberto pelo caso anideck já executado.
+
+## Fix round 3 (review)
+
+1. Finding: o caso VPN (overlay + service `vpn` no conjunto pinado) não tinha
+   cobertura determinística em plex/jellyfin — o registo WARP real devolveu 401
+   e a lane parava antes de validar serviços; os greens do contrato usavam
+   `E2E_NO_VPN=1`.
+2. Corrigido: a lane aceita `E2E_WARP_CONF_FIXTURE=<path>`. Se o path não
+   existe, falha nomeando **antes** de criar temp ou chamar render. Se existe,
+   copia a fixture para `vpn/warp.conf` da cópia temporária no ponto onde o
+   registo real aconteceria; o `warp-register.py` é idempotente (`PrivateKey`
+   presente → mantém) e não chama a rede. Fixture dummy com `[Interface]`/
+   `PrivateKey`/`[Peer]`/`Endpoint` basta porque o config-only não sobe gluetun.
+3. Medido: `provision-yaml` 63/63 exit 0; `provision-e2e` **109 checks, 0
+   failed** exit 0 (eram 95; +14: RED do path inexistente + 3 flavors × 4
+   checks + 1 needle), 7,8 s. Lane com fixture nos três flavors, exit 0:
+   anideck `34 checks/14 binds`, plex `33/16`, jellyfin `33/15` — services
+   exatos **com** `vpn` (`anideck hub nginx transmission vpn`; `hub nginx plex
+   seerr sonarr transmission vpn`; `hub jellyfin nginx seerr sonarr
+   transmission vpn`) e `stack/vpn` nos binds. `E2E_NO_VPN=1` continua
+   anideck 30/13, plex 29/15, jellyfin 29/14.
+4. RED nomeado: `E2E_WARP_CONF_FIXTURE=<path inexistente>` → exit 1 com
+   `FAIL - E2E_WARP_CONF_FIXTURE='...' nao existe (esperado path de um arquivo de
+   conf WireGuard)`, temp do run não criado (`antes=depois`).
+5. Sem rede nos casos novos: o contrato asserta `semeado da fixture` e a
+   ausência de `warp.conf written`. O caminho real de registo (sem fixture)
+   segue **fora do contrato** — foi exercitado historicamente no default
+   anideck e hoje depende da Cloudflare (401 medido nesta rodada).
+6. Continua não executado: `E2E_REAL_UP=1` em qualquer flavor; sem
+   push/merge/deploy; nada de nervature/`setup.sh`.

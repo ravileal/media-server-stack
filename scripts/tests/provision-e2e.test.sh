@@ -56,6 +56,7 @@ for needle in \
   'nginx/nginx.generated.conf' 'transmission/config/settings.json' \
   'events.json' 'proxy.json' 'vpn/warp.conf' 'hub-data' 'anime-data' \
   'E2E_FLAVOR' 'E2E_REAL_UP' 'E2E_NO_VPN' 'E2E_PROVISION_SIMULATE_MISSING' \
+  'E2E_WARP_CONF_FIXTURE' \
   'provision.yaml' 'compose_files' 'stack_flavor' 'nginx_base' \
   '--stack "$STACK_FLAVOR"' 'RECUSADO: E2E_FLAVOR' \
   'config -q' 'trap' 'down' 'anime2' '/opt/stacks' \
@@ -84,6 +85,36 @@ for bad in emby headless; do
     fail "recusa E2E_FLAVOR=$bad (esperado exit 2 nomeando '$bad'; veio rc=$RC, antes=$_before depois=$_after)"
   fi
 done
+unset _before _after
+
+# Fixture de vpn/warp.conf: material dummy sintaticamente plausivel (o
+# warp-register e' idempotente e preserva o arquivo, sem rede). O modo
+# config-only nao sobe gluetun, entao isto basta para exercitar o flavor+VPN.
+WARP_FIXTURE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-warpfix.XXXXXX")
+cat > "$WARP_FIXTURE_DIR/warp.conf" <<'WARPCONF'
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 172.16.0.2/32
+DNS = 1.1.1.1
+MTU = 1280
+
+[Peer]
+PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 162.159.192.1:2408
+WARPCONF
+WARP_FIXTURE="$WARP_FIXTURE_DIR/warp.conf"
+
+# --- 2c. fixture inexistente falha nomeadamente antes de qualquer render -----
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(E2E_WARP_CONF_FIXTURE="$WARP_FIXTURE_DIR/nao-existe.conf" bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'E2E_WARP_CONF_FIXTURE' \
+   && printf '%s' "$OUT" | grep -q 'nao existe' && [ "$_before" = "$_after" ]; then
+  ok "fixture de warp inexistente: falha nomeando ANTES de qualquer render (rc=$RC, nada criado)"
+else
+  fail "fixture de warp inexistente: esperado FAIL nomeando antes do render (rc=$RC, antes=$_before depois=$_after)"
+fi
 unset _before _after
 
 # --- 3. recusa de producao (dinamico, antes de criar qualquer temp) ----------
@@ -322,6 +353,37 @@ green_flavor anideck 13 headless anime "anideck hub nginx transmission"
 green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission"
 green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission"
 unset -f green_flavor
+
+# --- 5b. VPN com fixture (sem rede): conjunto pinado inclui o service vpn -----
+# Caminho real de registo do WARP (sem fixture): exercitado historicamente pelo
+# default anideck, NAO entra no contrato — os casos daqui nao dependem de rede.
+vpn_flavor() { # <flavor> <binds brutos> <services exatos>
+  local f="$1" exp="$2" svcs="$3" out rc
+  out=$(E2E_FLAVOR="$f" E2E_WARP_CONF_FIXTURE="$WARP_FIXTURE" bash "$LANE" 2>&1); rc=$?
+  if [ "$rc" = "0" ]; then ok "GREEN VPN+fixture exit 0 (flavor $f)"
+  else fail "GREEN VPN+fixture exit 0 (flavor $f, veio rc=$rc)"; fi
+  if printf '%s' "$out" | grep -qF "services do flavor == lista pinada ($svcs vpn)"; then
+    ok "GREEN VPN+fixture flavor $f: services incluem vpn ($svcs vpn)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado 'services do flavor == lista pinada ($svcs vpn)' (veio: $(printf '%s' "$out" | grep 'services do flavor' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -q "binds do fileset $f == lista pinada (esperado x$exp"; then
+    ok "GREEN VPN+fixture flavor $f: binds com stack/vpn (x$exp)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado binds x$exp (veio: $(printf '%s' "$out" | grep 'binds do fileset' || echo nenhum))"
+  fi
+  if printf '%s' "$out" | grep -q 'semeado da fixture' \
+     && ! printf '%s' "$out" | grep -q 'warp.conf written'; then
+    ok "GREEN VPN+fixture flavor $f: warp.conf veio da fixture (sem registo real)"
+  else
+    fail "GREEN VPN+fixture flavor $f: esperado seed da fixture e nenhum 'warp.conf written'"
+  fi
+}
+vpn_flavor anideck 14 "anideck hub nginx transmission"
+vpn_flavor plex 16 "hub nginx plex seerr sonarr transmission"
+vpn_flavor jellyfin 15 "hub jellyfin nginx seerr sonarr transmission"
+unset -f vpn_flavor
+rm -rf "$WARP_FIXTURE_DIR"
 
 OUT=$(E2E_NO_VPN=1 bash "$LANE" 2>&1); RC=$?
 if [ "$RC" = "0" ]; then ok "GREEN config-only exit 0 (default anideck)"; else fail "GREEN config-only exit 0 (veio rc=$RC)"; fi

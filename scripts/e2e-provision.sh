@@ -41,6 +41,10 @@
 #                            hub/anideck/plex/jellyfin — opt-in explicito.
 #   E2E_NO_VPN=1             sem vpn-gluetun/netns: nao chama warp-register.py
 #                            e o upstream do nginx fica transmission:9091.
+#   E2E_WARP_CONF_FIXTURE=<path>
+#                            sembra o vpn/warp.conf com o arquivo dado e pula o
+#                            registo WARP real (idempotente). Path inexistente
+#                            falha nomeadamente antes de qualquer render.
 #   E2E_PROVISION_SIMULATE_MISSING=<path-relativo>
 #                            remove o artefato da copia depois dos renders —
 #                            a costura do RED nomeado (teste de contrato).
@@ -101,6 +105,17 @@ if [ -n "$E2E_PROVISION_SIMULATE_MISSING" ]; then
   case "$E2E_PROVISION_SIMULATE_MISSING" in
     /*|*../*|../*|*/..|..) echo "RECUSADO: E2E_PROVISION_SIMULATE_MISSING='$E2E_PROVISION_SIMULATE_MISSING' (path relativo dentro da copia)" >&2; exit 2 ;;
   esac
+fi
+# Fixture do vpn/warp.conf: semeia o arquivo na copia e o caminho idempotente
+# do warp-register o preserva sem chamar a rede. Path invalido falha AQUI,
+# antes de qualquer temp/render.
+E2E_WARP_CONF_FIXTURE="${E2E_WARP_CONF_FIXTURE:-}"
+if [ -n "$E2E_WARP_CONF_FIXTURE" ]; then
+  if [ ! -f "$E2E_WARP_CONF_FIXTURE" ]; then
+    echo "FAIL - E2E_WARP_CONF_FIXTURE='$E2E_WARP_CONF_FIXTURE' nao existe (esperado path de um arquivo de conf WireGuard)" >&2
+    exit 1
+  fi
+  E2E_WARP_CONF_FIXTURE="$(cd "$(dirname "$E2E_WARP_CONF_FIXTURE")" && pwd)/$(basename "$E2E_WARP_CONF_FIXTURE")"
 fi
 
 # Flavor da lane: so' o NOME e' validado aqui (antes de qualquer temp). Os dados
@@ -409,11 +424,18 @@ python3 scripts/events-render.py scripts/events.json ./events.json \
 rm -rf ./proxy.json
 cp scripts/proxy.json ./proxy.json || die "copia de proxy.json de scripts/proxy.json falhou"
 
-# vpn/warp.conf (idempotente no script): gluetun sem ele morre no boot.
+# vpn/warp.conf (idempotente no script): gluetun sem ele morre no boot. Com
+# E2E_WARP_CONF_FIXTURE o arquivo nasce da fixture (material dummy) e o registo
+# real do WARP nao roda — o caminho sem rede e' o que o contrato exercita.
 if [ "$VPN_FLAVOR" = "gluetun" ]; then
   mkdir -p vpn
+  if [ -n "$E2E_WARP_CONF_FIXTURE" ]; then
+    cp "$E2E_WARP_CONF_FIXTURE" vpn/warp.conf \
+      || die "copia da fixture $E2E_WARP_CONF_FIXTURE para vpn/warp.conf falhou"
+    log "  vpn/warp.conf semeado da fixture ($E2E_WARP_CONF_FIXTURE) — sem chamada de rede"
+  fi
   python3 scripts/warp-register.py --out vpn/warp.conf \
-    || die "vpn/warp.conf via scripts/warp-register.py falhou (rede p/ Cloudflare? rode com E2E_NO_VPN=1 p/ o modo sem VPN)"
+    || die "vpn/warp.conf via scripts/warp-register.py falhou (rede p/ Cloudflare? rode com E2E_NO_VPN=1 ou semeie E2E_WARP_CONF_FIXTURE)"
 fi
 
 # transmission/config/settings.json (setup §6): template + whitelist.
