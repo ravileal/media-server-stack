@@ -1213,54 +1213,91 @@ engine copia bytes sem imprimir (`provision_engine.rs:2838-2848`) e fixa
 workspace morre com o teardown existente; o aceite (§6) assevera os
 dois sumiços.
 
-### 4. Injeção pelo modo gated sem tocar o caminho real — e as seams do engine
+### 4. Injeção pelo modo gated — desenho revisto com as respostas de seam do executor-1 (msg 355)
 
-Seleção: env da lane `E2E_VPN_MOCK=1` → lane gera chaves/conf (§3) e
-dispara com inputs declarados no `nerv.json` (hoje só existem
-MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/PLAYER/ANIME_IMAGE,
-`nerv.json:14-68`; o desenho adiciona `VPN_MOCK`, `VPN_CONF`,
-`WG_MOCK_DIR` seguindo o precedente PLAYER `:50-60`): `VPN_CONF` =
-caminho absoluto do conf do peer na lane, `WG_MOCK_DIR` = diretório com
-o conf do servidor.
+Fatos do engine incorporados (respostas do executor-1, id 354, conferidas
+no código): o `ensure_vpn_warp_conf` opera sobre `vpn/warp.conf` no
+workspace (`VPN_CONF_DEFAULT`, `provision_engine.rs:69`), removendo o
+preservado regular e registrando fresco via `scripts/warp-register.py`
+(fruto do fix `14710b1`, `:2881-2928`) — um sintético montado read-only em
+path **diferente** não é sobrescrito, mas é simplesmente **ignorado**
+enquanto `VPN_CONF_FILE` não chegar ao compose (o gluetun lê o
+`/vpn/warp.conf` recém-registrado); montar o sintético exatamente sobre
+`/vpn/warp.conf` o sombrearia em runtime. E `VPN_CONF_FILE` hoje **não
+chega**: não há passthrough genérico de `EVENT_HUB_INPUT_*` para o
+`.env` gerado — o `build_anideck_env` insere só as chaves mapeadas que lê
+(ex.: `VPN_CONF` do plano em `:962`, lido só da forma bare) e a invocação
+relê o `.env` gerado.
 
-A injeção do conf **sobrevive** ao `ensure_vpn_warp_conf` pela seam que
-já existe: com `VPN_CONF` customizado, o ramo copia o arquivo nomeado
-para `vpn/warp.conf` 0600 e retorna **antes** do ramo default que remove
-o preservado e registra WARP fresco (`provision_engine.rs:2814-2879`
-vs `:2881-2928`, fix `14710b1`); workspace novo garante destino ausente
-(guarda de divergência em `:2830-2855` não dispara). Chamado no pre-up
-em `:3122`. O caminho real WARP fica byte-idêntico com mock desligado.
+**Decisão de montagem (explícita, entre as formas): primária = forma
+declarada `VPN_CONF` custom — só ela basta; `VPN_CONF_FILE` não é
+necessário.** A lane gera o conf do peer (§3) e o declara via input
+`VPN_CONF` (caminho absoluto na lane): o ramo custom do ensure copia o
+arquivo para `vpn/warp.conf` 0600 e retorna **antes** do registro fresco
+(`:2814-2879` vs `:2881-2928`), o gluetun lê o default montado
+(`docker-compose.vpn-gluetun.yml:21,28`), nenhum registro real é pago
+numa run mockada e o comportamento do ensure é exercitado de verdade.
+Workspace novo garante destino ausente (guarda de divergência em
+`:2830-2855` não dispara); chamado no pre-up em `:3122`.
 
-Mas três seams do engine são necessárias para o modo gated — **nenhuma
-codada aqui; proposta para consulta ao executor-1 antes de qualquer
-código**:
+Alternativas registradas e **não escolhidas**: (b) path diferente +
+`VPN_CONF_FILE` via hook de builder no `.env` (desenho mínimo nomeado
+pelo executor-1: inserir quando
+`env_value(ctx,[EVENT_HUB_INPUT_VPN_CONF_FILE, VPN_CONF_FILE])` presente,
+padrão das inserções condicionais vizinhas) — funciona para o gluetun,
+mas o ensure ainda registra um WARP real fresco antes do `up` (chamada
+externa e chave morta no workspace numa run que deveria ser
+determinística); (c) sombrear `/vpn/warp.conf` em runtime — mesmo custo
+do registro fresco pago à toa e semântica de mount sobreposta frágil.
+Se um dia o plano não puder ler `VPN_CONF` declarado, (b) é o fallback
+desenhado, com o hook acima como seam nomeada.
 
-- **S1 — leitura do input:** `provision_engine.rs:775`
-  (`env_value(ctx, &["VPN_CONF"])`) só lê a forma bare; o seam de
-  pipelines injeta input declarado apenas como `EVENT_HUB_INPUT_*`
-  (`pipelines.rs:40`) e os inserts bare canônicos são só
-  MEDIA_DIR/PRODUCT/LAN_DOMAIN/… (`pipelines.rs:1109-1131`). Resultado:
-  hoje um `vpn_conf` declarado chegaria só como
-  `EVENT_HUB_INPUT_VPN_CONF` e o plano cairia no default (registro real).
-  Correção proposta: alargar a lista em `:775` para
-  `["EVENT_HUB_INPUT_VPN_CONF", "VPN_CONF"]`, espelhando o PLAYER em
-  `:882`.
-- **S2 — fileset:** `compose_fileset` em `provision_engine.rs:443-451`
-  anexa os overlays de VPN por `vpn_enabled`; o desenho anexa
-  `docker-compose.vpn-mock.yml` quando mock habilitado (resolver irmão
-  ao de `:723-732`, costurado via `resolved_compose_files` `:740-746` e
-  seus callers `:781/:2204/:3323/:3470/:3507`). Sem isto o overlay é
-  inalcançável no gated: o seam de produção passa
-  `compose_files: Vec::new()` (`pipelines.rs:1167`) e a base do perfil
-  (`provision.yaml:41-45`) é incondicional.
-- **S3 — `.env`:** inserir `WG_MOCK_DIR` no `.env` do workspace junto ao
-  insert de `VPN_CONF` (`provision_engine.rs:962`, padrão PLAYER
-  `:882-886`), para o compose interpolar o bind do conf do servidor.
+**Fileset sem mudança no engine (resposta 3 do executor-1):** o overlay
+do consumidor entra pela **lista declarada do profile no manifesto**
+(`provision.yaml:41-45`); o engine só anexa gluetun+netns (se VPN) e
+`nginx-conf` por último (`provision_engine.rs:443-451`, via
+`resolved_compose_files` `:740-746` — o seam de produção passar
+`compose_files: Vec::new()` em `pipelines.rs:1167` só significa "derivar
+do profile"). Desenho: **profile dedicado `anideck-wgmock`** no
+`provision.yaml`, clonando os campos do `anideck` e listando
+`docker-compose.vpn-mock.yml` por último na base declarada (antes dos
+appends do engine); o profile real `anideck` fica com o fileset
+byte-idêntico ao de hoje. A seleção por run usa o input de
+profile/produto já existente (a naming exata — chave do profile vs
+valor de STACK — é ponto de conferência na implementação contra
+`Product::parse_name` em `:755`, sem seam presumida nova). Ordem
+mergeada `vpn.networks` (§1) se verifica na implementação via
+`docker compose config` renderizado asseverado em teste de contrato —
+a posição declarada vem antes do gluetun anexado, e a sondagem de rota
+do §6 é a prova final.
 
-Alternativa rejeitada: o entrypoint do mock gerar as duas keypairs e
-escrever o conf do peer no `./vpn` compartilhado — cria corrida com a
-subida simultânea do gluetun e exigiria um ramo novo no engine para
-pular o registro; a geração na lane usa a seam custom existente.
+Seleção na lane: env `E2E_VPN_MOCK=1` → gera chaves/conf, dispara com
+inputs declarados novos no `nerv.json` (precedente PLAYER
+`nerv.json:50-60`; hoje só MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/
+PLAYER/ANIME_IMAGE em `:14-68`): profile mockado, `VPN_CONF` (absoluto,
+conf do peer), `WG_MOCK_DIR` (absoluto, dir com conf do servidor).
+
+**Seams do engine restantes (executor-1, produção, só após aprovação do
+operador — nada implementado na lane além de declará-las):**
+
+- **S1 — leitura do plano:** alargar `provision_engine.rs:775` de
+  `["VPN_CONF"]` para `["EVENT_HUB_INPUT_VPN_CONF", "VPN_CONF"]`
+  (espelho do PLAYER em `:882`), porque o seam injeta input declarado só
+  como `EVENT_HUB_INPUT_*` (`pipelines.rs:40`) e os inserts bare
+  canônicos são só MEDIA_DIR/PRODUCT/LAN_DOMAIN/… (`pipelines.rs:1109-1131`).
+  Sem S1, o gated cairia no registro real mesmo com o input declarado.
+- **S2 — `.env` do bind do servidor:** inserir `WG_MOCK_DIR` no `.env`
+  gerado quando `EVENT_HUB_INPUT_WG_MOCK_DIR` estiver presente no mesmo
+  gesto/padrão das inserções condicionais vizinhas (perto de `:962`;
+  padrão PLAYER `:882-886`), para o compose interpolar
+  `${WG_MOCK_DIR}:/mock:ro`. A imagem do mock vai hardcoded no overlay
+  (tag da derivada do §2), sem input novo.
+
+O caminho real WARP fica byte-idêntico com mock desligado (profile,
+fileset e ensure default intocados). Alternativa rejeitada: o
+entrypoint do mock gerar as keypairs e escrever o conf no `./vpn`
+compartilhado — corrida com a subida simultânea do gluetun e exigiria
+ramo novo no engine para pular o registro.
 
 ### 5. NAT/DNS do mock e o que o healthcheck prova
 
