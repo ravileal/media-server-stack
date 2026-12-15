@@ -694,6 +694,25 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Rerun com cópia temporária do manifesto — FAIL de validação na origem
+
+Cópia temporária montada fora do repo (`/var/tmp/pe2e-manifest-temp/nerv.json`,
+diff mínimo de 2 linhas vs commitado: `executor_source.url` → path local da
+worktree, `ref` → `feat/provision-e2e-download` @ `3e7711fa`; lane aceitando
+via `E2E_PROVISION_MANIFEST`, commit `3e7711f`). Disparo contra o hub dual
+(rebuild `99c3079` → imagem `sha256:e85bd939…`, binário `3597a5d7…`, health
+200) **rejeitado na validação**: `invalid_manifest — executor_source url
+invalid (use a non-empty public https:// URL without credentials)`. A
+superfície `/nerv/run` não aceita fonte local — o mecanismo aprovado
+esbarra na validação do manifesto. Nenhuma run foi criada no dual, nenhum
+container provisionado; lane 44 checks/2 failed (disparo + cena pulada),
+teardown próprio PASS, dual encerrado e produção intacta no mesmo digest.
+Opções nomeadas para decisão: (i) push da feat + cópia temporária com ref
+https da branch; (ii) pré-semeadura do cache de bootstrap do dual a partir
+do repo local (estado efêmero do dual, manifesto commitado intacto);
+(iii) merge antecipado da derivação em `develop`. Nada improvisado sem
+decisão registrada.
+
 ## Rerun dual pós-builder (mesma passada do redesenho DL-04) — residual medido
 
 Build do HEAD `99c3079` (imagem `sha256:e85bd939…`, binário do dual
