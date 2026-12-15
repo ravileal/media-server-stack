@@ -1338,6 +1338,66 @@ nomeada com evidência da run, sem repetição improvisada; df por run.
 O smoke com a Cloudflare real segue verificação manual ocasional
 **separada, fora do aceite**, pelo caminho real existente.
 
+### Implementação do mock nos templates/lane (msg 367) — sem provisionamento
+
+Escopo cumprido até o ponto seguro, em paralelo às seams do engine do
+executor-1 (nenhuma run de provisionamento nesta passada):
+
+- **Overlay + imagem:** `docker-compose.vpn-mock.yml` (serviço `wg-mock`
+  sem porta no host, IP estático `10.255.255.2` na `wgmock_net`
+  `10.255.255.0/24` efêmera pelo ciclo compose, túnel
+  `10.255.254.1/24`↔`10.255.254.2/32`, `vpn` depende do `wg-mock`
+  healthy) e imagem derivada do alpine **já presente**
+  (`wg-mock/Dockerfile`+`entrypoint.sh`: `wg setconf` + addr manual,
+  ip_forward por sysctl, MASQUERADE do túnel para a egress da bridge,
+  dnsmasq só na `wg0` encaminhando ao 1.1.1.1 com o NAT). **Desvio
+  medido do desenho:** com o overlay na base do profile, um `!override`
+  de ordem renderiza `[media_net, wgmock_net]` (o engine anexa o gluetun
+  depois da base) — a primária da paralela ficou via `gw_priority: 100`
+  no attach do `vpn`, renderizado e asseverado; a prova de rota em
+  runtime (`ip route get` + handshake) segue sonda de aceite da
+  primeira subida real, com o fallback do `AllowedIPs` nomeado.
+- **Build medido:** `docker build --pull=false -t nervature/wg-mock:local`
+  sobre o alpine presente, zero pull (log sem downloads de base), df
+  antes 12.054.028 KiB / durante (mínimo) 12.054.028 KiB / depois
+  13.269.284 KiB — o livre subiu na janela por movimentação externa
+  paralela, não por este build; nunca abaixo de 11.010.048 KiB. Imagem
+  final 25.148.919 bytes, digest
+  `sha256:ba030a16f104f391deb0716987edc5f5036b3f1821cc048bf43fb8968074a564`
+  (apk: 15,3MiB em 37 pacotes). Log em `/var/tmp/pe2e-wgmock-build.log`.
+- **Render do fileset completo** (só `docker compose config`, sem up):
+  `wg-mock` presente, `wgmock_net` definida, transmission segue em
+  `service:vpn`, `vpn` depende de `wg-mock` healthy e o attach
+  `wgmock_net` renderiza com `gw_priority: 100`.
+- **Seleção de profile — BLOQUEADA no engine, parada no desenho (como
+  mandado):** `Product::parse_name` (`provision_spec.rs:66-73`) só
+  aceita `anideck|plex|jellyfin` e a chave do profile no manifesto é
+  tipada por esse enum (o precedente `headless` em `:43-45` falha ao
+  desserializar). Um profile `anideck-wgmock` hoje não alcança o gated
+  e adicioná-lo quebraria o manifesto inteiro. O overlay existe no repo
+  **não referenciado** pelo profile real (a suíte pina a ausência em
+  `provision.yaml`): o manager aciona a alternativa genérica de
+  overlays declarados do executor-1; nenhuma seam foi inventada na lane
+  (o `STACK` do disparo segue `anideck`).
+- **Lane/inputs:** `scripts/wg-mock-gen.py` (pares X25519 por run,
+  dir 0700/arquivos 0600, recusa de sobrescrita, só prefixos públicos
+  no log); `E2E_VPN_MOCK=1` gera no temp e declara
+  `VPN_MOCK`/`VPN_CONF`/`WG_MOCK_DIR` (novos inputs opcionais no
+  `nerv.json`, caminho real intocado por default); destruição das
+  chaves com asserção no teardown (`destroy_wg_mock_keys`, também no
+  finally da limpeza). Conf do peer segue pelo ramo custom existente
+  do ensure — as seams S1/S3 do engine continuam com o executor-1.
+- **Provas desta passada:** gerador exercitado direto (modos
+  700/600, campos dos dois confs por nome/comprimento sem imprimir
+  segredo, segunda geração recusada rc=1); suíte completa em snapshot
+  **258 checks, 0 failed** (24 needles novas do mock); stub da lane com
+  mock ligado verde — payload com os três inputs e `STACK=anideck`, log
+  com zero `PrivateKey`, diretório de chaves destruído e assertado no
+  teardown; `bash -n` lane/teste/entrypoint, `node --check` da cena e
+  parse do `nerv.json` limpos. Nenhum provisionamento real foi
+  disparado; aceite das três + cena fica para o anúncio de pouso das
+  seams do engine + rebuild dual.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
