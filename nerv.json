@@ -57,6 +57,13 @@
             { "value": "0", "label": "Off (DL-10: PLAYER_ENABLED=0)" },
             { "value": "1", "label": "On" }
           ]
+        },
+        {
+          "name": "ANIME_IMAGE",
+          "label": "AniDeck image (override)",
+          "kind": "text",
+          "required": false,
+          "help": "Optional registry image override for the anideck service (e.g. a locally built e2e tag); empty uses the profile image"
         }
       ],
       "stages": [
