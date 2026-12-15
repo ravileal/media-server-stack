@@ -30,7 +30,10 @@
 //   E2E_DOWNLOAD_EPISODE, E2E_DOWNLOAD_TIMEOUT_SECONDS,
 //   E2E_DOWNLOAD_POLL_SECONDS, E2E_DOWNLOAD_SEED_ANILIST_ID (opcional;
 //   default 182255 — so' usado pela fixture da fase antes quando a
-//   descoberta nao encontra episodio sem arquivo).
+//   descoberta nao encontra episodio sem arquivo),
+//   NERV_HUB_URL (default http://127.0.0.1:8097), NERV_TOKEN_FILE (opcional;
+//   sem ele o SDK resolve o padrao), E2E_PIPELINE_RUN_ID (opcional; run do
+//   setup-apply a conferir via waitRun do SDK quando o orquestrador passa).
 //
 // Fora de escopo nomeado no output: DL-07/DL-12 (torrent que nao completa /
 // prazo com vigia desligado) nao sao exercitados neste modo; playback e'
@@ -39,6 +42,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { connect } from './lib/nerv-test-sdk/dist/index.js';
 
 const PROJECT = process.env.PROJECT || '';
 const RUN_DIR = process.env.RUN_DIR || '';
@@ -50,6 +54,10 @@ const EPISODE = Number(process.env.E2E_DOWNLOAD_EPISODE || '2');
 const TIMEOUT_S = Number(process.env.E2E_DOWNLOAD_TIMEOUT_SECONDS || '900');
 const POLL_S = Number(process.env.E2E_DOWNLOAD_POLL_SECONDS || '30');
 let seriesId = process.env.E2E_DOWNLOAD_SERIES_ID || '';
+const NERV_HUB_URL = process.env.NERV_HUB_URL || 'http://127.0.0.1:8097';
+const NERV_TOKEN_FILE = process.env.NERV_TOKEN_FILE || undefined;
+let sdkClient = null;
+let sdkScope = null;
 
 // Contadores locais (a lane soma o RESULTADO uma vez; nao conta as linhas).
 let checks = 0;
@@ -69,6 +77,10 @@ const resultado = {
   vereditoDl13: 'nao observavel por bloqueio a montante',
   serieId: '',
   seedAnilistId: '',
+  hubDelivery: '',
+  sdkTrace: '',
+  provisionerRun: '',
+  sdkScopeTeardown: null,
   queueId: '',
   releaseId: '',
   estadoFinal: '',
@@ -132,6 +144,19 @@ function containerEnv(container) {
   } catch {
     return [];
   }
+}
+
+// SDK do hub (vendored em scripts/lib/nerv-test-sdk): connect nomeado uma
+// vez; token so' por arquivo/header do SDK, nunca em URL/log/erro.
+function sdkErr(e) {
+  const code = (e && e.code) || (e && e.name) || 'erro';
+  return `${code}: ${String((e && e.message) || e).slice(0, 160)}`;
+}
+async function sdkConnect() {
+  if (!sdkClient) {
+    sdkClient = await connect({ baseUrl: NERV_HUB_URL, tokenFile: NERV_TOKEN_FILE });
+  }
+  return sdkClient;
 }
 
 function findEpisode(detail, season, episode) {
@@ -259,7 +284,7 @@ function faseAntes(ctx) {
 }
 
 // ===== fase pedido: release 1080p + POST queue 202 sem duplicar ativo =====
-function fasePedido(ctx) {
+async function fasePedido(ctx) {
   const relRes = api('GET', `/api/v1/series/${seriesId}/releases?season=${SEASON}&episode=${EPISODE}`);
   if (relRes.status !== 200) {
     fail(`DL-01 releases ilegiveis: GET /api/v1/series/${seriesId}/releases -> ${relRes.status}`);
@@ -304,6 +329,31 @@ function fasePedido(ctx) {
     ok(`DL-01/DL-02 sem duplicar: exatamente 1 item ativo p/ o release ${ctx.releaseId} (o nosso ${qid})`);
   } else {
     fail(`DL-01/DL-02 duplicidade: ${mine.length} item(s) ativo(s) p/ o release ${ctx.releaseId}, outros='${others.join(',') || '?'}' (esperado so' ${qid})`);
+  }
+
+  // DL-04 via SDK: a entrega do aviso da fila ao hub, sob escopo nomeado do
+  // run (fechado no fim do main). O eventId precisa ser identificavel a
+  // partir do item; sem ele, a limitacao v0 e' nomeada como FAIL — nunca ok
+  // inventado a partir da existencia do item.
+  try {
+    const client = await sdkConnect();
+    sdkScope = await client.scope({ node: PROJECT, name: `e2e-download-${qid}` });
+  } catch (e) {
+    fail(`DL-04 entrega ao hub: connect/scope do SDK falhou (${sdkErr(e)})`);
+    return;
+  }
+  const evCands = [post.json?.eventId, post.json?.publishedEventId, post.json?.source?.eventId, post.json?.source?.publishedEventId];
+  const eventId = evCands.find((v) => Number.isInteger(Number(v)) && Number(v) > 0);
+  if (!eventId) {
+    fail(`DL-04 entrega ao hub: eventId nao identificavel no item ${qid} (campos tentados: eventId/publishedEventId/source.eventId/source.publishedEventId; limitacao v0 nomeada)`);
+    return;
+  }
+  try {
+    const d = await sdkClient.events.waitForDelivery(Number(eventId), { timeoutMs: Math.min(TIMEOUT_S * 1000, 120000) });
+    resultado.hubDelivery = `evento ${eventId} entregue (delivery ${d.id})`;
+    ok(`DL-04 entrega ao hub: evento ${eventId} entregue via SDK waitForDelivery (delivery id=${d.id} status=${d.status} subscriber=${d.subscriber})`);
+  } catch (e) {
+    fail(`DL-04 entrega ao hub: waitForDelivery(${eventId}) falhou (${sdkErr(e)})`);
   }
 }
 
@@ -363,7 +413,7 @@ async function faseDurante(ctx) {
 }
 
 // ===== fase depois: imported, renomeado, hasFile, DL-10, veredito DL-13 =====
-function faseDepois(ctx) {
+async function faseDepois(ctx) {
   const finRes = api('GET', `/api/v1/queue/${ctx.qid}`);
   const fin = finRes.json || {};
   const fstate = fin.state || '?';
@@ -389,6 +439,44 @@ function faseDepois(ctx) {
   } else {
     resultado.vereditoDl13 = 'divergencia';
     fail(`DL-13 VEREDITO DIVERGENCIA: downloading nao emitido; timeline amostrada=[${ctx.samples.join(' ')}] timeline final=[${timeline}] transicoes=[${transitions}] (produtor AniDeck fora dos owner paths: achado nomeado, sem correcao nem relaxamento)`);
+  }
+
+  // DL-13 via SDK: traces.get corrobora a timeline no dl-result.json (o
+  // veredito acima segue afirmado pela timeline da fila). traceId nao
+  // identificavel no item e' limitacao nomeada registrada, sem derrubar o
+  // veredito ja' afirmado. waitRun confere o run do provisioner quando o
+  // orquestrador passa E2E_PIPELINE_RUN_ID.
+  const traceId = String(fin.traceId || fin.trace_id || (fin.source && (fin.source.traceId || fin.source.trace_id)) || '');
+  if (!/^[0-9a-f]{32}$/i.test(traceId)) {
+    resultado.sdkTrace = 'traceId nao identificavel no item';
+    log(`  DL-13 SDK trace: traceId nao identificavel no item ${ctx.qid} (limitacao nomeada; veredito segue pela timeline da fila)`);
+  } else {
+    try {
+      const client = await sdkConnect();
+      const t = await client.traces.get(traceId, { limit: 200 });
+      resultado.sdkTrace = `trace ${traceId} spans=${t.spans.length} otel_enabled=${t.otel_enabled}`;
+      ok(`DL-13 SDK trace: traces.get(${traceId}) -> spans=${t.spans.length} otel_enabled=${t.otel_enabled} truncated=${t.truncated} (corroboracao da timeline)`);
+    } catch (e) {
+      fail(`DL-13 SDK trace: traces.get(${traceId}) falhou (${sdkErr(e)})`);
+    }
+  }
+  const pipeRunId = Number(process.env.E2E_PIPELINE_RUN_ID || '');
+  if (Number.isInteger(pipeRunId) && pipeRunId > 0) {
+    try {
+      const client = await sdkConnect();
+      const detail = await client.pipelines.waitRun(pipeRunId, { timeoutMs: 30000 });
+      resultado.provisionerRun = `run ${pipeRunId} status=${detail.run.status}`;
+      if (detail.run.status === 'succeeded') {
+        ok(`DL-00 provisioner: setup-apply run ${pipeRunId} succeeded via SDK waitRun`);
+      } else {
+        fail(`DL-00 provisioner: setup-apply run ${pipeRunId} terminou ${detail.run.status} via SDK waitRun`);
+      }
+    } catch (e) {
+      fail(`DL-00 provisioner: waitRun(${pipeRunId}) falhou (${sdkErr(e)})`);
+    }
+  } else {
+    resultado.provisionerRun = 'nao informado (E2E_PIPELINE_RUN_ID ausente)';
+    log('  DL-00 provisioner: waitRun nao chamado (E2E_PIPELINE_RUN_ID ausente)');
   }
 
   if (fstate === 'imported' && !flasterr) {
@@ -501,14 +589,21 @@ async function main() {
   log('  FORA DA CENA nomeado: DL-07 (torrent que nao completa) e DL-12 (prazo com vigia desligado) nao sao exercitados neste modo; playback/reproducao (dominio player) fora de escopo — DL-10 afirma so o estado player_disabled.');
 
   faseAntes(ctx);
-  if (!ctx.abort) fasePedido(ctx);
+  if (!ctx.abort) await fasePedido(ctx);
   if (!ctx.abort) await faseDurante(ctx);
-  if (!ctx.abort) faseDepois(ctx);
+  if (!ctx.abort) await faseDepois(ctx);
 }
 
 main()
   .catch((e) => fail(`DL-00 driver lancou: ${e && e.message ? e.message : String(e)}`))
-  .finally(() => {
+  .then(async () => {
+    if (sdkScope) {
+      try {
+        resultado.sdkScopeTeardown = await sdkScope.teardown();
+      } catch (e) {
+        fail(`DL-00 scope SDK: teardown falhou (${sdkErr(e)})`);
+      }
+    }
     if (RUN_DIR) {
       try {
         writeFileSync(path.join(RUN_DIR, 'dl-result.json'), `${JSON.stringify({

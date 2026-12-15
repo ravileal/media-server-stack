@@ -269,6 +269,31 @@ descoberta, com teardown PASS. Nesta rodada preparatória, descoberta e pinos
 seguem **não resolvidos**, por instrução: semear série, pin do AniDeck e
 `setup.sh` não foram tocados.
 
+## Consumo do SDK no driver (pós-freeze) — implementado
+
+Após o anúncio de freeze da interface (manager), a dist do commit
+`26d6e44` do piloto foi vendored byte-idêntica para
+`scripts/lib/nerv-test-sdk/dist/` (+ `package.json` e `PROVENANCE.md` com
+commit/data/comando de regeneração; nunca editar a cópia à mão), importada
+pelo driver por caminho relativo estável. Consumo no driver: escopo
+nomeado por item da fila aberto na fase pedido e `waitForDelivery` do
+evento do aviso (DL-04 — `eventId` tentado em
+`eventId`/`publishedEventId`/`source.*` do item; não identificável é FAIL
+nomeado, nunca ok inventado); `traces.get` na fase depois corroborando a
+timeline no `dl-result.json` (veredito DL-13 segue afirmado pela timeline
+da fila; `traceId` não identificável vira limitação nomeada registrada) e
+`waitRun` do run do provisioner quando `E2E_PIPELINE_RUN_ID` vem do
+orquestrador; `scope.teardown()` idempotente no fim, com o relatório no
+JSON (o v0 não apaga eventos/tópicos no hub — a derrubada da stack
+provisionada continua explícita do orquestrador). Verificação medida sem
+publicar no hub real: hub HTTP falso local + stub docker da cena —
+**RESULTADO checks=18 failed=0** (`hubDelivery`, `sdkTrace`,
+`provisionerRun` e `sdkScopeTeardown` presentes no `dl-result.json`);
+suíte do contrato em cópia congelada: **225 checks, 0 failed**. Limitações
+que só a rodada completa no provisioner prova: o item real expor
+`eventId`/`traceId` utilizáveis e o fluxo do grab/torrent com
+`monitored=false` — FAIL nomeado, sem relaxar.
+
 ## Provisionamento pelo engine — verify_stack × VPN (item nomeado do desenho)
 
 Evidência cruzada com a execução real do executor-1 (repasse do manager):

@@ -997,6 +997,13 @@ check_contains "$SCENE" 'RESULTADO' "DL wiring: cena Node fecha com RESULTADO (c
 check_contains "$SCENE" 'dl-result.json' "DL wiring: cena Node grava o JSON do resultado em dl-result.json"
 check_contains "$SCENE" 'MEDIA_DIR_LANE' "DL wiring: cena Node recebe MEDIA_DIR_LANE no env"
 check_contains "$SCENE" 'DOWNLOAD_DIR_LANE' "DL wiring: cena Node recebe DOWNLOAD_DIR_LANE no env"
+check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
+check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
+check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"
+check_contains "$SCENE" 'waitRun' "DL wiring: cena consome SDK waitRun (setup-apply do provisioner)"
+check_contains "$SCENE" 'scope(' "DL wiring: cena abre scope do SDK (teardown idempotente no fim)"
+check_contains "$ROOT/scripts/lib/nerv-test-sdk/dist/types.d.ts" 'waitForDelivery' "SDK vendored: tipos congelados expoem waitForDelivery (commit 26d6e44)"
+check_contains "$ROOT/scripts/lib/nerv-test-sdk/PROVENANCE.md" '26d6e44' "SDK vendored: proveniencia registra o commit da dist"
 unset _dl SCENE
 check_contains "$LANE" 'dl-result.json' "DL wiring: lane le o dl-result.json da cena (soma o RESULTADO uma vez, falha nomeada se nao vier)"
 check_absent "$LANE" 'run_download_scene' "DL wiring: cena fora do shell (run_download_scene nao existe mais na lane)"
