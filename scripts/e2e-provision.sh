@@ -1311,7 +1311,7 @@ prov_trigger_and_poll() {
     return 1
   fi
   step "E2E_PROVISIONER=1: disparo setup-apply no hub (engine)"
-  if ! curl -s -m 30 -X POST http://127.0.0.1:8097/nerv/run -H 'Content-Type: application/json' -H "x-mesh-token: $_tok" --data-binary @"$_payload" -o "$_resp" 2>/dev/null; then
+  if ! curl -s -m 30 -X POST "${NERV_HUB_URL:-http://127.0.0.1:8097}/nerv/run" -H 'Content-Type: application/json' -H "x-mesh-token: $_tok" --data-binary @"$_payload" -o "$_resp" 2>/dev/null; then
     fail "DL-00 provisioner: disparo POST /nerv/run falhou (hub 8097 fora do ar?)"
     return 1
   fi
@@ -1323,7 +1323,7 @@ prov_trigger_and_poll() {
   ok "DL-00 provisioner: setup-apply disparado run_id=$PROV_RUN_ID (poll ate terminal, teto ${E2E_PROVISIONER_TIMEOUT_SECONDS}s)"
   _deadline=$(( $(date +%s) + E2E_PROVISIONER_TIMEOUT_SECONDS ))
   while [ "$(date +%s)" -lt "$_deadline" ]; do
-    curl -s -m 15 "http://127.0.0.1:8097/pipeline-runs/$PROV_RUN_ID" -o "$RUN_DIR/prov-run.json" 2>/dev/null || true
+    curl -s -m 15 "${NERV_HUB_URL:-http://127.0.0.1:8097}/pipeline-runs/$PROV_RUN_ID" -o "$RUN_DIR/prov-run.json" 2>/dev/null || true
     _st=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("run") or {}).get("status","?"))' "$RUN_DIR/prov-run.json" 2>/dev/null || echo "?")
     case "$_st" in succeeded|failed|interrupted) break ;; esac
     sleep 5
