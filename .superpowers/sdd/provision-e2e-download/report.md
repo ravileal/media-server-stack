@@ -694,6 +694,34 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Frente DL-13 no AniDeck — fix commitado e imagem e2e (rerun gated)
+
+Dono único desta frente (operador, id 247/214), worktree
+`~/projects/.worktrees/AniDeck-dl13-downloading` branch
+`fix/queue-emit-downloading` sobre a base `f1cb0760` (registrada).
+Seam honesta encontrada sem mudar de lugar: o `TorrentWatchdogService`
+já sonda saúde (`percent`/`rateDownload`) dos itens
+`published`/`downloading` a cada passe (health probe em lote via
+`TorrentHealthPort`), mas o `judge()` só transicionava na conclusão
+(`isFinished` → `complete()`) ou em falha/swap — por isso a timeline real
+ficava `published -> importing` sem nunca emitir `downloading`. Fix no
+`judge()`, depois do caminho de conclusão: se `state === 'published'` e o
+probe testemunha progresso (`percent > 0 || rateDownload > 0`), emite
+`transition(id, 'downloading')` **uma vez** (guarda de estado impede
+repetir por amostra e regredir; pausados não chegam ao probe via
+`dueRows`; DL-03 segue exigindo 100% + importação). RED → GREEN medido:
+teste novo do spec do watchdog falhando antes (`transition` 0 chamadas,
+45 passam) e **46/46** depois, com duas expectativas existentes ajustadas
+de forma nomeada para a nova transição legítima; suíte completa do
+projeto `api` verde via `nx test api`. Commit AniDeck `622e12f`
+(service + spec + `docs/dl13-downloading-fix.md`); imagem própria
+`anideck-api:e2e-dl13-622e12f` **BUILD_RC=0**, digest
+`sha256:76c9ff7c3c45a43e576a985c267e9c58ba687550c82099370b621bf54487f4c2`
+(500MB; nunca `latest`, nenhum push/merge/deploy). A rerun completa com
+`ANIME_IMAGE` customizada segue gated no pouso do fix do builder do
+engine (anúncio do manager); nela a DL-13 é reconfirmada ou medida como
+emitida, sem relaxar asserção alguma.
+
 ## Rerun completa com cópia https da feat (push + clone remoto) — residual medido
 
 Sequência executada nesta passada: push **só** da
