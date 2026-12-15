@@ -943,4 +943,10 @@ fix do engine no hub de produção (executor-1, imagem já construída
    `dl-result.json` → teardown explícito com evidência copiada antes e
    prova de zero dos projetos efêmeros meus; hub 8097 saudável no digest
    novo ao fim. Qualquer gate em FAIL nomeado para a rodada ali, sem
-   correção silenciosa nem retry fora do desenho.
+   correção silenciosa nem retry fora do desenho. Troca de premissa
+   registrada: a imagem `e85bd939…` usada nos trials foi removida na
+   limpeza/prune acidental de dangling do operador (conferido no daemon:
+   restam a de rollback `local-974e0a4` e a `hub-executor:local`); o teste
+   usará a imagem **reconstruída** pelo executor-1 a partir do `develop`
+   atual (`971029da`), com novo digest anunciado pelo manager — o passo 1
+   confere esse digest em execução antes de disparar qualquer coisa.
