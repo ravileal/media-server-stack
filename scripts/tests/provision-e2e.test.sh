@@ -1037,6 +1037,7 @@ check_contains "$ROOT/scripts/wg-mock-gen.py" 'X25519' "mock wiring: gerador de 
 check_contains "$ROOT/scripts/wg-mock-gen.py" 'ListenPort = 51820' "mock wiring: conf do servidor escuta na porta interna do tunel"
 check_contains "$ROOT/scripts/wg-mock-gen.py" 'Endpoint = ' "mock wiring: conf do peer nasce com Endpoint interno campo a campo"
 check_contains "$LANE" 'E2E_VPN_MOCK' "mock wiring: lane tem o interruptor E2E_VPN_MOCK (default desligado)"
+check_contains "$LANE" 'E2E_DOWNLOAD_SCENE' "gate-only wiring: lane tem o interruptor E2E_DOWNLOAD_SCENE (0=gate sem cena no gated)"
 check_contains "$LANE" 'wg-mock-gen.py' "mock wiring: lane gated gera chaves efemeras via wg-mock-gen.py"
 check_contains "$LANE" 'destroy_wg_mock_keys' "mock wiring: lane destroi as chaves do mock no teardown com assercao"
 check_contains "$LANE" '"VPN_CONF"' "mock wiring: disparo gated declara VPN_CONF (ramo custom do ensure)"

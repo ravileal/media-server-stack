@@ -260,6 +260,10 @@ fi
 # ENGINE (setup-apply do hub) em vez do up local; exige a cena do mesmo run.
 E2E_PROVISIONER="${E2E_PROVISIONER:-0}"
 case "$E2E_PROVISIONER" in 0|1) ;; *) echo "RECUSADO: E2E_PROVISIONER='$E2E_PROVISIONER' (use 0 ou 1)" >&2; exit 2 ;; esac
+# E2E_DOWNLOAD_SCENE=0: gate-only no modo gated (provisiona, normaliza, afirma
+# a saude via nginx e derruba SEM invocar o driver da cena). Default 1.
+E2E_DOWNLOAD_SCENE="${E2E_DOWNLOAD_SCENE:-1}"
+case "$E2E_DOWNLOAD_SCENE" in 0|1) ;; *) echo "RECUSADO: E2E_DOWNLOAD_SCENE='$E2E_DOWNLOAD_SCENE' (use 0 ou 1)" >&2; exit 2 ;; esac
 E2E_PROVISIONER_TIMEOUT_SECONDS="${E2E_PROVISIONER_TIMEOUT_SECONDS:-900}"
 if [ "$E2E_PROVISIONER" = "1" ]; then
   if [ "$E2E_DOWNLOAD" != "1" ]; then
@@ -1545,7 +1549,9 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   # checks/fails da linha RESULTADO final do driver (nunca as linhas humanas)
   # e confere nomeado o dl-result.json da cena (existe e parseia).
   if [ "$E2E_DOWNLOAD" = "1" ]; then
-    if [ "$FAILS" = "0" ]; then
+    if [ "$E2E_DOWNLOAD_SCENE" = "0" ]; then
+      step "E2E_DOWNLOAD_SCENE=0: gate-only — cena nao invocada (provisionamento, normalizacao, gate e teardown ja afirmados acima)"
+    elif [ "$FAILS" = "0" ]; then
       step "E2E_DOWNLOAD=1: driver da cena scripts/e2e-download-scene.mjs"
       _dl_out="$RUN_DIR/dl-scene.out"
       _dl_rundir="$RUN_DIR"
