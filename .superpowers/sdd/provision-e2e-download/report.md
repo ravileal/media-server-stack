@@ -908,3 +908,39 @@ no HEAD mergeado (**2069 passed | 1 skipped**, `nx test api`), push só
 da default e `ls-remote` conferido; relatório do repo atualizado em
 commit próprio já pushado (`1977e0b`). Nenhuma imagem publicada ou
 deploy em produção nesta convergência; `media-stack-48` alheia intacta.
+
+## Runbook pós-deploy no hub 8097 (pronto p/ executar no anúncio)
+
+Sequência travada para quando o manager anunciar o pouso do deploy do
+fix do engine no hub de produção (executor-1, imagem já construída
+`e85bd939…`, troca só do serviço hub, rollback retido):
+
+1. Pré-checagens registradas: disco livre ≥ piso de 12GiB
+   (12582912 KiB) medido antes do build/disparo — abaixo, FAIL de
+   pré-check sem prune de `hub-executor:*` nem de imagem alguma; hub 8097
+   saudável no **digest novo** do serviço hub (conferido no container/
+   processo em execução, não só no health); zero resíduos dos projetos
+   efêmeros desta frente (a `media-stack-48` alheia, se presente, fica
+   fora de qualquer prova de teardown).
+2. Rebuild da imagem customizada do AniDeck a partir da default mergeada
+   (`main` @ `1977e0b5` na worktree temporária de merge ou checkout
+   atualizado dela): `docker build -f apps/api/Dockerfile -t
+   anideck-api:e2e-dl13-<sha7> .` com log preservado e digest registrado;
+   nunca `latest`, nenhum push/merge/deploy em produção.
+3. Rodada completa do runbook `bc33001` com a lane gated contra o hub
+   8097 real: `E2E_PROVISIONER=1 E2E_DOWNLOAD=1 E2E_REAL_UP=1
+   E2E_FLAVOR=anideck E2E_PROVISION_TMP=/var/tmp TMPDIR=/var/tmp
+   E2E_ANIME_IMAGE=anideck-api:e2e-dl13-<sha7>` — manifesto **commitado**
+   (`develop` no remote já tem a derivação; sem cópia temporária nesta
+   rodada), token do arquivo padrão, `MEDIA_DIR` efêmero do temp da lane.
+4. Gates em ordem: provisionamento `succeeded` → `.env` gerado com
+   `PLAYER=0` e `ANIME_IMAGE` customizada lidos do workspace →
+   normalização + **gate de saúde via nginx 200** uma vez → cena completa
+   (fixture semeada, grab 202, entrega DL-04 no hub interno, captura
+   100%/payload, importação, `hasFile`, DL-10 com inspect
+   `PLAYER_ENABLED=0` + playback 503, DL-13 contado PASS **só** com a
+   imagem e2e exercitada na timeline) → soma do RESULTADO uma vez +
+   `dl-result.json` → teardown explícito com evidência copiada antes e
+   prova de zero dos projetos efêmeros meus; hub 8097 saudável no digest
+   novo ao fim. Qualquer gate em FAIL nomeado para a rodada ali, sem
+   correção silenciosa nem retry fora do desenho.
