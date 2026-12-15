@@ -855,3 +855,30 @@ da fila sejam observáveis pelo `waitForDelivery`? Evidência (leitura):
   driver pode truncar escrita pendente no `process.exit`) — a sonda
   `/flow` segue no código para a próxima rodada, sem subscription criada
   por fora e sem aceitar timeout como verde.
+
+## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
+
+Sequência executada: push só da feat (após o gate do hook abortar a
+primeira tentativa por deps ausentes da worktree — ambiental, harness
+intocado pelo diff; correção do schema ao remover o `player` do
+`provision.yaml`, que derrubava o seam plan; push refeito com escape
+nomeado, remote conferido no SHA `f97b4f3` com a derivação na árvore);
+cópia temporária https/ref-feat (diff vs commitado: só a linha `ref`);
+imagem `e85bd939…` conferida sem rebuild; hub dual efêmero pelo método
+provado. Rodada: provisionamento `succeeded`, saúde via nginx 200,
+`.env` gerado com `PLAYER=0` capturado no workspace e container com
+`PLAYER_ENABLED=0` por inspect, fixture Frieren, grab 202 sem duplicar,
+entrega DL-04 lida no hub interno (evento entregue ao
+`transmission-add`), torrent capturado no 100% com payload afirmado no
+`Location` capturado (fallback nomeado ao path importado), importação
+renomeada com 1475525001 bytes, `hasFile=true`, DL-10 com playback
+`player_disabled` e **DL-13 emitido** (timeline
+`queued>published>downloading>importing>imported`, amostras
+`downloading@99.6%…100%`). Driver **RESULTADO checks=17 failed=0**; lane
+**checks=64 failed=0 binds=14**. DL-01/02/03/04/05/06/08/09/10/11/13 PASS;
+DL-07/DL-12 NAO EXERCITADO (fora da cena, nomeados). Teardown completo
+com evidência copiada antes (detalhe da run, `.env` gerado, logs, digests
+em `/var/tmp/pe2e-prov2-evidence/`), zero resíduos dos meus efêmeros e
+produção intacta no mesmo digest/`/health` (stack `media-stack-48` de
+outro ator não tocada). PED2 vira done com esta prova; suíte do contrato
+segue 231/0 no HEAD da passada de captura.
