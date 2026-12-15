@@ -1303,7 +1303,7 @@ normalize_nginx() {
 # header, lido do arquivo do operador — nunca em URL/log/argumento visivel.
 prov_trigger_and_poll() {
   local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st=""
-  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":{"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}}}, open(sys.argv[3],"w"))' "$ROOT/nerv.json" "$MEDIA_DIR_LANE" "$_payload" \
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":{"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" \
     || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
   _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
   if [ -z "$_tok" ]; then
