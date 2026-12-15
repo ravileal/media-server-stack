@@ -1759,6 +1759,61 @@ temporário ref-feat, ou (c) seam de sync do executor-1. Nenhuma run foi
 queimada nesta reconferência; o fix de teardown (passo 1 da msg 424)
 segue pousado e conferido no HEAD.
 
+### Final na 8097 com manifesto temporário ref-feat (msg 440, opção b) — VERDE, run 52
+
+Premissa trocada e só ela: cópia temporária **nova** regenerada do
+`nerv.json` commitado (diff de 1 linha: `ref: develop` →
+`ref: feat/provision-e2e-download`, URL https pública mantida;
+commitado segue `develop`), apontada pela lane via
+`E2E_PROVISION_MANIFEST`. Clone esperado: remote feat
+`74f475b94839352f5c46d554ea1d00eeb00a8a4a` conferido por `ls-remote`
+antes do disparo, com o overlay na árvore. Pré-checks: livre
+14.270.404 KiB, 8097 health 200 no pid 440961 com `/proc/exe`
+`bdaf0e8f…`, imagens wg-mock `bced8dd8…` e AniDeck e2e `65ffcb00…`
+presentes, zero efêmeros próprios.
+
+**Run 52 da 8097 `succeeded`** (afirmado no waitRun da cena e no
+registro do hub): warp sintético fresco pelo ramo custom com o wg-mock
+subindo junto no pre-up, assentamento da normalização v2
+(`vpn=healthy`, probe interno ok, `ip_estavel=1` ip `172.16.0.4`),
+restart único do anideck, gate via nginx 200 nomeado além do verify —
+sem restart manual fora do desenhado. Cena completa verde (driver
+`RESULTADO checks=17 failed=0`; lane `checks=67 failed=0`):
+
+- DL-01 release (seeders=151, 1080p) + aceite 202 sem duplicar; DL-02 estado inicial `published`, item único
+- DL-03 torrent 100% → importing → imported (hash único no cliente)
+- DL-04 entrega pelo hub interno (delivery 15, `transmission-add`) + payload completo capturado
+- DL-05 antes sem arquivo (negativas GET+disco) → renomeado na biblioteca (1.475.525.001 bytes)
+- DL-06 `hasFile=true`; DL-08/09 `imported` terminal, `lastError` vazio
+- DL-10 inspect `PLAYER_ENABLED=0` + playback **503** `player_disabled`
+- DL-11 `ANIME_INPLACE=0` (downloads → cópia p/ biblioteca)
+- DL-13 **downloading emitido** com a imagem customizada (amostrado:
+  published@0/46,6/99,9 → downloading@99,9/100 → importing@100 →
+  imported; timeline final
+  `queued>published>downloading>importing>imported`)
+- DL-07/DL-12 fora da cena, como nas rodadas anteriores (nomeado)
+
+O download real do torrent atravessou transmission→túnel mock→NAT do
+host (a netns da VPN só sai pelo túnel), o que prova funcionalmente o
+caminho; as probes dedicadas de rota/handshake desta run não foram
+capturadas pelo watcher (o `runs/` de produção tem workspaces de outros
+atores e a escolha por mais recente não achou o `.env` da run a tempo)
+— as evidências de rota/handshake vigentes são as das G1–G3 do dual.
+Teardown **pela própria lane, agora incluindo a `wgmock_net`**:
+asserções verdes de chaves destruídas, workspace removido, **rede
+`media-stack-52_wgmock_net` ausente (zero)** pela linha nova do fix,
+zero containers e portas livres; zero residual conferido por fora
+(containers/redes/workspace 0, nenhum outro resíduo de `runs/` tocado).
+Hub 8097 saudável ao fim **no mesmo binário `bdaf0e8f…`** (pid 440961,
+sha conferido), dual também saudável. df por etapa: pré 14.270.404 KiB
+→ fim da cena (log da lane) 13.548.204 KiB → conferência final
+14.258.896 KiB (variação externa paralela na janela); nunca perto do
+piso de 2GiB, nenhum prune/build nesta rodada. Evidências:
+`mockFIN2-lane.log` em `/var/tmp/pe2e-prov2-evidence/` (manifesto
+temporário em `nerv.feat.json` no mesmo diretório). **Veredito DL-13
+da final: PASS** — `downloading` emitido com a imagem AniDeck e2e
+exercitada ponta a ponta na 8097 real.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
