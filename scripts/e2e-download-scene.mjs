@@ -79,6 +79,7 @@ const resultado = {
   seedAnilistId: '',
   hubDelivery: '',
   hubProbe: '',
+  orchestratorDelivery: '',
   sdkTrace: '',
   provisionerRun: '',
   sdkScopeTeardown: null,
@@ -206,6 +207,26 @@ async function probeHubFlow() {
   } catch (e) {
     resultado.hubProbe = `sonda /flow falhou (${sdkErr(e)})`;
     log(`  DL-04 sonda hub (leitura): falhou (${sdkErr(e)})`);
+  }
+}
+
+// Leitura read-only das deliveries no hub INTERNO da stack (onde o
+// download.queued nasce e o transmission-add entrega): exec no container
+// hub buscando /deliveries com o token que o proprio hub exponha no env.
+// Nunca publica nem registra subscription — so' observa.
+function stackHubDelivery(eventId) {
+  const hubName = `${PROJECT}-hub`;
+  const tokLine = containerEnv(hubName).find((l) => /^[A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*=/.test(l)) || '';
+  const tok = tokLine.includes('=') ? tokLine.slice(tokLine.indexOf('=') + 1) : '';
+  try {
+    const out = execFileSync('docker', [
+      'exec', ...(tok ? ['-e', `DL_TOK=${tok}`] : []), hubName, 'sh', '-c',
+      'curl -s -m 10 -H "x-mesh-token: ${DL_TOK:-}" http://127.0.0.1:8095/deliveries?limite=1000',
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const rows = JSON.parse(out);
+    return Array.isArray(rows) ? rows.filter((r) => r && r.event_id === eventId) : [];
+  } catch {
+    return null;
   }
 }
 
@@ -404,13 +425,36 @@ async function fasePedido(ctx) {
     fail(`DL-04 entrega ao hub: eventId nao identificavel no item ${qid} apos varredura profunda da resposta e do detalhe (limitacao v0 nomeada)`);
     return;
   }
-  try {
-    const d = await sdkClient.events.waitForDelivery(Number(eventId), { timeoutMs: Math.min(TIMEOUT_S * 1000, 120000) });
-    resultado.hubDelivery = `evento ${eventId} entregue (delivery ${d.id})`;
-    ok(`DL-04 entrega ao hub: evento ${eventId} entregue via SDK waitForDelivery (delivery id=${d.id} status=${d.status} subscriber=${d.subscriber})`);
-  } catch (e) {
+  // Gate DL-04 pelo hub INTERNO da stack (redesenho aprovado): a entrega
+  // e' lida onde acontece (transmission-add), casando o eventId das
+  // transitions, em leitura read-only via exec no container hub.
+  const DL04_TIMEOUT_MS = 120000;
+  let delivered = null;
+  const dlStart = Date.now();
+  while (!delivered && Date.now() - dlStart < DL04_TIMEOUT_MS) {
+    const rows = stackHubDelivery(Number(eventId));
+    if (Array.isArray(rows)) {
+      delivered = rows.find((r) => r && r.status === 'delivered') || null;
+      if (!delivered && rows.some((r) => r && r.status === 'permanent_failure')) break;
+    }
+    if (!delivered && Date.now() - dlStart < DL04_TIMEOUT_MS) await sleep(2000);
+  }
+  if (delivered) {
+    resultado.hubDelivery = `evento ${eventId} entregue na stack (delivery ${delivered.id})`;
+    ok(`DL-04 entrega ao hub da stack: evento ${eventId} entregue (delivery id=${delivered.id} subscriber=${delivered.subscriber}) via leitura interna no hub ${PROJECT}-hub`);
+  } else {
     await probeHubFlow();
-    fail(`DL-04 entrega ao hub: waitForDelivery(${eventId}) falhou (${sdkErr(e)})`);
+    fail(`DL-04 entrega ao hub da stack: evento ${eventId} nao entregue em ${DL04_TIMEOUT_MS}ms (leitura interna no hub ${PROJECT}-hub)`);
+  }
+  // Diagnostico nao-gating: o mesmo evento no hub orquestrador nao e'
+  // observavel por topologia (quem publica e' interno a stack).
+  try {
+    await sdkClient.events.waitForDelivery(Number(eventId), { timeoutMs: 10000 });
+    resultado.orchestratorDelivery = 'entregue tambem no orquestrador (inesperado)';
+    log('  DL-04 diagnostico orquestrador: entrega tambem visivel no hub orquestrador');
+  } catch {
+    resultado.orchestratorDelivery = 'nao observavel por topologia (timeout 10s no orquestrador; evento vive no hub da stack)';
+    log('  DL-04 diagnostico orquestrador: nao observavel por topologia (timeout 10s)');
   }
 }
 
