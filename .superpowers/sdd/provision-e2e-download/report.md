@@ -1021,6 +1021,41 @@ quando o healthcheck falhar por DNS, sem loop infinito, com testes do
 módulo) é do manager com o executor-1; a contagem das três consecutivas
 recomeça do zero após esse pouso.
 
+### Rebuild dual pós-endurecimento (msg 337) — parada nomeada no pre-check de disco, sem build
+
+Pré-check registrado: livre **12.393.896 KiB** (18:47:49Z) →
+12.392.588 KiB (18:49:55Z), margem sobre o piso duro de 11.010.048 KiB de
+**1.382.540 KiB (~1,32 GiB)**; `docker system df`: Build Cache **0B**,
+imagens 15,89GB (reclaimable 5,315GB — **não** pruneadas, conforme a
+ordem). Worktree `nervature-vpn-harden` conferida em HEAD `b727cf7`
+("wait for vpn healthy before full stack up", sobre `971029d`), leitura
+apenas; Dockerfile conferido: builder `rust:1-slim` + `cargo build
+--release`, runtime `debian:trixie-slim`.
+
+Estimativa do rebuild a frio (componentes medidos, sem build executado):
+
+- **Base `rust:1-slim` ausente localmente** (pull obrigatório):
+  manifesto amd64 = 329,3MB comprimido; razão disco/comprimido medida na
+  imagem nervature presente (217MB disco / 55,8MB comprimido ≈ 3,9×) →
+  **~1,28GB em disco só o pull da base** — praticamente a margem inteira.
+- **Registry do cargo no builder**: 1,2GB medidos no host para o mesmo
+  conjunto de dependências (build anterior baixou 272 crates; etapa
+  `cargo build --release` de 153,4s no log `pe2e-dual-build.log`).
+- **Artefatos `target/release` na camada do builder**: alvo debug do host
+  mede 3,8GB; release conservadoramente **≥1GB**.
+
+Projeção total ≥ ~3,4GB (e ≥1,86GB mesmo com razão 2× só para a base,
+sem contar o target) contra margem de 1,38GB: **não prova terminar
+estritamente acima de 11.010.048 KiB**. Pela regra da msg 337, **não
+buildei** — nenhuma imagem removida/pruneada, imagem
+`nervature:local-bootstrap-warp` atual intacta (`47e60794…` =
+manifesto `e85bd939…`), hub dual da 18097 intocado no binário
+`3597a5d7…` (processo preservado, state dir de diagnóstico intacto) e
+produção 8097 saudável no mesmo binário. A contagem das três consecutivas
+segue **não iniciada**; destrava com decisão sobre o disco (liberar
+espaço por outra frente ou autorizar consumir a margem), não com
+improviso meu.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
