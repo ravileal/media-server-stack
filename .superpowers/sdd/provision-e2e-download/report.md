@@ -489,3 +489,50 @@ hora. No modo provisioner a mesma normalização roda sobre a stack do
 engine (onde o restart provou cura), mas a rodada completa verde segue
 gated no pouso do fix do engine (executor-1) e na decisão do operador
 sobre o upstream — nenhum relaxamento feito.
+
+## Runbook da rerun completa provisionada (pronto p/ executar no anúncio)
+
+Estado: fix da lane nesta branch (`03db79b`) e fix do engine na branch
+`fix/nginx-recreate-after-anideck-healthy` (`e16a5c8`, force-recreate do
+nginx após app healthy no `provision_act`) pousados; o hub 8097 em
+execução roda imagem **sem** o fix do engine. A rerun provisionada só
+dispara com decisão do operador: (i) build+deploy da imagem do fix no
+hub, ou (ii) rodada sobre o engine atual confiando na normalização da
+lane. Nada abaixo foi executado ainda nesta rodada.
+
+Pré-checagens (nomear no retorno): imagem/tag do hub conferida; disco
+livre em `/var/tmp` ≥ piso da lane; zero resíduos
+(`media-stack-*`/`pe2e-*` fora produção); suíte do contrato verde no HEAD.
+
+Sequência exata (a lane shell é a orquestradora; um comando):
+
+```
+E2E_PROVISIONER=1 E2E_DOWNLOAD=1 E2E_REAL_UP=1 E2E_FLAVOR=anideck \
+E2E_PROVISION_TMP=/var/tmp TMPDIR=/var/tmp \
+bash scripts/e2e-provision.sh 2>&1 | tee /var/tmp/pe2e-provfinal-lane.log
+```
+
+Gates esperados, em ordem: renders/asserts pré-up da lane (binds, subnet,
+imagem do manifesto, DL-10/DL-11 no render) → guarda de disco →
+disparo `POST /nerv/run` com `MEDIA_DIR` efêmero do temp da lane e token
+só no header → poll até terminal (teto
+`E2E_PROVISIONER_TIMEOUT_SECONDS`, default 900s; status afirmado sobre o
+detalhe) → leitura do `.env` do workspace resolvido do host
+(`PROJECT=media-stack-<run_id>`, portas `NGINX_HTTP/ALT_PORT`) →
+normalização (probe interno do anideck + restart único do nginx) →
+**gate de saúde via nginx uma vez** (`GET /` Host `anime.localhost` na
+alt, 200 no teto `HEALTH_TIMEOUT`; falhou = FAIL nomeado, cena pulada,
+sem retry/bypass) → driver Node com `PROJECT`, `RUN_DIR`=workspace,
+`MEDIA_DIR_LANE`, `DOWNLOAD_DIR_LANE`, `NERV_HUB_URL`,
+`NERV_TOKEN_FILE`, `E2E_PIPELINE_RUN_ID` e `E2E_DOWNLOAD_*` da run real:
+fixture semeada na fase antes, releases reais por refresh, grab 202,
+torrent a 100% medido (teto 900s/poll 30s), consumo SDK DL-04
+(`waitForDelivery`) e DL-13 (`traces.get` corroborando; veredito não
+observado = FAIL nomeado), importação renomeada com tamanho, `hasFile`,
+`player_disabled` (DL-10), estado final não-ativo → lane soma o
+`RESULTADO` uma vez e confere o `dl-result.json` → teardown explícito:
+evidência copiada do workspace para o temp da lane, containers/rede por
+nome do projeto removidos, workspace removido, prova nomeada de zero
+containers/rede/workspace e portas livres. Critério de verde: RESULTADO
+da lane com failed=0 e jornada completa do driver acima; qualquer FAIL
+nomeado para a rodada sem relaxar nenhuma asserção.
