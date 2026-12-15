@@ -159,6 +159,20 @@ async function sdkConnect() {
   return sdkClient;
 }
 
+// Sonda profunda (C): varre o JSON do item/detalhe por chaves/valores que
+// liguem o grab ao hub (evento) e ao trace — so' p/ nomear o que existe;
+// o que nao for identificavel segue FAIL/limitacao nomeada, nunca chute.
+function deepScan(obj, keyRe, valRe, p = '', out = []) {
+  if (!obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj)) {
+    const path = p ? `${p}.${k}` : k;
+    if (keyRe.test(k)) out.push({ path, value: v });
+    else if (valRe && typeof v === 'string' && valRe.test(v)) out.push({ path, value: v });
+    if (v && typeof v === 'object') deepScan(v, keyRe, valRe, path, out);
+  }
+  return out;
+}
+
 function findEpisode(detail, season, episode) {
   const rows = detail && !Array.isArray(detail) ? detail.episodes : detail;
   if (!Array.isArray(rows)) return null;
@@ -342,10 +356,15 @@ async function fasePedido(ctx) {
     fail(`DL-04 entrega ao hub: connect/scope do SDK falhou (${sdkErr(e)})`);
     return;
   }
-  const evCands = [post.json?.eventId, post.json?.publishedEventId, post.json?.source?.eventId, post.json?.source?.publishedEventId];
-  const eventId = evCands.find((v) => Number.isInteger(Number(v)) && Number(v) > 0);
+  const detRes2 = api('GET', `/api/v1/queue/${qid}`);
+  const evHits = [
+    ...deepScan(post.json, /event/i, null),
+    ...deepScan(detRes2.json, /event/i, null),
+  ].filter((h) => Number.isInteger(Number(h.value)) && Number(h.value) > 0);
+  log(`  DL-04 probe evento: campos numericos no item/detalhe: ${evHits.map((h) => `${h.path}=${h.value}`).join(', ') || 'nenhum'}`);
+  const eventId = evHits.length ? Number(evHits[0].value) : null;
   if (!eventId) {
-    fail(`DL-04 entrega ao hub: eventId nao identificavel no item ${qid} (campos tentados: eventId/publishedEventId/source.eventId/source.publishedEventId; limitacao v0 nomeada)`);
+    fail(`DL-04 entrega ao hub: eventId nao identificavel no item ${qid} apos varredura profunda da resposta e do detalhe (limitacao v0 nomeada)`);
     return;
   }
   try {
@@ -372,6 +391,23 @@ async function faseDurante(ctx) {
     state = res.json && res.json.state ? res.json.state : '?';
     pct = transmissionPercent(ctx.hash);
     if (pct) lastPct = pct;
+    // Captura na janela em que o torrent ainda existe: ao ver 100%, guarda
+    // Location/payload/lista do cliente NA HORA — depois do imported o
+    // importer ja' removeu o torrent e essas evidencias somem. Perto do fim
+    // (>=99%) o poll encurta p/ nao perder o 100 entre amostras de 30s.
+    const pctNum = Number(pct);
+    if (!ctx.saw100 && pctNum === 100) {
+      ctx.saw100 = true;
+      const info = transmissionInfo(ctx.hash);
+      const lm = info.match(/Location:\s*(.+)/);
+      ctx.capLoc = lm ? lm[1].trim() : '';
+      ctx.capPayloadDir = ctx.capLoc.startsWith('/downloads')
+        ? `${DOWNLOADS_DIR}${ctx.capLoc.slice('/downloads'.length)}` : DOWNLOADS_DIR;
+      ctx.capPayloadOk = existsSync(ctx.capPayloadDir) && anyFileWithSize(ctx.capPayloadDir);
+      ctx.capHashCount = transmissionList().split('\n')
+        .filter((l) => l.toLowerCase().includes(ctx.hash.toLowerCase())).length;
+      log(`  DL-04 captura no 100%: hash=${ctx.hash} lista=${ctx.capHashCount}x location='${ctx.capLoc || '?'}' payload_ok=${ctx.capPayloadOk ? 1 : 0}`);
+    }
     const sample = `${state}@${pct || '?'}%`;
     if (sample !== prevSample) {
       ctx.samples.push(sample);
@@ -387,7 +423,7 @@ async function faseDurante(ctx) {
     log(`  DL-13 amostra ${Math.floor((Date.now() - started) / 1000)}s: state=${state} torrent=${pct || '?'}% item=${ctx.qid}`);
     if (state === 'imported') { ctx.imported = true; break; }
     if (['failed', 'cancelled', 'swapped'].includes(state)) { ctx.terminal = state; break; }
-    await sleep(POLL_S * 1000);
+    await sleep(pctNum >= 99 && pctNum < 100 ? 2000 : POLL_S * 1000);
   }
   ctx.state = state;
   ctx.lastPct = lastPct;
@@ -403,10 +439,8 @@ async function faseDurante(ctx) {
     ctx.abort = true;
     return;
   }
-  pct = transmissionPercent(ctx.hash);
-  if (pct) ctx.lastPct = pct;
   resultado.ultimoProgresso = ctx.lastPct;
-  if (ctx.lastPct !== '100' && ctx.lastPct !== '100.0') {
+  if (!ctx.saw100) {
     fail(`DL-03/DL-05 conclusao: item imported sem torrent a 100% observado (ultimo progresso: ${ctx.lastPct}%)`);
   }
   log(`  DL-13 timeline amostrada no polling: ${ctx.samples.join(' ')}`);
@@ -446,7 +480,10 @@ async function faseDepois(ctx) {
   // identificavel no item e' limitacao nomeada registrada, sem derrubar o
   // veredito ja' afirmado. waitRun confere o run do provisioner quando o
   // orquestrador passa E2E_PIPELINE_RUN_ID.
-  const traceId = String(fin.traceId || fin.trace_id || (fin.source && (fin.source.traceId || fin.source.trace_id)) || '');
+  const traceHits = deepScan(fin, /trace/i, /^[0-9a-f]{32}$/i);
+  const traceHit = traceHits.find((h) => typeof h.value === 'string' && /^[0-9a-f]{32}$/i.test(h.value));
+  log(`  DL-13 probe trace: candidatos no item: ${traceHits.map((h) => `${h.path}=${String(h.value).slice(0, 40)}`).join(', ') || 'nenhum'}`);
+  const traceId = traceHit ? String(traceHit.value) : '';
   if (!/^[0-9a-f]{32}$/i.test(traceId)) {
     resultado.sdkTrace = 'traceId nao identificavel no item';
     log(`  DL-13 SDK trace: traceId nao identificavel no item ${ctx.qid} (limitacao nomeada; veredito segue pela timeline da fila)`);
@@ -485,25 +522,23 @@ async function faseDepois(ctx) {
     fail(`DL-08/DL-09 estado final: state='${fstate}' lastError='${flasterr}' (esperado imported sem erro nomeado pendente)`);
   }
 
-  // DL-04: torrent unico no cliente do projeto + payload completo em downloads.
-  let payloadOk = false;
-  if (ctx.hash) {
-    const trList = transmissionList();
-    const trCount = trList.split('\n').filter((l) => l.toLowerCase().includes(ctx.hash.toLowerCase())).length;
-    if (trCount === 1) {
-      ok(`DL-04 torrent unico no cliente do projeto (hash ${ctx.hash} x1)`);
+  // DL-04: torrent unico + payload capturados DURANTE o download, na janela
+  // do 100% (ver faseDurante) — depois do imported o importer ja' removeu o
+  // torrent do cliente. Mesma forca de assercao, momento certo da medicao.
+  let payloadOk = !!ctx.capPayloadOk;
+  if (ctx.hash && ctx.saw100) {
+    if (ctx.capHashCount === 1) {
+      ok(`DL-04 torrent unico no cliente do projeto (hash ${ctx.hash} x1, capturado no 100%)`);
     } else {
-      fail(`DL-04 torrent no cliente: hash ${ctx.hash} aparece ${trCount}x na lista (esperado x1)`);
+      fail(`DL-04 torrent no cliente: hash ${ctx.hash} aparece ${ctx.capHashCount}x na captura do 100% (esperado x1)`);
     }
-    const locM = transmissionInfo(ctx.hash).match(/Location:\s*(.+)/);
-    const loc = locM ? locM[1].trim() : '';
-    const payloadHost = loc.startsWith('/downloads') ? `${DOWNLOADS_DIR}${loc.slice('/downloads'.length)}` : DOWNLOADS_DIR;
-    if (existsSync(payloadHost) && anyFileWithSize(payloadHost)) {
-      payloadOk = true;
-      ok(`DL-04 payload completo em downloads do temp: ${payloadHost}`);
+    if (payloadOk) {
+      ok(`DL-04 payload completo em downloads do temp: ${ctx.capPayloadDir} (capturado no 100%)`);
     } else {
-      fail(`DL-04 payload: nenhum arquivo >0 sob ${payloadHost} (Location='${loc || '?'}')`);
+      fail(`DL-04 payload: nenhum arquivo >0 sob ${ctx.capPayloadDir || DOWNLOADS_DIR} na captura do 100% (Location='${ctx.capLoc || '?'}')`);
     }
+  } else if (ctx.hash) {
+    fail(`DL-04 torrent unico: 100% nao capturado durante o download (hash ${ctx.hash}); torrent/payload nao afirmados apos a remocao pelo importer`);
   } else {
     fail('DL-04 torrent unico: sem infohash conhecido p/ conferir o cliente');
   }
@@ -568,6 +603,7 @@ async function main() {
   const ctx = {
     abort: false, episodeId: '', releaseId: '', hash: '', title: '', qid: '',
     samples: [], estados: [], imported: false, terminal: '', state: '', lastPct: '?', lastQueue: null,
+    saw100: false, capLoc: '', capPayloadDir: '', capPayloadOk: false, capHashCount: 0,
   };
   // Precondicoes do driver: a lane valida os envs, mas o driver standalone
   // nomeia o que falta em vez de lancar traceback.
