@@ -1476,6 +1476,56 @@ do executor-1 para sincronizar os extras do stack-dir local quando o
 clone por ref divergir. O stub não podia pegar isto: ele não clona por
 ref — a ausência do arquivo no clone só aparece no gated real.
 
+### Aceite mock relançado (opção b) — parada nomeada na R1 por deadlock do act com o mock
+
+Push só da feat pelo hook normal (journey 7/7 PASS, sem SKIP): remote
+`feat/provision-e2e-download` == HEAD local
+`74f475b94839352f5c46d554ea1d00eeb00a8a4a` conferido por `ls-remote`, com
+`docker-compose.vpn-mock.yml` na árvore do SHA; `develop` intocado
+(`6a476f8…` antes/depois). Cópia temporária do manifesto em
+`/var/tmp/pe2e-prov2-evidence/nerv.feat.json`: URL https pública mantida,
+diff de **uma linha** (`ref: develop` → `feat/provision-e2e-download`);
+o `nerv.json` commitado permanece `develop`.
+
+**R1 (run 11, gate-only) FALHOU — sequência parada sem R2/R3/cena:**
+a run ficou `running` além do poll de 900s da lane (lane 45 checks/
+1 failed; chaves geradas/destruídas com asserção, zero `PrivateKey` no
+log). O watcher registrou a única transição: `vpn` StartedAt
+`20:43:29Z` com **os dois IPs** (`172.16.0.2` media + `10.255.255.2`
+paralela — dual-homing e conf sintético corretos: o gluetun discou
+`Connecting to 10.255.255.2:51820` repetidamente), `starting` →
+`unhealthy` em `20:45:10Z`, e só existiu **um** container o tempo todo
+(`media-stack-11-vpn`): o `wg-mock` **nunca iniciou** — logo o handshake
+nunca fechou e o healthcheck do gluetun repetiu `lookup
+github.com/cloudflare.com: i/o timeout` (log preservado).
+
+Causa-raiz no act endurecido (`provision_engine.rs` @ `89f6b81`): o act
+sobe a VPN sozinha (`up -d --no-deps vpn`, ~:3315), **espera o healthy**
+(`wait_for_vpn_health` → `:3327`) e só então roda o `up` completo.
+`--no-deps` exclui o `wg-mock` (dependência declarada do `vpn` no
+overlay), que só nasceria no up completo — deadlock de sequenciação:
+o healthy da VPN exige o handshake com o mock, o mock exige o up
+completo, o up completo exige o healthy. Nenhum container `wg-mock`
+jamais existiu na run 11 (provado por `docker ps` do projeto durante e
+depois). Sem restart manual, sem trocar mecanismo no meio: parada
+nomeada com evidência completa (`mockR1-lane.log`, `mockR1-run11.json`,
+`mockR1-vpn.log`, watcher `mock-R1-watch.log` em
+`/var/tmp/pe2e-prov2-evidence/`). Teardown: trap da lane derrubou
+temp/chaves; container `vpn`, redes `media_net`+`wgmock_net` e workspace
+da run 11 removidos por mim com prova de zero (runs/ vazio); registro
+da run 11 segue `running` no hub dual — mesmo resíduo de estado já
+visto na B1, incluindo a espera interna ultrapassar o teto nominal de
+600s (`:1285`@b727cf7 / leitura equivalente no 89f6b81) sem o poll de
+900s da lane fechar a run. df: antes do push 12.795.940 KiB, antes da
+R1 12.794.760 KiB, ao fim 12.792.060 KiB — nunca perto do piso de 2GiB.
+
+Destrava por seam do engine (executor-1) + rebuild dual + sequência do
+zero, sem improviso na lane: (i) o passo vpn-only do act sobe também as
+dependências declaradas da VPN nos extras (p.ex. `wg-mock` quando
+presente no fileset); ou (ii) com `VPN_MOCK` declarado, o act pula a
+espera isolada e deixa o `up` completo julgar o `depends_on`. A escolha
+e o desenho do gesto são do dono do engine via manager.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
