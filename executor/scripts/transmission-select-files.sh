@@ -30,9 +30,11 @@
 # sai com 0 (`not-live`): nao ha o que selecionar e retentar nao resolve.
 #
 # Time budget: cada curl e' capado em TRANSMISSION_SELECT_FILES_CURL_TIMEOUT
-# (20 s), espera ate TRANSMISSION_SELECT_FILES_WAIT (20 s) o torrent aparecer e
+# (20 s), espera ate TRANSMISSION_SELECT_FILES_WAIT (60 s) o torrent aparecer
+# COM metadados (presente-sem-files ou ausente sondam ate o teto, spec 25), e
 # o script inteiro re-executa sob `timeout 100`, bem dentro do timeout_ms
-# (120 s) do subscriber em scripts/events.json.
+# (120 s) do subscriber em scripts/events.json. O intervalo entre sondagens e'
+# TRANSMISSION_SELECT_FILES_POLL_INTERVAL (2 s; override so' de teste).
 # ============================================================
 set -euo pipefail
 
@@ -64,10 +66,14 @@ fi
 
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
 CURL_TIMEOUT="${TRANSMISSION_SELECT_FILES_CURL_TIMEOUT:-20}"
-WAIT="${TRANSMISSION_SELECT_FILES_WAIT:-20}"
+WAIT="${TRANSMISSION_SELECT_FILES_WAIT:-60}"
 case "$WAIT" in
-  ''|*[!0-9]*) WAIT=20 ;;
+  ''|*[!0-9]*) WAIT=60 ;;
 esac
+POLL_INTERVAL="${TRANSMISSION_SELECT_FILES_POLL_INTERVAL:-2}"
+if ! [[ "$POLL_INTERVAL" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  POLL_INTERVAL=2
+fi
 TORRENT_FIELDS='["id","name","metadataPercentComplete","files","fileStats"]'
 
 # ---------- event ----------
@@ -177,10 +183,15 @@ rpc() {  # rpc '<json with method+arguments>' -> response body on stdout
   return 1
 }
 
-# ---------- wait for the torrent to be live ----------
+# ---------- wait for the torrent to be live, with metadata ----------
 # The add may have been published seconds ago; a torrent that has not appeared
-# yet is not an error (exit 1 would make the hub retry forever).
+# yet is not an error (exit 1 would make the hub retry forever). The same holds
+# for a torrent that IS present but whose metadata has not landed yet (empty
+# file list): keep polling until the same WAIT ceiling instead of giving up
+# not-live at once (spec 25). The last seen state picks the not-live wording
+# at the ceiling: absent (no torrent entry) vs no-metadata (entry, no files).
 deadline=$((SECONDS + WAIT))
+live_state=absent
 while :; do
   files_json=$(rpc "{\"method\":\"torrent-get\",\"arguments\":{\"ids\":[\"$INFO_HASH\"],\"fields\":$TORRENT_FIELDS}}") || exit 1
   result=$(printf '%s' "$files_json" | jq -r '.result // empty' 2>/dev/null || true)
@@ -190,22 +201,27 @@ while :; do
   fi
   count=$(printf '%s' "$files_json" | jq -r '.arguments.torrents | length' 2>/dev/null || echo 0)
   if [ "${count:-0}" -gt 0 ]; then
-    break
+    total=$(printf '%s' "$files_json" | jq -r '.arguments.torrents[0].files | length' 2>/dev/null || echo 0)
+    if [ "${total:-0}" -gt 0 ]; then
+      break
+    fi
+    live_state=no-metadata
+  else
+    live_state=absent
   fi
   if [ "$SECONDS" -ge "$deadline" ]; then
-    log "not-live: $INFO_HASH — torrent is not in Transmission yet (download_id=${DOWNLOAD_ID:-?})"
+    if [ "$live_state" = "no-metadata" ]; then
+      log "not-live: $INFO_HASH — metadata is not available yet (download_id=${DOWNLOAD_ID:-?})"
+    else
+      log "not-live: $INFO_HASH — torrent is not in Transmission yet (download_id=${DOWNLOAD_ID:-?})"
+    fi
     exit 0
   fi
-  sleep 2
+  sleep "$POLL_INTERVAL"
 done
 
 name=$(printf '%s' "$files_json" | jq -r '.arguments.torrents[0].name // "?"')
 total=$(printf '%s' "$files_json" | jq -r '.arguments.torrents[0].files | length')
-if [ "${total:-0}" -eq 0 ]; then
-  # Metadata still missing: there is nothing to select yet.
-  log "not-live: $INFO_HASH — metadata is not available yet (download_id=${DOWNLOAD_ID:-?})"
-  exit 0
-fi
 
 current=$(printf '%s' "$files_json" | jq -c \
   '[.arguments.torrents[0].fileStats // [] | to_entries[] | select(.value.wanted == true) | .key] | sort | unique')

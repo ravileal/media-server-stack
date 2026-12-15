@@ -68,7 +68,7 @@ Variaveis opcionais de cada command:
 | `license-br` | `LICENCA_BR_ESPERA` (90) — seconds antes do `MissingEpisodeSearch`; `0` pula a espera |
 | `progressive-import` | `IMPORT_PASS_DEADLINE` (45 s: teto de cada passada), `IMPORT_FILE_WAIT` (20 s: teto da espera conjunta pelo `episodeFileId`) |
 | `transmission-add` | `ANIME_DOWNLOAD_DIR` (`/downloads/anime` — o mesmo diretorio que o sampler filtra; o `dir` do event tem prioridade), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_INPLACE` (`0`; `1` = o `dir` e' a pasta final e o queue-gate remove sem apagar dado), `TRANSMISSION_ADD_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`), `TRANSMISSION_ADD_METADATA_TIMEOUT` (40 s esperando a lista de arquivos antes de declarar `metadata-unavailable`), `NARROW_DRY_RUN` (`1` = read-only, nenhum RPC que muda o cliente), `TRANSMISSION_ADD_CURL` (binario do curl; default `curl`, existe para os testes stubarem o RPC) |
-| `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (20 s esperando o torrent aparecer no cliente) |
+| `transmission-select-files` | `TRANSMISSION_SELECT_FILES_CURL_TIMEOUT` (20 s por chamada), `TRANSMISSION_SELECT_FILES_WAIT` (60 s esperando os metadados do torrent no cliente) |
 | `transmission-remove` | `ANIME_INPLACE` (`0`; `1` mantem o dado no `remove` — o payload e' o arquivo da biblioteca), `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_API_URL` (vazio = sem o criterio de hash da fila), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 | `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
@@ -199,7 +199,7 @@ Aplica a selecao de arquivos de um pack publicada pelo anime-tracker
 
 As duas juntas (ou nenhuma) → **exit 2**. No modo `episodes` o torrent pode ainda nao estar no
 cliente (o add acabou de ser publicado): o command espera ate
-`TRANSMISSION_SELECT_FILES_WAIT` (20 s, poll de 2 s) e, se nao aparecer, loga `not-live: <hash>`
+`TRANSMISSION_SELECT_FILES_WAIT` (60 s, poll de 2 s) e, se nao aparecer, loga `not-live: <hash>`
 e sai **0** — retentar nao resolveria. Se nada mudaria, loga `already-selected` e sai 0; se
 nenhum arquivo casa, loga `no-file` e sai 0. O modo `files` continua sendo substituicao e valida
 os índices contra `files | length`.
