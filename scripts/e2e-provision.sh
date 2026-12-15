@@ -1274,26 +1274,49 @@ wait_docker_health() { # <service> <label>
   return 1
 }
 
-# Normalizacao deterministica do nginx (diagnostico runs 44/47 + lane):
-# a primeira instancia nasce muda nas duas variantes; restart unico apos o
-# anideck interno healthy cura na hora. O probe interno (loopback/exec) e'
-# precondicao FORA da assercao; a assercao nomeada e' o gate de saude via
-# nginx que roda em seguida, uma vez, sem loop de retry da normalizacao.
-normalize_nginx() {
+# Normalizacao v2 (diagnostico profundo runs 44-50 + samplers D1-D5): a quebra
+# correlaciona com (re)criacao precoce de endpoint na rede efemera; o restart
+# que curou foi o do ANIDECK apos o assentamento. Desenho: esperar vpn healthy
+# (se existir; ausente = satisfeito nomeado) + anideck healthy por probe interno
+# E IP do anideck identico em duas sondas separadas por >=10s, tudo dentro do
+# teto HEALTH_TIMEOUT; entao UM restart do anideck, nova espera do healthy
+# interno, e o gate de saude via nginx uma vez. Sem assentamento no teto, o
+# restart executa assim mesmo uma vez e o gate afirma (FAIL nomeado se nao
+# abrir) — sem loop, sem bypass, sem relaxar o 200.
+normalize_stack_endpoint() {
   [ "$E2E_FLAVOR" = "anideck" ] || return 0
-  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe=""
+  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe="" _vpn="" _ip1="" _ip2="" _stable=0 _hc=""
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
+    if docker inspect -f '{{.Name}}' "${PROJECT}-vpn" >/dev/null 2>&1; then
+      _hc=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}nohc{{end}}' "${PROJECT}-vpn" 2>/dev/null || echo "?")
+      _vpn="$_hc"
+    else
+      _vpn="ausente"
+    fi
+    _ip2=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${PROJECT}-anideck" 2>/dev/null | tr -d ' \n')
+    if [ "$_probe" = "ok" ] && { [ "$_vpn" = "healthy" ] || [ "$_vpn" = "ausente" ]; }; then
+      if [ -n "$_ip1" ] && [ "$_ip2" = "$_ip1" ]; then _stable=1; break; fi
+      _ip1="$_ip2"
+    else
+      _ip1=""
+    fi
+    sleep 10
+  done
+  log "  normalizacao: assentamento vpn=${_vpn} anideck_probe=${_probe:-nao-ok} ip_estavel=${_stable} ip=${_ip2:-?}"
+  if docker restart "${PROJECT}-anideck" >/dev/null 2>&1; then
+    log "  normalizacao: restart unico do anideck aplicado apos o assentamento"
+  else
+    log "  normalizacao: restart do anideck nao confirmou; o gate de saude via nginx afirma em seguida"
+  fi
+  _probe=""
   while [ "$(date +%s)" -lt "$_deadline" ]; do
     _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
     [ "$_probe" = "ok" ] && break
     sleep 2
   done
-  log "  normalizacao nginx: probe interno do anideck=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
-  if docker restart "${PROJECT}-nginx" >/dev/null 2>&1; then
-    log "  normalizacao nginx: restart unico de ${PROJECT}-nginx aplicado antes do gate de saude"
-  else
-    log "  normalizacao nginx: restart de ${PROJECT}-nginx nao confirmou; o gate de saude via nginx afirma em seguida"
-  fi
-  unset _deadline _probe
+  log "  normalizacao: anideck pos-restart=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
+  unset _deadline _probe _vpn _ip1 _ip2 _stable _hc
 }
 
 # Modo provisioner (E2E_PROVISIONER=1): dispara o setup-apply EFEMERO no
@@ -1448,7 +1471,7 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   fi
 
   if [ "$_up_ok" = "1" ]; then
-    normalize_nginx || true
+    normalize_stack_endpoint || true
     if [ "$E2E_PROVISIONER" = "1" ]; then
       wait_nginx_port || true
       wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true
