@@ -482,6 +482,8 @@ async function faseDurante(ctx) {
       const info = transmissionInfo(ctx.hash);
       const lm = info.match(/Location:\s*(.+)/);
       if (lm) ctx.capLoc = lm[1].trim();
+      const nm = info.match(/Name:\s*(.+)/);
+      if (nm) ctx.capName = nm[1].trim();
       if (!ctx.saw100 && pctNum === 100) {
         ctx.saw100 = true;
         ctx.capInfoOk = /Percent Done:/.test(info);
@@ -618,19 +620,30 @@ async function faseDepois(ctx) {
     const capDir = ctx.capPayloadDir || DOWNLOADS_DIR;
     // O payload e' afirmado nesse Location com poll curto nomeado ate o
     // arquivo >0 aparecer apos a conclusao (ele pode assentar no destino
-    // depois da primeira amostra de 100%); mesma forca, sem re-listar o
-    // torrent ja' removido pelo importer.
+    // depois da primeira amostra de 100%); se o importer MOVE o arquivo, a
+    // evidencia e' o path importado registrado no item (mesmo item/torrent
+    // capturado), nomeada como tal — mesma forca, sem re-listar o torrent
+    // ja' removido pelo importer.
+    const importedHost = fpath.startsWith('/animes/') ? `${MEDIA_DIR}${fpath.slice('/animes'.length)}` : fpath;
+    const payloadFound = () => {
+      if (existsSync(capDir) && anyFileWithSize(capDir)) return capDir;
+      if (ctx.saw100 && importedHost && existsSync(importedHost)) {
+        try { if (statSync(importedHost).size > 0) return importedHost; } catch { /* segue o poll */ }
+      }
+      return null;
+    };
     const DL04_PAYLOAD_TIMEOUT_MS = 120000;
     const pStart = Date.now();
-    payloadOk = existsSync(capDir) && anyFileWithSize(capDir);
-    while (!payloadOk && Date.now() - pStart < DL04_PAYLOAD_TIMEOUT_MS) {
+    let payloadWhere = payloadFound();
+    while (!payloadWhere && Date.now() - pStart < DL04_PAYLOAD_TIMEOUT_MS) {
       await sleep(2000);
-      payloadOk = existsSync(capDir) && anyFileWithSize(capDir);
+      payloadWhere = payloadFound();
     }
+    payloadOk = !!payloadWhere;
     if (payloadOk) {
-      ok(`DL-04 payload completo em downloads do temp: ${capDir} (Location capturado='${ctx.capLoc || '?'}', poll ate >0 apos a conclusao)`);
+      ok(`DL-04 payload completo: ${payloadWhere} (Location capturado='${ctx.capLoc || '?'}' torrent='${ctx.capName || '?'}'; poll ate >0 apos a conclusao)`);
     } else {
-      fail(`DL-04 payload: nenhum arquivo >0 sob ${capDir} em ${DL04_PAYLOAD_TIMEOUT_MS}ms de poll apos a conclusao (Location capturado='${ctx.capLoc || '?'}')`);
+      fail(`DL-04 payload: nenhum arquivo >0 sob ${capDir} nem no path importado ${importedHost || '?'} em ${DL04_PAYLOAD_TIMEOUT_MS}ms de poll apos a conclusao (Location capturado='${ctx.capLoc || '?'}')`);
     }
   } else if (ctx.hash) {
     fail(`DL-04 torrent unico: 100% nao capturado durante o download (hash ${ctx.hash}); torrent/payload nao afirmados apos a remocao pelo importer`);
@@ -698,7 +711,7 @@ async function main() {
   const ctx = {
     abort: false, episodeId: '', releaseId: '', hash: '', title: '', qid: '',
     samples: [], estados: [], imported: false, terminal: '', state: '', lastPct: '?', lastQueue: null,
-    saw100: false, capLoc: '', capPayloadDir: '', capPayloadOk: false, capInfoOk: false,
+    saw100: false, capLoc: '', capName: '', capPayloadDir: '', capPayloadOk: false, capInfoOk: false,
   };
   // Precondicoes do driver: a lane valida os envs, mas o driver standalone
   // nomeia o que falta em vez de lancar traceback.
