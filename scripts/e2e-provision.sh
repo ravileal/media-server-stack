@@ -85,6 +85,12 @@
 #                            sembra o vpn/warp.conf com o arquivo dado e pula o
 #                            registo WARP real (idempotente). Path inexistente
 #                            falha nomeadamente antes de qualquer render.
+#   E2E_VPN_MOCK=1           modo gated: gera chaves WireGuard efemeras do
+#                            perfil mockado (scripts/wg-mock-gen.py no temp,
+#                            0700/0600, segredo nunca em log) e declara
+#                            VPN_MOCK/VPN_CONF/WG_MOCK_DIR no disparo; o diretorio
+#                            de chaves e' destruido com assercao no teardown.
+#                            Default 0: caminho WARP real intocado.
 #   E2E_PROVISION_SIMULATE_MISSING=<path-relativo>
 #                            remove o artefato da copia depois dos renders —
 #                            a costura do RED nomeado (teste de contrato).
@@ -512,6 +518,28 @@ COMPOSE_ARGS=()
 
 # Teardown unico (trap e caminho normal): down --remove-orphans -v, auditoria
 # positiva/negativa de zero containers do projeto e portas alocadas livres.
+WG_MOCK_DESTROYED=""
+# Destruicao das chaves efemeras do mock com assercao: roda no teardown do
+# provisioner e no finally da limpeza (antes do rm do temp). Com E2E_KEEP=1
+# o escape preserva tudo de proposito — inclusive as chaves, por conta do operador.
+destroy_wg_mock_keys() {
+  [ "${E2E_VPN_MOCK:-0}" = "1" ] || return 0
+  [ -n "${WG_MOCK_DIR_LANE:-}" ] || return 0
+  [ "$WG_MOCK_DESTROYED" = "1" ] && return 0
+  if [ ! -e "$WG_MOCK_DIR_LANE" ]; then
+    ok "teardown wg-mock: diretorio de chaves ja ausente ($WG_MOCK_DIR_LANE)"
+    WG_MOCK_DESTROYED=1
+    return 0
+  fi
+  rm -rf "$WG_MOCK_DIR_LANE" 2>/dev/null || true
+  if [ ! -e "$WG_MOCK_DIR_LANE" ]; then
+    ok "teardown wg-mock: chaves efemeras destruidas ($WG_MOCK_DIR_LANE removido)"
+    WG_MOCK_DESTROYED=1
+  else
+    fail "teardown wg-mock: diretorio de chaves ainda existe: $WG_MOCK_DIR_LANE"
+  fi
+}
+
 # E2E_KEEP=1 escapa explicitamente o teardown (nao derruba nada e preserva o
 # temp), logando o comando de down manual — inspecao fica por conta do operador.
 teardown_project() {
@@ -539,6 +567,7 @@ teardown_project() {
       [ -f "$PROV_WS/$_f" ] && cp "$PROV_WS/$_f" "$RUN_DIR/$_f" 2>/dev/null || true
     done
     unset _f
+    destroy_wg_mock_keys || true
     docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${PROJECT}_media_net" >/dev/null 2>&1 || true
     rm -rf "$PROV_WS" 2>/dev/null || true
@@ -598,6 +627,7 @@ cleanup() {
   if [ "$E2E_PROVISION_KEEP" = "1" ] || [ "$E2E_KEEP" = "1" ]; then
     log "  E2E_KEEP/E2E_PROVISION_KEEP ativo — temp preservado para inspecao: $RUN_DIR"
   elif [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+    destroy_wg_mock_keys || true
     case "$RUN_DIR" in
       "$TMP_PARENT"/pe2e-*) rm -rf "$RUN_DIR" ;;
       *) log "  !! recusa apagar $RUN_DIR (fora de $TMP_PARENT/pe2e-*)" ;;
@@ -612,6 +642,7 @@ RUN_DIR=$(mktemp -d "${TMP_PARENT}/pe2e-run.XXXXXX") || { echo "FAIL - mktemp em
 STACK_DIR="$RUN_DIR/stack"
 MEDIA_DIR_LANE="$RUN_DIR/media"
 DOWNLOAD_DIR_LANE="$RUN_DIR/downloads"
+WG_MOCK_DIR_LANE="$RUN_DIR/wg-mock"
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -1319,14 +1350,27 @@ normalize_stack_endpoint() {
   unset _deadline _probe _vpn _ip1 _ip2 _stable _hc
 }
 
+# E2E_VPN_MOCK=1 (gated): gera as chaves efemeras do perfil mockado no temp
+# (dir 0700, arquivos 0600, so prefixo de chave publica no log) e expoe o
+# diretorio p/ os inputs do disparo. Falha aqui aborta antes de disparar.
+wg_mock_prepare() {
+  python3 "$ROOT/scripts/wg-mock-gen.py" --dir "$WG_MOCK_DIR_LANE" \
+    || { fail "DL-00 wg-mock: geracao das chaves efemeras falhou (openssl/scripts/wg-mock-gen.py) — disparo abortado sem mock"; return 1; }
+  ok "DL-00 wg-mock: chaves efemeras geradas no temp (segredo fora do log; destruidas no teardown)"
+}
+
 # Modo provisioner (E2E_PROVISIONER=1): dispara o setup-apply EFEMERO no
 # engine do hub local, espera o terminal por poll, le o .env do workspace
 # resolvido do host e expoe PROJECT/ports p/ o fluxo comum (normalizacao,
 # gate, driver com RUN_DIR=workspace, teardown explicito). Token so' no
 # header, lido do arquivo do operador — nunca em URL/log/argumento visivel.
 prov_trigger_and_poll() {
-  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st=""
-  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" \
+  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st="" _mock_arg=""
+  if [ "${E2E_VPN_MOCK:-0}" = "1" ]; then
+    wg_mock_prepare || return 1
+    _mock_arg="$WG_MOCK_DIR_LANE"
+  fi
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); inp.update({"VPN_MOCK":"1","VPN_CONF":sys.argv[5]+"/peer.conf","WG_MOCK_DIR":sys.argv[5]} if len(sys.argv)>5 and sys.argv[5] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" "$_mock_arg" \
     || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
   _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
   if [ -z "$_tok" ]; then
