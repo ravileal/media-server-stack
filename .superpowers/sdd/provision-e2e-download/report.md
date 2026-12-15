@@ -673,3 +673,23 @@ com prova de zero; hub dual encerrado (18097 livre); **produção intacta**
 Falhas de desenho do driver expostas por esta rodada real (timing das
 asserções DL-03/DL-04 depois da remoção do torrent) ficam nomeadas para a
 próxima passada — nenhuma correção silenciosa feita aqui.
+
+## Passada seguinte preparada (captura real + input PLAYER + sonda)
+
+- **Captura DL-04 pelo caminho real:** unicidade/payload saem do
+  `transmissionInfo` pelo hash conhecido do release (a lista `-l` real não
+  imprime hash — stub atualizado para o formato real, sem o hash, para não
+  mascarar de novo); `Location` real é amostrada a cada poll enquanto o
+  torrent existe e o payload é afirmado nesse `Location` na fase depois,
+  com a mesma força. Stub rerodado verde (18/0) nesse formato.
+- **Input `PLAYER=0` declarado:** `PLAYER` (select, default `"0"`) entrou
+  nos inputs declarados de `nerv.json`/`provision.yaml` e a orquestração
+  gated o envia no disparo — registrado que, até o builder do engine
+  repassar (`build_anideck_env` hoje ignora o input), o FAIL DL-10
+  permanece nomeado; nenhum default de template foi alterado.
+- **Sonda de leitura do hub (sem primitiva nova):** após timeout/ausência
+  de entrega, o driver lê `GET /flow` do hub configurado (token por
+  arquivo) e registra tópicos visíveis no `dl-result.json`/`hubProbe` —
+  só diagnóstico; subscription não é assumida nem criada por fora.
+  Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
+  A rerun completa segue gated no pouso do fix do builder do engine.
