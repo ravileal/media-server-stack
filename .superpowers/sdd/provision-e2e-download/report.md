@@ -1746,6 +1746,19 @@ no dual (excluído nesta rodada por instrução); ou (c) seam do
 executor-1 sincronizando extras do stack-dir. Com (a) ou (b), o mesmo
 comando desta final é a rerun.
 
+**Reconferência pré-disparo (msg 429, 23:30Z):** a rodada final foi
+re-anunciada sobre o deploy já pousado, mas a pré-condição do clone
+**não mudou** — `develop` remoto segue `6a476f8…` sem o overlay
+(conferido por `ls-remote` + `cat-file` no SHA remoto) e o stack-dir de
+produção (`/home/ravi/projects/media-stack`, branch `develop` em
+`83dc065`) também não tem o arquivo. Redisparar o comando idêntico só
+reproduziria o bail da run 51 sem nenhuma informação nova; segurei o
+disparo e reportei ao manager com esta evidência, aguardando a
+designação entre (a) pousar o overlay no `develop`, (b) manifesto
+temporário ref-feat, ou (c) seam de sync do executor-1. Nenhuma run foi
+queimada nesta reconferência; o fix de teardown (passo 1 da msg 424)
+segue pousado e conferido no HEAD.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
