@@ -269,6 +269,27 @@ descoberta, com teardown PASS. Nesta rodada preparatória, descoberta e pinos
 seguem **não resolvidos**, por instrução: semear série, pin do AniDeck e
 `setup.sh` não foram tocados.
 
+## Provisionamento pelo engine — verify_stack × VPN (item nomeado do desenho)
+
+Evidência cruzada com a execução real do executor-1 (repasse do manager):
+com VPN, o gate de saúde da lane via nginx falhou em 502 por 180s com o
+anideck ouvindo em 8481 (cena nem rodou; teardown PASS); sem VPN, a
+invocação Node provou até a descoberta. Nas fontes do engine:
+`resolve_vpn_enabled` (`provision_engine.rs:723`) tem default `gluetun`
+quando `VPN` não vem setada — o profile provisionado anideck **usa VPN por
+default** (overlays gluetun entram no fileset; run real 42 do hub subiu o
+container `vpn` healthy). E o `verify_stack` do engine **não cobre o
+anideck via nginx**: `verify_impl` sonda somente as URLs de acesso das
+portas http/alt do `.env` gerado (ou, no inspector, se o container que
+publica a porta está rodando) — nenhum probe por serviço
+(`/health` do hub, raiz do anideck, web do transmission) como faz a lane.
+Logo um 502 do upstream `anideck:8481` do nginx passa pelo verify do
+engine. Item nomeado do desenho (sem correção silenciosa nesta etapa): a
+rodada completa no provisioner precisa de asserção nomeada de saúde via
+nginx (Host da lane → API do anideck) antes da cena, além do verify do
+engine. Hipótese não medida aqui para o 502: resolução/conexão do upstream
+pelo nginx na variante com VPN/netns — a provar na rodada do provisioner.
+
 ## Fixture de descoberta semeada — trials e desenho implementado
 
 Critério do operador (supersessão id 83/84/86): a jornada completa verde
