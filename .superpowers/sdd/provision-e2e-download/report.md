@@ -1700,6 +1700,52 @@ completa em snapshot: **265 checks, 0 failed** (2 needles novas do
 teardown). Nenhum build de imagem do nervature, nenhuma run de
 provisionamento/cena nesta passada curta.
 
+### Final na 8097 real (msg 424) — parada nomeada no clone `develop`, cena não executada
+
+Passo (1) já estava cumprido e conferido: o fix de teardown
+(`bd30068`) é ancestral do HEAD `0d7c44c` limpo, com a suíte de 265/0
+medida na passada anterior sobre esse código. Deploy do endurecido na
+8097 conferido por mim antes da run: pid 440961 com `/proc/exe`
+`bdaf0e8f…` (= binário do fix de sequência), `/health` 200, livre
+14.272.900 KiB, imagens do mock (`bced8dd8…`) e AniDeck e2e (`65ffcb00…`)
+presentes, zero efêmeros meus.
+
+A final (lane gated contra a 8097, **manifesto commitado `develop`**
+sem cópia temporária, mock ligado, cena ligada) **falhou pre-up** —
+run **51** do hub de produção:
+
+```
+stage 'provision': extra compose file docker-compose.vpn-mock.yml not found
+in workspace ~/.local/state/nervature/executor-bootstrap/runs/51-media-stack-51
+(declared via EXTRA_COMPOSE_FILES)
+```
+
+Mesma causa-raiz da M1 do dual, agora na produção: o clone do workspace
+segue a ref `develop` declarada, e `develop` (remoto `6a476f8…` e o
+stack-dir local `/home/ravi/projects/media-stack`, também `develop`)
+**não contém** `docker-compose.vpn-mock.yml` — conferido nas duas
+árvores antes do disparo. O seam trabalhou como desenhado (bail
+nomeado, nenhum container criado). Tabela DL da final: **nenhum DL
+executado** — FAIL nomeado no DL-00 provisioner, cena não invocada
+(lane 47 checks/2 failed); o veredito DL-13 permanece o da garantia
+dual G3 (emitido), não desta tentativa. Teardown: trap da lane com
+asserções verdes (chaves destruídas; `wgmock_net` ausente no projeto
+local; zero containers/portas), workspace residual da run 51 removido
+por mim com prova de zero (containers/redes/workspace 0; nenhum outro
+resíduo em runs/ da produção tocado), hub 8097 saudável ao fim **no
+mesmo binário `bdaf0e8f…`** (pid 440961), df final 14.266.828 KiB.
+Evidências: `mockFIN-lane.log`, `mockFIN-run51.json` (status+erro
+filtrados) em `/var/tmp/pe2e-prov2-evidence/`.
+
+Destrave para repetir a final idêntica (decisão do manager/operador,
+sem improviso meu): (a) pousar no `develop` ao menos o
+`docker-compose.vpn-mock.yml` (merge da feat ou cherry-pick do arquivo
+— a imagem do mock já é resolvida por tag local, então o clone só
+precisa do overlay); (b) designar manifesto temporário ref-feat como
+no dual (excluído nesta rodada por instrução); ou (c) seam do
+executor-1 sincronizando extras do stack-dir. Com (a) ou (b), o mesmo
+comando desta final é a rerun.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
