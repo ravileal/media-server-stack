@@ -1613,6 +1613,71 @@ provisionamento foi disparado; a sequência do zero (G1..G3 + cena)
 roda só após o anúncio do manager com este digest conferido. Commits:
 `6c101ee` (fix+suíte+TODO) e este registro.
 
+### Garantia mock do zero (msg 406) — TRÊS CONSECUTIVAS VERDES, parada antes da 8097
+
+Pré-checks: livre 12.232.912 KiB, dual na 18097 com o binário das seams
+(`bdaf0e8f…`, sha conferido no `/proc/exe`), zero efêmeros próprios,
+imagens `nervature/wg-mock:local` (`bced8dd8…`) e AniDeck e2e
+(`65ffcb00…`) presentes; manifesto temporário ref-feat (diff de 1
+linha, remote conferido em `74f475b`) reusado das rodadas anteriores.
+Watcher por run com probes na primeira VPN healthy de cada uma;
+instantes abaixo são `StartedAt` + primeira amostra healthy (poll 3s):
+
+| run | pre-up: wg-mock → vpn (starts) | vpn healthy (amostra) | IPs (media/paralela) | gate | chaves |
+|---|---|---|---|---|---|
+| G1 run 13 | 23:01:20.198Z → 23:01:25.839Z | ≤23:01:33Z | vpn .2/.3, mock .2, anideck .3, nginx .4, hub .5 | 200 (watcher 23:01:33Z; lane nomeado pós-normalização) | geradas/destruídas c/ asserção |
+| G2 run 14 | 23:02:15.159Z → 23:02:20.800Z | ≤23:02:26Z | vpn .2/.3, mock .2, anideck .4, nginx .5, hub .3 | 200 (watcher 23:02:29Z; lane nomeado) | idem |
+| G3 run 15 | 23:03:06.756Z → 23:03:12.429Z | ≤23:03:17Z | vpn .2/.3, mock .2, anideck .5, nginx .3, hub .4 | 200 (watcher 23:03:24Z; lane nomeado) | idem |
+
+Probes de rota/handshake (todas as runs, amostras preservadas):
+`ip route get 10.255.255.2` resolve pela iface paralela (`src
+10.255.255.3`) nas três; `wg show wg0` no servidor com **latest
+handshake há 5–8s** e transferência nos dois sentidos (75–80KiB rx /
+314–320KiB tx nas amostras) — o túnel mockado transportou o tráfego de
+verdade (healthcheck da VPN healthy nas três é a prova ponta a ponta).
+Detalhe honesto: a rota **default** dentro do gluetun permaneceu via
+`media_net` nas amostras — o `gw_priority` não se manifestou como troca
+de gateway após o rewiring do gluetun; quem garantiu o caminho do
+endpoint foi a rota conectada `/24` da paralela (longest-prefix), sem
+precisar do fallback de `AllowedIPs`.
+
+G1/G2 (gate-only, `E2E_DOWNLOAD_SCENE=0`): lane 48 checks/0 failed nas
+duas — assentamento vpn healthy + probe interno + IP estável em duas
+sondas, restart único do anideck, gate via nginx 200 uma vez, teardown
+com asserções (workspace/containers/portas) e chaves destruídas; zero
+`PrivateKey` nos logs. **Gap nomeado do teardown da lane:** ela remove
+só a rede `media_net` por nome — a `<projeto>_wgmock_net` sobrou nas
+três runs e foi removida na minha verificação pós-run (zero provado
+nas três: containers/redes/workspaces 0 ao fim de cada uma). Correção
+de uma linha no teardown provisioner fica como follow-up sugerido,
+fora desta sequência.
+
+G3 (cena completa) — tabela DL medida na lane (driver `RESULTADO
+checks=17 failed=0`; lane `checks=66 failed=0`):
+
+- DL-00 wg-mock + provisioner + `waitRun` succeeded + dl-result.json: ok
+- DL-01 release escolhido (seeders=154, 1080p) e aceite 202 sem duplicar: ok
+- DL-02 estado inicial `published`, item único ativo: ok
+- DL-03 torrent 100% → importing → imported (hash conferido no cliente): ok
+- DL-04 entrega ao hub interno (delivery `transmission-add`) + payload completo capturado: ok
+- DL-05 antes sem arquivo (negativas GET+disco) e depois arquivo renomeado na biblioteca (1.475.525.001 bytes): ok
+- DL-06 `hasFile=true` via API: ok
+- DL-08/DL-09 estado final `imported` terminal, `lastError` vazio: ok
+- DL-10 `PLAYER_ENABLED=0` no tracker + playback 503 `player_disabled`: ok
+- DL-11 `ANIME_INPLACE=0`: pousou em downloads e a importação copiou/renomeou: ok
+- DL-13 **downloading emitido** (amostrado em 67,2%/99,9%/100%;
+  timeline final `queued>published>downloading>importing>imported`): ok
+- DL-07/DL-12: fora da cena, como nas rodadas anteriores (nomeado)
+
+df por etapa: pré-check 12.232.912 KiB → G1 fim ~14,29M (liberação
+externa paralela na janela, registrada) → G2 fim 14.265.904 → G3 início
+14.229.024 → fim 14.293.076 KiB; nunca perto do piso de 2GiB, nenhum
+prune. Evidências em `/var/tmp/pe2e-prov2-evidence/mockZ{1,2,3}-lane.log`,
+`mock-Z{1,2,3}-watch.log`, `mock-Z{1,2,3}-probes.txt` e
+`mock-Z{1,2,3}-run.env`. **Parada aqui por desenho:** a 8097 real e o
+deploy do binário endurecido nela são decisão/designação separada do
+manager (executor-1), posterior a esta garantia dual.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
