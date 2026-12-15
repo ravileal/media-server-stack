@@ -903,6 +903,59 @@ da fila sejam observáveis pelo `waitForDelivery`? Evidência (leitura):
   `/flow` segue no código para a próxima rodada, sem subscription criada
   por fora e sem aceitar timeout como verde.
 
+## Diagnóstico profundo DL-13/502 — matriz de subidas, hipóteses e desenho (parada p/ aprovação)
+
+Método desta passada: só medir. Sampler instrumentado (log em
+`/var/tmp/pe2e-prov2-evidence/diag-sampler{1,2}.log` +
+`diag-sampler3/4/5.log`) com timestamps `StartedAt`/health/IP por
+container, curls do host e probes com timeout curto dentro do nginx
+(`getent`, `/dev/tcp` por nome e por IP, log de erro) e do host ao IP do
+anideck. Piloto das subidas (só o registrado):
+
+| subida | vpn healthy | anideck | recreate/restart nginx | gate via nginx |
+|---|---|---|---|---|
+| run 44 (engine) | healthy no act | listening 8481 | — (1ª instância) | empty-reply 36×/176s, zero requests no log |
+| runs 45/46 (engine, fail VPN) | unhealthy final | healthy | recriado no 2º passe | 200 nas provas pós-recreate |
+| run 47 (engine) | healthy | healthy | restart manual ~+30s | 000×6/30s → 200 imediato pós-restart |
+| dual verde (aceite) | healthy | healthy | recreate engine + restart lane | 200 no gate |
+| lane VPN (local) | healthy | healthy | — (1ª instância) | 502×180s; mesma instância 200 nas provas minutos depois |
+| run 50 (8097) | healthy | healthy | recreate engine + restart lane | 502×180s |
+| sampler1 (D1) | healthy ≤10s | healthy t+10s | recreate ~t+11s | 000 t+5/t+10 → 200 t+15 |
+| sampler2 (D2) | healthy ≤10s | healthy t+10s | recreate 16:28:26.99 | 502 ≥34s amostrados pós-recreate |
+| D3 (diag run 3) | starting→unhealthy ~100s | healthy t+10s | recreates +136s em diante | 200 desde t+5 (nunca quebrou) |
+| D4 (diag run 4) | healthy t+15s | healthy t+10s | recreate 17:34:16.6 | **200 em t+10 → recusado após o recreate** por ≥2min; restart do nginx +140s não curou; **restart do anideck curou na hora** |
+| D5 (diag run 5) | nunca healthy (unhealthy ~100s) | healthy t+10s | recreates +136s em diante | 200 em toda amostra fora dos recreates |
+
+**H1 (cache DNS) — refutada como primária** pelo sampler2/D4: na janela
+quebrada o `getent` resolvia o IP corrente, o log de erro do nginx mostra
+`connect() failed (111)` para esse IP, `/dev/tcp` por nome **e por IP**
+recusaram, e o curl do host ao IP do anideck respondia **200** na mesma
+amostra — a recusa é só entre os vizinhos nginx↔anideck. O socket do
+anideck está em `0.0.0.0:8481` LISTEN e aceita pela própria eth0
+(self-connect OK) e por loopback; bind e resolução estão fora.
+
+**H2 (sequência) — o padrão que emerge:** a quebra correlaciona com
+(re)criação de endpoint **cedo demais** após a subida: na D4 o par
+funcionava (200 em t+10) e quebrou exatamente no recreate do nginx em
+~+15s, persistindo por minutos; recreates tardios (D3/D5, ≥+136s) foram
+inofensivos; na lane o par se curou sozinho em ~100s. Leitura honesta:
+corrida de programação do endpoint entre containers da rede efêmera na
+criação/recriação, que assenta com o tempo; o restart que cura é o do
+**anideck** (lado do endpoint quebrado), não o do nginx (D4: restart do
+nginx em +140s não curou; restart do anideck curou no ato).
+
+**Desenho proposto (aguardando aprovação, sem código ainda):**
+normalização v2 na lane, nos dois caminhos — esperar vpn healthy +
+anideck healthy (probe interno) **e IP do anideck idêntico em duas sondas
+separadas por ≥10s** (teto nomeado); então restart único **do anideck**,
+esperar healthy de novo por probe interno, e o gate de saúde via nginx
+uma vez. Se as condições de assentamento não vierem no teto, o passo
+ainda executa uma vez e o gate afirma (FAIL nomeado se não abrir) — sem
+loop, sem bypass, sem relaxar o 200. O recreate do engine no act vira
+evento precedente inofensivo; nenhum toque no nervature seria necessário
+neste desenho. Alternativa de dono engine (mesma espera dentro do act)
+fica registrada para o manager decidir.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
