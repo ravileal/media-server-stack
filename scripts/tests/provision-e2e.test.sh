@@ -1048,6 +1048,8 @@ check_contains "$ROOT/nerv.json" '"WG_MOCK_DIR"' "mock wiring: manifesto declara
 check_contains "$LANE" '"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"' "mock wiring: disparo gated anexa o overlay mock via EXTRA_COMPOSE_FILES generico"
 check_contains "$ROOT/nerv.json" '"EXTRA_COMPOSE_FILES"' "mock wiring: manifesto declara o input EXTRA_COMPOSE_FILES"
 check_absent "$ROOT/provision.yaml" 'vpn-mock' "mock wiring: profile real NAO referencia o overlay mock (selecao so via EXTRA_COMPOSE_FILES generico; caminho real intocado)"
+check_contains "$LANE" 'docker network rm "${PROJECT}_wgmock_net"' "mock teardown: lane remove a rede wgmock_net do projeto no teardown (gap G1-G3 fechado)"
+check_contains "$LANE" 'teardown wg-mock: rede' "mock teardown: lane assevera a ausencia da wgmock_net (zero) com o mock ligado"
 check_contains "$ROOT/wg-mock/entrypoint.sh" 'wg setconf wg0 /tmp/wg0-setconf.conf' "mock wiring: entrypoint passa o conf FILTRADO (sem chaves wg-quick-only) ao wg setconf"
 # Regressao de formato do setconf (bug G1): o wg setconf rejeita Address/DNS/
 # MTU/Table (chaves wg-quick-only). O teste extrai a linha de filtro REAL do

@@ -589,6 +589,20 @@ teardown_project() {
     fail "teardown: docker compose down -v --remove-orphans falhou (log: $RUN_DIR/teardown.log)"
     [ -s "$RUN_DIR/teardown.log" ] && tail -20 "$RUN_DIR/teardown.log" >&2
   fi
+  # Rede paralela do mock: o compose down local ja a remove quando ela esta'
+  # no fileset; no gated a remocao e' manual por nome (a lane so removia a
+  # media_net — gap das G1-G3). Guardada pelo interruptor: com mock desligado
+  # o caminho real nem cita a rede.
+  if [ "${E2E_VPN_MOCK:-0}" = "1" ]; then
+    docker network rm "${PROJECT}_wgmock_net" >/dev/null 2>&1 || true
+    _wgnet_left=$(docker network ls --filter "name=${PROJECT}_wgmock_net" -q 2>/dev/null | wc -l)
+    if [ "${_wgnet_left:-0}" = "0" ]; then
+      ok "teardown wg-mock: rede ${PROJECT}_wgmock_net ausente (zero)"
+    else
+      fail "teardown wg-mock: rede ${PROJECT}_wgmock_net ainda existe"
+    fi
+    unset _wgnet_left
+  fi
   _vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
   [ -n "$_vols" ] && printf '%s\n' "$_vols" | xargs -r docker volume rm >/dev/null 2>&1 || true
   unset _vols
