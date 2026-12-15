@@ -694,6 +694,49 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Rerun completa com cópia https da feat (push + clone remoto) — residual medido
+
+Sequência executada nesta passada: push **só** da
+`feat/provision-e2e-download` para origin (HEAD `c1df1ca` conferido no
+remote por `ls-remote` e derivação `PLAYER_ENABLED` presente na árvore
+daquele SHA), após o gate do repo abortar a primeira tentativa pela
+jornada local (falha ambiental de worktree: `testcontainers` não instalado
+neste checkout — diff da branch não toca o harness da journey, provado
+por `git diff --name-only`; push refeito após correção do schema abaixo).
+Cópia temporária nova do manifesto em `/var/tmp/pe2e-manifest-temp2/nerv.json`
+(**diff vs commitado: só a linha `ref` → `feat/provision-e2e-download`**,
+url https pública mantida; commitado permanece `develop`).
+
+Primeira tentativa da rerun morreu na validação: o `player` que eu havia
+declarado no `provision.yaml` não existe no schema `SpecInputs` do engine
+(`unknown field player`) — removido do `provision.yaml` (o input segue
+declarado no `nerv.json`, que é o que o seam valida; commit `f97b4f3`,
+pushado e conferido). Segunda tentativa, mesma imagem `e85bd939…` e hub
+dual novo (binário `3597a5d7…`): **jornada completa executada** — run 1
+` succeeded`, saúde via nginx 200, seed/grab/torrent/importação como
+antes (item `550c3beb-…`, arquivo de 1475525001 bytes, `hasFile=true`),
+**DL-10 PASS** (`.env` gerado com `PLAYER=0` capturado no workspace e
+container com `PLAYER_ENABLED=0` por inspect; playback 503
+`player_disabled` na cena), **DL-04 entrega PASS** no redesenho (evento 17
+entregue ao `transmission-add` no hub interno) e **DL-03 PASS** (captura
+no 100%). Driver **17 checks / 3 failed**; lane **64/3**, exit 1.
+
+Residuo medido desta rodada (sem relaxamento): **DL-04 payload FAIL** —
+nem na captura do 100% nem no poll nomeado de 120s apareceu arquivo >0
+sob o `Location` capturado (`/downloads/anime`), embora a biblioteca tenha
+o arquivo renomeado (o importer não deixa o payload nesse caminho nesta
+topologia); **DL-11 FAIL** em cascata (biblioteca e `ANIME_INPLACE=0`
+ok); **DL-13 FAIL reconfirmado** — terceira observação da timeline sem
+`downloading` com progresso amostrado até 100% em `published`
+(0→44→99,6→99,9→100→imported), `traceId` não identificável. DL-01/02/03/
+05/06/08/09/10 PASS; DL-07/DL-12 NAO EXERCITADO. Teardown completo com
+prova de zero dos **meus** recursos (containers/rede do projeto da run,
+workspace, mídia efêmera, hub dual encerrado) e produção intacta no
+mesmo digest/`/health` — containers `media-stack-48-*` de outro ator, em
+execução paralela, **não foram tocados**. PED2 segue pending: faltam
+DL-04-payload/DL-11 (driver) e a frente DL-13 do AniDeck, esta só com
+designação do manager após esta reconfirmação.
+
 ## Rerun com cópia temporária do manifesto — FAIL de validação na origem
 
 Cópia temporária montada fora do repo (`/var/tmp/pe2e-manifest-temp/nerv.json`,
