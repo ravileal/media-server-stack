@@ -448,3 +448,44 @@ e do engine, detalhes das runs) e `/var/tmp/pe2e-lanefix-lane.log` /
 `pe2e-diaglane.log` (variante lane). Suíte do contrato segue 225/0
 (conferida após reverter a tentativa de ordenação); nenhum fix ficou no
 diff além desta seção.
+
+## Correção da lane (normalização) + orquestração gated — passada executada
+
+Decisão do operador (id 151): dono media-stack = esta frente; fix do engine
+em paralelo pelo executor-1, sem edição cruzada. Implementado na lane:
+
+- **Normalização determinística (dois caminhos):** após o anideck interno
+  healthy (probe loopback/exec no container, fora da asserção), restart
+  único **somente do nginx**; depois, o gate nomeado de saúde via nginx
+  (200 na alt, `Host: anime.localhost`, teto nomeado) roda uma vez — sem
+  loop de retry da normalização/asserção e sem bypass.
+- **Modo gated `E2E_PROVISIONER=1`** (exige `E2E_DOWNLOAD=1` +
+  `E2E_REAL_UP=1` + flavor anideck, recusas nomeadas): substitui só o up
+  local — disparo `POST /nerv/run` com `MEDIA_DIR` efêmero do temp da lane,
+  poll até terminal, leitura do `.env` do workspace resolvido do host,
+  driver com `PROJECT`/`RUN_DIR`=workspace/`MEDIA_DIR_LANE`/
+  `DOWNLOAD_DIR_LANE`/`NERV_HUB_URL`/`NERV_TOKEN_FILE`/
+  `E2E_PIPELINE_RUN_ID` da run real; teardown explícito em trap/step com
+  evidência copiada para fora do workspace antes de remover
+  containers/rede/workspace e provar zero resíduos. Caminho local padrão
+  intocado além da normalização.
+
+Verificação medida: `bash -n` OK (lane+teste); suíte em cópia congelada
+**231 checks, 0 failed** (novas: recusa do gated sem download + needles de
+orquestração/normalização); stub da orquestração com curl/hub fake locais
+(run_id simulado 77, workspace/node/api/transmission emulados, zero
+publicação no hub real): lane **61/0**, driver 18/0 com `waitRun` do SDK,
+teardown do provisioner com workspace removido e zero resíduos provados.
+
+**Re-medição da variante lane com VPN (local padrão + normalização): FAIL
+nomeado, sem cena.** Janela 07:19:58–07:23:41Z (223s), projeto
+`pe2e-1797319198-2704104-27916`: probe interno ok, restart único aplicado,
+e ainda assim o gate do anideck via nginx tomou **502 por 180s** (hub e
+transmission 200 na mesma janela; checks=49 failed=2 binds=14, teardown
+da lane PASS com zero resíduos). Declaração pedida: a normalização na lane,
+sozinha, **não** destravou a saúde via nginx nesta variante dentro do
+teto — diferente da run 47 do engine, onde o restart do nginx curou na
+hora. No modo provisioner a mesma normalização roda sobre a stack do
+engine (onde o restart provou cura), mas a rodada completa verde segue
+gated no pouso do fix do engine (executor-1) e na decisão do operador
+sobre o upstream — nenhum relaxamento feito.
