@@ -580,6 +580,48 @@ sha256 do binário, `/health` 200).
   do engine antes do up, ou retry até janela saudável da VPN — sem
   improvisar deploy em produção.
 
+## Rerun dual pós A–C (mesma imagem 455c8ef2) — residual nomeado
+
+Passada A (timing no driver): hash/Location/payload passam a ser capturados
+**durante** o download, no primeiro 100% (poll encurta para 2s perto do
+fim), e o DL-03/DL-05 usa essa captura; DL-11 usa o payload capturado +
+biblioteca depois. Passada C (sonda profunda): varredura recursiva do item
+e do detalhe por chaves de evento/trace. Passada B (DL-10): **schema não
+sustenta** — evidência: `build_anideck_env` no engine não insere
+`PLAYER`/`PLAYER_ENABLED` no `.env` gerado (únicas leituras de `PLAYER`
+no engine são o render do player quando `=1` e a lista de segredos), e o
+env do compose vem só desse `.env`; um input declarado chegaria como
+`EVENT_HUB_INPUT_PLAYER`, ignorado pelo builder. Sem default silencioso:
+FAIL nomeado DL-10 abaixo, correção é do builder do engine (dono
+executor-1/operador).
+
+Rerun contra hub dual novo (mesma imagem `455c8ef2…`, sem rebuild), lane
+`E2E_PROVISIONER=1`: provisionamento `succeeded`, saúde via nginx 200,
+seed/grab 202/torrent/importação/`hasFile` como na rodada anterior
+(release 1, item `726ba832-…`, arquivo de 1475525001 bytes). Driver:
+**RESULTADO checks=17 failed=6**; lane **checks=64 failed=6**. DL-03 agora
+**PASS** (amostra `published@100%` capturada antes do `imported`).
+Residuais nomeados, sem relaxamento:
+
+- **DL-04 entrega:** a sonda achou `transitions.1.eventId=11` (e 12), mas
+  `waitForDelivery(11)` expirou em 120s no hub dual fresco — sem
+  subscribers cadastrados para o tópico, nenhuma delivery `delivered`
+  existe para observar (limitação do ambiente dual, não do item).
+- **DL-04 torrent/payload:** a captura no 100% mediu `lista=0x` (a saída
+  real do `transmission-remote -l` não imprime o hash — o stub mascarava)
+  e payload ainda não no destino final na primeira amostra de 100%;
+  DL-11 cai em cascata (biblioteca renomeada e `ANIME_INPLACE=0` ok).
+- **DL-10/DL-09:** container nasce com `PLAYER_ENABLED=1` (ver passada B
+  acima); importação concluiu, mas sem `player_disabled`.
+- **DL-13:** divergência do produtor persiste — timeline final sem
+  `downloading` apesar de progresso amostrado (0→2,47%→98,1%→99,9%→100%
+  ainda em `published`); sonda de trace não achou `traceId` no item.
+
+DL-01/02/05/06/08 PASS; DL-07/DL-12 NAO EXERCITADO. Teardown completo
+nos dois desfechos com prova de zero e produção intacta (mesmo digest de
+imagem da 8097, `/health` 200) — detalhes no retorno ao manager. Suíte do
+contrato segue 231/0; stub da cena rerodado verde (18/0) com as capturas.
+
 ## Rodada dual 2 (bootstrap warp fresco) — jornada executada, 7 falhas nomeadas
 
 Pré-check: 14G livres (piso 12G; sem prune), 18097 livre, produção na
