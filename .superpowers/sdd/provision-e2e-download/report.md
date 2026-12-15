@@ -1429,6 +1429,53 @@ na terceira, e a trilha real separada) roda só após o anúncio do pouso
 no binário dual; probes de rota/handshake na primeira subida seguem
 critério do aceite.
 
+### Aceite mock (msg 378) — parada nomeada na M1 por ref do clone, sem M2/M3
+
+Build e dual novos provados antes da sequência: pré-check 13.253.056 KiB
+livres (cache 2,495GB presente, delta `b727cf7..89f6b81` pequeno);
+**projeção nomeada** incremental ≤600MB terminando >12,65M KiB, estrito
+acima do piso de 11.010.048 KiB. Build monitorado sem cruzar (mínimo
+12.832.824 KiB durante, consumo real 434.524 KiB), novo digest
+**`sha256:3f2608c24546245ec1774489f549d5a251f4dc10b8737dd0a26c7e4d301281b9`**
+(o `7324b92d…` anterior segue acessível por digest p/ rollback do
+dual). Troca do dual provada: binário extraído `bc2e8672…`, processo
+antigo encerrado com graça preservando o state dir (backup
+`nervature-bin.prev-64c05fda`), relançado com mesmos args/token/18097 —
+`/health` 200 e `sha256(/proc/exe)` == extraído.
+
+**M1 (run 10, gate-only) FALHOU antes de qualquer container subir** —
+sequência **parada** conforme o desenho aprovado (sem M2/M3, sem 8097,
+sem trocar mecanismo no meio):
+
+```
+stage 'provision': extra compose file docker-compose.vpn-mock.yml not found
+in workspace .../runs/10-media-stack-10 (declared via EXTRA_COMPOSE_FILES)
+```
+
+Causa-raiz medida (não é o seam EXTRA_COMPOSE_FILES, que trabalhou como
+desenhado): o clone do workspace vem da ref declarada
+`executor_source.ref=develop` do `nerv.json` commitado, e o overlay só
+existe na feat — `develop:docker-compose.vpn-mock.yml` **ausente**
+(conferido via `git cat-file`), workspace da run 10 sem o arquivo ao
+lado dos overlays VPN do develop. A lane gerou as chaves efêmeras e as
+destruiu com asserção no teardown (log preservado; zero `PrivateKey`
+nele); normalização, gate, probes de rota/handshake e cena nunca foram
+alcançados — nenhum container da run 10 chegou a existir. Teardown:
+temp/chaves da lane limpos pelo trap; workspace residual da run 10
+removido à mão e provado zero (containers/redes/workspace), junto do
+esqueleto residual da run 9 (só `.provision-failure.json`; o registro
+dela no hub agora consta `failed`). Evidência completa:
+`mockM1-lane.log`, `mockM1-run10.json` em `/var/tmp/pe2e-prov2-evidence/`;
+build em `/var/tmp/pe2e-mockseams-build.log`. df final 12.791.624 KiB.
+
+Destrava por decisão do manager/operador, sem improviso meu: (a) pousar
+a feat (com o overlay) no `develop` que o executor_source declara e
+recomeçar a sequência do zero; (b) manifesto temporário apontando a ref
+da feat **pushada** (meu push segue proibido nesta passada); ou (c) seam
+do executor-1 para sincronizar os extras do stack-dir local quando o
+clone por ref divergir. O stub não podia pegar isto: ele não clona por
+ref — a ausência do arquivo no clone só aparece no gated real.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
