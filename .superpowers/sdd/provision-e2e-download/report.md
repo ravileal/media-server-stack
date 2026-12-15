@@ -579,3 +579,55 @@ sha256 do binário, `/health` 200).
   (decisão do operador): registrar `warp.conf` fresco no clone/bootstrap
   do engine antes do up, ou retry até janela saudável da VPN — sem
   improvisar deploy em produção.
+
+## Rodada dual 2 (bootstrap warp fresco) — jornada executada, 7 falhas nomeadas
+
+Pré-check: 14G livres (piso 12G; sem prune), 18097 livre, produção na
+baseline (`local-974e0a4` sha256:4707762c…, `/health` 200). Build
+`nervature:local-bootstrap-warp` **PASS** (imagem
+`sha256:455c8ef2…560`, 220MB, 14G livres após; log
+`/var/tmp/pe2e-dual2-build.log`). Hub dual efêmero como processo host com
+o binário extraído da imagem nova (sha256 898ba5d7…, distinto do anterior
+e do de produção; versão exposta `1.1.0` igual — limitação nomeada, prova
+pelo digest/sha), state dir próprio, token só em arquivo.
+
+Execução (lane `E2E_PROVISIONER=1` contra o dual, janela
+07:52:03–07:56:07Z): disparo → run 1 `succeeded` (steps exit 0, status
+afirmado via `waitRun` do SDK); normalização da lane (probe interno ok +
+restart único) e **gate de saúde via nginx 200** — esperado atingido sem
+restart manual além dos previstos (recreate do engine no act + restart
+da lane). Cena completa rodou: seed Frieren (id 1, season efetiva 2,
+S2E2 `hasFile=false`), release real id 1 (141 seeders, 1080p), grab
+**202** item `46161e41-…` `published`, torrent com 0% por ~240s e depois
+45,6%@271s → 99,9%@301s → `imported`@332s, arquivo renomeado
+`… - S02E02 - Episode 2.mkv` com **1.475.525.001 bytes**, episódio
+`hasFile=true`. Driver: **RESULTADO checks=18 failed=7**; lane:
+**checks=65 failed=7 binds=14**, exit 1.
+
+Tabela DL medida nesta rodada:
+
+| DL | Resultado | Evidência |
+|---|---|---|
+| DL-01 | PASS | grab 202, item `46161e41-…` identificável (release 1, 141 seeders) |
+| DL-02 | PASS | item com estado observável + exatamente 1 ativo p/ o release |
+| DL-03 | FAIL (amostra) | imported via importing ok, mas última amostra foi 99,9% (100% não amostrado no poll) |
+| DL-04 | FAIL nomeado | `eventId` não identificável no item (limitação v0); torrent/payload conferidos após a remoção do importer (0× / Location `?`) |
+| DL-05 | PASS | arquivo na biblioteca renomeado, 1475525001 bytes; timeline com `importing` |
+| DL-06 | PASS | episódio 2 `hasFile=true` com arquivo de 1475525001 bytes via API |
+| DL-07 | NAO EXERCITADO | fora da cena |
+| DL-08 | PASS | estado final `imported`, `lastError` vazio |
+| DL-09 | FAIL (via DL-10) | importação concluiu, mas sem `player_disabled` (env do tracker = 1) |
+| DL-10 | FAIL | container com `PLAYER_ENABLED=1`; playback sem 503 `player_disabled` — divergência de env do provisioner |
+| DL-11 | FAIL (parcial) | biblioteca renomeada ok + `ANIME_INPLACE=0`, mas payload em downloads não provado (Location indisponível pós-remoção) |
+| DL-12 | NAO EXERCITADO | fora da cena |
+| DL-13 | FAIL (divergência) | timeline final `queued>published>importing>imported` **sem `downloading`**, apesar de amostras com progresso em `published`; `traceId` não identificável no item (limitação nomeada) |
+
+Teardown: evidência copiada antes da remoção (detalhe das runs, logs,
+digests em `/var/tmp/pe2e-prov2-evidence/`; o `dl-result.json` foi
+copiado para o temp da lane pelo teardown do provisioner e segue nas
+linhas do log da lane); containers/rede/workspace/raiz de mídia removidos
+com prova de zero; hub dual encerrado (18097 livre); **produção intacta**
+(mesmo pid do processo 8097, mesmo sha256 de binário, `/health` 200).
+Falhas de desenho do driver expostas por esta rodada real (timing das
+asserções DL-03/DL-04 depois da remoção do torrent) ficam nomeadas para a
+próxima passada — nenhuma correção silenciosa feita aqui.
