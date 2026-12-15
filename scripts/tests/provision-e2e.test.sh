@@ -1017,11 +1017,10 @@ check_contains "$LANE" 'ip_estavel' "DL wiring: normalizacao exige IP estavel do
 check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
 check_contains "$LANE" 'E2E_PROVISION_MANIFEST' "DL wiring: disparo gated aceita manifesto alternativo por env (copia temporaria do dual)"
 check_contains "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto declara o input ANIME_IMAGE (imagem customizada da cena)"
-# --- wiring do perfil VPN mockado (templates/lane; selecao gated via profile
-# dedicado esta BLOQUEADA no engine hoje — Product::parse_name so aceita
-# anideck/plex/jellyfin — por isso o overlay existe mas o profile real nao o
-# referencia: a ausencia abaixo pina o caminho real intocado ate a alternativa
-# generica de overlays declarados pousar no engine).
+# --- wiring do perfil VPN mockado (templates/lane; selecao gated pelo
+# mecanismo generico EXTRA_COMPOSE_FILES do engine — o overlay entra no
+# fileset so quando a lane o declara no disparo mock; o profile real nunca
+# o referencia, e a ausencia abaixo pina o caminho real intocado).
 check_contains "$ROOT/docker-compose.vpn-mock.yml" 'nervature/wg-mock:local' "mock wiring: overlay define o servico wg-mock com a imagem derivada local"
 check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.0/24' "mock wiring: rede paralela efemera wgmock_net no overlay"
 check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.2' "mock wiring: servidor wg-mock com IP estatico interno .2 (sem porta no host)"
@@ -1045,7 +1044,9 @@ check_contains "$LANE" '"WG_MOCK_DIR"' "mock wiring: disparo gated declara WG_MO
 check_contains "$ROOT/nerv.json" '"VPN_MOCK"' "mock wiring: manifesto declara o input VPN_MOCK"
 check_contains "$ROOT/nerv.json" '"VPN_CONF"' "mock wiring: manifesto declara o input VPN_CONF"
 check_contains "$ROOT/nerv.json" '"WG_MOCK_DIR"' "mock wiring: manifesto declara o input WG_MOCK_DIR"
-check_absent "$ROOT/provision.yaml" 'vpn-mock' "mock wiring: profile real NAO referencia o overlay mock (selecao dedicada bloqueada no engine; caminho real intocado)"
+check_contains "$LANE" '"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"' "mock wiring: disparo gated anexa o overlay mock via EXTRA_COMPOSE_FILES generico"
+check_contains "$ROOT/nerv.json" '"EXTRA_COMPOSE_FILES"' "mock wiring: manifesto declara o input EXTRA_COMPOSE_FILES"
+check_absent "$ROOT/provision.yaml" 'vpn-mock' "mock wiring: profile real NAO referencia o overlay mock (selecao so via EXTRA_COMPOSE_FILES generico; caminho real intocado)"
 check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
 check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
 check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"

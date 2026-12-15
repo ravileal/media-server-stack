@@ -1370,7 +1370,7 @@ prov_trigger_and_poll() {
     wg_mock_prepare || return 1
     _mock_arg="$WG_MOCK_DIR_LANE"
   fi
-  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); inp.update({"VPN_MOCK":"1","VPN_CONF":sys.argv[5]+"/peer.conf","WG_MOCK_DIR":sys.argv[5]} if len(sys.argv)>5 and sys.argv[5] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" "$_mock_arg" \
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); inp.update({"VPN_MOCK":"1","VPN_CONF":sys.argv[5]+"/peer.conf","WG_MOCK_DIR":sys.argv[5],"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"} if len(sys.argv)>5 and sys.argv[5] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" "$_mock_arg" \
     || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
   _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
   if [ -z "$_tok" ]; then

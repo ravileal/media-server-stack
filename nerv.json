@@ -89,6 +89,13 @@
           "kind": "text",
           "required": false,
           "help": "Absolute host dir holding the mock server.conf (bind-mounted read-only by the wg-mock service); empty disables the mount"
+        },
+        {
+          "name": "EXTRA_COMPOSE_FILES",
+          "label": "Extra compose overlays",
+          "kind": "text",
+          "required": false,
+          "help": "Comma-separated workspace-relative compose files appended before nginx-conf (e.g. docker-compose.vpn-mock.yml); each must exist in the run workspace clone"
         }
       ],
       "stages": [

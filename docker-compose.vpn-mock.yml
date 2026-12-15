@@ -4,9 +4,10 @@
 # montadas read-only em WG_MOCK_DIR; o conf do peer chega ao gluetun pelo
 # input VPN_CONF (ramo custom do ensure copia p/ vpn/warp.conf).
 #
-# Este overlay entra no fileset pela base declarada do profile dedicado
-# (provision.yaml) — ver desenho no report. Com mock desligado o profile real
-# nem referencia este arquivo: caminho WARP intocado.
+# Este overlay entra no fileset pelo mecanismo generico EXTRA_COMPOSE_FILES
+# do engine (declarado pela lane so no modo mock; inserido antes do
+# nginx-conf, arquivo exigido no clone do workspace). O profile real nem
+# referencia este arquivo: com mock desligado o caminho WARP fica intocado.
 services:
   wg-mock:
     image: nervature/wg-mock:local
