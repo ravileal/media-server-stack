@@ -268,3 +268,49 @@ verde medida e uma execução real `E2E_DOWNLOAD=1` até o bloqueio nomeado de
 descoberta, com teardown PASS. Nesta rodada preparatória, descoberta e pinos
 seguem **não resolvidos**, por instrução: semear série, pin do AniDeck e
 `setup.sh` não foram tocados.
+
+## Fixture de descoberta semeada — trials e desenho implementado
+
+Critério do operador (supersessão id 83/84/86): a jornada completa verde
+exige resolver a descoberta **dentro do temp**, semeando a fixture no
+AniDeck recém-subido na fase antes — ID sempre descoberto da API após o
+seed, episódio-alvo `hasFile=false` antes do pedido. Dois trials reais
+descartáveis precederam a fixture definitiva (registrados pelo manager):
+
+- **Trial 1 — `season_mismatch` (lição nomeada):** `POST /api/v1/series`
+  {anilistId 163134 (Re:Zero 3rd Season), mode:"none"} → 201, temporada
+  resolvida **4** pela cadeia de prequels (cours contam), 16 episódios,
+  S4E2 `hasFile=false`; `GET releases?season=4&episode=2&refresh=true`
+  devolveu 7 releases reais em 15,6s, **todos `verdict=rejected` com
+  `rejectedReason=season_mismatch`** (os títulos parseiam Season 3 contra o
+  índice 4). Caminho inutilizável para grab com esse título: título/anilist
+  default tem de ser o do trial limpo.
+- **Trial 2 — caminho limpo provado:** `POST` {anilistId 182255 (Sousou no
+  Frieren 2nd Season), mode:"none"} → 201, temporada resolvida **2**, 10
+  episódios, E2 `hasFile=false`/`monitored=false`/`untracked`;
+  `GET releases?season=2&episode=2&refresh=true` em 17,8s → 11 releases
+  reais de indexer (nyaa), topo `accepted`: id 1 (score 91, 143 seeders,
+  1080p, 1.503.238.554 bytes) e id 3 (score 94, 111 seeders, 681.259.827
+  bytes). A API sustenta série+episódios+releases utilizáveis; sem seed de
+  release fixture nesta passada (caminho real documentado acima).
+
+Desenho implementado no driver (`faseAntes`, só quando a descoberta não
+encontra episódio sem arquivo e sem override de série): `POST /api/v1/series`
+{anilistId: env `E2E_DOWNLOAD_SEED_ANILIST_ID`, default 182255, mode:"none"}
+aceitando 201 ou 409 `already_tracked` (resolvido pela lista); `GET` do
+detalhe para a **season efetiva** sair da série semeada e substituir o
+`SEASON` do env em todos os usos a jusante (releases, POST da fila, padrão
+de arquivo), com o episódio-alvo `hasFile=false` provado pelo GET antes de
+qualquer pedido — negativa inicial intacta, nenhum ID de fora do temp.
+Verificação medida: `node --check` OK; stub da cena (docker emulado fora do
+repo) com descoberta vazia exercitando seed→pedido→durante→depois:
+**15 checks, 0 failed, exit 0** (season efetiva 2 substituindo o env 3;
+`dl-result.json` com `seedAnilistId` e veredito DL-13 do stub); suíte do
+contrato em cópia congelada: **218 checks, 0 failed**.
+
+Riscos que só a rodada completa prova (FAIL nomeado, sem relaxar nem trocar
+o mode em silêncio): o grab aceitar episódio `monitored=false`/`untracked`
+e o torrent fluir pela VPN do stack até 100%. A fixture foi escrita para
+funcionar igual dentro da stack provisionada pelo engine (próxima etapa,
+após o desenho de provisionamento reportado); o consumo do SDK
+(DL-04/DL-13) segue gated no anúncio de freeze da Frente A.

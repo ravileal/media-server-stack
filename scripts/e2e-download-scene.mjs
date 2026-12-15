@@ -28,7 +28,9 @@
 //   PROJECT, RUN_DIR, MEDIA_DIR_LANE, DOWNLOAD_DIR_LANE,
 //   E2E_DOWNLOAD_SERIES_ID (pode vir vazio), E2E_DOWNLOAD_SEASON,
 //   E2E_DOWNLOAD_EPISODE, E2E_DOWNLOAD_TIMEOUT_SECONDS,
-//   E2E_DOWNLOAD_POLL_SECONDS.
+//   E2E_DOWNLOAD_POLL_SECONDS, E2E_DOWNLOAD_SEED_ANILIST_ID (opcional;
+//   default 182255 — so' usado pela fixture da fase antes quando a
+//   descoberta nao encontra episodio sem arquivo).
 //
 // Fora de escopo nomeado no output: DL-07/DL-12 (torrent que nao completa /
 // prazo com vigia desligado) nao sao exercitados neste modo; playback e'
@@ -42,7 +44,8 @@ const PROJECT = process.env.PROJECT || '';
 const RUN_DIR = process.env.RUN_DIR || '';
 const MEDIA_DIR = process.env.MEDIA_DIR_LANE || '';
 const DOWNLOADS_DIR = process.env.DOWNLOAD_DIR_LANE || '';
-const SEASON = Number(process.env.E2E_DOWNLOAD_SEASON || '3');
+let SEASON = Number(process.env.E2E_DOWNLOAD_SEASON || '3');
+const SEED_ANILIST_ID = Number(process.env.E2E_DOWNLOAD_SEED_ANILIST_ID || '182255');
 const EPISODE = Number(process.env.E2E_DOWNLOAD_EPISODE || '2');
 const TIMEOUT_S = Number(process.env.E2E_DOWNLOAD_TIMEOUT_SECONDS || '900');
 const POLL_S = Number(process.env.E2E_DOWNLOAD_POLL_SECONDS || '30');
@@ -65,6 +68,7 @@ const resultado = {
   // observavel por bloqueio a montante (ex.: descoberta vazia), nunca inventado.
   vereditoDl13: 'nao observavel por bloqueio a montante',
   serieId: '',
+  seedAnilistId: '',
   queueId: '',
   releaseId: '',
   estadoFinal: '',
@@ -151,8 +155,53 @@ function anyFileWithSize(dir) {
   return walkFiles(dir).some((f) => { try { return statSync(f).size > 0; } catch { return false; } });
 }
 
+// Fixture da fase antes (so' quando a descoberta nao encontra episodio sem
+// arquivo): semeia a serie DENTRO do temp via API do AniDeck recem-subido —
+// POST /api/v1/series {anilistId, mode:"none"} (201, ou 409 already_tracked
+// resolvido pela lista) e GET do detalhe p/ a season EFETIVA sair da serie
+// semeada. O episodio-alvo (EPISODE na season efetiva) tem de vir do GET com
+// hasFile=false, provado antes de qualquer pedido; o chamador substitui o
+// SEASON do env pelo efetivo em todos os usos a jusante. Sem ID de fora do
+// temp, sem relaxar a negativa inicial. Retorna null (com log nomeado) se a
+// API nao sustentar o seed utilizavel.
+function seedAntes() {
+  if (!Number.isInteger(SEED_ANILIST_ID) || SEED_ANILIST_ID < 1) {
+    log(`  seed antes: E2E_DOWNLOAD_SEED_ANILIST_ID invalido ('${process.env.E2E_DOWNLOAD_SEED_ANILIST_ID}')`);
+    return null;
+  }
+  const post = api('POST', '/api/v1/series', JSON.stringify({ anilistId: SEED_ANILIST_ID, mode: 'none' }));
+  let sid = '';
+  if (post.status === 201 && post.json && post.json.id != null) {
+    sid = String(post.json.id);
+  } else if (post.status === 409) {
+    const list = api('GET', '/api/v1/series');
+    const rows = Array.isArray(list.json) ? list.json : [];
+    const hit = rows.find((r) => r && Number(r.anilistId) === SEED_ANILIST_ID);
+    if (hit) sid = String(hit.id);
+  }
+  if (!sid) {
+    log(`  seed antes: POST /api/v1/series anilistId=${SEED_ANILIST_ID} mode=none -> ${post.status} sem id utilizavel`);
+    return null;
+  }
+  const det = api('GET', `/api/v1/series/${sid}`);
+  const effSeason = det.json && det.json.season;
+  if (det.status !== 200 || !Number.isInteger(effSeason) || effSeason < 1) {
+    log(`  seed antes: GET /api/v1/series/${sid} -> ${det.status} sem season efetiva utilizavel`);
+    return null;
+  }
+  const ep = findEpisode(det.json, effSeason, EPISODE);
+  if (!ep || ep.hasFile) {
+    log(`  seed antes: episodio S${effSeason}E${EPISODE} da serie semeada ${sid} ausente ou ja' com arquivo (hasFile=${ep ? String(Boolean(ep.hasFile)) : 'ausente'})`);
+    return null;
+  }
+  resultado.seedAnilistId = String(SEED_ANILIST_ID);
+  ok(`DL-05 seed antes: serie semeada via API no temp (anilistId=${SEED_ANILIST_ID} id=${sid} mode=none; season efetiva=${effSeason} substitui o SEASON do env; episodio S${effSeason}E${EPISODE} hasFile=false provado por GET)`);
+  return { sid, ep, effSeason };
+}
+
 // ===== fase antes: descoberta da serie/episodio + assercoes negativas =====
 function faseAntes(ctx) {
+  const overrideId = seriesId;
   let searched = '';
   let known = null;
   if (seriesId) {
@@ -181,9 +230,17 @@ function faseAntes(ctx) {
       known = ep;
     }
   }
+  if (!overrideId && (!seriesId || !known || known.hasFile)) {
+    const seeded = seedAntes();
+    if (seeded) {
+      seriesId = seeded.sid;
+      known = seeded.ep;
+      SEASON = seeded.effSeason;
+    }
+  }
   const hasFileShown = known ? String(Boolean(known.hasFile)) : 'ausente';
   if (!seriesId || !known || known.hasFile) {
-    fail(`DL-05/DL-06 antes: episodio S${SEASON}E${EPISODE} nao encontrado sem arquivo (${searched}; hasFile='${hasFileShown}') — nada de serie inventada nem assercao negativa inicial relaxada`);
+    fail(`DL-05/DL-06 antes: episodio S${SEASON}E${EPISODE} nao encontrado sem arquivo (${searched}; hasFile='${hasFileShown}') — seed via API tentado acima quando a descoberta veio vazia; nenhuma assercao relaxada nem ID inventado`);
     ctx.abort = true;
     return;
   }
