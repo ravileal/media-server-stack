@@ -360,3 +360,43 @@ e o torrent fluir pela VPN do stack até 100%. A fixture foi escrita para
 funcionar igual dentro da stack provisionada pelo engine (próxima etapa,
 após o desenho de provisionamento reportado); o consumo do SDK
 (DL-04/DL-13) segue gated no anúncio de freeze da Frente A.
+
+## Rodada retry no provisioner (run 44) — FAIL nomeado na saúde via nginx
+
+Disparo pelo desenho provado: `POST /nerv/run` (token só no header) com
+`MEDIA_DIR` efêmero próprio sob `/var/tmp` e `STACK=anideck` → **202
+run_id=44** às 06:11:24Z. Espera pelo `waitRun` do SDK vendored (timeout
+900s, poll 2s): terminal `succeeded` em ~12s (finished 06:11:36Z), steps
+`provision`/`sync-stack`/`verify` exit 0 — status afirmado por mim sobre o
+detalhe resolvido. Identidades do `.env` gerado no workspace
+(`media-stack-44`, subnet `172.16.0.0/16`, http 1024, alt 32561,
+`MEDIA_DIR`/`DOWNLOAD_DIR` efêmeros) e 5 containers de pé (vpn healthy)
+conferidos por nome/rede.
+
+**Parada nomeada (item 2 do retry): saúde via nginx falhou.** Poll de
+`GET /` com `Host: anime.localhost` na porta alt (32561) a cada ~5s por
+176s: **36 tentativas, todas código 000** — conexão aceita e resposta vazia
+(`Empty reply from server`, curl exit 56 também na porta http 1024), com
+as portas publicadas/ouvindo no host e o anideck **ouvindo em 0.0.0.0:8481**
+desde 06:11:29Z (log do container). Reaparece o sintoma do 502 medido pelo
+executor-1 na variante com VPN, agora como empty-reply nas duas portas —
+o `verify_stack` do engine passou (só sonda portas/container), confirmando
+o item nomeado da seção anterior. Por instrução: **sem grab, sem correção
+silenciosa**; a cena nem foi invocada, logo seed e releases dentro da
+provisionada seguem provados apenas nos trials de lane real-up.
+
+Tabela DL-01..13 desta rodada: DL-01..06, DL-08..11 e DL-13 **BLOQUEADO
+(saúde via nginx)** — nenhum item/torrent/amostra/`dl-result.json` de cena
+existe; DL-07/DL-12 **NAO EXERCITADO** (fora da cena). DL-13 segue
+BLOQUEADO não observável (bloqueio a montante, evidência nos logs copiados
+para fora do workspace antes da remoção).
+
+Teardown explícito ao fim (06:15:06–06:15:13Z): evidência copiada para
+`/var/tmp/pe2e-prov2-evidence/` (detalhe da run 44, respostas do disparo,
+logs de nginx/anideck) **antes** de remover; containers do projeto
+removidos por nome/rótulo, rede `media-stack-44_media_net` removida,
+workspace `.../runs/44-media-stack-44` removido (restaram só os backups do
+hub com dono do container, removidos via container utilitário), raiz de
+mídia efêmera removida. Prova final: containers=0, rede ausente, portas
+1024/32561 livres, workspace e mídia ausentes. Decisão sobre o
+nginx/upstream na variante com VPN volta ao operador via manager.
