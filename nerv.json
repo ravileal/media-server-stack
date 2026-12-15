@@ -46,6 +46,17 @@
           "required": false,
           "when": "STACK=plex",
           "help": "Only used when STACK is plex; prompted or provided via env, never stored in the manifest"
+        },
+        {
+          "name": "PLAYER",
+          "label": "Player (opt-in)",
+          "kind": "select",
+          "required": false,
+          "default": "0",
+          "options": [
+            { "value": "0", "label": "Off (DL-10: PLAYER_ENABLED=0)" },
+            { "value": "1", "label": "On" }
+          ]
         }
       ],
       "stages": [

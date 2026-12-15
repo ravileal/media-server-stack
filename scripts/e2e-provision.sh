@@ -28,6 +28,7 @@
 #   E2E_FLAVOR=jellyfin bash scripts/e2e-provision.sh   # config-only, flavor jellyfin
 #   E2E_NO_VPN=1 bash scripts/e2e-provision.sh          # sem gluetun/warp (offline)
 #   E2E_REAL_UP=1 bash scripts/e2e-provision.sh         # up descartavel + saude + teardown
+#   E2E_REAL_UP=1 E2E_DOWNLOAD=1 bash scripts/e2e-provision.sh  # + cena DL-01..13 (download real no temp)
 #   E2E_FLAVOR=anideck bash scripts/ci-local.sh provision  # GATE: real-up anideck por padrao
 #
 # Env:
@@ -44,6 +45,26 @@
 #                            anideck roda com E2E_REAL_UP=1 por padrao; plex e
 #                            jellyfin ficam opt-in por E2E_REAL_UP=1 (custo de
 #                            imagem). Caro: pull de imagens.
+#   E2E_DOWNLOAD=1             cena real de download apos a saude do real-up (exige
+#                            E2E_REAL_UP=1 no mesmo run e o flavor anideck; recusas
+#                            nomeadas antes de qualquer temp): pedido explicito via
+#                            POST /api/v1/queue de DENTRO do container anideck,
+#                            polling do torrent no Transmission do projeto ate 100%
+#                            + importacao, afirmando DL-01..13 no output. O download
+#                            real so' existe dentro do temp descartavel da lane.
+#   E2E_DOWNLOAD_SERIES_ID=<id>
+#                            serie do pedido; sem ela a cena descobre via
+#                            GET /api/v1/series a serie com o episodio-alvo sem
+#                            arquivo (nada de serie inventada se nao houver).
+#   E2E_DOWNLOAD_SEASON=<n>  default 3.  E2E_DOWNLOAD_EPISODE=<n> default 2.
+#                            A cena em si e' o driver Node
+#                            scripts/e2e-download-scene.mjs, invocado apos a
+#                            saude; a lane soma checks/fails do RESULTADO dele.
+#   E2E_DOWNLOAD_TIMEOUT_SECONDS=<s>
+#                            teto operacional da cena ate importar (default 900 =
+#                            15 min; timeout nomeia torrent e ultimo progresso).
+#   E2E_DOWNLOAD_POLL_SECONDS=<s>
+#                            intervalo do polling (default 30, teto 60).
 #   E2E_PROVISION_UP_MIN_DISK_KB=<KiB>
 #                            piso de disco livre medido ANTES do `up` no
 #                            filesystem do temp/workdir (default 10485760 =
@@ -177,6 +198,74 @@ case "$E2E_FLAVOR" in
   anideck|plex|jellyfin) ;;
   *) echo "RECUSADO: E2E_FLAVOR='$E2E_FLAVOR' — use 'anideck', 'plex' ou 'jellyfin'." >&2; exit 2 ;;
 esac
+
+# E2E_DOWNLOAD=1 (opt-in da cena DL-01..13): so' com o real-up do MESMO run e so'
+# no flavor anideck — recusas nomeadas AQUI, antes de temp/container/rede. Os
+# defaults da cena sao configuraveis por env (serie por override ou descoberta,
+# season 3, episodio 2, teto 900 s, poll 30 s); valor invalido recusa nomeando.
+E2E_DOWNLOAD="${E2E_DOWNLOAD:-0}"
+case "$E2E_DOWNLOAD" in 0|1) ;; *) echo "RECUSADO: E2E_DOWNLOAD='$E2E_DOWNLOAD' (use 0 ou 1)" >&2; exit 2 ;; esac
+if [ "$E2E_DOWNLOAD" = "1" ]; then
+  if [ "$E2E_REAL_UP" != "1" ]; then
+    echo "RECUSADO: E2E_DOWNLOAD=1 exige E2E_REAL_UP=1 no mesmo run (a cena dirige o stack real-up dentro do container anideck; sem ele nao ha o que dirigir)" >&2
+    exit 2
+  fi
+  if [ "$E2E_FLAVOR" != "anideck" ]; then
+    echo "RECUSADO: E2E_DOWNLOAD=1 fora do flavor anideck — a cena DL-01..13 e' do fluxo de anime (E2E_FLAVOR=$E2E_FLAVOR)" >&2
+    exit 2
+  fi
+fi
+# Inteiro positivo com teto por tamanho antes de aritmetica (o padrao do teto de
+# saude): zeros a esquerda normalizam; mais digitos que o maximo reprova por
+# tamanho sem comparar numero gigante no shell.
+dl_validate_bounded_int() { # <var> <valor> <min> <max> <rotulo>
+  local _name="$1" _val="$2" _min="$3" _max="$4" _label="$5"
+  case "$_val" in
+    ''|*[!0-9]*)
+      echo "RECUSADO: $_name='$_val' invalido ($_label: use inteiro entre $_min e $_max)" >&2; exit 2 ;;
+  esac
+  while [ "${#_val}" -gt 1 ] && [ "${_val#0}" != "$_val" ]; do _val="${_val#0}"; done
+  if [ "${#_val}" -gt "${#_max}" ] || [ "$_val" -lt "$_min" ] || [ "$_val" -gt "$_max" ]; then
+    echo "RECUSADO: $_name='$_val' fora do intervalo $_min..$_max ($_label)" >&2; exit 2
+  fi
+  DL_INT_VALUE="$_val"
+}
+E2E_DOWNLOAD_SERIES_ID="${E2E_DOWNLOAD_SERIES_ID:-}"
+E2E_DOWNLOAD_SEASON="${E2E_DOWNLOAD_SEASON:-3}"
+E2E_DOWNLOAD_EPISODE="${E2E_DOWNLOAD_EPISODE:-2}"
+E2E_DOWNLOAD_TIMEOUT_SECONDS="${E2E_DOWNLOAD_TIMEOUT_SECONDS:-900}"
+E2E_DOWNLOAD_POLL_SECONDS="${E2E_DOWNLOAD_POLL_SECONDS:-30}"
+DL_INT_VALUE=""
+if [ "$E2E_DOWNLOAD" = "1" ]; then
+  if [ -n "$E2E_DOWNLOAD_SERIES_ID" ]; then
+    dl_validate_bounded_int E2E_DOWNLOAD_SERIES_ID "$E2E_DOWNLOAD_SERIES_ID" 1 999999999 "override explicito da serie"
+    E2E_DOWNLOAD_SERIES_ID="$DL_INT_VALUE"
+  fi
+  dl_validate_bounded_int E2E_DOWNLOAD_SEASON "$E2E_DOWNLOAD_SEASON" 1 99 "temporada do episodio-alvo"
+  E2E_DOWNLOAD_SEASON="$DL_INT_VALUE"
+  dl_validate_bounded_int E2E_DOWNLOAD_EPISODE "$E2E_DOWNLOAD_EPISODE" 1 9999 "episodio-alvo"
+  E2E_DOWNLOAD_EPISODE="$DL_INT_VALUE"
+  dl_validate_bounded_int E2E_DOWNLOAD_TIMEOUT_SECONDS "$E2E_DOWNLOAD_TIMEOUT_SECONDS" 1 86400 "teto operacional da cena"
+  E2E_DOWNLOAD_TIMEOUT_SECONDS="$DL_INT_VALUE"
+  dl_validate_bounded_int E2E_DOWNLOAD_POLL_SECONDS "$E2E_DOWNLOAD_POLL_SECONDS" 1 60 "polling do torrent (<=60s)"
+  E2E_DOWNLOAD_POLL_SECONDS="$DL_INT_VALUE"
+fi
+# E2E_PROVISIONER=1 (modo gated da rodada completa): a stack efemera vem do
+# ENGINE (setup-apply do hub) em vez do up local; exige a cena do mesmo run.
+E2E_PROVISIONER="${E2E_PROVISIONER:-0}"
+case "$E2E_PROVISIONER" in 0|1) ;; *) echo "RECUSADO: E2E_PROVISIONER='$E2E_PROVISIONER' (use 0 ou 1)" >&2; exit 2 ;; esac
+E2E_PROVISIONER_TIMEOUT_SECONDS="${E2E_PROVISIONER_TIMEOUT_SECONDS:-900}"
+if [ "$E2E_PROVISIONER" = "1" ]; then
+  if [ "$E2E_DOWNLOAD" != "1" ]; then
+    echo "RECUSADO: E2E_PROVISIONER=1 exige E2E_DOWNLOAD=1 (o modo provisioner e' o caminho da cena completa no engine)" >&2; exit 2
+  fi
+  if [ "$E2E_REAL_UP" != "1" ]; then
+    echo "RECUSADO: E2E_PROVISIONER=1 exige E2E_REAL_UP=1 no mesmo run" >&2; exit 2
+  fi
+  dl_validate_bounded_int E2E_PROVISIONER_TIMEOUT_SECONDS "$E2E_PROVISIONER_TIMEOUT_SECONDS" 1 86400 "teto do provisionamento (disparo+poll)"
+  E2E_PROVISIONER_TIMEOUT_SECONDS="$DL_INT_VALUE"
+fi
+unset DL_INT_VALUE
 LAN_DOMAIN_LANE="${E2E_PROVISION_LAN_DOMAIN:-e2e.local}"
 WHITELIST_LANE="127.0.0.1,::1,172.*"
 if [ "$E2E_NO_VPN" = "1" ]; then VPN_FLAVOR=none; else VPN_FLAVOR=gluetun; fi
@@ -198,6 +287,10 @@ fi
 for _bin in docker python3 tar curl; do
   command -v "$_bin" >/dev/null 2>&1 || { echo "FAIL - $_bin nao encontrado no PATH (a lane precisa dele)" >&2; exit 1; }
 done
+# A cena de download e' dirigida pelo driver Node: sem node o modo nem comeca.
+if [ "$E2E_DOWNLOAD" = "1" ]; then
+  command -v node >/dev/null 2>&1 || { echo "FAIL - node nao encontrado no PATH (o driver scripts/e2e-download-scene.mjs precisa dele)" >&2; exit 1; }
+fi
 DISK_AVAIL_KB=$(df -P "$TMP_PARENT" 2>/dev/null | awk 'NR==2 {print $4}')
 MIN_DISK_KB="${E2E_PROVISION_MIN_DISK_KB:-1048576}"
 if [ -z "$DISK_AVAIL_KB" ] || [ "$DISK_AVAIL_KB" -lt "$MIN_DISK_KB" ]; then
@@ -277,6 +370,10 @@ ANIME_FLAVOR="$PROFILE_ANIME"
 HUB_FLAVOR=1
 PTBR_FLAVOR=0
 PLAYER_FLAVOR=0
+# DL-11: na cena de download a lane configura o modo canonico copiado/renomeado
+# (ANIME_INPLACE=0 no env minimo do temp); fora dela o default historico da lane.
+ANIME_INPLACE_LANE=1
+[ "$E2E_DOWNLOAD" = "1" ] && ANIME_INPLACE_LANE=0
 if [ "$ANIME_FLAVOR" = "1" ]; then
   EVENTS_EXTRA=(--with anideck --anime --without sonarr)
 else
@@ -407,6 +504,9 @@ RUN_DIR=""
 STACK_DIR=""
 UP_ATTEMPTED=0
 TEARDOWN_DONE=0
+PROV_ACTIVE=0
+PROV_WS=""
+PROV_RUN_ID=""
 EXPECTED_SVCS=""
 COMPOSE_ARGS=()
 
@@ -421,12 +521,36 @@ teardown_project() {
     return 0
   fi
   if [ "$E2E_KEEP" = "1" ]; then
-    log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT e temp $RUN_DIR preservados"
-    log "  para derrubar depois: (cd $STACK_DIR && docker compose -p $PROJECT down -v --remove-orphans)"
+    if [ "$PROV_ACTIVE" = "1" ]; then
+      log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT (provisioner) e temp $RUN_DIR preservados"
+      log "  para derrubar depois: remova os containers de $PROJECT, a rede ${PROJECT}_media_net e o workspace $PROV_WS"
+    else
+      log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT e temp $RUN_DIR preservados"
+      log "  para derrubar depois: (cd $STACK_DIR && docker compose -p $PROJECT down -v --remove-orphans)"
+    fi
     TEARDOWN_DONE=1
     return 0
   fi
-  if (cd "$STACK_DIR" && timeout 120 docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >"$RUN_DIR/teardown.log" 2>&1; then
+  if [ "$PROV_ACTIVE" = "1" ]; then
+    # Modo provisioner: a stack mora no workspace do engine. Evidencia sai
+    # do workspace ANTES de remover; containers/rede por nome do projeto,
+    # workspace por caminho resolvido do host (utilitario se dono exceder).
+    for _f in dl-result.json prov-run.json prov-trigger.json; do
+      [ -f "$PROV_WS/$_f" ] && cp "$PROV_WS/$_f" "$RUN_DIR/$_f" 2>/dev/null || true
+    done
+    unset _f
+    docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker network rm "${PROJECT}_media_net" >/dev/null 2>&1 || true
+    rm -rf "$PROV_WS" 2>/dev/null || true
+    if [ -e "$PROV_WS" ]; then
+      docker run --rm -v "$(dirname "$PROV_WS"):/runs" --entrypoint rm docker:27-cli -rf "/runs/$(basename "$PROV_WS")" >/dev/null 2>&1 || true
+    fi
+    if [ ! -e "$PROV_WS" ]; then
+      ok "teardown provisioner: workspace removido e evidencia copiada (projeto $PROJECT)"
+    else
+      fail "teardown provisioner: workspace $PROV_WS ainda existe"
+    fi
+  elif (cd "$STACK_DIR" && timeout 120 docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >"$RUN_DIR/teardown.log" 2>&1; then
     ok "teardown: docker compose down -v --remove-orphans exit 0"
   else
     fail "teardown: docker compose down -v --remove-orphans falhou (log: $RUN_DIR/teardown.log)"
@@ -619,7 +743,7 @@ JELLYFIN_HTTP_PORT=$MEDIA_PORT_LANE
 JELLYFIN_PORT=8096
 COMPOSE_FILE=$COMPOSE_FILE_LANE
 ANIME_DATA=$STACK_DIR/anime-data
-ANIME_INPLACE=1
+ANIME_INPLACE=$ANIME_INPLACE_LANE
 ANIME_INDEXERS=nyaa,tokyotosho
 HUB_IMAGE=${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
 HUB_EXECUTOR_IMAGE=${HUB_EXECUTOR_IMAGE:-hub-executor:local}
@@ -964,6 +1088,47 @@ PY
   fi
   unset _image_out _irc
 
+  # DL-10/DL-11 no render (so' na cena, flavor anideck): PLAYER=0 da lane tem de
+  # chegar ao tracker como PLAYER_ENABLED=0 e o modo canonico tem de ser
+  # ANIME_INPLACE=0 — afirmacao dupla (presente certo, errado ausente) sobre o
+  # config resolvido, antes de qualquer container.
+  if [ "$E2E_DOWNLOAD" = "1" ] && [ "$ANIME_FLAVOR" = "1" ]; then
+    _dl_env_out=$(python3 - "$RENDERED" "$PLAYER_FLAVOR" "$ANIME_INPLACE_LANE" <<'PY'
+import json, sys
+rendered, want_player, want_inplace = sys.argv[1:4]
+data = json.load(open(rendered))
+svc = (data.get("services") or {}).get("anideck") or {}
+env = svc.get("environment") or {}
+def get(key):
+    if isinstance(env, dict):
+        return str(env.get(key, ""))
+    for item in env:
+        if isinstance(item, str) and item.startswith(key + "="):
+            return item.split("=", 1)[1]
+    return ""
+pe, ai = get("PLAYER_ENABLED"), get("ANIME_INPLACE")
+print(f"PLAYER_ENABLED={pe}")
+print(f"ANIME_INPLACE={ai}")
+problems = []
+if pe != want_player:
+    problems.append(f"DIVERGE DL-10 PLAYER_ENABLED esperado {want_player} observado {pe or '?'}")
+if ai != want_inplace:
+    problems.append(f"DIVERGE DL-11 ANIME_INPLACE esperado {want_inplace} observado {ai or '?'}")
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+PY
+    )
+    _dlrc=$?
+    if [ "$_dlrc" = "0" ]; then
+      ok "DL-10/DL-11 render: PLAYER_ENABLED=$PLAYER_FLAVOR e ANIME_INPLACE=$ANIME_INPLACE_LANE no tracker"
+    else
+      fail "DL-10/DL-11 render diverge do modo canonico:"
+      printf '%s\n' "$_dl_env_out" | grep '^DIVERGE' >&2 || true
+    fi
+    unset _dl_env_out _dlrc
+  fi
+
   # Lista PINADA dos binds do fileset DE CADA FLAVOR (path relativo ao run +
   # tipo + multiplicidade entre services, derivada do fileset declarado no
   # provision.yaml; com VPN `stack/vpn` soma 1 bind bruto). Igualdade exata de
@@ -1109,6 +1274,81 @@ wait_docker_health() { # <service> <label>
   return 1
 }
 
+# Normalizacao deterministica do nginx (diagnostico runs 44/47 + lane):
+# a primeira instancia nasce muda nas duas variantes; restart unico apos o
+# anideck interno healthy cura na hora. O probe interno (loopback/exec) e'
+# precondicao FORA da assercao; a assercao nomeada e' o gate de saude via
+# nginx que roda em seguida, uma vez, sem loop de retry da normalizacao.
+normalize_nginx() {
+  [ "$E2E_FLAVOR" = "anideck" ] || return 0
+  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe=""
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
+    [ "$_probe" = "ok" ] && break
+    sleep 2
+  done
+  log "  normalizacao nginx: probe interno do anideck=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
+  if docker restart "${PROJECT}-nginx" >/dev/null 2>&1; then
+    log "  normalizacao nginx: restart unico de ${PROJECT}-nginx aplicado antes do gate de saude"
+  else
+    log "  normalizacao nginx: restart de ${PROJECT}-nginx nao confirmou; o gate de saude via nginx afirma em seguida"
+  fi
+  unset _deadline _probe
+}
+
+# Modo provisioner (E2E_PROVISIONER=1): dispara o setup-apply EFEMERO no
+# engine do hub local, espera o terminal por poll, le o .env do workspace
+# resolvido do host e expoe PROJECT/ports p/ o fluxo comum (normalizacao,
+# gate, driver com RUN_DIR=workspace, teardown explicito). Token so' no
+# header, lido do arquivo do operador — nunca em URL/log/argumento visivel.
+prov_trigger_and_poll() {
+  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st=""
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" \
+    || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
+  _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
+  if [ -z "$_tok" ]; then
+    fail "DL-00 provisioner: token do hub nao legivel (arquivo padrao ou NERV_TOKEN_FILE)"
+    return 1
+  fi
+  step "E2E_PROVISIONER=1: disparo setup-apply no hub (engine)"
+  if ! curl -s -m 30 -X POST "${NERV_HUB_URL:-http://127.0.0.1:8097}/nerv/run" -H 'Content-Type: application/json' -H "x-mesh-token: $_tok" --data-binary @"$_payload" -o "$_resp" 2>/dev/null; then
+    fail "DL-00 provisioner: disparo POST /nerv/run falhou (hub 8097 fora do ar?)"
+    return 1
+  fi
+  PROV_RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("run_id",""))' "$_resp" 2>/dev/null || true)
+  if [ -z "$PROV_RUN_ID" ]; then
+    fail "DL-00 provisioner: resposta do disparo sem run_id: $(head -c 200 "$_resp" 2>/dev/null)"
+    return 1
+  fi
+  ok "DL-00 provisioner: setup-apply disparado run_id=$PROV_RUN_ID (poll ate terminal, teto ${E2E_PROVISIONER_TIMEOUT_SECONDS}s)"
+  _deadline=$(( $(date +%s) + E2E_PROVISIONER_TIMEOUT_SECONDS ))
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    curl -s -m 15 "${NERV_HUB_URL:-http://127.0.0.1:8097}/pipeline-runs/$PROV_RUN_ID" -o "$RUN_DIR/prov-run.json" 2>/dev/null || true
+    _st=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("run") or {}).get("status","?"))' "$RUN_DIR/prov-run.json" 2>/dev/null || echo "?")
+    case "$_st" in succeeded|failed|interrupted) break ;; esac
+    sleep 5
+  done
+  if [ "$_st" != "succeeded" ]; then
+    fail "DL-00 provisioner: run $PROV_RUN_ID terminou '${_st:-?}' (teto ${E2E_PROVISIONER_TIMEOUT_SECONDS}s): $(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("run") or {}).get("error",""))' "$RUN_DIR/prov-run.json" 2>/dev/null)"
+    return 1
+  fi
+  PROV_WS="${NERV_BOOTSTRAP_DIR:-$HOME/.local/state/nervature/executor-bootstrap}/runs/$PROV_RUN_ID-media-stack-$PROV_RUN_ID"
+  if [ ! -f "$PROV_WS/.env" ]; then
+    fail "DL-00 provisioner: workspace $PROV_WS sem .env apos run succeeded"
+    return 1
+  fi
+  PROJECT=$(grep '^COMPOSE_PROJECT_NAME=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  HTTP_PORT=$(grep '^NGINX_HTTP_PORT=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  ALT_PORT=$(grep '^NGINX_ALT_PORT=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  if [ -z "$PROJECT" ] || [ -z "$ALT_PORT" ]; then
+    fail "DL-00 provisioner: .env do workspace sem projeto/porta alt"
+    return 1
+  fi
+  PROV_ACTIVE=1
+  ok "DL-00 provisioner: stack efemera $PROJECT de pe (workspace $PROV_WS, alt $ALT_PORT)"
+  return 0
+}
+
 wait_http_code() { # <service> <label> <host> <path> <want-code>
   local svc="$1" label="$2" host="$3" path="$4" want="$5"
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) code=""
@@ -1157,6 +1397,10 @@ wait_direct_media() { # <service> <url>
   return 1
 }
 
+# Cena E2E_DOWNLOAD=1 (DL-01..13): a cena em si mora em
+# scripts/e2e-download-scene.mjs (driver Node, mesma sequencia/assercoes);
+# nesta lane fica so o ciclo de vida — a invocacao esta no bloco de real-up,
+# apos a saude nomeada, com teardown garantido em qualquer exit do driver.
 # ---------------------------------------------------------------------------
 # Up real descartavel. Sem a flag a lane para AQUI (config-only).
 # ---------------------------------------------------------------------------
@@ -1178,7 +1422,9 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   UP_ATTEMPTED=1
   _up_timeout="${E2E_PROVISION_UP_TIMEOUT:-900}"
   _up_ok=1
-  if timeout "$_up_timeout" docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" up -d >"$RUN_DIR/up.log" 2>&1; then
+  if [ "$E2E_PROVISIONER" = "1" ]; then
+    prov_trigger_and_poll || _up_ok=0
+  elif timeout "$_up_timeout" docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" up -d >"$RUN_DIR/up.log" 2>&1; then
     ok "docker compose up -d exit 0 (teto ${_up_timeout}s)"
   else
     _up_rc=$?
@@ -1202,22 +1448,83 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   fi
 
   if [ "$_up_ok" = "1" ]; then
-    wait_nginx_port || true
-    if [ "$VPN_FLAVOR" = "gluetun" ]; then
-      wait_docker_health vpn "VPN (gluetun healthcheck)" || true
+    normalize_nginx || true
+    if [ "$E2E_PROVISIONER" = "1" ]; then
+      wait_nginx_port || true
+      wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true
+    else
+      wait_nginx_port || true
+      if [ "$VPN_FLAVOR" = "gluetun" ]; then
+        wait_docker_health vpn "VPN (gluetun healthcheck)" || true
+      fi
+      wait_http_code hub "rota do nginx" hub.localhost /health 200 || true
+      case "$E2E_FLAVOR" in
+        anideck)
+          wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true ;;
+        plex)
+          wait_direct_media plex "http://127.0.0.1:${MEDIA_PORT_LANE}/identity" || true ;;
+        jellyfin)
+          wait_direct_media jellyfin "http://127.0.0.1:${MEDIA_PORT_LANE}/health" || true ;;
+      esac
+      wait_http_code transmission "endpoint web via nginx" transmission.localhost /transmission/web/ 200 || true
     fi
-    wait_http_code hub "rota do nginx" hub.localhost /health 200 || true
-    case "$E2E_FLAVOR" in
-      anideck)
-        wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true ;;
-      plex)
-        wait_direct_media plex "http://127.0.0.1:${MEDIA_PORT_LANE}/identity" || true ;;
-      jellyfin)
-        wait_direct_media jellyfin "http://127.0.0.1:${MEDIA_PORT_LANE}/health" || true ;;
-    esac
-    wait_http_code transmission "endpoint web via nginx" transmission.localhost /transmission/web/ 200 || true
   fi
   unset _up_timeout _up_ok
+
+  # Cena de download: so' com up+saude verdes; o teardown abaixo (e o trap) roda
+  # em qualquer desfecho — a cena nunca deixa container de pe. A cena em si e'
+  # o driver Node scripts/e2e-download-scene.mjs (resolvido da raiz do repo,
+  # nao do cwd); esta lane so' invoca com os envs do contrato, soma UMA vez
+  # checks/fails da linha RESULTADO final do driver (nunca as linhas humanas)
+  # e confere nomeado o dl-result.json da cena (existe e parseia).
+  if [ "$E2E_DOWNLOAD" = "1" ]; then
+    if [ "$FAILS" = "0" ]; then
+      step "E2E_DOWNLOAD=1: driver da cena scripts/e2e-download-scene.mjs"
+      _dl_out="$RUN_DIR/dl-scene.out"
+      _dl_rundir="$RUN_DIR"
+      [ "$PROV_ACTIVE" = "1" ] && _dl_rundir="$PROV_WS"
+      _dl_rc=0
+      PROJECT="$PROJECT" RUN_DIR="$_dl_rundir" \
+        MEDIA_DIR_LANE="$MEDIA_DIR_LANE" DOWNLOAD_DIR_LANE="$DOWNLOAD_DIR_LANE" \
+        NERV_HUB_URL="${NERV_HUB_URL:-http://127.0.0.1:8097}" \
+        NERV_TOKEN_FILE="${NERV_TOKEN_FILE:-}" \
+        E2E_PIPELINE_RUN_ID="${PROV_RUN_ID:-}" \
+        E2E_DOWNLOAD_SERIES_ID="$E2E_DOWNLOAD_SERIES_ID" \
+        E2E_DOWNLOAD_SEASON="$E2E_DOWNLOAD_SEASON" \
+        E2E_DOWNLOAD_EPISODE="$E2E_DOWNLOAD_EPISODE" \
+        E2E_DOWNLOAD_TIMEOUT_SECONDS="$E2E_DOWNLOAD_TIMEOUT_SECONDS" \
+        E2E_DOWNLOAD_POLL_SECONDS="$E2E_DOWNLOAD_POLL_SECONDS" \
+        node "$ROOT/scripts/e2e-download-scene.mjs" > "$_dl_out" 2>&1 || _dl_rc=$?
+      cat "$_dl_out"
+      _dl_result=$(sed -n 's/^RESULTADO checks=\([0-9][0-9]*\) failed=\([0-9][0-9]*\)$/\1 \2/p' "$_dl_out" 2>/dev/null | tail -n 1)
+      if [ -z "${_dl_result:-}" ]; then
+        fail "DL-00 driver da cena nao emitiu RESULTADO legivel (exit ${_dl_rc}; log completo em $_dl_out)"
+      else
+        _dl_rchecks="${_dl_result%% *}"
+        _dl_rfailed="${_dl_result##* }"
+        CHECKS=$((CHECKS + _dl_rchecks))
+        FAILS=$((FAILS + _dl_rfailed))
+        if { [ "$_dl_rc" = "0" ] && [ "$_dl_rfailed" != "0" ]; } \
+           || { [ "$_dl_rc" != "0" ] && [ "$_dl_rfailed" = "0" ]; }; then
+          fail "DL-00 driver inconsistente: exit=${_dl_rc} vs RESULTADO checks=${_dl_rchecks} failed=${_dl_rfailed}"
+        fi
+        unset _dl_rchecks _dl_rfailed
+      fi
+      # Evidencia estruturada da cena ($_dl_rundir/dl-result.json: timeline,
+      # estados, veredito DL-13): existe e parseia, nomeado em qualquer
+      # desfecho do driver; a contagem segue vindo do RESULTADO no stdout.
+      # O fail nao pula o teardown (step abaixo, em qualquer desfecho).
+      if [ -f "$_dl_rundir/dl-result.json" ] \
+         && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$_dl_rundir/dl-result.json" 2>/dev/null; then
+        ok "DL-00 dl-result.json da cena existe e parseia ($_dl_rundir/dl-result.json)"
+      else
+        fail "DL-00 dl-result.json da cena ausente ou nao parseia ($_dl_rundir/dl-result.json; log completo em $_dl_out)"
+      fi
+      unset _dl_out _dl_rc _dl_result _dl_rundir
+    else
+      fail "DL-01..13: cena de download nao executada — real-up/saude nao passou (checks failed=$FAILS ate aqui)"
+    fi
+  fi
 
   step "teardown ($PROJECT)"
   teardown_project
