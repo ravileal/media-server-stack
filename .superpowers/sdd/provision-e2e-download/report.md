@@ -694,6 +694,53 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Diagnóstico profundo DL-13/502 — matriz parcial (parada antes da correção)
+
+Parcial imediata ao manager (id 317) após cobrança; stack efêmera de
+diagnóstico (`media-stack-2`, sampler2) usada para as probes restantes e
+derrubada com prova de zero do meu projeto. Hub dual de diagnóstico segue
+de pé na 18097 para a próxima rodada.
+
+**H1 — cache DNS/resolver: refutada como causa primária no sampler2.**
+Na janela quebrada (16:28:27Z, anideck healthy desde 16:28:20Z), o
+`getent hosts anideck` no nginx resolvia o IP **corrente** (172.16.0.2),
+o `/dev/tcp` por nome **e por IP** davam `Connection refused`, o log de
+erro do nginx mostrava `connect() failed (111)` para o upstream naquele
+mesmo IP, e até o curl do host direto ao IP do anideck falhava (000) —
+enquanto o loopback dentro do anideck respondia 200, o socket estava em
+`0.0.0.0:8481` LISTEN (`/proc/net/tcp`) e a conexão pela própria eth0 do
+anideck (`172.16.0.2:8481` de dentro) dava CONNECT_OK. Nem resolução,
+nem bind: recusa de conexão entre netns vizinhos com o serviço ouvindo.
+O nginx do sampler2 nasceu **depois** do anideck healthy (recreate em
+16:28:26.99 vs start 16:28:20.28) e ainda assim recusou por ≥34s de
+janela amostrada (502 até 16:29:01).
+
+**H2 — sequência: o que falta medir.** Instante exato de healthy do vpn
+vs recreate/restart nas runs quebradas 44/47/50 (não registrados na
+janela); estabilidade de IP entre duas sondas separadas antes do
+recreate (no sampler2 o IP nunca mudou, mas o recreate foi ~6s após o
+start — possivelmente antes de a programação do endpoint entre netns
+vizinhos assentar). Hipótese viva após o sampler2: corrida de
+programação de endpoint/docker-proxy na criação/recriação da rede
+efêmera. Sintoma correlato medido: `docker exec` no nginx **pendura** na
+janela quebrada (observado nas runs 45 e no sampler2 — a sessão de probes
+travou e foi encerrada por mim).
+
+Matriz de runs (só o registrado): run 44 — 1ª instância empty-reply
+36×/176s sem request no log; runs 45/46 — segundo passe recriou o nginx
+e curou (200s); run 47 — 1ª instância 000×6/30s com DNS já certo, restart
+manual → 200 imediato; dual verde — recreate do engine + restart da lane
+→ 200 no gate; lane VPN — 502×180s com hub/transmission 200 na mesma
+janela e a mesma instância respondendo 200 nas provas minutos depois
+(starts 06:37:06Z/06:37:11Z); run 50 na 8097 — recreate + restart e 502
+por 180s; sampler1 — recreate ~t+11s curou (000 em t+5/t+10, 200 em
+t+15; IPs estáveis); sampler2 — IPs estáveis a janela inteira,
+vpn/anideck healthy em ≤7s, recusas persistindo ≥34s pós-recreate.
+Nenhuma correção codada nesta parada; desenho H2 (esperar vpn+app
+healthy e IP estável entre duas sondas antes do recreate único) é o
+candidato a testar na próxima subida efêmera, com a decisão de dono
+(manager→operador) se a causa apontar a sequência do act do engine.
+
 ## Frente DL-13 no AniDeck — fix commitado e imagem e2e (rerun gated)
 
 Dono único desta frente (operador, id 247/214), worktree
