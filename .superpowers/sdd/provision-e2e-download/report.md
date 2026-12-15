@@ -956,6 +956,39 @@ evento precedente inofensivo; nenhum toque no nervature seria necessário
 neste desenho. Alternativa de dono engine (mesma espera dentro do act)
 fica registrada para o manager decidir.
 
+## Garantia pós-normalização v2 — parada nomeada na A2 (2026-12-15)
+
+Normalização v2 implementada na lane (`normalize_stack_endpoint`:
+assentamento vpn healthy + anideck healthy por probe interno + IP estável
+entre duas sondas ≥10s, restart único do **anideck**, healthy de novo,
+gate nginx uma vez; sem assentamento no teto o restart executa assim mesmo
+e o gate afirma). Stub com sequências sintéticas provou a espera (vpn
+starting→healthy), o restart único e o gate uma vez; suíte completa
+**234 checks, 0 failed**; commit `7efcc36` (lane + teste, sem push).
+
+| subida | run | assentamento | gate nginx | cena/teardown |
+|---|---|---|---|---|
+| A1 (dual) | 6 | vpn=healthy, probe ok, ip_estavel=1 (172.16.0.4), restart único aplicado | 200 uma vez | jornada verde completa: driver 17/0, lane 64/0, DL-13 `queued>published>downloading>importing>imported`; teardown provado |
+| A2 (dual) | 7 | **não alcançou** — engine `failed` no act (3/4): `container media-stack-7-vpn is unhealthy` (dependency failed) | — | cena não executada (checks 45, failed=2); stack derrubada com prova de zero |
+
+Causa da A2 (só o registrado): o healthcheck interno do gluetun falhou
+repetidamente com `lookup github.com/cloudflare.com: i/o timeout` apesar
+de `wireguard setup is complete`, reiniciando a VPN até o act desistir —
+falha de DNS externo da VPN, **antes** de qualquer normalização da lane.
+Evidência preservada: `accA2-run7.json`, `accA2-vpn.log`,
+`accA2-nginx.log` em `/var/tmp/pe2e-prov2-evidence/`; log da lane em
+`/var/tmp/pe2e-accA2-lane.log`.
+
+**PARADA NOMEADA (desenho aprovado): garantia interrompida.** A A2 falhou,
+então a sequência de três consecutivas não se completa: a A3 e o
+provisionamento na 8097 **não** foram lançados por conta própria. Estado
+ao parar: zero efêmeros meus no docker (containers/rede/workspace da
+run 7 removidos e provados), hub dual de diagnóstico saudável na 18097 e
+produção 8097 saudável, disco acima do piso (12.423.608 KiB livres).
+Alternativa de dono engine segue registrada como escalação se o manager
+decidir endurecer a espera dentro do act; a falha da A2 é da camada VPN
+do act, não da normalização nem do gate.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
