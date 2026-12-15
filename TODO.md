@@ -786,3 +786,19 @@ PSPM1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-subnet-po
    - [x] Step 2 (done): contrato cobre ocupação total de 172/12 e overlap parcial — prova: RED medido 191 checks/3 failed (fallback 10.0.0.0/16, overlap parcial 10.2.0.0/16, exaustão nomeada); GREEN 191 checks/0 failed (inclui 10.0.0.0/20 + 10.1.2.0/24 → 10.2.0.0/16, 172.16.0.0/20 → 172.16.16.0/24, config resolvido com a subnet injetada).
    - [x] Step 3 (done): contratos verdes medidos, commit explícito, report — prova: `provision-e2e` 191/0, `provision-yaml` 67/0, lane config-only anideck 33/0, plex 31/0, jellyfin 31/0; relatório `.superpowers/sdd/provision-subnet-pool/report.md`; commit com paths explícitos (sem push/merge/deploy).
    - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, projeto `anime2`, imagens `hub-executor:*`, subagents.
+
+# Frente provision-e2e-download (branch `feat/provision-e2e-download`, worktree `.worktrees/media-provision-e2e-download`) — jornada front→torrent→disco na lane
+
+PED1. [in progress] Spec `docs/superpowers/specs/2026-12-13-provision-e2e-download.md`.
+   - [ ] Step 1 (pending): modo E2E_DOWNLOAD=1 na lane (grab via API, poll do torrent, assert de import).
+   - [ ] Step 2 (pending): contrato cobre wiring/recusas; execução real medida ponta a ponta.
+   - [ ] Step 3 (pending): commit explícito, report com tempos/tamanhos/teardown.
+   - BAN-LIST: push/merge/publish/deploy, nervature, `/opt/stacks`, mídia real do usuário, imagens `hub-executor:*`, subagents.
+
+# Retomada 2026-12-14 — E2E de download guiado pelas specs do repo specs
+
+PED2. [in progress] Modo E2E_DOWNLOAD=1 na lane afirmando as regras DL-01..13 (spec 2026-12-14).
+   - [ ] Contrato cobre recusa sem real-up/flavor errado e rótulos DL.
+   - [ ] Correção mínima DL-10: PLAYER=0 propaga player desligado ao tracker.
+   - [ ] Execução real medida: grab 202 -> torrent 100% -> arquivo importado -> teardown zero containers; DL-13 com veredito nomeado.
+   - BAN-LIST: AniDeck/nervature/specs, /opt/stacks, mídia real do usuário, player/playback, push/merge.
