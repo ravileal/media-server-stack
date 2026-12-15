@@ -909,6 +909,27 @@ da default e `ls-remote` conferido; relatório do repo atualizado em
 commit próprio já pushado (`1977e0b`). Nenhuma imagem publicada ou
 deploy em produção nesta convergência; `media-stack-48` alheia intacta.
 
+## Rerun na 8097 nova (deploy do engine) — gate de saúde FAIL nomeado
+
+Pré-checks: livre 12503628 KiB antes do disparo; imagem e2e
+`65ffcb00…` conferida sem rebuild; hub 8097 saudável no binário novo
+(pid 1559624, sha `3597a5d7…`). Disparo gated com manifesto commitado
+`develop` (sem cópia temporária): run **50 `succeeded`**, `.env` gerado
+com `PLAYER=0` e `ANIME_IMAGE` customizada capturados no workspace, e
+container anideck com `PLAYER_ENABLED=0` por inspect — a cadeia
+builder→`.env`→container da DL-10 está provada no provisioner. Mas o
+**gate de saúde via nginx falhou de novo**: probe interno ok, restart
+único da normalização aplicado, e ainda assim 502 por 180s
+(`saude nginx` respondendo 502; hub/transmission não alcançados nesta
+passada porque o gate para ali). Cena não invocada (sem grab/seed);
+DL-01..13 BLOQUEADO neste gate (DL-07/12 NAO EXERCITADO), com DL-10
+provada só no nível de env/inspect. Teardown completo pela lane com
+prova de zero dos meus efêmeros; hub 8097 intacto no mesmo binário/
+digest e `/health` 200 ao fim. Divergência nomeada para decisão:
+recreate do engine + restart da lane não bastaram nesta topologia — a
+cura observada na run 47 (restart manual) não se repetiu como sequência
+automática; mecanismo segue não provado além da primeira-instância.
+
 ## Runbook pós-deploy no hub 8097 (pronto p/ executar no anúncio)
 
 Sequência travada para quando o manager anunciar o pouso do deploy do
