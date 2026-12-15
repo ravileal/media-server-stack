@@ -1398,6 +1398,37 @@ executor-1 (nenhuma run de provisionamento nesta passada):
   disparado; aceite das três + cena fica para o anúncio de pouso das
   seams do engine + rebuild dual.
 
+### Seleção destravada pelo genérico EXTRA_COMPOSE_FILES (msg 373)
+
+As seams do executor-1 pousaram no engine (commit `89f6b81`, conferidas
+por leitura em `src/provision_engine.rs`): `EXTRA_COMPOSE_FILES`
+declarado é lido com bail nomeado se o arquivo não existir no clone do
+workspace e o overlay entra **antes** do `nginx-conf`
+(`resolved_compose_files`); o `VPN_CONF` declarado é lido na forma
+`EVENT_HUB_INPUT_VPN_CONF`; `WG_MOCK_DIR` é inserido no `.env` gerado.
+Adaptação da lane ao genérico, **sem profile dedicado**: `STACK` segue
+`anideck`, o profile real fica byte-idêntico (a suíte continua pinando
+a ausência do overlay no `provision.yaml`), e o disparo mockado declara
+`EXTRA_COMPOSE_FILES=docker-compose.vpn-mock.yml` +
+`VPN_CONF=<peer.conf absoluto>` + `WG_MOCK_DIR` (+ `VPN_MOCK=1`), com o
+input `EXTRA_COMPOSE_FILES` declarado no `nerv.json` ao lado dos demais.
+O item **[blocked] do TODO virou done** com esta prova.
+
+Verificação desta passada (ainda sem provisionamento real): stub do
+disparo gated com o payload **capturado no hub fake local** (o stub de
+curl encaminha o `--data-binary` ao fakehub, que grava o corpo) —
+inputs conferidos no corpo capturado: `VPN_MOCK=1`,
+`VPN_CONF=.../wg-mock/peer.conf`, `WG_MOCK_DIR=.../wg-mock`,
+`EXTRA_COMPOSE_FILES=docker-compose.vpn-mock.yml`, `STACK=anideck`,
+`PLAYER=0`; zero `PrivateKey` no log da lane e no payload capturado;
+diretório de chaves destruído e assertado no teardown (lane stub
+63 checks/0 failed). Suíte completa em snapshot: **260 checks,
+0 failed** (2 needles novas da seleção genérica). O aceite (três
+mockadas consecutivas no dual rebuildado com as seams + cena completa
+na terceira, e a trilha real separada) roda só após o anúncio do pouso
+no binário dual; probes de rota/handshake na primeira subida seguem
+critério do aceite.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
