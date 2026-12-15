@@ -1572,6 +1572,47 @@ lido pelo script para o `ip addr add`; `ListenPort` é chave válida e
 fica), rebuild só da imagem `nervature/wg-mock:local` (alpine presente,
 segundos de cache) e sequência do zero com G1..G3/cena.
 
+### Correção do entrypoint aplicada (msg 402) — imagem nova provada em fixture, sem provisionamento
+
+Correção conforme o desenho aprovado: o entrypoint gera um conf
+temporário filtrando as chaves só-wg-quick (`Address`, `DNS`, `MTU`,
+`Table`, `PreUp`, `PostUp`, `PreDown`, `PostDown`, `SaveConfig`) e passa
+**esse** ao `wg setconf` (`/tmp/wg0-setconf.conf`), mantendo
+`ListenPort` e as demais chaves do núcleo; o `Address` original segue
+lido do conf para o `ip addr add` e nenhum segredo vai a log. Recon
+executado inline pelo dono (o harness não expõe ferramenta de despacho
+de subagentes; os dois fronts autorizados foram lidos/provados aqui,
+com evidência citada): (a) formato do `wg setconf` provado no container
+efêmero de fixture abaixo — chaves do núcleo aceitas, linha
+wg-quick-only rejeitada reproduzida no log da G1; (b) hipótese de
+rota/`gw_priority` nas evidências preservadas: render com
+`gw_priority: 100` presente, dual-homing e alvo de discagem corretos na
+R1, mas o efeito runtime do `gw_priority` **segue não provado** (nenhum
+`ip route get` foi capturado — as probes só disparam com a VPN healthy,
+o que nunca ocorreu); continua critério da primeira subida do aceite,
+com o fallback de `AllowedIPs` nomeado.
+
+Rebuild **só** da imagem do mock sobre o alpine presente, sem pull
+(`--pull=false`; log em `/var/tmp/pe2e-wgmock2-build.log`): projeção
+nomeada de camada de script sobre cache quente (poucos MB), df
+monitorado a cada 3s sem cruzar 11.010.048 KiB — antes 12.235.696 KiB,
+depois ~12,23M KiB. Novo digest **`nervature/wg-mock:local`
+`sha256:bced8dd87e5bd060e24c99afcdf811648aee05534d978080912055cb60f6a49a`**
+(o `ba030a16…` fica por digest). Prova funcional em container efêmero
+de fixture (entrypoint real, conf gerado pela lane com
+`Address/DNS/MTU/Table` presentes): `wg0` sobe no Address original
+(`10.255.254.1/24`), `wg show` sem chave privada em log (só `(hidden)`),
+`latest-handshakes` consultável (0 sem peer, esperado), dnsmasq
+escutando em `10.255.254.1:53` e log do container com **1 linha**, zero
+`PrivateKey` e zero erro de parse. Suíte completa em snapshot:
+**263 checks, 0 failed**, com regressão nova que extrai a linha de
+filtro **real** do entrypoint, aplica num fixture com as quatro chaves
+e assevera a saída sem elas (negativa) com as 4 chaves válidas
+presentes (positiva) e o Address original intacto. Nenhum
+provisionamento foi disparado; a sequência do zero (G1..G3 + cena)
+roda só após o anúncio do manager com este digest conferido. Commits:
+`6c101ee` (fix+suíte+TODO) e este registro.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
