@@ -693,3 +693,38 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   só diagnóstico; subscription não é assumida nem criada por fora.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
+
+## Sonda de config do hub dual p/ DL-04 entrega — seam evidenciada (sem montar retry)
+
+Pergunta: existe seam de config para o hub dual subir **com** os
+subscribers/tópicos da config do repo, de modo que as deliveries do evento
+da fila sejam observáveis pelo `waitForDelivery`? Evidência (leitura):
+
+- **A config versionada existe:** `scripts/events.json` é a matriz
+  completa; `scripts/events-render.py --stack headless --anime` renderiza
+  o arquivo do hub do flavor — saída medida: tópico `download.queued` com
+  subscriber `transmission-add` (o executor que adiciona o torrent ao
+  cliente), `download.completed`/`download.progress` etc. (16 tópicos).
+- **O boot/aplicação registra tópicos do arquivo:** `RepoConfigFile.topics`
+  (`repo_config.rs:19`, validado na aplicação) — um hub bootado com
+  `--config <renderizado>` (ou `/nerv/run` com esse texto) tem os
+  tópicos/subscribers registrados no seu banco. A seam mecânica existe:
+  copiar o renderizado somente-leitura para o state dir temporário do
+  dual e bootar com ele.
+- **Mas isso não torna a entrega observável no dual:** quem publica
+  `download.queued` é o AniDeck para o **hub interno da stack**
+  (`hub:8095` na `media_net`, via env do provisionamento), não para o hub
+  orquestrador (8097/18097). As deliveries nascem e são entregues **lá**
+  (no dual bootado com `{}`, nenhum evento da fila sequer chega — foi o
+  timeout de 120s medido). Bootar o dual com a config renderizada só
+  registraria subscribers num hub que nunca recebe o evento da fila.
+- **Observação correta p/ a rodada:** ler as deliveries no hub **da stack
+  provisionada** (via nginx `Host: hub.localhost` ou exec no container do
+  hub), onde o subscriber `transmission-add` de fato entrega. Isso é
+  desenho da próxima passada (consumo via SDK com `Host` injetado por
+  fetch custom, ou leitura via exec) — não montado aqui por instrução.
+- Anomalia registrada: na rerun dual a linha `DL-04 sonda hub (leitura)`
+  **não apareceu** no log da cena apesar do timeout de entrega (saída do
+  driver pode truncar escrita pendente no `process.exit`) — a sonda
+  `/flow` segue no código para a próxima rodada, sem subscription criada
+  por fora e sem aceitar timeout como verde.
