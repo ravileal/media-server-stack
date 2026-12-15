@@ -14,6 +14,11 @@
 # pela lane default, fora daqui). O caminho real-up e' exercitado com stubs de
 # docker/curl (sem container real): disco pre-up, saude nomeada, teardown
 # assertado, falha nomeada com cauda de log e skip de teardown com E2E_KEEP=1.
+# A secao 7 pina o wiring do modo E2E_DOWNLOAD (spec 2026-12-14): recusas
+# dinamicas na lane shell (sem E2E_REAL_UP=1 no mesmo run / fora do flavor
+# anideck, com stubs), contrato de integracao com o driver Node da cena
+# (scripts/e2e-download-scene.mjs: interruptor, rotulos DL-01..13 e ausencia
+# da cena no shell) e a regra DL-10 no render do fileset.
 # ============================================================
 set -uo pipefail
 
@@ -790,10 +795,16 @@ green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission" ""
 green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission" ""
 unset -f green_flavor
 
-# --- 5c. compose aceita MEDIA_NET_SUBNET setada E nao setada (default) -------
+# --- 5c. compose aceita MEDIA_NET_SUBNET setada E nao setada (sem default) ---
 # Os tres filesets do manifesto renderizam nos dois modos: com a variavel no
-# ambiente a media_net carrega a subnet injetada; sem ela cai no default
-# 172.31.0.0/24 (o comportamento do uso manual/setup). Nada sobe: e' `config`.
+# ambiente a media_net carrega a subnet injetada; sem ela o render nao carrega
+# subnet nenhuma (ipam.config [{}], lido aqui como ''). Correcao nomeada da
+# expectativa (nao relaxamento): o commit 77d3667 removeu deliberadamente o
+# default 172.31.0.0/24 do compose ("leave media_net subnet to the
+# implementing runtime") — quem aloca e injeta e' o runtime (lane em
+# scripts/e2e-provision.sh, engine via MEDIA_NET_SUBNET em docker_adapter.rs),
+# logo esperar 172.31.0.0/24 sem a variavel ficou stale desde esse commit.
+# Nada sobe: e' `config`.
 SUBNET_COPY=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-subnet.XXXXXX")
 trap 'rm -rf "$SUBNET_COPY"' EXIT
 (cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
@@ -817,7 +828,7 @@ for flavor, prof in (spec.get("profiles") or {}).items():
     args = ["docker", "compose", "--project-directory", root]
     for f in files:
         args += ["-f", os.path.join(root, f)]
-    for mode, want in (("setada", "172.16.77.0/24"), ("nao-setada", "172.31.0.0/24")):
+    for mode, want in (("setada", "172.16.77.0/24"), ("nao-setada", "")):
         env = {k: v for k, v in os.environ.items() if k != "MEDIA_NET_SUBNET"}
         if mode == "setada":
             env["MEDIA_NET_SUBNET"] = want
@@ -837,13 +848,15 @@ PY
 )
 while IFS='|' read -r _f _m _rc _sub _want; do
   [ -n "$_f" ] || continue
+  _want_show="$_want"
+  [ -n "$_want_show" ] || _want_show='<vazia: sem subnet no render, runtime injeta>'
   if [ "$_rc" = "0" ] && [ "$_sub" = "$_want" ]; then
-    ok "compose config flavor $_f com MEDIA_NET_SUBNET $_m: media_net=$_want (rc=0)"
+    ok "compose config flavor $_f com MEDIA_NET_SUBNET $_m: media_net=$_want_show (rc=0)"
   else
-    fail "compose config flavor $_f com MEDIA_NET_SUBNET $_m: esperado $_want, veio rc=$_rc subnet='${_sub:-?}'"
+    fail "compose config flavor $_f com MEDIA_NET_SUBNET $_m: esperado $_want_show, veio rc=$_rc subnet='${_sub:-?}'"
   fi
 done <<< "$_SUBNET_ROWS"
-unset _SUBNET_ROWS _f _m _rc _sub _want
+unset _SUBNET_ROWS _f _m _rc _sub _want _want_show
 rm -rf "$SUBNET_COPY"
 trap - EXIT
 
@@ -903,6 +916,153 @@ for mode in 'journey)' 'cases)' 'anime)' 'run_journey' 'run_cases' 'run_anime'; 
   check_contains "$CI_LOCAL" "$mode" "ci-local mantem: $mode"
 done
 if bash -n "$CI_LOCAL" 2>/dev/null; then ok "bash -n no ci-local"; else fail "bash -n no ci-local"; fi
+
+# --- 7. wiring E2E_DOWNLOAD (DL-01..13): recusas, cena Node e DL-10 ----------
+# Contrato do modo novo (spec 2026-12-14 + extracao Node decidida pelo
+# operador): a lane shell mante'm validacao/recusas e ciclo de vida e chama o
+# driver scripts/e2e-download-scene.mjs apos a saude; E2E_DOWNLOAD=1 exige
+# E2E_REAL_UP=1 no mesmo run e so' vale no flavor anideck; as afirmacoes da
+# cena imprimem o rotulo DL-xx da regra; e PLAYER=0 propaga PLAYER_ENABLED=0
+# ao tracker (DL-10). As recusas rodam com stubs de docker/curl (mesmo padrao
+# de 4p): antes da implementacao da lane elas nunca viram `up` real.
+DL_STUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-download-stub.XXXXXX")
+DL_STUB_LOG="$DL_STUB_DIR/docker.calls"
+cat > "$DL_STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  compose)
+    case " $* " in
+      *" up -d "*) exit 0 ;;
+      *" down "*) exit 0 ;;
+    esac
+    exec /usr/bin/docker "$@" ;;
+  volume) exit 0 ;;
+  ps) exit 0 ;;
+  inspect) echo running; exit 0 ;;
+  logs) echo "stub log line"; exit 0 ;;
+  *) exec /usr/bin/docker "$@" ;;
+esac
+STUB
+cat > "$DL_STUB_DIR/curl" <<'STUB'
+#!/usr/bin/env bash
+echo 200
+exit 0
+STUB
+chmod +x "$DL_STUB_DIR/docker" "$DL_STUB_DIR/curl"
+: > "$DL_STUB_LOG"
+
+# 7a. E2E_DOWNLOAD sem E2E_REAL_UP no mesmo run: recusa exit 2 nomeando os dois
+# opts, antes de criar temp/container.
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(env -u E2E_REAL_UP PATH="$DL_STUB_DIR:$PATH" STUB_LOG="$DL_STUB_LOG" E2E_NO_VPN=1 E2E_DOWNLOAD=1 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && printf '%s' "$OUT" | grep -q 'E2E_REAL_UP' && [ "$_before" = "$_after" ]; then
+  ok "DL wiring: E2E_DOWNLOAD=1 sem E2E_REAL_UP=1 recusado (exit 2 nomeando os dois opts, nada criado)"
+else
+  fail "DL wiring: E2E_DOWNLOAD=1 sem E2E_REAL_UP=1 tinha de recusar exit 2 nomeando os dois opts (rc=$RC)"
+fi
+unset _before _after
+
+# 7b. E2E_DOWNLOAD fora do flavor anideck (mesmo com real-up): recusa exit 2
+# nomeando o modo e o flavor valido, antes de qualquer `up`.
+for _dl_bad_flavor in plex jellyfin; do
+  _before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  : > "$DL_STUB_LOG"
+  OUT=$(PATH="$DL_STUB_DIR:$PATH" STUB_LOG="$DL_STUB_LOG" E2E_FLAVOR="$_dl_bad_flavor" E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_DOWNLOAD=1 bash "$LANE" 2>&1); RC=$?
+  _after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && printf '%s' "$OUT" | grep -q 'anideck' && [ "$_before" = "$_after" ] && ! grep -qE 'compose .* up -d' "$DL_STUB_LOG"; then
+    ok "DL wiring: E2E_DOWNLOAD=1 no flavor $_dl_bad_flavor recusado (exit 2 nomeando anideck, nenhum up, nada criado)"
+  else
+    fail "DL wiring: E2E_DOWNLOAD=1 no flavor $_dl_bad_flavor tinha de recusar exit 2 nomeando anideck (rc=$RC)"
+  fi
+done
+unset _before _after _dl_bad_flavor
+
+# 7c. interruptor, rotulos DL-01..13 e o RESULTADO final moram no driver Node
+# da cena; a lane o chama (contrato de integracao refinado: envs PROJECT,
+# RUN_DIR, MEDIA_DIR_LANE, DOWNLOAD_DIR_LANE e E2E_DOWNLOAD_*; driver fecha
+# com RESULTADO + JSON em $RUN_DIR/dl-result.json, exit != 0 se fails > 0; a
+# lane soma o RESULTADO uma vez e falha nomeada se ele nao vier/parsear) e a
+# cena nao existe mais no shell. Pos-freeze do SDK piloto (nervature), as
+# needles do consumo DL-04 (entrega ao hub) e DL-13 (timeline/trace) entram
+# neste bloco com os nomes congelados anunciados pelo manager.
+SCENE="$ROOT/scripts/e2e-download-scene.mjs"
+check_contains "$LANE" 'e2e-download-scene.mjs' "DL wiring: lane chama o driver Node e2e-download-scene.mjs (contrato de integracao)"
+check_contains "$SCENE" 'E2E_DOWNLOAD' "DL wiring: cena Node cita o interruptor E2E_DOWNLOAD"
+for _dl in DL-01 DL-02 DL-03 DL-04 DL-05 DL-06 DL-07 DL-08 DL-09 DL-10 DL-11 DL-12 DL-13; do
+  check_contains "$SCENE" "$_dl" "DL wiring: rotulo $_dl nas afirmacoes da cena Node"
+done
+check_contains "$SCENE" 'RESULTADO' "DL wiring: cena Node fecha com RESULTADO (checks/fails do driver)"
+check_contains "$SCENE" 'dl-result.json' "DL wiring: cena Node grava o JSON do resultado em dl-result.json"
+check_contains "$SCENE" 'MEDIA_DIR_LANE' "DL wiring: cena Node recebe MEDIA_DIR_LANE no env"
+check_contains "$SCENE" 'DOWNLOAD_DIR_LANE' "DL wiring: cena Node recebe DOWNLOAD_DIR_LANE no env"
+unset _dl SCENE
+check_contains "$LANE" 'dl-result.json' "DL wiring: lane le o dl-result.json da cena (soma o RESULTADO uma vez, falha nomeada se nao vier)"
+check_absent "$LANE" 'run_download_scene' "DL wiring: cena fora do shell (run_download_scene nao existe mais na lane)"
+check_absent "$LANE" 'dl_episode_field' "DL wiring: cena fora do shell (dl_episode_field nao existe mais na lane)"
+rm -rf "$DL_STUB_DIR"
+unset DL_STUB_DIR DL_STUB_LOG
+
+# 7d. DL-10: com PLAYER=0 no .env, o service anideck renderiza PLAYER_ENABLED=0
+# (nunca o 1 fixo). Renderiza o fileset do manifesto como na secao 5c, sem subir
+# container; PLAYER_ENABLED sai do ambiente do subprocesso para o valor ter de
+# vir da propagacao PLAYER -> tracker, nao de vazamento do ambiente do teste.
+DL10_COPY=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-dl10.XXXXXX")
+trap 'rm -rf "$DL10_COPY"' EXIT
+(cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
+  | tar -xf - -C "$DL10_COPY"
+mkdir -p "$DL10_COPY/media" "$DL10_COPY/downloads" "$DL10_COPY/hub-data"
+printf '%s\n' \
+  "MEDIA_DIR=$DL10_COPY/media" \
+  "DOWNLOAD_DIR=$DL10_COPY/downloads" \
+  "STACK=headless" "ANIME=1" "HUB=1" "PTBR_SUBS=0" "PLAYER=0" "VPN=none" \
+  "NAME_PREFIX=e2e-dl10-" "COMPOSE_PROJECT_NAME=e2e-dl10" \
+  "ANIME_DATA=$DL10_COPY/media" "HUB_DATA=$DL10_COPY/hub-data" \
+  "HUB_EVENTS=$DL10_COPY/events.json" "HUB_PROXY_FILE=$DL10_COPY/proxy.json" \
+  "HUB_SCRIPTS_DIR=$DL10_COPY/executor/scripts" \
+  "MEDIA_NET_SUBNET=" > "$DL10_COPY/.env"
+_DL10_GOT=$(python3 - "$DL10_COPY" <<'PY'
+import json, os, subprocess, sys, yaml
+root = sys.argv[1]
+spec = yaml.safe_load(open(os.path.join(root, "provision.yaml"), encoding="utf-8"))
+files = list((spec.get("profiles") or {}).get("anideck", {}).get("compose_files") or []) \
+    + ["docker-compose.nginx-conf.yml"]
+args = ["docker", "compose", "--project-directory", root]
+for f in files:
+    args += ["-f", os.path.join(root, f)]
+args += ["config", "--format", "json"]
+env = {k: v for k, v in os.environ.items() if k not in ("MEDIA_NET_SUBNET", "PLAYER_ENABLED")}
+p = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+got = "?"
+if p.returncode == 0:
+    try:
+        data = json.loads(p.stdout)
+        svc = ((data.get("services") or {}).get("anideck") or {})
+        e = svc.get("environment")
+        if isinstance(e, dict):
+            got = str(e.get("PLAYER_ENABLED"))
+        elif isinstance(e, list):
+            got = "?"
+            for item in e:
+                if isinstance(item, str) and item.startswith("PLAYER_ENABLED="):
+                    got = item.split("=", 1)[1]
+    except Exception:  # noqa: BLE001 - report como divergencia, nunca traceback
+        got = "?"
+else:
+    got = "rc=%s" % p.returncode
+print(got)
+PY
+)
+if [ "$_DL10_GOT" = "0" ]; then
+  ok "DL-10: PLAYER=0 renderiza PLAYER_ENABLED=0 no tracker"
+else
+  fail "DL-10: PLAYER=0 tinha de renderizar PLAYER_ENABLED=0 no tracker (veio '${_DL10_GOT:-?}')"
+fi
+check_absent "$ROOT/docker-compose.anime.yml" 'PLAYER_ENABLED: 1' "DL-10: compose do anime sem o 1 fixo de PLAYER_ENABLED"
+rm -rf "$DL10_COPY"
+trap - EXIT
+unset _DL10_GOT
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

@@ -1,0 +1,270 @@
+# Relatório — Frente B: execução real medida (E2E_DOWNLOAD=1, DL-01..13)
+
+Executor: `executor-2-e2e-dl-specs` · Manager: `manager-e2e-dl-specs` · Canal: `e2e-dl-specs`
+Worktree: `/home/ravi/projects/.worktrees/media-provision-e2e-download` (branch `feat/provision-e2e-download`)
+Spec da unidade: `docs/superpowers/specs/2026-12-14-provision-e2e-download-specs.md`
+Regras: `~/projects/specs/media-stack/download.md` (DL-01..13) e `~/projects/specs/media-stack/provision.md`
+
+## Fase 1 — baseline limpa (medida em 2026-12-15T01:39Z)
+
+| Item | Medido | Prova |
+|---|---|---|
+| Disco livre em `/var/tmp` | **21G livres** (299G total, 94% usado) | `df -h /var/tmp` |
+| Containers `pe2e-*` antes | **0** | `docker ps -a --filter name=pe2e-` |
+| Git na worktree | branch `feat/provision-e2e-download`, HEAD `57b4aec`, árvore limpa no início da Fase 1 | `git status --short --branch`, `git log --oneline -3` |
+| `E2E_PROVISION_TMP` da lane | default `${TMPDIR:-/tmp}` (`scripts/e2e-provision.sh:187`); Fase 2 roda com `E2E_PROVISION_TMP=/var/tmp` | leitura da lane (sem edição) |
+| Modo `E2E_DOWNLOAD=1` na lane | **ausente** — nenhuma ocorrência na lane (só `E2E_DOWNLOAD_DIR` em `scripts/e2e-anime-checks.sh`/`e2e-tc.mjs`, outro contrato); `TODO.md` PED2 com os 3 passos pending | `grep -rn E2E_DOWNLOAD scripts/ docker-compose.anime.yml setup.sh TODO.md` |
+| Propagação DL-10 hoje | `PLAYER_ENABLED: 1` **fixo** em `docker-compose.anime.yml:128` — `PLAYER=0` não desliga o player no tracker; correção mínima é da Frente A | `grep -n PLAYER docker-compose.anime.yml setup.sh` |
+| Contrato da lane (baseline) | **191 checks, 3 failed, exit 1, 22s** — rodado de cópia congelada em `/var/tmp` (`TMPDIR=/var/tmp E2E_PROVISION_TMP=/var/tmp`), sem subir container e sem resíduo (`pe2e-*` = 0 depois, nenhum `pe2e-run.*`/`pe2e-contract-copy.*` em `/var/tmp`) | log `/var/tmp/pe2e-baseline-exec2.log` |
+
+As 3 falhas da baseline (medidas, todas do mesmo caso — seção 5c de `scripts/tests/provision-e2e.test.sh`):
+
+- `compose config flavor anideck com MEDIA_NET_SUBNET nao-setada: esperado 172.31.0.0/24, veio rc=0 subnet='?'`
+- `compose config flavor plex com MEDIA_NET_SUBNET nao-setada: esperado 172.31.0.0/24, veio rc=0 subnet='?'`
+- `compose config flavor jellyfin com MEDIA_NET_SUBNET nao-setada: esperado 172.31.0.0/24, veio rc=0 subnet='?'`
+
+Hipótese (inferida, dono = Frente A em `scripts/tests/`): o compose atual declara
+`subnet: ${MEDIA_NET_SUBNET:-}` sem default (`docker-compose.yml:138`, commit `77d3667`
+"leave media_net subnet to the implementing runtime"), e o teste ainda espera o default
+`172.31.0.0/24` quando a variável não é setada. Os casos com variável setada passam.
+
+## Wiring do contrato de teste (ajuste do manager, msg 17) — vermelho inicial
+
+A seção 7 de `scripts/tests/provision-e2e.test.sh` foi escrita por este executor
+(19 checks): recusa `E2E_DOWNLOAD=1` sem `E2E_REAL_UP=1` nomeando os dois opts;
+recusa fora do flavor `anideck` (plex/jellyfin) com stubs de docker/curl — nunca
+vira `up` real nem antes da implementação; rótulos DL-01..13 presentes na lane;
+DL-10 no render (fileset do manifesto com `PLAYER=0` no `.env` → service
+`anideck` com `PLAYER_ENABLED=0`, mais ausência do `1` fixo no compose do anime).
+
+Rodada do vermelho inicial (cópia congelada em `/var/tmp` às 01:41:49Z, antes da
+implementação aparecer na lane): **247 checks, 58 failed, exit 1, 325s**;
+`pe2e-*` = 0 ao fim e sem resíduo em `/var/tmp`. Log:
+`/var/tmp/pe2e-wiring-red-exec2.log`. Breakdown das falhas:
+
+- 3 pré-existentes de subnet (as mesmas da baseline acima);
+- 19 da seção 7 deste executor (todas vermelhas como esperado: recusas com
+  rc=0, rótulos ausentes, DL-10 renderizando `'1'` com o `1` fixo presente);
+- 36 de um bloco de wiring paralelo que o executor-1 já havia escrito no mesmo
+  arquivo quando a cópia foi tirada (static needles dos envs do modo +
+  `DL-01..13` + `/api/v1/queue`/`hasFile`/`player_disabled`/`transmission-remote`,
+  e recusas dinâmicas sem stub, incluindo parâmetros
+  `E2E_DOWNLOAD_POLL_SECONDS`/`TIMEOUT_SECONDS`/`SEASON`/`EPISODE`).
+
+**Duplicidade nomeada:** os dois blocos de wiring coexistem no mesmo teste.
+Partes únicas deste executor: recusa de flavor com stub (segura antes da
+implementação) e DL-10 dinâmico no render. Partes únicas do executor-1: recusas
+de parâmetros do modo e needles estáticas extras. Convergência é decisão do
+manager — este executor não apagou o bloco dele sem essa decisão.
+
+Durante a rodada (325s), o executor-1 implementou lane e a correção DL-10 na
+worktree: a lane passou a citar `E2E_DOWNLOAD` (40 ocorrências conferidas após
+a rodada) e o compose declara `PLAYER_ENABLED: ${PLAYER:-1}`
+(`docker-compose.anime.yml:129`). Conferência dirigida pós-implementação
+(só render, sem container): com `PLAYER=0` no `.env`, o fileset do anideck
+renderiza **`PLAYER_ENABLED=0`** (compose rc=0, `pe2e-*` = 0) — a asserção
+7d é compatível com a correção. O contrato completo **não** foi re-rodado por
+este executor depois da implementação: a Frente A seguia editando os arquivos
+e o gate do verde é do manager.
+
+Observação de segurança registrada: no vermelho inicial, as recusas de flavor
+sem stub do bloco paralelo executaram a lane pré-implementação com
+`E2E_REAL_UP=1` (rc=0, temp removido ao fim de cada chamada; estado final
+`pe2e-*` = 0 medido). Depois da implementação essas recusas saem antes do up.
+
+## Caso subnet `MEDIA_NET_SUBNET` não-setada — veredito teste × código (msg 19)
+
+Reprodução (só `config`, sem container): sem a variável, o render dos três
+filesets sai com `media_net.ipam.config = [{}]` — subnet lida como `''`, rc=0
+(o parser exato da seção 5c reproduzido devolve `''`; nos logs de baseline e
+do vermelho o rótulo saiu `'?'` pela exceção capturada do parser — em ambos os
+casos diferente do `172.31.0.0/24` esperado). Com a variável, renderiza exato
+`172.16.77.0/24`.
+
+Evidência de intenção: o commit `77d3667` ("leave media_net subnet to the
+implementing runtime", 2026-12-14) removeu deliberadamente o default
+`172.31.0.0/24` dos dois composes (`docker-compose.yml`,
+`docker-compose.jellyfin.yml`), sem tocar o teste. Quem aloca e injeta é o
+runtime: a lane injeta `MEDIA_NET_SUBNET=$MEDIA_SUBNET_LANE` no `.env` mínimo
+(`scripts/e2e-provision.sh:708`, alocador medido no host) e o engine entrega a
+subnet alocada ao compose via `MEDIA_NET_SUBNET` (`nervature/src/docker_adapter.rs`).
+A seção 5c nasceu em `7777f4d`, quando o default existia; `77d3667` não a
+atualizou.
+
+**Veredito: teste stale.** Expectativa corrigida com motivo nomeado no próprio
+contrato (comentário da seção 5c cita o commit e os runtimes que injetam):
+`nao-setada` agora espera render sem subnet (`''`, rótulo
+`<vazia: sem subnet no render, runtime injeta>`); `setada` continua afirmando
+a subnet exata. Não é relaxamento: os dois modos seguem afirmados por flavor.
+
+**Divergência residual nomeada (não corrigida aqui — fora dos meus owner
+paths):** o caminho manual via `setup.sh` não injeta `MEDIA_NET_SUBNET`
+(zero ocorrências de `MEDIA_NET` em `setup.sh`), logo renderiza sem subnet
+fixa (o Docker aloca), e o comentário em `docker-compose.yml:134-135`
+("sem a variavel o default mantem o comportamento do uso manual/setup") ficou
+stale frente ao código. Decisão do operador: `setup.sh` injetar um default ou
+o compose voltar a declarar um. Não editei `docker-compose.yml` nem `setup.sh`.
+
+Números antes/depois (sempre de cópia congelada em `/var/tmp`):
+
+- baseline pré-wiring (HEAD): **191 checks, 3 failed**, exit 1, 22s;
+- vermelho do wiring (01:41:49Z, dois blocos no arquivo): 247 checks, 58 failed;
+- depois (01:50:06Z; bloco paralelo do executor-1 já removido do arquivo —
+  duplicidade resolvida por ele, restam 191 originais + 19 da seção 7):
+  **210 checks, 0 failed**, exit 0, 27s; subnet 6/6 ok (3 setada exatas +
+  3 não-setada vazias); `pe2e-*` = 0, sem resíduo. Log:
+  `/var/tmp/pe2e-subnetfix-exec2.log`.
+
+## Fase 2 — execução real executada (liberação do manager, msg 38)
+
+Comando (default desenhado, sem `E2E_DOWNLOAD_SERIES_ID` pré-setado; overrides
+da cena removidos com `env -u`): `E2E_REAL_UP=1 E2E_DOWNLOAD=1 E2E_FLAVOR=anideck
+E2E_PROVISION_TMP=/var/tmp TMPDIR=/var/tmp bash scripts/e2e-provision.sh`.
+Janela medida: **2026-12-15T01:52:33Z–01:53:17Z (44s)**, projeto
+`pe2e-1797299553-560022-8790`, temp `/var/tmp/pe2e-run.0J3Jv3`, portas
+nginx 40243/50459 e media 60711, subnet injetada `172.29.0.0/24`, imagem
+`ghcr.io/ravileal/anideck-api:latest`, disco pré-up 21.011.352 KiB livres.
+Resultado da lane: **checks=49 failed=1 binds=14 modo=real-up, exit 1**.
+
+- [x] **Up/saúde:** `up -d` exit 0; nginx HTTP 200 na porta alt, VPN gluetun
+  healthy, hub `/health` 200, anideck raiz 200 e transmission web 200 — tudo
+  nomeado no log (linhas 67–72).
+- [ ] **Antes/grab:** PAROU NA DESCOBERTA — `GET /api/v1/series` devolveu
+  `ids: nenhum` no temp fresco; episódio S3E2 não encontrado, `hasFile` ausente
+  porque o episódio não existe na descoberta. Nenhum grab/202, nenhum item,
+  nenhum torrent, nenhuma importação. A lane falhou nomeando
+  `DL-05/DL-06 antes` sem inventar série nem relaxar a asserção negativa.
+- [x] **Teardown em falha:** `down -v --remove-orphans` exit 0, zero containers
+  do projeto, portas livres, temp removido (consumo 4,9M antes da limpeza).
+  Conferência independente pós-run: `pe2e-*` = 0, zero `pe2e-run.*` em
+  `/var/tmp`, disco de volta a 21G livres.
+- [x] **Bloqueio registrado com prova:** linha 76 do log abaixo; nenhuma série
+  criada, nenhum stack/mídia real usado, nenhum ID inventado.
+
+## Tabela afirmação × DL-01..13 (execução real de 2026-12-15T01:52:33Z)
+
+| DL | Resultado | Evidência medida |
+|---|---|---|
+| DL-01 | BLOQUEADO (descoberta) | `GET /api/v1/series` com `ids: nenhum`; nenhum grab/202 emitido (log linha 76) |
+| DL-02 | BLOQUEADO (descoberta) | nenhum item criado para observar aceite/estado |
+| DL-03 | BLOQUEADO (descoberta) | sem item/torrent em voo; conclusão não exercitada |
+| DL-04 | BLOQUEADO (descoberta) | sem torrent no cliente; payload não exercitado |
+| DL-05 | BLOQUEADO (descoberta) | asserção "antes" falhou nomeada na lane; importação não exercitada |
+| DL-06 | BLOQUEADO (descoberta) | episódio S3E2 inexistente na descoberta; `hasFile` não observável |
+| DL-07 | NAO EXERCITADO | fora da cena, nomeado pela lane no log (linha 75) |
+| DL-08 | BLOQUEADO (descoberta) | sem item/importação; nenhum erro nomeado a observar |
+| DL-09 | BLOQUEADO (descoberta) | sem importação; estado `player_disabled` do episódio não lido |
+| DL-10 | BLOQUEADO (descoberta) | parcial medido: render pré-up `PLAYER_ENABLED=0` afirmado pela lane (linha 60); comportamento com episódio importado não exercitado |
+| DL-11 | BLOQUEADO (descoberta) | parcial medido: render pré-up `ANIME_INPLACE=0` afirmado pela lane (linha 60); cópia/renomeação não exercitada |
+| DL-12 | NAO EXERCITADO | fora da cena, nomeado pela lane no log (linha 75) |
+| DL-13 | BLOQUEADO (descoberta) | timeline nunca amostrada (cena abortou antes do grab); veredito do produtor não observável nesta execução (ver seção DL-13) |
+
+Saúde do real-up (suporte, não é regra DL): PASS — up exit 0 e as cinco
+saúdes nomeadas (nginx, vpn, hub, anideck, transmission) em 200/healthy.
+Teardown: PASS — ver seção de divergências/log abaixo.
+
+## Veredito DL-13
+
+**Não observável nesta execução (BLOQUEADO a montante).** A cena abortou na
+descoberta do episódio, antes de qualquer grab: não houve item, torrent em
+voo nem polling, portanto nenhuma amostra de estado/transição existe e a lane
+não emitiu linha de veredito DL-13. Leitura independente deste executor sobre
+o log integral (86 linhas): zero ocorrências de estados do item
+(`queued`/`published`/`downloading`/`importing`/`imported`), zero progresso
+de torrent e zero timeline — não há como afirmar nem negar a emissão de
+`downloading` pelo produtor (AniDeck) a partir desta rodada. Não é divergência
+medida do produtor; é bloqueio de cena a montante (divergência 1 abaixo).
+
+## Divergências nomeadas (volta ao operador)
+
+1. **Série S3E2 não descoberta no temp fresco (bloqueio da cena).** Medido:
+   `GET /api/v1/series` devolveu `ids: nenhum` — nem uma série sequer na lista
+   do AniDeck recém-subido, quanto mais uma com S3E2 sem arquivo. A premissa
+   "série S3 semeada no profile anideck" não se sustenta, e a descoberta por
+   API também não encontra nada. Parei aqui por instrução: nenhuma série
+   criada, nenhum ID pré-setado de stack real, nenhuma mídia real tocada.
+   Decisão do operador: semear/criar a série no profile ou mudar a cena
+   (série/episódio) da lane.
+2. **Pin do AniDeck × DL-10.** A correção `PLAYER_ENABLED` derivado de
+   `PLAYER` quebra o pin literal `PLAYER_ENABLED=1` em
+   `deployment-env.spec.ts` (playerFindings) do repo AniDeck — fora dos owner
+   paths deste run, não corrigido aqui. Nesta rodada o render real da lane
+   afirmou `PLAYER_ENABLED=0` com `PLAYER=0` (log linha 60), coerente com a
+   regra DL-10; o pin precisa ser atualizado no repo dono.
+3. **`setup.sh` manual sem injeção de subnet.** O caminho manual renderiza a
+   `media_net` sem subnet fixa (zero `MEDIA_NET_SUBNET` em `setup.sh`;
+   comentário stale em `docker-compose.yml:134-135`). Não bloqueou a lane:
+   nesta rodada a subnet alocada/medida foi `172.29.0.0/24`, injetada e
+   afirmada sem extra (log linhas 6 e 58). Decisão já nomeada na seção do
+   caso subnet.
+4. **DL-13 sem veredito observável.** Não é divergência medida do produtor
+   AniDeck: a timeline nunca existiu porque a descoberta (divergência 1)
+   abortou a cena antes do grab. Nova rodada com cena válida é necessária
+   para o veredito emitido/não-emitido.
+
+## Log de execução (Fase 2) — prova de teardown
+
+- Log integral: `/var/tmp/pe2e-fase2-exec2.log` (86 linhas; início
+  2026-12-15T01:52:33Z, fim 01:53:17Z, 44s de janela).
+- Linha de resultado da lane: `checks=49 failed=1 binds=14 modo=real-up`,
+  única falha = descoberta nomeada (linha 76).
+- Teardown pela lane: `down -v --remove-orphans` exit 0, zero containers do
+  projeto `pe2e-1797299553-560022-8790`, portas 40243/50459/60711 livres,
+  `ok: temp removido` (consumo pré-limpeza 4,9M).
+- Conferência independente pós-run (este executor): `pe2e-*` = 0 containers;
+  zero diretórios `pe2e-run.*` em `/var/tmp`; disco de volta a 21G livres.
+- Números não havidos (cena abortada): ID do item, release escolhido, tempo
+  de torrent, caminho/tamanho do arquivo importado, `hasFile` do episódio e
+  timeline DL-13 — nenhum alegado, todos BLOQUEADO/NAO EXERCITADO na tabela.
+
+## Adendo Frente D — extração da cena para driver Node (decisão do operador)
+
+O operador decidiu extrair a cena da lane shell para
+`scripts/e2e-download-scene.mjs` (Frente C do executor-1, em paralelo a esta
+frente). Contrato de interface refinado fixado pelo manager para os dois
+lados: a lane shell mantém validação/recusas e ciclo de vida (up, saúde,
+teardown) e chama o driver Node após a saúde com os envs `PROJECT`,
+`RUN_DIR`, `MEDIA_DIR_LANE`, `DOWNLOAD_DIR_LANE`,
+`E2E_DOWNLOAD_SERIES_ID/SEASON/EPISODE/TIMEOUT_SECONDS/POLL_SECONDS`; o
+driver imprime uma linha por asserção (`ok - DL-` / `FAIL - DL-`), fecha com
+`RESULTADO` (checks/fails do driver) mais o JSON do resultado em
+`$RUN_DIR/dl-result.json` (timeline, estados, veredito DL-13), e sai != 0 se
+`fails > 0`; a lane soma o `RESULTADO` uma vez e falha nomeada se ele não
+vier ou não parsear. (O desenho anterior — `E2E_DL_MEDIA_DIR`, contagem por
+linhas ok/FAIL e `DL_SCENE_RESULT` — foi supersedido antes da integração e
+não é mais pinnado pela seção 7.)
+
+Na seção 7 do contrato (dono: este executor), os checks de rótulos DL-01..13 e
+do interruptor `E2E_DOWNLOAD` migraram da lane shell para o `.mjs`; somaram-se
+o contrato de integração (lane cita/chama o driver) e a ausência da cena no
+shell (`run_download_scene`/`dl_episode_field` não existem mais na lane). As
+recusas dinâmicas 7a/7b seguem contra a lane e o 7d (DL-10 no render) fica
+como estava — nenhuma cobertura dinâmica apagada.
+
+Nota de escopo: o bloqueio de descoberta medido na Fase 2 (`GET /api/v1/series`
+com `ids: nenhum` no temp fresco) **não foi resolvido nesta rodada**, por
+instrução do operador — nada de semear série, nem tocar pinos do AniDeck ou o
+`setup.sh`. A extração é de forma (shell → Node), não de cena.
+
+## Rodada SDK — preparação (consumo só após o freeze da interface)
+
+O operador aprovou o desenho do SDK piloto de testes no nervature e revogou o
+hold da extração neste escopo. Divisão: o SDK v0 é implementado e congelado
+pelo executor-1 no nervature; esta frente (media-stack) só consome depois que
+o manager anunciar o freeze no canal com as assinaturas exatas. Até lá, o
+preparo feito nesta worktree foi: reconciliar o rascunho da extração (lane
+shell + driver `.mjs` + seção 7), convergindo o detalhe nomeado — a lane
+passou a referenciar e conferir o `dl-result.json` do driver (existe e
+parseia, nomeado em qualquer desfecho; teardown garantido pelo step abaixo
+em qualquer desfecho), mantida a needle correspondente da seção 7. A cópia
+vendored da dist (`scripts/lib/nerv-test-sdk/`, com header de procedência
+commit+data; canal decidido: dist versionada no nervature, zero registry)
+entra só após o anúncio do freeze — nada vendorado antes.
+
+Pós-freeze, o plano é consumir o SDK nas primitivas DL-04 (entrega ao hub) e
+DL-13 (timeline/trace) — needles na seção 7 com os nomes congelados —
+mantendo as demais asserções DL-01..13 e o ciclo de vida shell, com suíte
+verde medida e uma execução real `E2E_DOWNLOAD=1` até o bloqueio nomeado de
+descoberta, com teardown PASS. Nesta rodada preparatória, descoberta e pinos
+seguem **não resolvidos**, por instrução: semear série, pin do AniDeck e
+`setup.sh` não foram tocados.
