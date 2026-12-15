@@ -1056,6 +1056,53 @@ segue **não iniciada**; destrava com decisão sobre o disco (liberar
 espaço por outra frente ou autorizar consumir a margem), não com
 improviso meu.
 
+### Rebuild autorizado com piso rebaixado só p/ este build (msg 346) — build+dual OK, garantia parada na B1
+
+Rebaixamento nomeado do operador: piso de **8.388.608 KiB só para este
+rebuild** (o de 12GiB volta a valer para builds futuros); nenhum prune de
+imagens nesta etapa. Pré-check: livre 12.390.812 KiB, Build Cache 0B.
+
+**Build executado e medido:** `docker build -t nervature:local-bootstrap-warp .`
+na worktree `nervature-vpn-harden` @ `b727cf7`, monitorado a cada 20s —
+mínimo durante o build **11.194.140 KiB** (nunca cruzou nem o piso
+rebaixado), fim 18:54:25Z com RC=0 e livre 11.183.244 KiB. Consumo real
+**1.207.568 KiB (~1,15GiB)**, bem abaixo da projeção conservadora de
+~3,4GB do incidente id 341 (base+registry+target contavam sobreposições
+de camada/cache). Novo digest da tag:
+**`sha256:7324b92d74cf73bdc9c89ab6a0b2cfe07d66674504ec4b3c98c30ebde34306de`**;
+Build Cache pós-build 2,48GB.
+
+**Hub dual novo provado:** binário extraído da imagem rebuildada
+(`64c05fda…`), processo antigo da 18097 encerrado com graça preservando o
+state dir de diagnóstico (`/var/tmp/dualhub-diag-14157`, binário anterior
+guardado como `nervature-bin.prev-3597a5d7`), relançado com os mesmos
+args/state/token/ porta; `/health` 200 e
+`sha256(/proc/<pid>/exe) == 64c05fda… == binário extraído`.
+
+**Garantia — B1 (run 9) FALHOU; sequência parada, sem B2/B3 nem 8097:**
+a lane disparou a run 9 às 18:54:55Z (`.env` com `PLAYER=0`, imagem e2e;
+vpn `StartedAt 18:54:59Z` ip 172.16.0.2) e o poll da lane estourou o teto
+de 900s com a run ainda **`running`** no engine — a espera endurecida do
+act pelo vpn healthy não concluiu porque a VPN nunca ficou healthy na
+janela: o log completo preservado (`hB1-vpn-full.log`, 258 menções a
+`i/o timeout`) repete o padrão das A2 — healthcheck do gluetun com
+`lookup github.com/cloudflare.com: i/o timeout` desde 18:55:17Z, vpn
+unhealthy, e **só o container da VPN subiu** (anideck/nginx/hub nunca
+iniciaram). Normalização v2 e gate nem foram alcançados; cena não
+executada (lane 45 checks, 2 failed). Teardown da run 9 provado
+(containers/rede/workspace removidos, zero dos meus projetos no docker);
+o registro da run 9 seguia `running` no hub dual ao fim — resíduo de
+estado do engine, não de container. df final 11.171.124 KiB, acima de
+todos os pisos envolvidos. Evidência: `hB1-run9.json`, `hB1-vpn.log`,
+`hB1-vpn-full.log`, `hB1-vpn-inspect.txt`, `hB1-run.env` em
+`/var/tmp/pe2e-prov2-evidence/`; lane em `/var/tmp/pe2e-hB1-lane.log`;
+build em `/var/tmp/pe2e-harden-build.log`. A etapa 4 (8097 + cena)
+**não** foi lançada. Leitura honesta: o endurecimento trocou o desfecho
+"failed rápido no act" por "running além do teto da lane" diante da
+mesma VPN que nunca assenta — a causa-raiz segue na camada DNS/VPN do
+act, agora também com a pergunta aberta de o teto interno da espera
+superar os 900s do poll da lane.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
