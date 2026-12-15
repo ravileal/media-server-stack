@@ -1526,6 +1526,52 @@ presente no fileset); ou (ii) com `VPN_MOCK` declarado, o act pula a
 espera isolada e deixa o `up` completo julgar o `depends_on`. A escolha
 e o desenho do gesto são do dono do engine via manager.
 
+### Garantia do zero pós-fix (msg 396) — parada nomeada na G1 por bug do entrypoint do mock
+
+Rebuild sobre o fix `58a47f6` (pré-up sem `--no-deps`): pré-check
+12.770.820 KiB livres, projeção nomeada ≤~435MB (cache quente + delta de
+1 arquivo); build monitorado sem cruzar o piso (mínimo 12.351.484 KiB
+durante, consumo real 445.688 KiB), novo digest
+**`sha256:63d5cdec9c1284abc6d163918a34ddde8ccf7ae263de55b733f2e14e6affe92b`**;
+dual trocado e provado (binário `bdaf0e8f…`, `/health` 200,
+`sha256(/proc/exe)` == extraído, backup `.prev-bc2e8672`).
+
+**G1 (run 12, gate-only) FALHOU no pre-up — sequência parada sem
+G2/G3/cena.** O fix do act funcionou como desenhado: o pre-up subiu
+**as duas** pontas juntas (`wg-mock` Created/Starting/Started/Waiting) —
+e o `wg-mock` **saiu com erro 1** em crash-loop (~31s entre restarts),
+deixando a VPN só em `Created` (dependência `service_healthy` nunca
+atendida): `dependency failed to start: container media-stack-12-wg-mock
+exited (1)`. Causa provada no log preservado do container
+(`mockG1-wgmock.log`, inteiro):
+
+```
+Line unrecognized: `Address=10.255.254.1/24'
+Configuration parsing error
+```
+
+Bug do **meu** entrypoint (`wg-mock/entrypoint.sh`): passo o
+`server.conf` cru ao `wg setconf`, mas `Address` é chave do wg-quick,
+não do `wg setconf` — que rejeita a linha e o `set -eu` derruba o
+container antes de qualquer handshake. O resto da cadeia respondeu
+certo até aí: conf sintético copiado pelo ramo custom (`vpn/warp.conf
+already identical to the VPN_CONF source; preserving it` no erro da
+run), chaves geradas/destruídas com asserção, zero `PrivateKey` no log
+da lane. Watcher capturou os restarts do `wg-mock` até o teto
+(`mock-G1-watch.log`); probes de rota/handshake não tiveram contraparte
+viva além do crash-loop. Teardown: trap da lane + remoção manual de
+container/redes/workspaces das runs 12 **e 11** (esqueleto recriado no
+restart do dual) — zero provado (runs/ vazio), df final 12.311.804 KiB,
+dual/produção saudáveis. Evidências: `mockG1-lane.log`,
+`mockG1-run12.json`, `mockG1-wgmock.log`, `mock-G1-watch.log`.
+
+Correção proposta (não aplicada — mecanismo não se troca no meio da
+sequência; aguarda designação): filtrar a linha `Address` para um conf
+temporário antes do `wg setconf` no entrypoint (o `Address` segue sendo
+lido pelo script para o `ip addr add`; `ListenPort` é chave válida e
+fica), rebuild só da imagem `nervature/wg-mock:local` (alpine presente,
+segundos de cache) e sequência do zero com G1..G3/cena.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
