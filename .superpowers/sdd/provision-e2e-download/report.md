@@ -536,3 +536,46 @@ nome do projeto removidos, workspace removido, prova nomeada de zero
 containers/rede/workspace e portas livres. Critério de verde: RESULTADO
 da lane com failed=0 e jornada completa do driver acima; qualquer FAIL
 nomeado para a rodada sem relaxar nenhuma asserção.
+
+## Rodada dual (hub efêmero com o fix do engine) — build OK, provisionamento travado na VPN
+
+Autorizada pelo operador (id 168) sem tocar o hub de produção. Pré-check
+registrado: 16G livres em `/var/tmp` (piso nomeado de 12G para o build —
+sem prune algum, proibido tocar `hub-executor:*` ou imagens do hub),
+porta 18097 livre, baseline de produção anotada (processo da 8097,
+sha256 do binário, `/health` 200).
+
+- **Build PASS:** `docker build -t nervature:local-nginx-normalize .` na
+  worktree do fix (`e16a5c8`, só leitura), log em
+  `/var/tmp/pe2e-dual-build.log`: **BUILD_RC=0**, imagem
+  `sha256:7b4d6d259fe7e55709e4851c111a68d68cfd1dba171cae4a72ae5a87ef8026e0`
+  (220MB), disco depois do build com 15G livres.
+- **Hub dual efêmero:** primeira subida como container falhou no executor
+  bootstrap (`git ls-remote` ausente na imagem runtime — o cache não
+  dispensa o spawn); remontado como **processo host** a partir do binário
+  extraído da imagem do fix, state dir próprio sob `/var/tmp`, token só
+  em arquivo montado/header, porta 18097. `/health` 200 nos dois hubs; a
+  versão exposta (`1.1.0`) é a mesma do de produção — **limitação
+  nomeada**: o binário do dual é distinguido pelo sha256 do binário
+  extraído e pelo digest da imagem, não pelo payload de versão.
+- **Run 1 do dual: FAIL no provision.** Disparo via lane
+  (`E2E_PROVISIONER=1` com `NERV_HUB_URL` do dual) → run 1 `failed`:
+  `dependency failed to start: container media-stack-1-vpn is unhealthy`
+  (o recreate do nginx pelo fix do engine aparece no output do act).
+  Removidos os resíduos dela (containers/rede/workspace) e **uma segunda
+  tentativa**: run 2, **mesmo FAIL de VPN unhealthy**. Parei aí pelo
+  critério de bloqueio concreto: o `warp.conf` preservado do clone mantém
+  o túnel unhealthy na maioria das subidas do engine (runs 45/46 idênticas;
+  a run 44 de produção subiu healthy). Cena/seed/releases **não**
+  executados nesta rodada; DL-01..13 BLOQUEADOS no provisionamento
+  (DL-07/DL-12 NAO EXERCITADO), DL-13 não observável.
+- **Teardown + produção intacta:** evidência copiada para
+  `/var/tmp/pe2e-prov2-evidence/` (detalhes das runs 1–2 do dual, logs,
+  digest) antes da remoção; containers/rede das runs efêmeras removidos,
+  workspaces e state dirs removidos (backups com dono de container via
+  utilitário), hub dual encerrado e porta 18097 livre. Conferência final:
+  zero `media-stack-*`/`pe2e-*`, hub de produção no mesmo pid, mesmo
+  sha256 de binário e `/health` 200 na 8097. Opções nomeadas para destrave
+  (decisão do operador): registrar `warp.conf` fresco no clone/bootstrap
+  do engine antes do up, ou retry até janela saudável da VPN — sem
+  improvisar deploy em produção.
