@@ -979,6 +979,18 @@ for _dl_bad_flavor in plex jellyfin; do
 done
 unset _before _after _dl_bad_flavor
 
+# 7b2. E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1: recusa exit 2 nomeando os dois
+# opts, antes de criar temp/container (o modo gated exige a cena do run).
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(env -u E2E_DOWNLOAD -u E2E_REAL_UP E2E_PROVISIONER=1 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_PROVISIONER' && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && [ "$_before" = "$_after" ]; then
+  ok "DL wiring: E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1 recusado (exit 2 nomeando os dois, nada criado)"
+else
+  fail "DL wiring: E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1 tinha de recusar exit 2 nomeando os dois (rc=$RC)"
+fi
+unset _before _after
+
 # 7c. interruptor, rotulos DL-01..13 e o RESULTADO final moram no driver Node
 # da cena; a lane o chama (contrato de integracao refinado: envs PROJECT,
 # RUN_DIR, MEDIA_DIR_LANE, DOWNLOAD_DIR_LANE e E2E_DOWNLOAD_*; driver fecha
@@ -997,6 +1009,11 @@ check_contains "$SCENE" 'RESULTADO' "DL wiring: cena Node fecha com RESULTADO (c
 check_contains "$SCENE" 'dl-result.json' "DL wiring: cena Node grava o JSON do resultado em dl-result.json"
 check_contains "$SCENE" 'MEDIA_DIR_LANE' "DL wiring: cena Node recebe MEDIA_DIR_LANE no env"
 check_contains "$SCENE" 'DOWNLOAD_DIR_LANE' "DL wiring: cena Node recebe DOWNLOAD_DIR_LANE no env"
+check_contains "$LANE" 'E2E_PROVISIONER' "DL wiring: lane tem o modo gated E2E_PROVISIONER"
+check_contains "$LANE" '/nerv/run' "DL wiring: orquestracao dispara o setup-apply via POST /nerv/run"
+check_contains "$LANE" 'E2E_PIPELINE_RUN_ID' "DL wiring: lane passa E2E_PIPELINE_RUN_ID ao driver"
+check_contains "$LANE" 'normalize_nginx' "DL wiring: lane normaliza o nginx antes do gate de saude"
+check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
 check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
 check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
 check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"

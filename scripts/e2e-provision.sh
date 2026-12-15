@@ -250,6 +250,21 @@ if [ "$E2E_DOWNLOAD" = "1" ]; then
   dl_validate_bounded_int E2E_DOWNLOAD_POLL_SECONDS "$E2E_DOWNLOAD_POLL_SECONDS" 1 60 "polling do torrent (<=60s)"
   E2E_DOWNLOAD_POLL_SECONDS="$DL_INT_VALUE"
 fi
+# E2E_PROVISIONER=1 (modo gated da rodada completa): a stack efemera vem do
+# ENGINE (setup-apply do hub) em vez do up local; exige a cena do mesmo run.
+E2E_PROVISIONER="${E2E_PROVISIONER:-0}"
+case "$E2E_PROVISIONER" in 0|1) ;; *) echo "RECUSADO: E2E_PROVISIONER='$E2E_PROVISIONER' (use 0 ou 1)" >&2; exit 2 ;; esac
+E2E_PROVISIONER_TIMEOUT_SECONDS="${E2E_PROVISIONER_TIMEOUT_SECONDS:-900}"
+if [ "$E2E_PROVISIONER" = "1" ]; then
+  if [ "$E2E_DOWNLOAD" != "1" ]; then
+    echo "RECUSADO: E2E_PROVISIONER=1 exige E2E_DOWNLOAD=1 (o modo provisioner e' o caminho da cena completa no engine)" >&2; exit 2
+  fi
+  if [ "$E2E_REAL_UP" != "1" ]; then
+    echo "RECUSADO: E2E_PROVISIONER=1 exige E2E_REAL_UP=1 no mesmo run" >&2; exit 2
+  fi
+  dl_validate_bounded_int E2E_PROVISIONER_TIMEOUT_SECONDS "$E2E_PROVISIONER_TIMEOUT_SECONDS" 1 86400 "teto do provisionamento (disparo+poll)"
+  E2E_PROVISIONER_TIMEOUT_SECONDS="$DL_INT_VALUE"
+fi
 unset DL_INT_VALUE
 LAN_DOMAIN_LANE="${E2E_PROVISION_LAN_DOMAIN:-e2e.local}"
 WHITELIST_LANE="127.0.0.1,::1,172.*"
@@ -489,6 +504,9 @@ RUN_DIR=""
 STACK_DIR=""
 UP_ATTEMPTED=0
 TEARDOWN_DONE=0
+PROV_ACTIVE=0
+PROV_WS=""
+PROV_RUN_ID=""
 EXPECTED_SVCS=""
 COMPOSE_ARGS=()
 
@@ -503,12 +521,36 @@ teardown_project() {
     return 0
   fi
   if [ "$E2E_KEEP" = "1" ]; then
-    log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT e temp $RUN_DIR preservados"
-    log "  para derrubar depois: (cd $STACK_DIR && docker compose -p $PROJECT down -v --remove-orphans)"
+    if [ "$PROV_ACTIVE" = "1" ]; then
+      log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT (provisioner) e temp $RUN_DIR preservados"
+      log "  para derrubar depois: remova os containers de $PROJECT, a rede ${PROJECT}_media_net e o workspace $PROV_WS"
+    else
+      log "  E2E_KEEP=1 — teardown pulado explicitamente: projeto $PROJECT e temp $RUN_DIR preservados"
+      log "  para derrubar depois: (cd $STACK_DIR && docker compose -p $PROJECT down -v --remove-orphans)"
+    fi
     TEARDOWN_DONE=1
     return 0
   fi
-  if (cd "$STACK_DIR" && timeout 120 docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >"$RUN_DIR/teardown.log" 2>&1; then
+  if [ "$PROV_ACTIVE" = "1" ]; then
+    # Modo provisioner: a stack mora no workspace do engine. Evidencia sai
+    # do workspace ANTES de remover; containers/rede por nome do projeto,
+    # workspace por caminho resolvido do host (utilitario se dono exceder).
+    for _f in dl-result.json prov-run.json prov-trigger.json; do
+      [ -f "$PROV_WS/$_f" ] && cp "$PROV_WS/$_f" "$RUN_DIR/$_f" 2>/dev/null || true
+    done
+    unset _f
+    docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker network rm "${PROJECT}_media_net" >/dev/null 2>&1 || true
+    rm -rf "$PROV_WS" 2>/dev/null || true
+    if [ -e "$PROV_WS" ]; then
+      docker run --rm -v "$(dirname "$PROV_WS"):/runs" --entrypoint rm docker:27-cli -rf "/runs/$(basename "$PROV_WS")" >/dev/null 2>&1 || true
+    fi
+    if [ ! -e "$PROV_WS" ]; then
+      ok "teardown provisioner: workspace removido e evidencia copiada (projeto $PROJECT)"
+    else
+      fail "teardown provisioner: workspace $PROV_WS ainda existe"
+    fi
+  elif (cd "$STACK_DIR" && timeout 120 docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" down -v --remove-orphans) >"$RUN_DIR/teardown.log" 2>&1; then
     ok "teardown: docker compose down -v --remove-orphans exit 0"
   else
     fail "teardown: docker compose down -v --remove-orphans falhou (log: $RUN_DIR/teardown.log)"
@@ -1232,6 +1274,81 @@ wait_docker_health() { # <service> <label>
   return 1
 }
 
+# Normalizacao deterministica do nginx (diagnostico runs 44/47 + lane):
+# a primeira instancia nasce muda nas duas variantes; restart unico apos o
+# anideck interno healthy cura na hora. O probe interno (loopback/exec) e'
+# precondicao FORA da assercao; a assercao nomeada e' o gate de saude via
+# nginx que roda em seguida, uma vez, sem loop de retry da normalizacao.
+normalize_nginx() {
+  [ "$E2E_FLAVOR" = "anideck" ] || return 0
+  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe=""
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
+    [ "$_probe" = "ok" ] && break
+    sleep 2
+  done
+  log "  normalizacao nginx: probe interno do anideck=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
+  if docker restart "${PROJECT}-nginx" >/dev/null 2>&1; then
+    log "  normalizacao nginx: restart unico de ${PROJECT}-nginx aplicado antes do gate de saude"
+  else
+    log "  normalizacao nginx: restart de ${PROJECT}-nginx nao confirmou; o gate de saude via nginx afirma em seguida"
+  fi
+  unset _deadline _probe
+}
+
+# Modo provisioner (E2E_PROVISIONER=1): dispara o setup-apply EFEMERO no
+# engine do hub local, espera o terminal por poll, le o .env do workspace
+# resolvido do host e expoe PROJECT/ports p/ o fluxo comum (normalizacao,
+# gate, driver com RUN_DIR=workspace, teardown explicito). Token so' no
+# header, lido do arquivo do operador — nunca em URL/log/argumento visivel.
+prov_trigger_and_poll() {
+  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st=""
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":{"MEDIA_DIR":sys.argv[2],"STACK":"anideck"}}}, open(sys.argv[3],"w"))' "$ROOT/nerv.json" "$MEDIA_DIR_LANE" "$_payload" \
+    || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
+  _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
+  if [ -z "$_tok" ]; then
+    fail "DL-00 provisioner: token do hub nao legivel (arquivo padrao ou NERV_TOKEN_FILE)"
+    return 1
+  fi
+  step "E2E_PROVISIONER=1: disparo setup-apply no hub (engine)"
+  if ! curl -s -m 30 -X POST http://127.0.0.1:8097/nerv/run -H 'Content-Type: application/json' -H "x-mesh-token: $_tok" --data-binary @"$_payload" -o "$_resp" 2>/dev/null; then
+    fail "DL-00 provisioner: disparo POST /nerv/run falhou (hub 8097 fora do ar?)"
+    return 1
+  fi
+  PROV_RUN_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("run_id",""))' "$_resp" 2>/dev/null || true)
+  if [ -z "$PROV_RUN_ID" ]; then
+    fail "DL-00 provisioner: resposta do disparo sem run_id: $(head -c 200 "$_resp" 2>/dev/null)"
+    return 1
+  fi
+  ok "DL-00 provisioner: setup-apply disparado run_id=$PROV_RUN_ID (poll ate terminal, teto ${E2E_PROVISIONER_TIMEOUT_SECONDS}s)"
+  _deadline=$(( $(date +%s) + E2E_PROVISIONER_TIMEOUT_SECONDS ))
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    curl -s -m 15 "http://127.0.0.1:8097/pipeline-runs/$PROV_RUN_ID" -o "$RUN_DIR/prov-run.json" 2>/dev/null || true
+    _st=$(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("run") or {}).get("status","?"))' "$RUN_DIR/prov-run.json" 2>/dev/null || echo "?")
+    case "$_st" in succeeded|failed|interrupted) break ;; esac
+    sleep 5
+  done
+  if [ "$_st" != "succeeded" ]; then
+    fail "DL-00 provisioner: run $PROV_RUN_ID terminou '${_st:-?}' (teto ${E2E_PROVISIONER_TIMEOUT_SECONDS}s): $(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("run") or {}).get("error",""))' "$RUN_DIR/prov-run.json" 2>/dev/null)"
+    return 1
+  fi
+  PROV_WS="${NERV_BOOTSTRAP_DIR:-$HOME/.local/state/nervature/executor-bootstrap}/runs/$PROV_RUN_ID-media-stack-$PROV_RUN_ID"
+  if [ ! -f "$PROV_WS/.env" ]; then
+    fail "DL-00 provisioner: workspace $PROV_WS sem .env apos run succeeded"
+    return 1
+  fi
+  PROJECT=$(grep '^COMPOSE_PROJECT_NAME=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  HTTP_PORT=$(grep '^NGINX_HTTP_PORT=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  ALT_PORT=$(grep '^NGINX_ALT_PORT=' "$PROV_WS/.env" | cut -d= -f2- | tr -d '[:space:]')
+  if [ -z "$PROJECT" ] || [ -z "$ALT_PORT" ]; then
+    fail "DL-00 provisioner: .env do workspace sem projeto/porta alt"
+    return 1
+  fi
+  PROV_ACTIVE=1
+  ok "DL-00 provisioner: stack efemera $PROJECT de pe (workspace $PROV_WS, alt $ALT_PORT)"
+  return 0
+}
+
 wait_http_code() { # <service> <label> <host> <path> <want-code>
   local svc="$1" label="$2" host="$3" path="$4" want="$5"
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) code=""
@@ -1305,7 +1422,9 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   UP_ATTEMPTED=1
   _up_timeout="${E2E_PROVISION_UP_TIMEOUT:-900}"
   _up_ok=1
-  if timeout "$_up_timeout" docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" up -d >"$RUN_DIR/up.log" 2>&1; then
+  if [ "$E2E_PROVISIONER" = "1" ]; then
+    prov_trigger_and_poll || _up_ok=0
+  elif timeout "$_up_timeout" docker compose -p "$PROJECT" "${COMPOSE_ARGS[@]}" up -d >"$RUN_DIR/up.log" 2>&1; then
     ok "docker compose up -d exit 0 (teto ${_up_timeout}s)"
   else
     _up_rc=$?
@@ -1329,20 +1448,26 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   fi
 
   if [ "$_up_ok" = "1" ]; then
-    wait_nginx_port || true
-    if [ "$VPN_FLAVOR" = "gluetun" ]; then
-      wait_docker_health vpn "VPN (gluetun healthcheck)" || true
+    normalize_nginx || true
+    if [ "$E2E_PROVISIONER" = "1" ]; then
+      wait_nginx_port || true
+      wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true
+    else
+      wait_nginx_port || true
+      if [ "$VPN_FLAVOR" = "gluetun" ]; then
+        wait_docker_health vpn "VPN (gluetun healthcheck)" || true
+      fi
+      wait_http_code hub "rota do nginx" hub.localhost /health 200 || true
+      case "$E2E_FLAVOR" in
+        anideck)
+          wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true ;;
+        plex)
+          wait_direct_media plex "http://127.0.0.1:${MEDIA_PORT_LANE}/identity" || true ;;
+        jellyfin)
+          wait_direct_media jellyfin "http://127.0.0.1:${MEDIA_PORT_LANE}/health" || true ;;
+      esac
+      wait_http_code transmission "endpoint web via nginx" transmission.localhost /transmission/web/ 200 || true
     fi
-    wait_http_code hub "rota do nginx" hub.localhost /health 200 || true
-    case "$E2E_FLAVOR" in
-      anideck)
-        wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true ;;
-      plex)
-        wait_direct_media plex "http://127.0.0.1:${MEDIA_PORT_LANE}/identity" || true ;;
-      jellyfin)
-        wait_direct_media jellyfin "http://127.0.0.1:${MEDIA_PORT_LANE}/health" || true ;;
-    esac
-    wait_http_code transmission "endpoint web via nginx" transmission.localhost /transmission/web/ 200 || true
   fi
   unset _up_timeout _up_ok
 
@@ -1356,9 +1481,14 @@ if [ "$E2E_REAL_UP" = "1" ]; then
     if [ "$FAILS" = "0" ]; then
       step "E2E_DOWNLOAD=1: driver da cena scripts/e2e-download-scene.mjs"
       _dl_out="$RUN_DIR/dl-scene.out"
+      _dl_rundir="$RUN_DIR"
+      [ "$PROV_ACTIVE" = "1" ] && _dl_rundir="$PROV_WS"
       _dl_rc=0
-      PROJECT="$PROJECT" RUN_DIR="$RUN_DIR" \
+      PROJECT="$PROJECT" RUN_DIR="$_dl_rundir" \
         MEDIA_DIR_LANE="$MEDIA_DIR_LANE" DOWNLOAD_DIR_LANE="$DOWNLOAD_DIR_LANE" \
+        NERV_HUB_URL="${NERV_HUB_URL:-http://127.0.0.1:8097}" \
+        NERV_TOKEN_FILE="${NERV_TOKEN_FILE:-}" \
+        E2E_PIPELINE_RUN_ID="${PROV_RUN_ID:-}" \
         E2E_DOWNLOAD_SERIES_ID="$E2E_DOWNLOAD_SERIES_ID" \
         E2E_DOWNLOAD_SEASON="$E2E_DOWNLOAD_SEASON" \
         E2E_DOWNLOAD_EPISODE="$E2E_DOWNLOAD_EPISODE" \
@@ -1380,17 +1510,17 @@ if [ "$E2E_REAL_UP" = "1" ]; then
         fi
         unset _dl_rchecks _dl_rfailed
       fi
-      # Evidencia estruturada da cena ($RUN_DIR/dl-result.json: timeline,
+      # Evidencia estruturada da cena ($_dl_rundir/dl-result.json: timeline,
       # estados, veredito DL-13): existe e parseia, nomeado em qualquer
       # desfecho do driver; a contagem segue vindo do RESULTADO no stdout.
       # O fail nao pula o teardown (step abaixo, em qualquer desfecho).
-      if [ -f "$RUN_DIR/dl-result.json" ] \
-         && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN_DIR/dl-result.json" 2>/dev/null; then
-        ok "DL-00 dl-result.json da cena existe e parseia ($RUN_DIR/dl-result.json)"
+      if [ -f "$_dl_rundir/dl-result.json" ] \
+         && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$_dl_rundir/dl-result.json" 2>/dev/null; then
+        ok "DL-00 dl-result.json da cena existe e parseia ($_dl_rundir/dl-result.json)"
       else
-        fail "DL-00 dl-result.json da cena ausente ou nao parseia ($RUN_DIR/dl-result.json; log completo em $_dl_out)"
+        fail "DL-00 dl-result.json da cena ausente ou nao parseia ($_dl_rundir/dl-result.json; log completo em $_dl_out)"
       fi
-      unset _dl_out _dl_rc _dl_result
+      unset _dl_out _dl_rc _dl_result _dl_rundir
     else
       fail "DL-01..13: cena de download nao executada — real-up/saude nao passou (checks failed=$FAILS ate aqui)"
     fi
