@@ -12,7 +12,13 @@ ADDR=$(awk -F' *= *' '/^Address/{print $2; exit}' "$CONF")
 test -n "$ADDR"
 
 ip link add wg0 type wireguard
-wg setconf wg0 "$CONF"
+# wg setconf so aceita as chaves do nucleo (PrivateKey/ListenPort/PublicKey/
+# PresharedKey/AllowedIPs/Endpoint/PersistentKeepalive): Address/DNS/MTU/
+# Table/PreUp/PostUp/PreDown/PostDown/SaveConfig sao do wg-quick e o setconf
+# rejeita a linha inteira (provado na G1). Filtra p/ um conf temporario e
+# passa ESSE ao setconf; o Address original segue lido acima p/ o ip addr.
+grep -vE '^(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown|SaveConfig)[[:space:]]*=' "$CONF" > /tmp/wg0-setconf.conf
+wg setconf wg0 /tmp/wg0-setconf.conf
 ip -4 addr add "$ADDR" dev wg0
 ip link set wg0 up
 
