@@ -1015,6 +1015,7 @@ check_contains "$LANE" 'E2E_PIPELINE_RUN_ID' "DL wiring: lane passa E2E_PIPELINE
 check_contains "$LANE" 'normalize_nginx' "DL wiring: lane normaliza o nginx antes do gate de saude"
 check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
 check_contains "$LANE" 'E2E_PROVISION_MANIFEST' "DL wiring: disparo gated aceita manifesto alternativo por env (copia temporaria do dual)"
+check_contains "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto declara o input ANIME_IMAGE (imagem customizada da cena)"
 check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
 check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
 check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"

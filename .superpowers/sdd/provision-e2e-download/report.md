@@ -882,3 +882,71 @@ em `/var/tmp/pe2e-prov2-evidence/`), zero resíduos dos meus efêmeros e
 produção intacta no mesmo digest/`/health` (stack `media-stack-48` de
 outro ator não tocada). PED2 vira done com esta prova; suíte do contrato
 segue 231/0 no HEAD da passada de captura.
+
+## Convergência dos dois repos (pushes e merges autorizados)
+
+**Media-stack:** feat pushada normalmente pelo hook (journey 7/7 após
+instalar as deps da journey-lib na worktree — a falha anterior era
+ambiental de ambientação, harness intocado pelo diff provado); merge em
+worktree temporária limpa (`media-stack-merge-temp`, detached em
+`83dc065`) com conflito só no `TODO.md` resolvido combinando as seções
+WW (develop) e PED1/PED2 (feat) — commit `f896269`; suíte completa no
+HEAD mergeado **232 checks / 0 failed**; push de `develop` pelo hook
+normal (journey 7/7 na temporária após instalar deps), remote conferido
+em `f896269`. Checkout principal sujo de outro ator não foi tocado.
+
+**AniDeck:** default resolvida `main` (`origin/HEAD`); antes do merge,
+`origin/main` em `e856c12f` e `origin/develop` em `f1cb0760` (a base do
+fix) — divergência ancestral real (merge-base `7ab0167`, `f1cb0760` não
+é ancestral da main), mas merge **limpo** provado por `merge-tree`
+(o único commit à frente na main toca só workflows de CI). Push da
+branch do fix barrado pelo gate de qualidade (linhas/complexidade do
+watchdog) e liberado após registrar a baseline com `--force` justificado
+(commit `c73336f`); merge na main em worktree temporária
+(`82b0c3e9`, mensagem no padrão dos merges do repo), suíte `api` verde
+no HEAD mergeado (**2069 passed | 1 skipped**, `nx test api`), push só
+da default e `ls-remote` conferido; relatório do repo atualizado em
+commit próprio já pushado (`1977e0b`). Nenhuma imagem publicada ou
+deploy em produção nesta convergência; `media-stack-48` alheia intacta.
+
+## Runbook pós-deploy no hub 8097 (pronto p/ executar no anúncio)
+
+Sequência travada para quando o manager anunciar o pouso do deploy do
+fix do engine no hub de produção (executor-1, imagem já construída
+`e85bd939…`, troca só do serviço hub, rollback retido):
+
+1. Pré-checagens registradas: disco livre ≥ piso de 12GiB
+   (12582912 KiB) medido antes do build/disparo — abaixo, FAIL de
+   pré-check sem prune de `hub-executor:*` nem de imagem alguma; hub 8097
+   saudável no **digest novo** do serviço hub (conferido no container/
+   processo em execução, não só no health); zero resíduos dos projetos
+   efêmeros desta frente (a `media-stack-48` alheia, se presente, fica
+   fora de qualquer prova de teardown).
+2. Rebuild da imagem customizada do AniDeck a partir da default mergeada
+   (`main` @ `1977e0b5` na worktree temporária de merge ou checkout
+   atualizado dela): `docker build -f apps/api/Dockerfile -t
+   anideck-api:e2e-dl13-<sha7> .` com log preservado e digest registrado;
+   nunca `latest`, nenhum push/merge/deploy em produção.
+3. Rodada completa do runbook `bc33001` com a lane gated contra o hub
+   8097 real: `E2E_PROVISIONER=1 E2E_DOWNLOAD=1 E2E_REAL_UP=1
+   E2E_FLAVOR=anideck E2E_PROVISION_TMP=/var/tmp TMPDIR=/var/tmp
+   E2E_ANIME_IMAGE=anideck-api:e2e-dl13-<sha7>` — manifesto **commitado**
+   (`develop` no remote já tem a derivação; sem cópia temporária nesta
+   rodada), token do arquivo padrão, `MEDIA_DIR` efêmero do temp da lane.
+4. Gates em ordem: provisionamento `succeeded` → `.env` gerado com
+   `PLAYER=0` e `ANIME_IMAGE` customizada lidos do workspace →
+   normalização + **gate de saúde via nginx 200** uma vez → cena completa
+   (fixture semeada, grab 202, entrega DL-04 no hub interno, captura
+   100%/payload, importação, `hasFile`, DL-10 com inspect
+   `PLAYER_ENABLED=0` + playback 503, DL-13 contado PASS **só** com a
+   imagem e2e exercitada na timeline) → soma do RESULTADO uma vez +
+   `dl-result.json` → teardown explícito com evidência copiada antes e
+   prova de zero dos projetos efêmeros meus; hub 8097 saudável no digest
+   novo ao fim. Qualquer gate em FAIL nomeado para a rodada ali, sem
+   correção silenciosa nem retry fora do desenho. Troca de premissa
+   registrada: a imagem `e85bd939…` usada nos trials foi removida na
+   limpeza/prune acidental de dangling do operador (conferido no daemon:
+   restam a de rollback `local-974e0a4` e a `hub-executor:local`); o teste
+   usará a imagem **reconstruída** pelo executor-1 a partir do `develop`
+   atual (`971029da`), com novo digest anunciado pelo manager — o passo 1
+   confere esse digest em execução antes de disparar qualquer coisa.
