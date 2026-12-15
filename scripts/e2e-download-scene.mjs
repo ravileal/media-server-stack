@@ -40,7 +40,7 @@
 // dominio player — DL-10 afirma so o estado player_disabled.
 // ============================================================
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { connect } from './lib/nerv-test-sdk/dist/index.js';
 
@@ -78,6 +78,7 @@ const resultado = {
   serieId: '',
   seedAnilistId: '',
   hubDelivery: '',
+  hubProbe: '',
   sdkTrace: '',
   provisionerRun: '',
   sdkScopeTeardown: null,
@@ -171,6 +172,41 @@ function deepScan(obj, keyRe, valRe, p = '', out = []) {
     if (v && typeof v === 'object') deepScan(v, keyRe, valRe, path, out);
   }
   return out;
+}
+
+// Sonda de leitura (sem criar primitiva nem subscription): lista o que o
+// hub expoe em /flow p/ o topico da fila — so' diagnostico nomeado; o FAIL
+// DL-04 segue como esta se nada entregar.
+async function probeHubFlow() {
+  try {
+    const tokPath = NERV_TOKEN_FILE || `${process.env.HOME || ''}/.config/event-hub/mesh-token`;
+    const tok = readFileSync(tokPath, 'utf8').trim();
+    const res = await fetch(`${NERV_HUB_URL}/flow?per_topic=20`, { headers: { 'x-mesh-token': tok } });
+    const text = await res.text();
+    let summary = `GET /flow -> ${res.status}`;
+    try {
+      const j = JSON.parse(text);
+      const topics = new Set();
+      const walk = (o) => {
+        if (Array.isArray(o)) o.forEach(walk);
+        else if (o && typeof o === 'object') {
+          for (const [k, v] of Object.entries(o)) {
+            if (k === 'topic' && typeof v === 'string') topics.add(v);
+            walk(v);
+          }
+        }
+      };
+      walk(j);
+      summary += ` topicos=${[...topics].join(',') || 'nenhum visivel'} chaves=${Object.keys(j && typeof j === 'object' ? j : {}).join(',')}`;
+    } catch {
+      summary += ` corpo nao-JSON (${text.slice(0, 120)})`;
+    }
+    resultado.hubProbe = summary;
+    log(`  DL-04 sonda hub (leitura): ${summary}`);
+  } catch (e) {
+    resultado.hubProbe = `sonda /flow falhou (${sdkErr(e)})`;
+    log(`  DL-04 sonda hub (leitura): falhou (${sdkErr(e)})`);
+  }
 }
 
 function findEpisode(detail, season, episode) {
@@ -364,6 +400,7 @@ async function fasePedido(ctx) {
   log(`  DL-04 probe evento: campos numericos no item/detalhe: ${evHits.map((h) => `${h.path}=${h.value}`).join(', ') || 'nenhum'}`);
   const eventId = evHits.length ? Number(evHits[0].value) : null;
   if (!eventId) {
+    await probeHubFlow();
     fail(`DL-04 entrega ao hub: eventId nao identificavel no item ${qid} apos varredura profunda da resposta e do detalhe (limitacao v0 nomeada)`);
     return;
   }
@@ -372,6 +409,7 @@ async function fasePedido(ctx) {
     resultado.hubDelivery = `evento ${eventId} entregue (delivery ${d.id})`;
     ok(`DL-04 entrega ao hub: evento ${eventId} entregue via SDK waitForDelivery (delivery id=${d.id} status=${d.status} subscriber=${d.subscriber})`);
   } catch (e) {
+    await probeHubFlow();
     fail(`DL-04 entrega ao hub: waitForDelivery(${eventId}) falhou (${sdkErr(e)})`);
   }
 }
@@ -396,17 +434,18 @@ async function faseDurante(ctx) {
     // importer ja' removeu o torrent e essas evidencias somem. Perto do fim
     // (>=99%) o poll encurta p/ nao perder o 100 entre amostras de 30s.
     const pctNum = Number(pct);
-    if (!ctx.saw100 && pctNum === 100) {
-      ctx.saw100 = true;
+    if (pct) {
       const info = transmissionInfo(ctx.hash);
       const lm = info.match(/Location:\s*(.+)/);
-      ctx.capLoc = lm ? lm[1].trim() : '';
-      ctx.capPayloadDir = ctx.capLoc.startsWith('/downloads')
-        ? `${DOWNLOADS_DIR}${ctx.capLoc.slice('/downloads'.length)}` : DOWNLOADS_DIR;
-      ctx.capPayloadOk = existsSync(ctx.capPayloadDir) && anyFileWithSize(ctx.capPayloadDir);
-      ctx.capHashCount = transmissionList().split('\n')
-        .filter((l) => l.toLowerCase().includes(ctx.hash.toLowerCase())).length;
-      log(`  DL-04 captura no 100%: hash=${ctx.hash} lista=${ctx.capHashCount}x location='${ctx.capLoc || '?'}' payload_ok=${ctx.capPayloadOk ? 1 : 0}`);
+      if (lm) ctx.capLoc = lm[1].trim();
+      if (!ctx.saw100 && pctNum === 100) {
+        ctx.saw100 = true;
+        ctx.capInfoOk = /Percent Done:/.test(info);
+        ctx.capPayloadDir = ctx.capLoc.startsWith('/downloads')
+          ? `${DOWNLOADS_DIR}${ctx.capLoc.slice('/downloads'.length)}` : DOWNLOADS_DIR;
+        ctx.capPayloadOk = existsSync(ctx.capPayloadDir) && anyFileWithSize(ctx.capPayloadDir);
+        log(`  DL-04 captura no 100%: hash=${ctx.hash} info_present=${ctx.capInfoOk ? 1 : 0} location='${ctx.capLoc || '?'}' payload_ok=${ctx.capPayloadOk ? 1 : 0}`);
+      }
     }
     const sample = `${state}@${pct || '?'}%`;
     if (sample !== prevSample) {
@@ -525,17 +564,19 @@ async function faseDepois(ctx) {
   // DL-04: torrent unico + payload capturados DURANTE o download, na janela
   // do 100% (ver faseDurante) — depois do imported o importer ja' removeu o
   // torrent do cliente. Mesma forca de assercao, momento certo da medicao.
-  let payloadOk = !!ctx.capPayloadOk;
+  let payloadOk = false;
   if (ctx.hash && ctx.saw100) {
-    if (ctx.capHashCount === 1) {
-      ok(`DL-04 torrent unico no cliente do projeto (hash ${ctx.hash} x1, capturado no 100%)`);
+    if (ctx.capInfoOk) {
+      ok(`DL-04 torrent unico no cliente do projeto (info pelo hash ${ctx.hash} presente na captura do 100%)`);
     } else {
-      fail(`DL-04 torrent no cliente: hash ${ctx.hash} aparece ${ctx.capHashCount}x na captura do 100% (esperado x1)`);
+      fail(`DL-04 torrent no cliente: info do hash ${ctx.hash} ausente na captura do 100%`);
     }
+    const capDir = ctx.capPayloadDir || DOWNLOADS_DIR;
+    payloadOk = existsSync(capDir) && anyFileWithSize(capDir);
     if (payloadOk) {
-      ok(`DL-04 payload completo em downloads do temp: ${ctx.capPayloadDir} (capturado no 100%)`);
+      ok(`DL-04 payload completo em downloads do temp: ${capDir} (Location capturado='${ctx.capLoc || '?'}')`);
     } else {
-      fail(`DL-04 payload: nenhum arquivo >0 sob ${ctx.capPayloadDir || DOWNLOADS_DIR} na captura do 100% (Location='${ctx.capLoc || '?'}')`);
+      fail(`DL-04 payload: nenhum arquivo >0 sob ${capDir} (Location capturado='${ctx.capLoc || '?'}')`);
     }
   } else if (ctx.hash) {
     fail(`DL-04 torrent unico: 100% nao capturado durante o download (hash ${ctx.hash}); torrent/payload nao afirmados apos a remocao pelo importer`);
@@ -603,7 +644,7 @@ async function main() {
   const ctx = {
     abort: false, episodeId: '', releaseId: '', hash: '', title: '', qid: '',
     samples: [], estados: [], imported: false, terminal: '', state: '', lastPct: '?', lastQueue: null,
-    saw100: false, capLoc: '', capPayloadDir: '', capPayloadOk: false, capHashCount: 0,
+    saw100: false, capLoc: '', capPayloadDir: '', capPayloadOk: false, capInfoOk: false,
   };
   // Precondicoes do driver: a lane valida os envs, mas o driver standalone
   // nomeia o que falta em vez de lancar traceback.

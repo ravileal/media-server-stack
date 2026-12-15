@@ -23,6 +23,13 @@ inputs:
     type: secret
     required: false
     when: product=plex
+  player:
+    type: select
+    required: false
+    default: "0"
+    options:
+      - "0"
+      - "1"
 
 # Per-profile data consumed by the generic engine. `compose_files` is the
 # ordered BASE list only: the engine prepends nothing and appends the vpn
