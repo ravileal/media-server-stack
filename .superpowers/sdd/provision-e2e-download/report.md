@@ -1103,6 +1103,204 @@ mesma VPN que nunca assenta — a causa-raiz segue na camada DNS/VPN do
 act, agora também com a pergunta aberta de o teto interno da espera
 superar os 900s do poll da lane.
 
+## Desenho do perfil VPN mockado — só desenho, zero código (msg 350)
+
+Direção aprovada: servidor WireGuard **real e local** numa rede paralela
+efêmera de teste (endpoint só dentro do Docker, sem porta no host), peer
+com chaves efêmeras por run, `warp.conf` sintético injetado no gluetun
+pela seam `WIREGUARD_CONF_SECRETFILE`, servidor com NAT de saída para a
+internet do host. Relação com o diagnóstico em curso: o mock **não**
+substitui concluir a matriz da run 50/B1 — ele remove a dependência
+externa da garantia **depois** que o fix de sequência estiver provado; a
+sequência de legitimação do gate continua a da msg 321.
+
+### 1. Topologia atual (medida) e rede paralela proposta
+
+Atual, arquivo:linha: o serviço `vpn` é o gluetun
+(`docker-compose.vpn-gluetun.yml:13`, imagem `qmcgaw/gluetun:latest`),
+monta `./vpn` só-leitura (:21) e lê a credencial de
+`WIREGUARD_CONF_SECRETFILE=${VPN_CONF_FILE:-/vpn/warp.conf}` (:28) —
+nunca env. Ele está **só** na `media_net` (:22-23, bridge com subnet
+injetada por run em `docker-compose.yml:129-138`). O `transmission`
+entra na netns dele (`docker-compose.vpn-netns.yml:11-13`,
+`network_mode: service:vpn`) e depende do healthy dele
+(`docker-compose.vpn-gluetun.yml:41-44`); `anideck`/`hub` ficam na
+`media_net` (`docker-compose.anime.yml:150-151,178-179`) e nada disso
+muda no desenho. O healthcheck do gluetun é o dele próprio
+(`docker-compose.vpn-gluetun.yml:31-37`). O conf real atual sai do
+`scripts/warp-register.py:96-107`: `[Interface]` com `Address/32`,
+`DNS = 1.1.1.1`, `MTU = 1280`; `[Peer]` com `AllowedIPs = 0.0.0.0/0, ::/0`
+e `Endpoint` já resolvido para **IP literal** (:92-93).
+
+Proposta: overlay novo `docker-compose.vpn-mock.yml` (só no fileset
+mock, §4) definindo a rede paralela `wgmock_net` (bridge,
+`10.255.255.0/24`, criada e removida pelo ciclo de vida do compose do
+provisionamento — nome `<projeto>_wgmock_net`, efêmera como a stack) e o
+serviço `wg-mock` com IP estático `10.255.255.2` nela, **sem publicar
+porta no host**. O `vpn` ganha a segunda rede com override explícito de
+ordem (`networks: !override [wgmock_net, media_net]`, o tag `!reset`
+já é usado em `docker-compose.vpn-netns.yml:13`): a `wgmock_net` como
+primária faz o default gateway do gluetun ser o da rede do endpoint —
+detalhe de fidelidade abaixo. O túnel em si usa outra sub-rede interna
+`10.255.254.1/24` (servidor) / `10.255.254.2/32` (peer), separada da de
+transporte.
+
+**O ponto de fidelidade crítico é a rota do endpoint.** Com
+`AllowedIPs = 0.0.0.0/0`, depois que o túnel sobe o tráfego do socket
+WireGuard não pode entrar no túnel (loop). O gluetun real resolve isso
+para o endpoint público da Cloudflare; com endpoint privado no
+`wgmock_net`, a rota conectada `/24` existe na iface paralela antes do
+túnel subir (as duas ifaces sobem na criação do container), mas a
+programação de rota do gluetun (gateway primário) precisa apontar para a
+rede certa — daí o override de ordem acima. Isso se **prova**, não se
+assume: na primeira subida mock, sondas dentro do gluetun (`ip route
+get 10.255.255.2`) e no servidor (`wg show` com handshake recente) são
+critério de aceite (§6). Fallback nomeado se a sonda mostrar a rota
+errada: expressar o `AllowedIPs` sem o `/24` do transporte (agregação de
+prefixos) em vez do `/0` puro — decisão da passada de implementação
+com essa evidência, não improviso silencioso. Para
+`anideck`/`nginx`/`hub`: **nada muda** (seguem só na `media_net`; o
+nginx continua falando com `vpn:9091` na netns compartilhada).
+
+### 2. Imagem do servidor WireGuard — custo medido, sem pull nesta etapa
+
+Livre atual 11.164.784 KiB; builds param abaixo de 11.010.048 KiB
+(margem de 154.736 KiB). Medido agora (containers efêmeros `--network
+none` sobre imagens já presentes, nenhum pull):
+
+| candidata | estado | evidência/custo |
+|---|---|---|
+| `qmcgaw/gluetun:latest` (presente, 77,8MB) | **rejeitada p/ servidor** | sem binário `wg`/`wg-quick` (mede-se `command -v` vazio; o gluetun usa wireguard-go interno) |
+| `alpine:latest` (presente, 14,1MB, 3.25.0) | sem `wg` pelada; **derivar dela** | base já no daemon: build não puxa nada |
+| `caomingjun/warp:latest` (presente, 1,48GB) | **rejeitada** | sem `wg` no PATH; tamanho sem relação com a necessidade |
+| `linuxserver/wireguard:latest` (remota) | medida, rejeitada agora | manifesto amd64: **40,7MB comprimido** (9 layers); disco estimado ~120–160MB pela razão disco/comprimido 3,0–3,9 medida na imagem nervature presente (217MB/55,8MB) — o pull hoje pousaria na/baixo do piso de build; supervisionamento s6 além do necessário |
+| `ghcr.io/wg-easy/wg-easy:latest` (remota) | medida, rejeitada | **61,0MB comprimido** (11 layers), ~190–240MB em disco estimados; UI de gerenciamento fora do escopo |
+| **derivada de `alpine:latest` + apk** (recomendada) | build futuro nomeado | APKINDEX v3.25 (main+community) medido: wireguard-tools + wg + iproute2 + iptables + dnsmasq + deps = **0,92MB de download**; instalado estimado ~4–6MB; build sobre base presente projeta **<15MB** de disco novo — cabe na margem atual com folga |
+
+Escolha: imagem derivada fina sobre o alpine já presente (wg + ip +
+iptables + dnsmasq, entrypoint próprio), construída em passada própria
+sob o checkpoint de disco. Variante de transição sem build: o mesmo
+alpine presente com `apk add` no entrypoint (custo de imagem zero,
+0,92MB/run baixados na subida) — elimina build/pull, mas reintroduz uma
+dependência externa pequena por run (CDN do Alpine); aceitável para um
+smoke de topologia, não para a garantia de três.
+
+### 3. Chaves e conf por run
+
+Geração na lane, antes do disparo, no mesmo padrão do registro real
+(`scripts/warp-register.py:34-44`: par X25519 via openssl, últimos 32
+bytes do DER; desenho propõe helper irmão `scripts/wg-mock-gen.py` na
+passada de implementação — **nada codado agora**). Por run, duas
+keypairs efêmeras (servidor e peer) num diretório temporário da lane
+(modo 0700, arquivos 0600), compondo:
+
+- conf do servidor (montado no `wg-mock` em `/mock/server.conf:ro`):
+  `[Interface] PrivateKey=<servidor>`, `Address = 10.255.254.1/24`,
+  `ListenPort = 51820`; `[Peer] PublicKey=<peer>`,
+  `AllowedIPs = 0.0.0.0/0`.
+- conf do peer (o `warp.conf` sintético, campos espelhando
+  `warp-register.py:96-107`): `[Interface] PrivateKey=<peer>`,
+  `Address = 10.255.254.2/32`, `DNS = 10.255.254.1`, `MTU = 1280`
+  (fidelidade ao caminho real, não otimização); `[Peer]`
+  `PublicKey=<servidor>`, `AllowedIPs = 0.0.0.0/0`,
+  `Endpoint = 10.255.255.2:51820` (IP literal, como o real resolve em
+  `:92-93`). Sem `::/0`: a rede de teste é IPv4-only por desenho.
+
+Segredo: nenhum log imprime chave privada — só endpoint e prefixo de
+chave **pública** (precedente `warp-register.py:109`); o ramo custom do
+engine copia bytes sem imprimir (`provision_engine.rs:2838-2848`) e fixa
+0600 (`:2864-2874`). Teardown destrói o diretório da lane e a cópia no
+workspace morre com o teardown existente; o aceite (§6) assevera os
+dois sumiços.
+
+### 4. Injeção pelo modo gated sem tocar o caminho real — e as seams do engine
+
+Seleção: env da lane `E2E_VPN_MOCK=1` → lane gera chaves/conf (§3) e
+dispara com inputs declarados no `nerv.json` (hoje só existem
+MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/PLAYER/ANIME_IMAGE,
+`nerv.json:14-68`; o desenho adiciona `VPN_MOCK`, `VPN_CONF`,
+`WG_MOCK_DIR` seguindo o precedente PLAYER `:50-60`): `VPN_CONF` =
+caminho absoluto do conf do peer na lane, `WG_MOCK_DIR` = diretório com
+o conf do servidor.
+
+A injeção do conf **sobrevive** ao `ensure_vpn_warp_conf` pela seam que
+já existe: com `VPN_CONF` customizado, o ramo copia o arquivo nomeado
+para `vpn/warp.conf` 0600 e retorna **antes** do ramo default que remove
+o preservado e registra WARP fresco (`provision_engine.rs:2814-2879`
+vs `:2881-2928`, fix `14710b1`); workspace novo garante destino ausente
+(guarda de divergência em `:2830-2855` não dispara). Chamado no pre-up
+em `:3122`. O caminho real WARP fica byte-idêntico com mock desligado.
+
+Mas três seams do engine são necessárias para o modo gated — **nenhuma
+codada aqui; proposta para consulta ao executor-1 antes de qualquer
+código**:
+
+- **S1 — leitura do input:** `provision_engine.rs:775`
+  (`env_value(ctx, &["VPN_CONF"])`) só lê a forma bare; o seam de
+  pipelines injeta input declarado apenas como `EVENT_HUB_INPUT_*`
+  (`pipelines.rs:40`) e os inserts bare canônicos são só
+  MEDIA_DIR/PRODUCT/LAN_DOMAIN/… (`pipelines.rs:1109-1131`). Resultado:
+  hoje um `vpn_conf` declarado chegaria só como
+  `EVENT_HUB_INPUT_VPN_CONF` e o plano cairia no default (registro real).
+  Correção proposta: alargar a lista em `:775` para
+  `["EVENT_HUB_INPUT_VPN_CONF", "VPN_CONF"]`, espelhando o PLAYER em
+  `:882`.
+- **S2 — fileset:** `compose_fileset` em `provision_engine.rs:443-451`
+  anexa os overlays de VPN por `vpn_enabled`; o desenho anexa
+  `docker-compose.vpn-mock.yml` quando mock habilitado (resolver irmão
+  ao de `:723-732`, costurado via `resolved_compose_files` `:740-746` e
+  seus callers `:781/:2204/:3323/:3470/:3507`). Sem isto o overlay é
+  inalcançável no gated: o seam de produção passa
+  `compose_files: Vec::new()` (`pipelines.rs:1167`) e a base do perfil
+  (`provision.yaml:41-45`) é incondicional.
+- **S3 — `.env`:** inserir `WG_MOCK_DIR` no `.env` do workspace junto ao
+  insert de `VPN_CONF` (`provision_engine.rs:962`, padrão PLAYER
+  `:882-886`), para o compose interpolar o bind do conf do servidor.
+
+Alternativa rejeitada: o entrypoint do mock gerar as duas keypairs e
+escrever o conf do peer no `./vpn` compartilhado — cria corrida com a
+subida simultânea do gluetun e exigiria um ramo novo no engine para
+pular o registro; a geração na lane usa a seam custom existente.
+
+### 5. NAT/DNS do mock e o que o healthcheck prova
+
+O `wg-mock` sobe a interface `wg0`, liga `ip_forward`, instala NAT
+(`MASQUERADE` de `wg0` para a egress da bridge `wgmock_net`, que sem
+`internal: true` entrega a internet do host via NAT do Docker) e regras
+de FORWARD nos dois sentidos. DNS do túnel é local: dnsmasq na imagem
+derivada escutando no IP do servidor no túnel (`10.255.254.1:53`),
+encaminhando ao 1.1.1.1 pela própria saída NAT; nomes de serviço da
+`media_net` seguem pelo DNS embutido do Docker, intocados. O
+healthcheck do gluetun (`/gluetun-entrypoint healthcheck`,
+`docker-compose.vpn-gluetun.yml:33`) continua tentando o mesmo destino
+de sempre (github/cloudflare) — agora resolvido pelo dnsmasq local,
+discado pelo túnel e egressado pelo NAT do mock: prova handshake,
+`AllowedIPs`, NAT e DNS ponta a ponta, exatamente a cadeia que falhou
+nas A2/B1, sem depender do provedor externo nem do resolver do túnel
+real. Torrent (transmission na netns) sai pelo mesmo caminho com RTT
+local; a única dependência externa restante é a internet do próprio
+host e a disponibilidade de trackers/peers — inerentes ao gesto.
+
+### 6. Aceite proposto (após o fix de sequência provado, msg 321)
+
+Pré-condições: matriz run 50/B1 concluída e fix de sequência provado no
+caminho real (o mock não substitui essa prova — inclusive a pergunta
+aberta de a espera do act, teto interno de 600s em
+`provision_engine.rs:1285` aplicado em `:3133-3144`, ter ultrapassado o
+poll de 900s da lane na B1); imagem derivada construída sob checkpoint
+de disco > 11.010.048 KiB. Aceite: **três provisionamentos efêmeros
+consecutivos** no perfil mockado, cada um com chaves frescas, espera do
+act pelo vpn healthy via mock, normalização v2 da lane, gate via nginx
+200 uma vez, e teardown integral provando zero — containers, redes
+(incluindo a `wgmock_net` paralela), workspace **e diretório de chaves
+da lane destruído**. O gesto completo (cena DL-01..13 verde) roda só na
+terceira; probes específicas do mock na primeira subida: handshake em
+`wg show` do servidor, `ip route get` do endpoint dentro do gluetun
+(§1), lookup DNS pelo túnel a partir da netns. Qualquer falha = parada
+nomeada com evidência da run, sem repetição improvisada; df por run.
+O smoke com a Cloudflare real segue verificação manual ocasional
+**separada, fora do aceite**, pelo caminho real existente.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
