@@ -1678,6 +1678,28 @@ prune. Evidências em `/var/tmp/pe2e-prov2-evidence/mockZ{1,2,3}-lane.log`,
 deploy do binário endurecido nela são decisão/designação separada do
 manager (executor-1), posterior a esta garantia dual.
 
+### Gap de teardown da `wgmock_net` fechado na lane (msg 419)
+
+O follow-up nomeado na garantia virou correção na lane: no bloco
+compartilhado do `teardown_project` (depois dos ramos provisioner e
+local, antes da limpeza de volumes), com `E2E_VPN_MOCK=1` a lane agora
+remove `${PROJECT}_wgmock_net` por nome e **assevera a ausência** da rede
+(`docker network ls` do nome == 0 → `ok teardown wg-mock: rede
+<projeto>_wgmock_net ausente (zero)`; presente vira FAIL nomeado).
+Com o mock desligado o bloco nem é citado — o caminho real não muda.
+Prova em stub nos dois estados, com o stub de docker registrando os
+comandos de rede: **ligado** — ordem `network rm <p>_media_net` →
+`network rm <p>_wgmock_net` no log de comandos e asserção verde na lane
+(64 checks/0 failed); **desligado** — zero menções a `wgmock_net` nos
+comandos e no log, remoção da `media_net` intacta (61/0). O caminho
+local compartilha o mesmo bloco de asserção (a remoção lá é do
+`compose down` sobre o fileset, como sempre); o stub manual não emula
+o `up` local com fidelidade para um terceiro run — a prova de ordem/
+comando foi exercitada no caminho gated, que é o do aceite. Suíte
+completa em snapshot: **265 checks, 0 failed** (2 needles novas do
+teardown). Nenhum build de imagem do nervature, nenhuma run de
+provisionamento/cena nesta passada curta.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
