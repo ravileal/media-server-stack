@@ -400,3 +400,51 @@ hub com dono do container, removidos via container utilitário), raiz de
 mídia efêmera removida. Prova final: containers=0, rede ausente, portas
 1024/32561 livres, workspace e mídia ausentes. Decisão sobre o
 nginx/upstream na variante com VPN volta ao operador via manager.
+
+## Diagnóstico nginx→anideck — cadeia de evidência (parada antes da correção)
+
+Topologia comparada (estática): os dois caminhos usam o **mesmo fileset** —
+base do profile + `docker-compose.vpn-gluetun.yml` + `docker-compose.vpn-netns.yml`
++ `docker-compose.nginx-conf.yml` por último (engine: `compose_fileset`;
+lane: mesma lista, binds=14). Só o **transmission** compartilha a netns da
+VPN (`network_mode: service:vpn`); nginx, anideck, hub e vpn têm IP próprio
+na `media_net` nas duas variantes (conferido por inspect nas runs efêmeras).
+Os confs gerados do nginx diferem **só nos aliases `.e2e.local`** de
+`server_name` (render de LAN da lane); o bloco do anime é idêntico:
+`set $anime_upstream anideck:8481` + `proxy_pass` por variável com
+`resolver 127.0.0.11 valid=30s ipv6=off`.
+
+Provas vivas (stacks efêmeras próprias, todas derrubadas com prova):
+
+- **Run 44 (engine, sucesso):** primeira instância do nginx — conexão
+  aceita e **empty-reply** em 36 tentativas/176s nas duas portas, zero
+  linhas de request no log do nginx (só boot do entrypoint); anideck
+  ouvindo em 8481.
+- **Run 47 (engine, sucesso):** primeira instância idêntica (000 ×6/30s);
+  DNS do nginx resolvia `anideck` certo já no estado quebrado; **`docker
+  restart` no nginx → 200 imediato** (3/3).
+- **Runs 45/46 (engine, falha por VPN unhealthy):** o segundo passe do act
+  **recriou o nginx** e ele passou a responder 200 (host curls 3/3, `/dev/tcp`
+  do nginx ao `anideck:8481` por nome = 200, loopback do anideck = 200);
+  DNS por `getent` correto.
+- **Lane (com `depends_on: anideck: service_healthy` testado):** hub e
+  transmission via nginx responderam 200 na mesma janela em que o gate do
+  anideck tomou **502 por 180s**; depois, na mesma instância preservada,
+  curls do host = 200 ×3, `getent`/`/dev/tcp`/loopback corretos. A ordenação
+  por `depends_on` **não curou** — foi revertida (nenhum diff de template
+  ficou).
+
+Síntese: o defeito é da **primeira instância do nginx nas duas variantes**
+com os mesmos templates; restart/recreate cura na hora, ordenação não
+basta, e o mecanismo interno (corrida de startup/resolver além da ordem
+simples) **não está provado** — hipótese rotulada, não fato. Por isso esta
+parada antes da correção (item 3 do despacho): candidatos a decidir —
+(a) orquestrador reiniciar/recriar o nginx após o anideck healthy (lane e
+act do engine; o segundo passe do engine já faz isso incidentalmente),
+(b) mudança de template resolver/upstream (sem mecanismo provado),
+(c) normalização no act do engine. Evidência preservada em
+`/var/tmp/pe2e-prov2-evidence/` (logs das runs 44–47, confs gerados da lane
+e do engine, detalhes das runs) e `/var/tmp/pe2e-lanefix-lane.log` /
+`pe2e-diaglane.log` (variante lane). Suíte do contrato segue 225/0
+(conferida após reverter a tentativa de ordenação); nenhum fix ficou no
+diff além desta seção.
