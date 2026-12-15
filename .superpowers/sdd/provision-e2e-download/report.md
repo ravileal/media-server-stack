@@ -989,6 +989,38 @@ Alternativa de dono engine segue registrada como escalação se o manager
 decidir endurecer a espera dentro do act; a falha da A2 é da camada VPN
 do act, não da normalização nem do gate.
 
+### Repetição única da A2 autorizada (msg 325) — mesmo padrão, sequência parada
+
+Pré-check: disco 12.410.340 KiB livres (acima do piso 11.010.048 KiB),
+hub dual 18097 e produção 8097 saudáveis, zero efêmeros próprios, imagem
+`anideck-api:e2e-dl13-1977e0b` presente (`65ffcb00`). Disparada exatamente
+uma repetição no mesmo escopo (hub dual já no ar, sem build, sem restart
+manual além da normalização v2) e capturados `.env` da nova run
+(`PLAYER=0`, `PLAYER_ENABLED=0` no container) com disco em 12.409.136 /
+12.406.112 KiB nos checkpoints intermediários.
+
+Resultado (run 8): engine `failed` de novo no act (3/4) com
+`container media-stack-8-vpn is unhealthy` — **antes** da normalização.
+O log do vpn preservado (`accA2R-vpn.log`) repete o padrão da A2 original:
+`wireguard setup complete` seguido de healthcheck com
+`lookup github.com/cloudflare.com: i/o timeout` repetido (amostras
+18:18:00Z/18:18:07Z/18:18:14Z; vpn `StartedAt 2026-12-15T18:14:16Z`,
+unhealthy), reiniciando a VPN até o act desistir. Cena não executada
+(lane checks=45, failed=2). Disco ao fim: 12.404.760 KiB, depois
+12.407.048 KiB pós-teardown — nunca abaixo do piso.
+
+Conforme o desenho da msg 325: **sequência parada** — a terceira subida
+dual e o provisionamento na 8097 **não** foram lançados. Run 8 derrubada
+com prova de zero (containers/rede/workspace removidos), zero efêmeros
+meus no docker, dual 18097 e produção 8097 saudáveis. Evidência completa
+da repetição: `accA2R-run8.json`, `accA2R-vpn.log`, `accA2R-nginx.log`,
+`accA2R-run.env` em `/var/tmp/pe2e-prov2-evidence/`; lane em
+`/var/tmp/pe2e-accA2R-lane.log`. A frente de endurecimento no engine
+(espera nomeada pelo vpn healthy no act e/ou re-registro + restart do vpn
+quando o healthcheck falhar por DNS, sem loop infinito, com testes do
+módulo) é do manager com o executor-1; a contagem das três consecutivas
+recomeça do zero após esse pouso.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
