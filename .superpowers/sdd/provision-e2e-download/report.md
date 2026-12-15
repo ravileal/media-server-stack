@@ -694,6 +694,43 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Rerun dual pós-builder (mesma passada do redesenho DL-04) — residual medido
+
+Build do HEAD `99c3079` (imagem `sha256:e85bd939…`, binário do dual
+`3597a5d7…`) e hub dual efêmero pelo método provado. Lane gated contra o
+dual: run 1 `succeeded` (warp fresco + recreate do engine no act +
+normalização da lane; saúde via nginx **200** no gate). Cena completa:
+fixture semeada, grab 202 (item `550c3beb-…`), torrent 0%→100%
+(capturado no 100% com poll curto), importação, arquivo de
+1475525001 bytes, `hasFile=true`. Driver **17 checks / 6 failed**; lane
+**64/6**. O redesenho da DL-04 funcionou na parte de entrega: sonda achou
+`eventId` nas transições e a leitura interna no hub da stack viu o evento
+**entregue** (delivery 21, subscriber `transmission-add`) — o
+`waitForDelivery` do orquestrador saiu do gate (diagnóstico não-gating
+registrado no JSON).
+
+Residuais medidos, sem relaxamento:
+
+- **DL-10/DL-09 FAIL:** o input `PLAYER=0` chegou à run (registrado no
+  detalhe da run) e o builder do novo HEAD insere `PLAYER` validado no
+  `.env`, mas o container nasceu com `PLAYER_ENABLED=1` — perda entre a
+  inserção e a criação do container (hipótese: reescrita do `.env` no
+  sync-stack); dono é o builder do engine, a depurar na frente dele.
+- **DL-04 torrent/payload FAIL:** captura no 100% mediu `info_present=1`
+  mas a lista real não traz o hash e o payload ainda não estava no
+  `Location` capturado naquela amostra (arquivo só aparece no destino
+  depois); DL-11 cai em cascata (biblioteca e `ANIME_INPLACE=0` ok).
+- **DL-13 FAIL (divergência reconfirmada):** timeline final
+  `queued>published>importing>imported` sem `downloading`, apesar de
+  progresso amostrado até 100% ainda em `published`; `traceId` não
+  identificável no item (sonda: nenhum candidato).
+
+DL-01/02/03/05/06/08 PASS; DL-07/DL-12 NAO EXERCITADO. Teardown completo
+com evidência copiada antes (detalhe da run 1 do dual, logs, digests em
+`/var/tmp/pe2e-prov2-evidence/`), zero resíduos e produção intacta no
+mesmo digest/`/health`. Suíte do contrato segue 231/0 (driver tocado
+nesta passada: captura DL-04 real + redesenho de observação).
+
 ## Sonda de config do hub dual p/ DL-04 entrega — seam evidenciada (sem montar retry)
 
 Pergunta: existe seam de config para o hub dual subir **com** os
