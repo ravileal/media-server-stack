@@ -59,6 +59,17 @@
           ]
         },
         {
+          "name": "VPN",
+          "label": "VPN (opt-in)",
+          "kind": "select",
+          "required": false,
+          "default": "none",
+          "options": [
+            { "value": "none", "label": "Off (default)" },
+            { "value": "gluetun", "label": "On (gluetun/WARP)" }
+          ]
+        },
+        {
           "name": "ANIME_IMAGE",
           "label": "AniDeck image (override)",
           "kind": "text",
