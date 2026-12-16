@@ -1814,6 +1814,42 @@ temporário em `nerv.feat.json` no mesmo diretório). **Veredito DL-13
 da final: PASS** — `downloading` emitido com a imagem AniDeck e2e
 exercitada ponta a ponta na 8097 real.
 
+### Convergência final do media-stack (msg 445) — feat e develop remotos conferidos
+
+Executada na ordem, sem tocar o checkout principal
+`~/projects/media-stack` (sujo de outro ator, conferido intacto ao fim)
+e sem remover worktrees/branches (limpeza aguarda verificação do
+manager):
+
+1. **Push só da feat**: hook normal nas duas pushes desta convergência
+   (journey 7/7 PASS nas duas, ambiente de teste derrubado pelo hook,
+   **sem SKIP_CI_LOCAL** — deps da journey-lib presentes na worktree da
+   feat). `74f475b..4329f21`: remote `feat/provision-e2e-download` ==
+   HEAD local `4329f21a5d6f7fc361883e3e1f7e6ce99a88add2` por `ls-remote`.
+2. **Merge em worktree temporária nova**
+   (`~/projects/.worktrees/media-stack-converge`, destacada do
+   `develop` remoto `6a476f80…` após fetch): merge ort da feat
+   **sem conflitos** (9 arquivos, +1390/−19; `TODO.md` auto-mergeado
+   sem perda de entradas dos dois lados). HEAD mergeado
+   **`cf1f433bd69fec18595b2f9dae7aedc18134c3be`** (pais: `6a476f8…` +
+   `4329f21…`). Suíte completa no HEAD mergeado (snapshot):
+   **265 checks, 0 failed**.
+3. **Push só do develop**: deps da journey instaladas na temporária
+   (`npm ci`, sem pull de imagens), hook normal (journey 7/7 PASS,
+   sem SKIP). `6a476f8..cf1f433`: remote `develop` == SHA mergeado
+   conferido por `ls-remote`; `docker-compose.vpn-mock.yml` presente na
+   árvore do novo `develop` (o clone por `develop` agora alcança o
+   overlay — a final da msg 424 com manifesto commitado funcionaria
+   nesta árvore).
+
+Disco: antes do push da feat 14.277.284 KiB → pré-merge 13.470.056 →
+suíte do mergeado (fim) 14.271.324 → final 14.259.420 KiB, sempre muito
+acima do piso de 11.010.048 KiB; nenhum prune, nenhum deploy novo.
+AniDeck já convergido na main `1977e0b` (verificado pelo manager) —
+nenhuma ação. Este registro é commit local na feat **não pushado**
+(os pushes desta passada foram exatamente os dois acima); worktrees e
+branches preservados para a verificação/limpeza do manager.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
