@@ -252,6 +252,16 @@ check("nerv.json pipeline environments exactly local/anime2 (empty env sets)",
 check("nerv.json environment names == provision.yaml environment names",
       set(pipe.get("environments") or {}) == set(envs),
       f"nerv={sorted(pipe.get('environments') or {})} provision={sorted(envs)}")
+stage_envs = {s.get("name"): s.get("env") for s in nstages if isinstance(s, dict)}
+check("nerv.json stage env arrays pinned (pass-through divergence signals, never absorbed)",
+      stage_envs == {
+          "provision": ["EVENT_HUB_INPUT_MEDIA_DIR", "EVENT_HUB_INPUT_STACK",
+                        "EVENT_HUB_INPUT_LAN_DOMAIN", "EVENT_HUB_INPUT_PLEX_CLAIM"],
+          "sync-stack": ["EVENT_HUB_ARTIFACT", "EVENT_HUB_INPUT_STACK"],
+          "verify": ["EVENT_HUB_ARTIFACT", "EVENT_HUB_INPUT_STACK",
+                     "EVENT_HUB_INPUT_LAN_DOMAIN"],
+      },
+      f"got={stage_envs!r}")
 
 print(f"CHECKS={checks} FAILS={fails}")
 sys.exit(1 if fails else 0)
