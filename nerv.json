@@ -64,6 +64,38 @@
           "kind": "text",
           "required": false,
           "help": "Optional registry image override for the anideck service (e.g. a locally built e2e tag); empty uses the profile image"
+        },
+        {
+          "name": "VPN_MOCK",
+          "label": "VPN mock (e2e gated)",
+          "kind": "select",
+          "required": false,
+          "default": "0",
+          "options": [
+            { "value": "0", "label": "Off (real WARP/gluetun)" },
+            { "value": "1", "label": "On (local WireGuard mock, ephemeral keys)" }
+          ]
+        },
+        {
+          "name": "VPN_CONF",
+          "label": "WireGuard peer conf override",
+          "kind": "text",
+          "required": false,
+          "help": "Absolute path to an existing WireGuard peer conf for gluetun (mock profile); empty registers a fresh WARP identity"
+        },
+        {
+          "name": "WG_MOCK_DIR",
+          "label": "WireGuard mock dir",
+          "kind": "text",
+          "required": false,
+          "help": "Absolute host dir holding the mock server.conf (bind-mounted read-only by the wg-mock service); empty disables the mount"
+        },
+        {
+          "name": "EXTRA_COMPOSE_FILES",
+          "label": "Extra compose overlays",
+          "kind": "text",
+          "required": false,
+          "help": "Comma-separated workspace-relative compose files appended before nginx-conf (e.g. docker-compose.vpn-mock.yml); each must exist in the run workspace clone"
         }
       ],
       "stages": [

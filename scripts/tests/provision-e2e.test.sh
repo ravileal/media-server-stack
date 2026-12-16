@@ -1012,10 +1012,70 @@ check_contains "$SCENE" 'DOWNLOAD_DIR_LANE' "DL wiring: cena Node recebe DOWNLOA
 check_contains "$LANE" 'E2E_PROVISIONER' "DL wiring: lane tem o modo gated E2E_PROVISIONER"
 check_contains "$LANE" '/nerv/run' "DL wiring: orquestracao dispara o setup-apply via POST /nerv/run"
 check_contains "$LANE" 'E2E_PIPELINE_RUN_ID' "DL wiring: lane passa E2E_PIPELINE_RUN_ID ao driver"
-check_contains "$LANE" 'normalize_nginx' "DL wiring: lane normaliza o nginx antes do gate de saude"
+check_contains "$LANE" 'normalize_stack_endpoint' "DL wiring: normalizacao v2 espera assentamento (vpn+app healthy, IP estavel) antes do restart"
+check_contains "$LANE" 'ip_estavel' "DL wiring: normalizacao exige IP estavel do anideck entre sondas antes do restart"
 check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
 check_contains "$LANE" 'E2E_PROVISION_MANIFEST' "DL wiring: disparo gated aceita manifesto alternativo por env (copia temporaria do dual)"
 check_contains "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto declara o input ANIME_IMAGE (imagem customizada da cena)"
+# --- wiring do perfil VPN mockado (templates/lane; selecao gated pelo
+# mecanismo generico EXTRA_COMPOSE_FILES do engine — o overlay entra no
+# fileset so quando a lane o declara no disparo mock; o profile real nunca
+# o referencia, e a ausencia abaixo pina o caminho real intocado).
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'nervature/wg-mock:local' "mock wiring: overlay define o servico wg-mock com a imagem derivada local"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.0/24' "mock wiring: rede paralela efemera wgmock_net no overlay"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.2' "mock wiring: servidor wg-mock com IP estatico interno .2 (sem porta no host)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'gw_priority: 100' "mock wiring: gluetun com wgmock_net como gateway primario (gw_priority; override de ordem nao sobrevive ao append do engine — provado no render)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'WG_MOCK_DIR' "mock wiring: conf do servidor montado de WG_MOCK_DIR (diretorio efemero da lane)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'service_healthy' "mock wiring: vpn so sobe apos wg-mock healthy"
+check_contains "$ROOT/wg-mock/Dockerfile" 'FROM alpine' "mock wiring: imagem derivada do alpine presente (nenhum pull de imagem dedicada)"
+check_contains "$ROOT/wg-mock/Dockerfile" 'wireguard-tools' "mock wiring: imagem instala wireguard-tools via apk"
+check_contains "$ROOT/wg-mock/Dockerfile" 'dnsmasq' "mock wiring: imagem instala dnsmasq (DNS local do tunel)"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'wg setconf' "mock wiring: entrypoint programa a interface wg via wg setconf"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'MASQUERADE' "mock wiring: entrypoint instala NAT de saida do tunel p/ egress da bridge"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'dnsmasq' "mock wiring: entrypoint sobe dnsmasq local na iface do tunel"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'X25519' "mock wiring: gerador de chaves efemeras X25519 da lane"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'ListenPort = 51820' "mock wiring: conf do servidor escuta na porta interna do tunel"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'Endpoint = ' "mock wiring: conf do peer nasce com Endpoint interno campo a campo"
+check_contains "$LANE" 'E2E_VPN_MOCK' "mock wiring: lane tem o interruptor E2E_VPN_MOCK (default desligado)"
+check_contains "$LANE" 'E2E_DOWNLOAD_SCENE' "gate-only wiring: lane tem o interruptor E2E_DOWNLOAD_SCENE (0=gate sem cena no gated)"
+check_contains "$LANE" 'wg-mock-gen.py' "mock wiring: lane gated gera chaves efemeras via wg-mock-gen.py"
+check_contains "$LANE" 'destroy_wg_mock_keys' "mock wiring: lane destroi as chaves do mock no teardown com assercao"
+check_contains "$LANE" '"VPN_CONF"' "mock wiring: disparo gated declara VPN_CONF (ramo custom do ensure)"
+check_contains "$LANE" '"WG_MOCK_DIR"' "mock wiring: disparo gated declara WG_MOCK_DIR (bind do servidor)"
+check_contains "$ROOT/nerv.json" '"VPN_MOCK"' "mock wiring: manifesto declara o input VPN_MOCK"
+check_contains "$ROOT/nerv.json" '"VPN_CONF"' "mock wiring: manifesto declara o input VPN_CONF"
+check_contains "$ROOT/nerv.json" '"WG_MOCK_DIR"' "mock wiring: manifesto declara o input WG_MOCK_DIR"
+check_contains "$LANE" '"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"' "mock wiring: disparo gated anexa o overlay mock via EXTRA_COMPOSE_FILES generico"
+check_contains "$ROOT/nerv.json" '"EXTRA_COMPOSE_FILES"' "mock wiring: manifesto declara o input EXTRA_COMPOSE_FILES"
+check_absent "$ROOT/provision.yaml" 'vpn-mock' "mock wiring: profile real NAO referencia o overlay mock (selecao so via EXTRA_COMPOSE_FILES generico; caminho real intocado)"
+check_contains "$LANE" 'docker network rm "${PROJECT}_wgmock_net"' "mock teardown: lane remove a rede wgmock_net do projeto no teardown (gap G1-G3 fechado)"
+check_contains "$LANE" 'teardown wg-mock: rede' "mock teardown: lane assevera a ausencia da wgmock_net (zero) com o mock ligado"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'wg setconf wg0 /tmp/wg0-setconf.conf' "mock wiring: entrypoint passa o conf FILTRADO (sem chaves wg-quick-only) ao wg setconf"
+# Regressao de formato do setconf (bug G1): o wg setconf rejeita Address/DNS/
+# MTU/Table (chaves wg-quick-only). O teste extrai a linha de filtro REAL do
+# entrypoint, aplica num fixture com essas linhas e assevera a entrada do
+# setconf sem elas (negativa) com ListenPort/PrivateKey/PublicKey/AllowedIPs
+# presentes (positiva); o Address original segue no conf p/ o ip addr add.
+_WG_ENTRY="$ROOT/wg-mock/entrypoint.sh"
+_WG_FIX=$(mktemp -d "${TEST_TMP_PARENT}/pe2e-wgmock-fix.XXXXXX")
+if python3 "$ROOT/scripts/wg-mock-gen.py" --dir "$_WG_FIX" >/dev/null 2>&1; then
+  sed -i '/^Address =/a DNS = 10.255.254.1\nMTU = 1280\nTable = off' "$_WG_FIX/server.conf"
+  _WG_LINE=$(grep -F 'wg0-setconf.conf' "$_WG_ENTRY" | grep -v '^[[:space:]]*#' | head -1)
+  _WG_LINE=${_WG_LINE//\$CONF/$_WG_FIX/server.conf}
+  _WG_LINE=${_WG_LINE//\/tmp\/wg0-setconf.conf/$_WG_FIX/filtered.conf}
+  eval "$_WG_LINE"
+  _WG_BAD=$(grep -cE '^(Address|DNS|MTU|Table)[[:space:]]*=' "$_WG_FIX/filtered.conf" || true)
+  _WG_GOOD=$(grep -cE '^(ListenPort|PrivateKey|PublicKey|AllowedIPs)[[:space:]]*=' "$_WG_FIX/filtered.conf" || true)
+  if [ "$_WG_BAD" = "0" ] && [ "$_WG_GOOD" = "4" ] && grep -q '^Address = 10.255.254.1/24' "$_WG_FIX/server.conf"; then
+    ok "mock wiring: filtro do entrypoint remove Address/DNS/MTU/Table do setconf e mantem as chaves validas (Address original preservado p/ ip addr)"
+  else
+    fail "mock wiring: filtro do entrypoint quebrou o formato do setconf (bad=$_WG_BAD good=$_WG_GOOD)"
+  fi
+else
+  fail "mock wiring: wg-mock-gen.py nao gerou o fixture da regressao de formato"
+fi
+rm -rf "$_WG_FIX"
+unset _WG_ENTRY _WG_FIX _WG_LINE _WG_BAD _WG_GOOD
 check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
 check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
 check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"

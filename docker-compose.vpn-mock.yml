@@ -1,0 +1,58 @@
+# Perfil VPN mockado (e2e gated): servidor WireGuard REAL e local numa rede
+# paralela efemera de teste. Endpoint so dentro do Docker (sem porta no host),
+# chaves efemeras por run geradas pela lane (scripts/wg-mock-gen.py) e
+# montadas read-only em WG_MOCK_DIR; o conf do peer chega ao gluetun pelo
+# input VPN_CONF (ramo custom do ensure copia p/ vpn/warp.conf).
+#
+# Este overlay entra no fileset pelo mecanismo generico EXTRA_COMPOSE_FILES
+# do engine (declarado pela lane so no modo mock; inserido antes do
+# nginx-conf, arquivo exigido no clone do workspace). O profile real nem
+# referencia este arquivo: com mock desligado o caminho WARP fica intocado.
+services:
+  wg-mock:
+    image: nervature/wg-mock:local
+    container_name: ${NAME_PREFIX:-}wg-mock
+    restart: "no"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.rp_filter: "0"
+    volumes:
+      - ${WG_MOCK_DIR:?WG_MOCK_DIR e obrigatorio no perfil mock}:/mock:ro
+    networks:
+      wgmock_net:
+        ipv4_address: 10.255.255.2
+    healthcheck:
+      # Pronto = interface no ar; handshake do peer e' sonda de aceite separada.
+      test: ["CMD-SHELL", "test -f /tmp/wg-mock-ready && wg show wg0 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # Gluetun dual-homed com a paralela como gateway primario: o trafego do
+  # socket WG nao pode ser capturado pelo AllowedIPs 0.0.0.0/0 do tunel.
+  # Mecanismo medido: com este overlay na base do profile, um !override de
+  # ordem renderiza [media_net, wgmock_net] (o engine anexa o gluetun depois),
+  # entao a prioridade e' declarada por gw_priority no attach — deterministico
+  # independente da ordem mergeada. Fallback nomeado se a rota nao assentar:
+  # AllowedIPs do peer sem o /24 de transporte (ver report, desenho §1).
+  vpn:
+    networks:
+      wgmock_net:
+        gw_priority: 100
+    depends_on:
+      wg-mock:
+        condition: service_healthy
+
+networks:
+  # Efemera pelo ciclo de vida do compose (<projeto>_wgmock_net): criar/tirar
+  # junto com a stack provisionada, sem residuo.
+  wgmock_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.255.255.0/24

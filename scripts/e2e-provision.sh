@@ -85,6 +85,12 @@
 #                            sembra o vpn/warp.conf com o arquivo dado e pula o
 #                            registo WARP real (idempotente). Path inexistente
 #                            falha nomeadamente antes de qualquer render.
+#   E2E_VPN_MOCK=1           modo gated: gera chaves WireGuard efemeras do
+#                            perfil mockado (scripts/wg-mock-gen.py no temp,
+#                            0700/0600, segredo nunca em log) e declara
+#                            VPN_MOCK/VPN_CONF/WG_MOCK_DIR no disparo; o diretorio
+#                            de chaves e' destruido com assercao no teardown.
+#                            Default 0: caminho WARP real intocado.
 #   E2E_PROVISION_SIMULATE_MISSING=<path-relativo>
 #                            remove o artefato da copia depois dos renders —
 #                            a costura do RED nomeado (teste de contrato).
@@ -254,6 +260,10 @@ fi
 # ENGINE (setup-apply do hub) em vez do up local; exige a cena do mesmo run.
 E2E_PROVISIONER="${E2E_PROVISIONER:-0}"
 case "$E2E_PROVISIONER" in 0|1) ;; *) echo "RECUSADO: E2E_PROVISIONER='$E2E_PROVISIONER' (use 0 ou 1)" >&2; exit 2 ;; esac
+# E2E_DOWNLOAD_SCENE=0: gate-only no modo gated (provisiona, normaliza, afirma
+# a saude via nginx e derruba SEM invocar o driver da cena). Default 1.
+E2E_DOWNLOAD_SCENE="${E2E_DOWNLOAD_SCENE:-1}"
+case "$E2E_DOWNLOAD_SCENE" in 0|1) ;; *) echo "RECUSADO: E2E_DOWNLOAD_SCENE='$E2E_DOWNLOAD_SCENE' (use 0 ou 1)" >&2; exit 2 ;; esac
 E2E_PROVISIONER_TIMEOUT_SECONDS="${E2E_PROVISIONER_TIMEOUT_SECONDS:-900}"
 if [ "$E2E_PROVISIONER" = "1" ]; then
   if [ "$E2E_DOWNLOAD" != "1" ]; then
@@ -512,6 +522,28 @@ COMPOSE_ARGS=()
 
 # Teardown unico (trap e caminho normal): down --remove-orphans -v, auditoria
 # positiva/negativa de zero containers do projeto e portas alocadas livres.
+WG_MOCK_DESTROYED=""
+# Destruicao das chaves efemeras do mock com assercao: roda no teardown do
+# provisioner e no finally da limpeza (antes do rm do temp). Com E2E_KEEP=1
+# o escape preserva tudo de proposito — inclusive as chaves, por conta do operador.
+destroy_wg_mock_keys() {
+  [ "${E2E_VPN_MOCK:-0}" = "1" ] || return 0
+  [ -n "${WG_MOCK_DIR_LANE:-}" ] || return 0
+  [ "$WG_MOCK_DESTROYED" = "1" ] && return 0
+  if [ ! -e "$WG_MOCK_DIR_LANE" ]; then
+    ok "teardown wg-mock: diretorio de chaves ja ausente ($WG_MOCK_DIR_LANE)"
+    WG_MOCK_DESTROYED=1
+    return 0
+  fi
+  rm -rf "$WG_MOCK_DIR_LANE" 2>/dev/null || true
+  if [ ! -e "$WG_MOCK_DIR_LANE" ]; then
+    ok "teardown wg-mock: chaves efemeras destruidas ($WG_MOCK_DIR_LANE removido)"
+    WG_MOCK_DESTROYED=1
+  else
+    fail "teardown wg-mock: diretorio de chaves ainda existe: $WG_MOCK_DIR_LANE"
+  fi
+}
+
 # E2E_KEEP=1 escapa explicitamente o teardown (nao derruba nada e preserva o
 # temp), logando o comando de down manual — inspecao fica por conta do operador.
 teardown_project() {
@@ -539,6 +571,7 @@ teardown_project() {
       [ -f "$PROV_WS/$_f" ] && cp "$PROV_WS/$_f" "$RUN_DIR/$_f" 2>/dev/null || true
     done
     unset _f
+    destroy_wg_mock_keys || true
     docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${PROJECT}_media_net" >/dev/null 2>&1 || true
     rm -rf "$PROV_WS" 2>/dev/null || true
@@ -555,6 +588,20 @@ teardown_project() {
   else
     fail "teardown: docker compose down -v --remove-orphans falhou (log: $RUN_DIR/teardown.log)"
     [ -s "$RUN_DIR/teardown.log" ] && tail -20 "$RUN_DIR/teardown.log" >&2
+  fi
+  # Rede paralela do mock: o compose down local ja a remove quando ela esta'
+  # no fileset; no gated a remocao e' manual por nome (a lane so removia a
+  # media_net — gap das G1-G3). Guardada pelo interruptor: com mock desligado
+  # o caminho real nem cita a rede.
+  if [ "${E2E_VPN_MOCK:-0}" = "1" ]; then
+    docker network rm "${PROJECT}_wgmock_net" >/dev/null 2>&1 || true
+    _wgnet_left=$(docker network ls --filter "name=${PROJECT}_wgmock_net" -q 2>/dev/null | wc -l)
+    if [ "${_wgnet_left:-0}" = "0" ]; then
+      ok "teardown wg-mock: rede ${PROJECT}_wgmock_net ausente (zero)"
+    else
+      fail "teardown wg-mock: rede ${PROJECT}_wgmock_net ainda existe"
+    fi
+    unset _wgnet_left
   fi
   _vols=$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null || true)
   [ -n "$_vols" ] && printf '%s\n' "$_vols" | xargs -r docker volume rm >/dev/null 2>&1 || true
@@ -598,6 +645,7 @@ cleanup() {
   if [ "$E2E_PROVISION_KEEP" = "1" ] || [ "$E2E_KEEP" = "1" ]; then
     log "  E2E_KEEP/E2E_PROVISION_KEEP ativo — temp preservado para inspecao: $RUN_DIR"
   elif [ -n "$RUN_DIR" ] && [ -d "$RUN_DIR" ]; then
+    destroy_wg_mock_keys || true
     case "$RUN_DIR" in
       "$TMP_PARENT"/pe2e-*) rm -rf "$RUN_DIR" ;;
       *) log "  !! recusa apagar $RUN_DIR (fora de $TMP_PARENT/pe2e-*)" ;;
@@ -612,6 +660,7 @@ RUN_DIR=$(mktemp -d "${TMP_PARENT}/pe2e-run.XXXXXX") || { echo "FAIL - mktemp em
 STACK_DIR="$RUN_DIR/stack"
 MEDIA_DIR_LANE="$RUN_DIR/media"
 DOWNLOAD_DIR_LANE="$RUN_DIR/downloads"
+WG_MOCK_DIR_LANE="$RUN_DIR/wg-mock"
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
@@ -1274,26 +1323,58 @@ wait_docker_health() { # <service> <label>
   return 1
 }
 
-# Normalizacao deterministica do nginx (diagnostico runs 44/47 + lane):
-# a primeira instancia nasce muda nas duas variantes; restart unico apos o
-# anideck interno healthy cura na hora. O probe interno (loopback/exec) e'
-# precondicao FORA da assercao; a assercao nomeada e' o gate de saude via
-# nginx que roda em seguida, uma vez, sem loop de retry da normalizacao.
-normalize_nginx() {
+# Normalizacao v2 (diagnostico profundo runs 44-50 + samplers D1-D5): a quebra
+# correlaciona com (re)criacao precoce de endpoint na rede efemera; o restart
+# que curou foi o do ANIDECK apos o assentamento. Desenho: esperar vpn healthy
+# (se existir; ausente = satisfeito nomeado) + anideck healthy por probe interno
+# E IP do anideck identico em duas sondas separadas por >=10s, tudo dentro do
+# teto HEALTH_TIMEOUT; entao UM restart do anideck, nova espera do healthy
+# interno, e o gate de saude via nginx uma vez. Sem assentamento no teto, o
+# restart executa assim mesmo uma vez e o gate afirma (FAIL nomeado se nao
+# abrir) — sem loop, sem bypass, sem relaxar o 200.
+normalize_stack_endpoint() {
   [ "$E2E_FLAVOR" = "anideck" ] || return 0
-  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe=""
+  local _deadline=$(( $(date +%s) + HEALTH_TIMEOUT )) _probe="" _vpn="" _ip1="" _ip2="" _stable=0 _hc=""
+  while [ "$(date +%s)" -lt "$_deadline" ]; do
+    _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
+    if docker inspect -f '{{.Name}}' "${PROJECT}-vpn" >/dev/null 2>&1; then
+      _hc=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}nohc{{end}}' "${PROJECT}-vpn" 2>/dev/null || echo "?")
+      _vpn="$_hc"
+    else
+      _vpn="ausente"
+    fi
+    _ip2=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "${PROJECT}-anideck" 2>/dev/null | tr -d ' \n')
+    if [ "$_probe" = "ok" ] && { [ "$_vpn" = "healthy" ] || [ "$_vpn" = "ausente" ]; }; then
+      if [ -n "$_ip1" ] && [ "$_ip2" = "$_ip1" ]; then _stable=1; break; fi
+      _ip1="$_ip2"
+    else
+      _ip1=""
+    fi
+    sleep 10
+  done
+  log "  normalizacao: assentamento vpn=${_vpn} anideck_probe=${_probe:-nao-ok} ip_estavel=${_stable} ip=${_ip2:-?}"
+  if docker restart "${PROJECT}-anideck" >/dev/null 2>&1; then
+    log "  normalizacao: restart unico do anideck aplicado apos o assentamento"
+  else
+    log "  normalizacao: restart do anideck nao confirmou; o gate de saude via nginx afirma em seguida"
+  fi
+  _probe=""
   while [ "$(date +%s)" -lt "$_deadline" ]; do
     _probe=$(docker exec "${PROJECT}-anideck" node -e 'fetch("http://127.0.0.1:8481/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' 2>/dev/null && echo ok || true)
     [ "$_probe" = "ok" ] && break
     sleep 2
   done
-  log "  normalizacao nginx: probe interno do anideck=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
-  if docker restart "${PROJECT}-nginx" >/dev/null 2>&1; then
-    log "  normalizacao nginx: restart unico de ${PROJECT}-nginx aplicado antes do gate de saude"
-  else
-    log "  normalizacao nginx: restart de ${PROJECT}-nginx nao confirmou; o gate de saude via nginx afirma em seguida"
-  fi
-  unset _deadline _probe
+  log "  normalizacao: anideck pos-restart=${_probe:-nao-ok} (precondicao, fora da assercao de saude)"
+  unset _deadline _probe _vpn _ip1 _ip2 _stable _hc
+}
+
+# E2E_VPN_MOCK=1 (gated): gera as chaves efemeras do perfil mockado no temp
+# (dir 0700, arquivos 0600, so prefixo de chave publica no log) e expoe o
+# diretorio p/ os inputs do disparo. Falha aqui aborta antes de disparar.
+wg_mock_prepare() {
+  python3 "$ROOT/scripts/wg-mock-gen.py" --dir "$WG_MOCK_DIR_LANE" \
+    || { fail "DL-00 wg-mock: geracao das chaves efemeras falhou (openssl/scripts/wg-mock-gen.py) — disparo abortado sem mock"; return 1; }
+  ok "DL-00 wg-mock: chaves efemeras geradas no temp (segredo fora do log; destruidas no teardown)"
 }
 
 # Modo provisioner (E2E_PROVISIONER=1): dispara o setup-apply EFEMERO no
@@ -1302,8 +1383,12 @@ normalize_nginx() {
 # gate, driver com RUN_DIR=workspace, teardown explicito). Token so' no
 # header, lido do arquivo do operador — nunca em URL/log/argumento visivel.
 prov_trigger_and_poll() {
-  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st=""
-  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" \
+  local _payload="$RUN_DIR/prov-payload.json" _resp="$RUN_DIR/prov-trigger.json" _tok="" _deadline=0 _st="" _mock_arg=""
+  if [ "${E2E_VPN_MOCK:-0}" = "1" ]; then
+    wg_mock_prepare || return 1
+    _mock_arg="$WG_MOCK_DIR_LANE"
+  fi
+  python3 -c 'import json,sys; cfg=open(sys.argv[1]).read(); inp={"MEDIA_DIR":sys.argv[2],"STACK":"anideck","PLAYER":"0"}; inp.update({"ANIME_IMAGE":sys.argv[4]} if len(sys.argv)>4 and sys.argv[4] else {}); inp.update({"VPN_MOCK":"1","VPN_CONF":sys.argv[5]+"/peer.conf","WG_MOCK_DIR":sys.argv[5],"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"} if len(sys.argv)>5 and sys.argv[5] else {}); json.dump({"namespace":"media-stack","config":cfg,"pipeline":"setup-apply","input":{"inputs":inp}}, open(sys.argv[3],"w"))' "${E2E_PROVISION_MANIFEST:-$ROOT/nerv.json}" "$MEDIA_DIR_LANE" "$_payload" "${E2E_ANIME_IMAGE:-}" "$_mock_arg" \
     || { fail "DL-00 provisioner: nao montei o payload do disparo (python3/nerv.json)"; return 1; }
   _tok=$(cat "${NERV_TOKEN_FILE:-$HOME/.config/event-hub/mesh-token}" 2>/dev/null || true)
   if [ -z "$_tok" ]; then
@@ -1448,7 +1533,7 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   fi
 
   if [ "$_up_ok" = "1" ]; then
-    normalize_nginx || true
+    normalize_stack_endpoint || true
     if [ "$E2E_PROVISIONER" = "1" ]; then
       wait_nginx_port || true
       wait_http_code anideck "raiz via nginx" anime.localhost / 200 || true
@@ -1478,7 +1563,9 @@ if [ "$E2E_REAL_UP" = "1" ]; then
   # checks/fails da linha RESULTADO final do driver (nunca as linhas humanas)
   # e confere nomeado o dl-result.json da cena (existe e parseia).
   if [ "$E2E_DOWNLOAD" = "1" ]; then
-    if [ "$FAILS" = "0" ]; then
+    if [ "$E2E_DOWNLOAD_SCENE" = "0" ]; then
+      step "E2E_DOWNLOAD_SCENE=0: gate-only — cena nao invocada (provisionamento, normalizacao, gate e teardown ja afirmados acima)"
+    elif [ "$FAILS" = "0" ]; then
       step "E2E_DOWNLOAD=1: driver da cena scripts/e2e-download-scene.mjs"
       _dl_out="$RUN_DIR/dl-scene.out"
       _dl_rundir="$RUN_DIR"

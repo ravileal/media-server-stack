@@ -694,6 +694,53 @@ próxima passada — nenhuma correção silenciosa feita aqui.
   Verificação: `node --check` + `bash -n` OK, stub 18/0, suíte 231/0.
   A rerun completa segue gated no pouso do fix do builder do engine.
 
+## Diagnóstico profundo DL-13/502 — matriz parcial (parada antes da correção)
+
+Parcial imediata ao manager (id 317) após cobrança; stack efêmera de
+diagnóstico (`media-stack-2`, sampler2) usada para as probes restantes e
+derrubada com prova de zero do meu projeto. Hub dual de diagnóstico segue
+de pé na 18097 para a próxima rodada.
+
+**H1 — cache DNS/resolver: refutada como causa primária no sampler2.**
+Na janela quebrada (16:28:27Z, anideck healthy desde 16:28:20Z), o
+`getent hosts anideck` no nginx resolvia o IP **corrente** (172.16.0.2),
+o `/dev/tcp` por nome **e por IP** davam `Connection refused`, o log de
+erro do nginx mostrava `connect() failed (111)` para o upstream naquele
+mesmo IP, e até o curl do host direto ao IP do anideck falhava (000) —
+enquanto o loopback dentro do anideck respondia 200, o socket estava em
+`0.0.0.0:8481` LISTEN (`/proc/net/tcp`) e a conexão pela própria eth0 do
+anideck (`172.16.0.2:8481` de dentro) dava CONNECT_OK. Nem resolução,
+nem bind: recusa de conexão entre netns vizinhos com o serviço ouvindo.
+O nginx do sampler2 nasceu **depois** do anideck healthy (recreate em
+16:28:26.99 vs start 16:28:20.28) e ainda assim recusou por ≥34s de
+janela amostrada (502 até 16:29:01).
+
+**H2 — sequência: o que falta medir.** Instante exato de healthy do vpn
+vs recreate/restart nas runs quebradas 44/47/50 (não registrados na
+janela); estabilidade de IP entre duas sondas separadas antes do
+recreate (no sampler2 o IP nunca mudou, mas o recreate foi ~6s após o
+start — possivelmente antes de a programação do endpoint entre netns
+vizinhos assentar). Hipótese viva após o sampler2: corrida de
+programação de endpoint/docker-proxy na criação/recriação da rede
+efêmera. Sintoma correlato medido: `docker exec` no nginx **pendura** na
+janela quebrada (observado nas runs 45 e no sampler2 — a sessão de probes
+travou e foi encerrada por mim).
+
+Matriz de runs (só o registrado): run 44 — 1ª instância empty-reply
+36×/176s sem request no log; runs 45/46 — segundo passe recriou o nginx
+e curou (200s); run 47 — 1ª instância 000×6/30s com DNS já certo, restart
+manual → 200 imediato; dual verde — recreate do engine + restart da lane
+→ 200 no gate; lane VPN — 502×180s com hub/transmission 200 na mesma
+janela e a mesma instância respondendo 200 nas provas minutos depois
+(starts 06:37:06Z/06:37:11Z); run 50 na 8097 — recreate + restart e 502
+por 180s; sampler1 — recreate ~t+11s curou (000 em t+5/t+10, 200 em
+t+15; IPs estáveis); sampler2 — IPs estáveis a janela inteira,
+vpn/anideck healthy em ≤7s, recusas persistindo ≥34s pós-recreate.
+Nenhuma correção codada nesta parada; desenho H2 (esperar vpn+app
+healthy e IP estável entre duas sondas antes do recreate único) é o
+candidato a testar na próxima subida efêmera, com a decisão de dono
+(manager→operador) se a causa apontar a sequência do act do engine.
+
 ## Frente DL-13 no AniDeck — fix commitado e imagem e2e (rerun gated)
 
 Dono único desta frente (operador, id 247/214), worktree
@@ -856,6 +903,917 @@ da fila sejam observáveis pelo `waitForDelivery`? Evidência (leitura):
   `/flow` segue no código para a próxima rodada, sem subscription criada
   por fora e sem aceitar timeout como verde.
 
+## Diagnóstico profundo DL-13/502 — matriz de subidas, hipóteses e desenho (parada p/ aprovação)
+
+Método desta passada: só medir. Sampler instrumentado (log em
+`/var/tmp/pe2e-prov2-evidence/diag-sampler{1,2}.log` +
+`diag-sampler3/4/5.log`) com timestamps `StartedAt`/health/IP por
+container, curls do host e probes com timeout curto dentro do nginx
+(`getent`, `/dev/tcp` por nome e por IP, log de erro) e do host ao IP do
+anideck. Piloto das subidas (só o registrado):
+
+| subida | vpn healthy | anideck | recreate/restart nginx | gate via nginx |
+|---|---|---|---|---|
+| run 44 (engine) | healthy no act | listening 8481 | — (1ª instância) | empty-reply 36×/176s, zero requests no log |
+| runs 45/46 (engine, fail VPN) | unhealthy final | healthy | recriado no 2º passe | 200 nas provas pós-recreate |
+| run 47 (engine) | healthy | healthy | restart manual ~+30s | 000×6/30s → 200 imediato pós-restart |
+| dual verde (aceite) | healthy | healthy | recreate engine + restart lane | 200 no gate |
+| lane VPN (local) | healthy | healthy | — (1ª instância) | 502×180s; mesma instância 200 nas provas minutos depois |
+| run 50 (8097) | healthy | healthy | recreate engine + restart lane | 502×180s |
+| sampler1 (D1) | healthy ≤10s | healthy t+10s | recreate ~t+11s | 000 t+5/t+10 → 200 t+15 |
+| sampler2 (D2) | healthy ≤10s | healthy t+10s | recreate 16:28:26.99 | 502 ≥34s amostrados pós-recreate |
+| D3 (diag run 3) | starting→unhealthy ~100s | healthy t+10s | recreates +136s em diante | 200 desde t+5 (nunca quebrou) |
+| D4 (diag run 4) | healthy t+15s | healthy t+10s | recreate 17:34:16.6 | **200 em t+10 → recusado após o recreate** por ≥2min; restart do nginx +140s não curou; **restart do anideck curou na hora** |
+| D5 (diag run 5) | nunca healthy (unhealthy ~100s) | healthy t+10s | recreates +136s em diante | 200 em toda amostra fora dos recreates |
+
+**H1 (cache DNS) — refutada como primária** pelo sampler2/D4: na janela
+quebrada o `getent` resolvia o IP corrente, o log de erro do nginx mostra
+`connect() failed (111)` para esse IP, `/dev/tcp` por nome **e por IP**
+recusaram, e o curl do host ao IP do anideck respondia **200** na mesma
+amostra — a recusa é só entre os vizinhos nginx↔anideck. O socket do
+anideck está em `0.0.0.0:8481` LISTEN e aceita pela própria eth0
+(self-connect OK) e por loopback; bind e resolução estão fora.
+
+**H2 (sequência) — o padrão que emerge:** a quebra correlaciona com
+(re)criação de endpoint **cedo demais** após a subida: na D4 o par
+funcionava (200 em t+10) e quebrou exatamente no recreate do nginx em
+~+15s, persistindo por minutos; recreates tardios (D3/D5, ≥+136s) foram
+inofensivos; na lane o par se curou sozinho em ~100s. Leitura honesta:
+corrida de programação do endpoint entre containers da rede efêmera na
+criação/recriação, que assenta com o tempo; o restart que cura é o do
+**anideck** (lado do endpoint quebrado), não o do nginx (D4: restart do
+nginx em +140s não curou; restart do anideck curou no ato).
+
+**Desenho proposto (aguardando aprovação, sem código ainda):**
+normalização v2 na lane, nos dois caminhos — esperar vpn healthy +
+anideck healthy (probe interno) **e IP do anideck idêntico em duas sondas
+separadas por ≥10s** (teto nomeado); então restart único **do anideck**,
+esperar healthy de novo por probe interno, e o gate de saúde via nginx
+uma vez. Se as condições de assentamento não vierem no teto, o passo
+ainda executa uma vez e o gate afirma (FAIL nomeado se não abrir) — sem
+loop, sem bypass, sem relaxar o 200. O recreate do engine no act vira
+evento precedente inofensivo; nenhum toque no nervature seria necessário
+neste desenho. Alternativa de dono engine (mesma espera dentro do act)
+fica registrada para o manager decidir.
+
+## Garantia pós-normalização v2 — parada nomeada na A2 (2026-12-15)
+
+Normalização v2 implementada na lane (`normalize_stack_endpoint`:
+assentamento vpn healthy + anideck healthy por probe interno + IP estável
+entre duas sondas ≥10s, restart único do **anideck**, healthy de novo,
+gate nginx uma vez; sem assentamento no teto o restart executa assim mesmo
+e o gate afirma). Stub com sequências sintéticas provou a espera (vpn
+starting→healthy), o restart único e o gate uma vez; suíte completa
+**234 checks, 0 failed**; commit `7efcc36` (lane + teste, sem push).
+
+| subida | run | assentamento | gate nginx | cena/teardown |
+|---|---|---|---|---|
+| A1 (dual) | 6 | vpn=healthy, probe ok, ip_estavel=1 (172.16.0.4), restart único aplicado | 200 uma vez | jornada verde completa: driver 17/0, lane 64/0, DL-13 `queued>published>downloading>importing>imported`; teardown provado |
+| A2 (dual) | 7 | **não alcançou** — engine `failed` no act (3/4): `container media-stack-7-vpn is unhealthy` (dependency failed) | — | cena não executada (checks 45, failed=2); stack derrubada com prova de zero |
+
+Causa da A2 (só o registrado): o healthcheck interno do gluetun falhou
+repetidamente com `lookup github.com/cloudflare.com: i/o timeout` apesar
+de `wireguard setup is complete`, reiniciando a VPN até o act desistir —
+falha de DNS externo da VPN, **antes** de qualquer normalização da lane.
+Evidência preservada: `accA2-run7.json`, `accA2-vpn.log`,
+`accA2-nginx.log` em `/var/tmp/pe2e-prov2-evidence/`; log da lane em
+`/var/tmp/pe2e-accA2-lane.log`.
+
+**PARADA NOMEADA (desenho aprovado): garantia interrompida.** A A2 falhou,
+então a sequência de três consecutivas não se completa: a A3 e o
+provisionamento na 8097 **não** foram lançados por conta própria. Estado
+ao parar: zero efêmeros meus no docker (containers/rede/workspace da
+run 7 removidos e provados), hub dual de diagnóstico saudável na 18097 e
+produção 8097 saudável, disco acima do piso (12.423.608 KiB livres).
+Alternativa de dono engine segue registrada como escalação se o manager
+decidir endurecer a espera dentro do act; a falha da A2 é da camada VPN
+do act, não da normalização nem do gate.
+
+### Repetição única da A2 autorizada (msg 325) — mesmo padrão, sequência parada
+
+Pré-check: disco 12.410.340 KiB livres (acima do piso 11.010.048 KiB),
+hub dual 18097 e produção 8097 saudáveis, zero efêmeros próprios, imagem
+`anideck-api:e2e-dl13-1977e0b` presente (`65ffcb00`). Disparada exatamente
+uma repetição no mesmo escopo (hub dual já no ar, sem build, sem restart
+manual além da normalização v2) e capturados `.env` da nova run
+(`PLAYER=0`, `PLAYER_ENABLED=0` no container) com disco em 12.409.136 /
+12.406.112 KiB nos checkpoints intermediários.
+
+Resultado (run 8): engine `failed` de novo no act (3/4) com
+`container media-stack-8-vpn is unhealthy` — **antes** da normalização.
+O log do vpn preservado (`accA2R-vpn.log`) repete o padrão da A2 original:
+`wireguard setup complete` seguido de healthcheck com
+`lookup github.com/cloudflare.com: i/o timeout` repetido (amostras
+18:18:00Z/18:18:07Z/18:18:14Z; vpn `StartedAt 2026-12-15T18:14:16Z`,
+unhealthy), reiniciando a VPN até o act desistir. Cena não executada
+(lane checks=45, failed=2). Disco ao fim: 12.404.760 KiB, depois
+12.407.048 KiB pós-teardown — nunca abaixo do piso.
+
+Conforme o desenho da msg 325: **sequência parada** — a terceira subida
+dual e o provisionamento na 8097 **não** foram lançados. Run 8 derrubada
+com prova de zero (containers/rede/workspace removidos), zero efêmeros
+meus no docker, dual 18097 e produção 8097 saudáveis. Evidência completa
+da repetição: `accA2R-run8.json`, `accA2R-vpn.log`, `accA2R-nginx.log`,
+`accA2R-run.env` em `/var/tmp/pe2e-prov2-evidence/`; lane em
+`/var/tmp/pe2e-accA2R-lane.log`. A frente de endurecimento no engine
+(espera nomeada pelo vpn healthy no act e/ou re-registro + restart do vpn
+quando o healthcheck falhar por DNS, sem loop infinito, com testes do
+módulo) é do manager com o executor-1; a contagem das três consecutivas
+recomeça do zero após esse pouso.
+
+### Rebuild dual pós-endurecimento (msg 337) — parada nomeada no pre-check de disco, sem build
+
+Pré-check registrado: livre **12.393.896 KiB** (18:47:49Z) →
+12.392.588 KiB (18:49:55Z), margem sobre o piso duro de 11.010.048 KiB de
+**1.382.540 KiB (~1,32 GiB)**; `docker system df`: Build Cache **0B**,
+imagens 15,89GB (reclaimable 5,315GB — **não** pruneadas, conforme a
+ordem). Worktree `nervature-vpn-harden` conferida em HEAD `b727cf7`
+("wait for vpn healthy before full stack up", sobre `971029d`), leitura
+apenas; Dockerfile conferido: builder `rust:1-slim` + `cargo build
+--release`, runtime `debian:trixie-slim`.
+
+Estimativa do rebuild a frio (componentes medidos, sem build executado):
+
+- **Base `rust:1-slim` ausente localmente** (pull obrigatório):
+  manifesto amd64 = 329,3MB comprimido; razão disco/comprimido medida na
+  imagem nervature presente (217MB disco / 55,8MB comprimido ≈ 3,9×) →
+  **~1,28GB em disco só o pull da base** — praticamente a margem inteira.
+- **Registry do cargo no builder**: 1,2GB medidos no host para o mesmo
+  conjunto de dependências (build anterior baixou 272 crates; etapa
+  `cargo build --release` de 153,4s no log `pe2e-dual-build.log`).
+- **Artefatos `target/release` na camada do builder**: alvo debug do host
+  mede 3,8GB; release conservadoramente **≥1GB**.
+
+Projeção total ≥ ~3,4GB (e ≥1,86GB mesmo com razão 2× só para a base,
+sem contar o target) contra margem de 1,38GB: **não prova terminar
+estritamente acima de 11.010.048 KiB**. Pela regra da msg 337, **não
+buildei** — nenhuma imagem removida/pruneada, imagem
+`nervature:local-bootstrap-warp` atual intacta (`47e60794…` =
+manifesto `e85bd939…`), hub dual da 18097 intocado no binário
+`3597a5d7…` (processo preservado, state dir de diagnóstico intacto) e
+produção 8097 saudável no mesmo binário. A contagem das três consecutivas
+segue **não iniciada**; destrava com decisão sobre o disco (liberar
+espaço por outra frente ou autorizar consumir a margem), não com
+improviso meu.
+
+### Rebuild autorizado com piso rebaixado só p/ este build (msg 346) — build+dual OK, garantia parada na B1
+
+Rebaixamento nomeado do operador: piso de **8.388.608 KiB só para este
+rebuild** (o de 12GiB volta a valer para builds futuros); nenhum prune de
+imagens nesta etapa. Pré-check: livre 12.390.812 KiB, Build Cache 0B.
+
+**Build executado e medido:** `docker build -t nervature:local-bootstrap-warp .`
+na worktree `nervature-vpn-harden` @ `b727cf7`, monitorado a cada 20s —
+mínimo durante o build **11.194.140 KiB** (nunca cruzou nem o piso
+rebaixado), fim 18:54:25Z com RC=0 e livre 11.183.244 KiB. Consumo real
+**1.207.568 KiB (~1,15GiB)**, bem abaixo da projeção conservadora de
+~3,4GB do incidente id 341 (base+registry+target contavam sobreposições
+de camada/cache). Novo digest da tag:
+**`sha256:7324b92d74cf73bdc9c89ab6a0b2cfe07d66674504ec4b3c98c30ebde34306de`**;
+Build Cache pós-build 2,48GB.
+
+**Hub dual novo provado:** binário extraído da imagem rebuildada
+(`64c05fda…`), processo antigo da 18097 encerrado com graça preservando o
+state dir de diagnóstico (`/var/tmp/dualhub-diag-14157`, binário anterior
+guardado como `nervature-bin.prev-3597a5d7`), relançado com os mesmos
+args/state/token/ porta; `/health` 200 e
+`sha256(/proc/<pid>/exe) == 64c05fda… == binário extraído`.
+
+**Garantia — B1 (run 9) FALHOU; sequência parada, sem B2/B3 nem 8097:**
+a lane disparou a run 9 às 18:54:55Z (`.env` com `PLAYER=0`, imagem e2e;
+vpn `StartedAt 18:54:59Z` ip 172.16.0.2) e o poll da lane estourou o teto
+de 900s com a run ainda **`running`** no engine — a espera endurecida do
+act pelo vpn healthy não concluiu porque a VPN nunca ficou healthy na
+janela: o log completo preservado (`hB1-vpn-full.log`, 258 menções a
+`i/o timeout`) repete o padrão das A2 — healthcheck do gluetun com
+`lookup github.com/cloudflare.com: i/o timeout` desde 18:55:17Z, vpn
+unhealthy, e **só o container da VPN subiu** (anideck/nginx/hub nunca
+iniciaram). Normalização v2 e gate nem foram alcançados; cena não
+executada (lane 45 checks, 2 failed). Teardown da run 9 provado
+(containers/rede/workspace removidos, zero dos meus projetos no docker);
+o registro da run 9 seguia `running` no hub dual ao fim — resíduo de
+estado do engine, não de container. df final 11.171.124 KiB, acima de
+todos os pisos envolvidos. Evidência: `hB1-run9.json`, `hB1-vpn.log`,
+`hB1-vpn-full.log`, `hB1-vpn-inspect.txt`, `hB1-run.env` em
+`/var/tmp/pe2e-prov2-evidence/`; lane em `/var/tmp/pe2e-hB1-lane.log`;
+build em `/var/tmp/pe2e-harden-build.log`. A etapa 4 (8097 + cena)
+**não** foi lançada. Leitura honesta: o endurecimento trocou o desfecho
+"failed rápido no act" por "running além do teto da lane" diante da
+mesma VPN que nunca assenta — a causa-raiz segue na camada DNS/VPN do
+act, agora também com a pergunta aberta de o teto interno da espera
+superar os 900s do poll da lane.
+
+## Desenho do perfil VPN mockado — só desenho, zero código (msg 350)
+
+Direção aprovada: servidor WireGuard **real e local** numa rede paralela
+efêmera de teste (endpoint só dentro do Docker, sem porta no host), peer
+com chaves efêmeras por run, `warp.conf` sintético injetado no gluetun
+pela seam `WIREGUARD_CONF_SECRETFILE`, servidor com NAT de saída para a
+internet do host. Relação com o diagnóstico em curso: o mock **não**
+substitui concluir a matriz da run 50/B1 — ele remove a dependência
+externa da garantia **depois** que o fix de sequência estiver provado; a
+sequência de legitimação do gate continua a da msg 321.
+
+### 1. Topologia atual (medida) e rede paralela proposta
+
+Atual, arquivo:linha: o serviço `vpn` é o gluetun
+(`docker-compose.vpn-gluetun.yml:13`, imagem `qmcgaw/gluetun:latest`),
+monta `./vpn` só-leitura (:21) e lê a credencial de
+`WIREGUARD_CONF_SECRETFILE=${VPN_CONF_FILE:-/vpn/warp.conf}` (:28) —
+nunca env. Ele está **só** na `media_net` (:22-23, bridge com subnet
+injetada por run em `docker-compose.yml:129-138`). O `transmission`
+entra na netns dele (`docker-compose.vpn-netns.yml:11-13`,
+`network_mode: service:vpn`) e depende do healthy dele
+(`docker-compose.vpn-gluetun.yml:41-44`); `anideck`/`hub` ficam na
+`media_net` (`docker-compose.anime.yml:150-151,178-179`) e nada disso
+muda no desenho. O healthcheck do gluetun é o dele próprio
+(`docker-compose.vpn-gluetun.yml:31-37`). O conf real atual sai do
+`scripts/warp-register.py:96-107`: `[Interface]` com `Address/32`,
+`DNS = 1.1.1.1`, `MTU = 1280`; `[Peer]` com `AllowedIPs = 0.0.0.0/0, ::/0`
+e `Endpoint` já resolvido para **IP literal** (:92-93).
+
+Proposta: overlay novo `docker-compose.vpn-mock.yml` (só no fileset
+mock, §4) definindo a rede paralela `wgmock_net` (bridge,
+`10.255.255.0/24`, criada e removida pelo ciclo de vida do compose do
+provisionamento — nome `<projeto>_wgmock_net`, efêmera como a stack) e o
+serviço `wg-mock` com IP estático `10.255.255.2` nela, **sem publicar
+porta no host**. O `vpn` ganha a segunda rede com override explícito de
+ordem (`networks: !override [wgmock_net, media_net]`, o tag `!reset`
+já é usado em `docker-compose.vpn-netns.yml:13`): a `wgmock_net` como
+primária faz o default gateway do gluetun ser o da rede do endpoint —
+detalhe de fidelidade abaixo. O túnel em si usa outra sub-rede interna
+`10.255.254.1/24` (servidor) / `10.255.254.2/32` (peer), separada da de
+transporte.
+
+**O ponto de fidelidade crítico é a rota do endpoint.** Com
+`AllowedIPs = 0.0.0.0/0`, depois que o túnel sobe o tráfego do socket
+WireGuard não pode entrar no túnel (loop). O gluetun real resolve isso
+para o endpoint público da Cloudflare; com endpoint privado no
+`wgmock_net`, a rota conectada `/24` existe na iface paralela antes do
+túnel subir (as duas ifaces sobem na criação do container), mas a
+programação de rota do gluetun (gateway primário) precisa apontar para a
+rede certa — daí o override de ordem acima. Isso se **prova**, não se
+assume: na primeira subida mock, sondas dentro do gluetun (`ip route
+get 10.255.255.2`) e no servidor (`wg show` com handshake recente) são
+critério de aceite (§6). Fallback nomeado se a sonda mostrar a rota
+errada: expressar o `AllowedIPs` sem o `/24` do transporte (agregação de
+prefixos) em vez do `/0` puro — decisão da passada de implementação
+com essa evidência, não improviso silencioso. Para
+`anideck`/`nginx`/`hub`: **nada muda** (seguem só na `media_net`; o
+nginx continua falando com `vpn:9091` na netns compartilhada).
+
+### 2. Imagem do servidor WireGuard — custo medido, sem pull nesta etapa
+
+Livre atual 11.164.784 KiB; builds param abaixo de 11.010.048 KiB
+(margem de 154.736 KiB). Medido agora (containers efêmeros `--network
+none` sobre imagens já presentes, nenhum pull):
+
+| candidata | estado | evidência/custo |
+|---|---|---|
+| `qmcgaw/gluetun:latest` (presente, 77,8MB) | **rejeitada p/ servidor** | sem binário `wg`/`wg-quick` (mede-se `command -v` vazio; o gluetun usa wireguard-go interno) |
+| `alpine:latest` (presente, 14,1MB, 3.25.0) | sem `wg` pelada; **derivar dela** | base já no daemon: build não puxa nada |
+| `caomingjun/warp:latest` (presente, 1,48GB) | **rejeitada** | sem `wg` no PATH; tamanho sem relação com a necessidade |
+| `linuxserver/wireguard:latest` (remota) | medida, rejeitada agora | manifesto amd64: **40,7MB comprimido** (9 layers); disco estimado ~120–160MB pela razão disco/comprimido 3,0–3,9 medida na imagem nervature presente (217MB/55,8MB) — o pull hoje pousaria na/baixo do piso de build; supervisionamento s6 além do necessário |
+| `ghcr.io/wg-easy/wg-easy:latest` (remota) | medida, rejeitada | **61,0MB comprimido** (11 layers), ~190–240MB em disco estimados; UI de gerenciamento fora do escopo |
+| **derivada de `alpine:latest` + apk** (recomendada) | build futuro nomeado | APKINDEX v3.25 (main+community) medido: wireguard-tools + wg + iproute2 + iptables + dnsmasq + deps = **0,92MB de download**; instalado estimado ~4–6MB; build sobre base presente projeta **<15MB** de disco novo — cabe na margem atual com folga |
+
+Escolha: imagem derivada fina sobre o alpine já presente (wg + ip +
+iptables + dnsmasq, entrypoint próprio), construída em passada própria
+sob o checkpoint de disco. Variante de transição sem build: o mesmo
+alpine presente com `apk add` no entrypoint (custo de imagem zero,
+0,92MB/run baixados na subida) — elimina build/pull, mas reintroduz uma
+dependência externa pequena por run (CDN do Alpine); aceitável para um
+smoke de topologia, não para a garantia de três.
+
+### 3. Chaves e conf por run
+
+Geração na lane, antes do disparo, no mesmo padrão do registro real
+(`scripts/warp-register.py:34-44`: par X25519 via openssl, últimos 32
+bytes do DER; desenho propõe helper irmão `scripts/wg-mock-gen.py` na
+passada de implementação — **nada codado agora**). Por run, duas
+keypairs efêmeras (servidor e peer) num diretório temporário da lane
+(modo 0700, arquivos 0600), compondo:
+
+- conf do servidor (montado no `wg-mock` em `/mock/server.conf:ro`):
+  `[Interface] PrivateKey=<servidor>`, `Address = 10.255.254.1/24`,
+  `ListenPort = 51820`; `[Peer] PublicKey=<peer>`,
+  `AllowedIPs = 0.0.0.0/0`.
+- conf do peer (o `warp.conf` sintético, campos espelhando
+  `warp-register.py:96-107`): `[Interface] PrivateKey=<peer>`,
+  `Address = 10.255.254.2/32`, `DNS = 10.255.254.1`, `MTU = 1280`
+  (fidelidade ao caminho real, não otimização); `[Peer]`
+  `PublicKey=<servidor>`, `AllowedIPs = 0.0.0.0/0`,
+  `Endpoint = 10.255.255.2:51820` (IP literal, como o real resolve em
+  `:92-93`). Sem `::/0`: a rede de teste é IPv4-only por desenho.
+
+Segredo: nenhum log imprime chave privada — só endpoint e prefixo de
+chave **pública** (precedente `warp-register.py:109`); o ramo custom do
+engine copia bytes sem imprimir (`provision_engine.rs:2838-2848`) e fixa
+0600 (`:2864-2874`). Teardown destrói o diretório da lane e a cópia no
+workspace morre com o teardown existente; o aceite (§6) assevera os
+dois sumiços.
+
+### 4. Injeção pelo modo gated — desenho revisto com as respostas de seam do executor-1 (msg 355)
+
+Fatos do engine incorporados (respostas do executor-1, id 354, conferidas
+no código): o `ensure_vpn_warp_conf` opera sobre `vpn/warp.conf` no
+workspace (`VPN_CONF_DEFAULT`, `provision_engine.rs:69`), removendo o
+preservado regular e registrando fresco via `scripts/warp-register.py`
+(fruto do fix `14710b1`, `:2881-2928`) — um sintético montado read-only em
+path **diferente** não é sobrescrito, mas é simplesmente **ignorado**
+enquanto `VPN_CONF_FILE` não chegar ao compose (o gluetun lê o
+`/vpn/warp.conf` recém-registrado); montar o sintético exatamente sobre
+`/vpn/warp.conf` o sombrearia em runtime. E `VPN_CONF_FILE` hoje **não
+chega**: não há passthrough genérico de `EVENT_HUB_INPUT_*` para o
+`.env` gerado — o `build_anideck_env` insere só as chaves mapeadas que lê
+(ex.: `VPN_CONF` do plano em `:962`, lido só da forma bare) e a invocação
+relê o `.env` gerado.
+
+**Decisão de montagem (explícita, entre as formas): primária = forma
+declarada `VPN_CONF` custom — só ela basta; `VPN_CONF_FILE` não é
+necessário.** A lane gera o conf do peer (§3) e o declara via input
+`VPN_CONF` (caminho absoluto na lane): o ramo custom do ensure copia o
+arquivo para `vpn/warp.conf` 0600 e retorna **antes** do registro fresco
+(`:2814-2879` vs `:2881-2928`), o gluetun lê o default montado
+(`docker-compose.vpn-gluetun.yml:21,28`), nenhum registro real é pago
+numa run mockada e o comportamento do ensure é exercitado de verdade.
+Workspace novo garante destino ausente (guarda de divergência em
+`:2830-2855` não dispara); chamado no pre-up em `:3122`.
+
+Alternativas registradas e **não escolhidas**: (b) path diferente +
+`VPN_CONF_FILE` via hook de builder no `.env` (desenho mínimo nomeado
+pelo executor-1: inserir quando
+`env_value(ctx,[EVENT_HUB_INPUT_VPN_CONF_FILE, VPN_CONF_FILE])` presente,
+padrão das inserções condicionais vizinhas) — funciona para o gluetun,
+mas o ensure ainda registra um WARP real fresco antes do `up` (chamada
+externa e chave morta no workspace numa run que deveria ser
+determinística); (c) sombrear `/vpn/warp.conf` em runtime — mesmo custo
+do registro fresco pago à toa e semântica de mount sobreposta frágil.
+Se um dia o plano não puder ler `VPN_CONF` declarado, (b) é o fallback
+desenhado, com o hook acima como seam nomeada.
+
+**Fileset sem mudança no engine (resposta 3 do executor-1):** o overlay
+do consumidor entra pela **lista declarada do profile no manifesto**
+(`provision.yaml:41-45`); o engine só anexa gluetun+netns (se VPN) e
+`nginx-conf` por último (`provision_engine.rs:443-451`, via
+`resolved_compose_files` `:740-746` — o seam de produção passar
+`compose_files: Vec::new()` em `pipelines.rs:1167` só significa "derivar
+do profile"). Desenho: **profile dedicado `anideck-wgmock`** no
+`provision.yaml`, clonando os campos do `anideck` e listando
+`docker-compose.vpn-mock.yml` por último na base declarada (antes dos
+appends do engine); o profile real `anideck` fica com o fileset
+byte-idêntico ao de hoje. A seleção por run usa o input de
+profile/produto já existente (a naming exata — chave do profile vs
+valor de STACK — é ponto de conferência na implementação contra
+`Product::parse_name` em `:755`, sem seam presumida nova). Ordem
+mergeada `vpn.networks` (§1) se verifica na implementação via
+`docker compose config` renderizado asseverado em teste de contrato —
+a posição declarada vem antes do gluetun anexado, e a sondagem de rota
+do §6 é a prova final.
+
+Seleção na lane: env `E2E_VPN_MOCK=1` → gera chaves/conf, dispara com
+inputs declarados novos no `nerv.json` (precedente PLAYER
+`nerv.json:50-60`; hoje só MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/
+PLAYER/ANIME_IMAGE em `:14-68`): profile mockado, `VPN_CONF` (absoluto,
+conf do peer), `WG_MOCK_DIR` (absoluto, dir com conf do servidor).
+
+**Seams do engine restantes (executor-1, produção, só após aprovação do
+operador — nada implementado na lane além de declará-las):**
+
+- **S1 — leitura do plano:** alargar `provision_engine.rs:775` de
+  `["VPN_CONF"]` para `["EVENT_HUB_INPUT_VPN_CONF", "VPN_CONF"]`
+  (espelho do PLAYER em `:882`), porque o seam injeta input declarado só
+  como `EVENT_HUB_INPUT_*` (`pipelines.rs:40`) e os inserts bare
+  canônicos são só MEDIA_DIR/PRODUCT/LAN_DOMAIN/… (`pipelines.rs:1109-1131`).
+  Sem S1, o gated cairia no registro real mesmo com o input declarado.
+- **S2 — `.env` do bind do servidor:** inserir `WG_MOCK_DIR` no `.env`
+  gerado quando `EVENT_HUB_INPUT_WG_MOCK_DIR` estiver presente no mesmo
+  gesto/padrão das inserções condicionais vizinhas (perto de `:962`;
+  padrão PLAYER `:882-886`), para o compose interpolar
+  `${WG_MOCK_DIR}:/mock:ro`. A imagem do mock vai hardcoded no overlay
+  (tag da derivada do §2), sem input novo.
+
+O caminho real WARP fica byte-idêntico com mock desligado (profile,
+fileset e ensure default intocados). Alternativa rejeitada: o
+entrypoint do mock gerar as keypairs e escrever o conf no `./vpn`
+compartilhado — corrida com a subida simultânea do gluetun e exigiria
+ramo novo no engine para pular o registro.
+
+### 5. NAT/DNS do mock e o que o healthcheck prova
+
+O `wg-mock` sobe a interface `wg0`, liga `ip_forward`, instala NAT
+(`MASQUERADE` de `wg0` para a egress da bridge `wgmock_net`, que sem
+`internal: true` entrega a internet do host via NAT do Docker) e regras
+de FORWARD nos dois sentidos. DNS do túnel é local: dnsmasq na imagem
+derivada escutando no IP do servidor no túnel (`10.255.254.1:53`),
+encaminhando ao 1.1.1.1 pela própria saída NAT; nomes de serviço da
+`media_net` seguem pelo DNS embutido do Docker, intocados. O
+healthcheck do gluetun (`/gluetun-entrypoint healthcheck`,
+`docker-compose.vpn-gluetun.yml:33`) continua tentando o mesmo destino
+de sempre (github/cloudflare) — agora resolvido pelo dnsmasq local,
+discado pelo túnel e egressado pelo NAT do mock: prova handshake,
+`AllowedIPs`, NAT e DNS ponta a ponta, exatamente a cadeia que falhou
+nas A2/B1, sem depender do provedor externo nem do resolver do túnel
+real. Torrent (transmission na netns) sai pelo mesmo caminho com RTT
+local; a única dependência externa restante é a internet do próprio
+host e a disponibilidade de trackers/peers — inerentes ao gesto.
+
+### 6. Aceite proposto (após o fix de sequência provado, msg 321)
+
+Pré-condições: matriz run 50/B1 concluída e fix de sequência provado no
+caminho real (o mock não substitui essa prova — inclusive a pergunta
+aberta de a espera do act, teto interno de 600s em
+`provision_engine.rs:1285` aplicado em `:3133-3144`, ter ultrapassado o
+poll de 900s da lane na B1); imagem derivada construída sob checkpoint
+de disco > 11.010.048 KiB. Aceite: **três provisionamentos efêmeros
+consecutivos** no perfil mockado, cada um com chaves frescas, espera do
+act pelo vpn healthy via mock, normalização v2 da lane, gate via nginx
+200 uma vez, e teardown integral provando zero — containers, redes
+(incluindo a `wgmock_net` paralela), workspace **e diretório de chaves
+da lane destruído**. O gesto completo (cena DL-01..13 verde) roda só na
+terceira; probes específicas do mock na primeira subida: handshake em
+`wg show` do servidor, `ip route get` do endpoint dentro do gluetun
+(§1), lookup DNS pelo túnel a partir da netns. Qualquer falha = parada
+nomeada com evidência da run, sem repetição improvisada; df por run.
+O smoke com a Cloudflare real segue verificação manual ocasional
+**separada, fora do aceite**, pelo caminho real existente.
+
+### Implementação do mock nos templates/lane (msg 367) — sem provisionamento
+
+Escopo cumprido até o ponto seguro, em paralelo às seams do engine do
+executor-1 (nenhuma run de provisionamento nesta passada):
+
+- **Overlay + imagem:** `docker-compose.vpn-mock.yml` (serviço `wg-mock`
+  sem porta no host, IP estático `10.255.255.2` na `wgmock_net`
+  `10.255.255.0/24` efêmera pelo ciclo compose, túnel
+  `10.255.254.1/24`↔`10.255.254.2/32`, `vpn` depende do `wg-mock`
+  healthy) e imagem derivada do alpine **já presente**
+  (`wg-mock/Dockerfile`+`entrypoint.sh`: `wg setconf` + addr manual,
+  ip_forward por sysctl, MASQUERADE do túnel para a egress da bridge,
+  dnsmasq só na `wg0` encaminhando ao 1.1.1.1 com o NAT). **Desvio
+  medido do desenho:** com o overlay na base do profile, um `!override`
+  de ordem renderiza `[media_net, wgmock_net]` (o engine anexa o gluetun
+  depois da base) — a primária da paralela ficou via `gw_priority: 100`
+  no attach do `vpn`, renderizado e asseverado; a prova de rota em
+  runtime (`ip route get` + handshake) segue sonda de aceite da
+  primeira subida real, com o fallback do `AllowedIPs` nomeado.
+- **Build medido:** `docker build --pull=false -t nervature/wg-mock:local`
+  sobre o alpine presente, zero pull (log sem downloads de base), df
+  antes 12.054.028 KiB / durante (mínimo) 12.054.028 KiB / depois
+  13.269.284 KiB — o livre subiu na janela por movimentação externa
+  paralela, não por este build; nunca abaixo de 11.010.048 KiB. Imagem
+  final 25.148.919 bytes, digest
+  `sha256:ba030a16f104f391deb0716987edc5f5036b3f1821cc048bf43fb8968074a564`
+  (apk: 15,3MiB em 37 pacotes). Log em `/var/tmp/pe2e-wgmock-build.log`.
+- **Render do fileset completo** (só `docker compose config`, sem up):
+  `wg-mock` presente, `wgmock_net` definida, transmission segue em
+  `service:vpn`, `vpn` depende de `wg-mock` healthy e o attach
+  `wgmock_net` renderiza com `gw_priority: 100`.
+- **Seleção de profile — BLOQUEADA no engine, parada no desenho (como
+  mandado):** `Product::parse_name` (`provision_spec.rs:66-73`) só
+  aceita `anideck|plex|jellyfin` e a chave do profile no manifesto é
+  tipada por esse enum (o precedente `headless` em `:43-45` falha ao
+  desserializar). Um profile `anideck-wgmock` hoje não alcança o gated
+  e adicioná-lo quebraria o manifesto inteiro. O overlay existe no repo
+  **não referenciado** pelo profile real (a suíte pina a ausência em
+  `provision.yaml`): o manager aciona a alternativa genérica de
+  overlays declarados do executor-1; nenhuma seam foi inventada na lane
+  (o `STACK` do disparo segue `anideck`).
+- **Lane/inputs:** `scripts/wg-mock-gen.py` (pares X25519 por run,
+  dir 0700/arquivos 0600, recusa de sobrescrita, só prefixos públicos
+  no log); `E2E_VPN_MOCK=1` gera no temp e declara
+  `VPN_MOCK`/`VPN_CONF`/`WG_MOCK_DIR` (novos inputs opcionais no
+  `nerv.json`, caminho real intocado por default); destruição das
+  chaves com asserção no teardown (`destroy_wg_mock_keys`, também no
+  finally da limpeza). Conf do peer segue pelo ramo custom existente
+  do ensure — as seams S1/S3 do engine continuam com o executor-1.
+- **Provas desta passada:** gerador exercitado direto (modos
+  700/600, campos dos dois confs por nome/comprimento sem imprimir
+  segredo, segunda geração recusada rc=1); suíte completa em snapshot
+  **258 checks, 0 failed** (24 needles novas do mock); stub da lane com
+  mock ligado verde — payload com os três inputs e `STACK=anideck`, log
+  com zero `PrivateKey`, diretório de chaves destruído e assertado no
+  teardown; `bash -n` lane/teste/entrypoint, `node --check` da cena e
+  parse do `nerv.json` limpos. Nenhum provisionamento real foi
+  disparado; aceite das três + cena fica para o anúncio de pouso das
+  seams do engine + rebuild dual.
+
+### Seleção destravada pelo genérico EXTRA_COMPOSE_FILES (msg 373)
+
+As seams do executor-1 pousaram no engine (commit `89f6b81`, conferidas
+por leitura em `src/provision_engine.rs`): `EXTRA_COMPOSE_FILES`
+declarado é lido com bail nomeado se o arquivo não existir no clone do
+workspace e o overlay entra **antes** do `nginx-conf`
+(`resolved_compose_files`); o `VPN_CONF` declarado é lido na forma
+`EVENT_HUB_INPUT_VPN_CONF`; `WG_MOCK_DIR` é inserido no `.env` gerado.
+Adaptação da lane ao genérico, **sem profile dedicado**: `STACK` segue
+`anideck`, o profile real fica byte-idêntico (a suíte continua pinando
+a ausência do overlay no `provision.yaml`), e o disparo mockado declara
+`EXTRA_COMPOSE_FILES=docker-compose.vpn-mock.yml` +
+`VPN_CONF=<peer.conf absoluto>` + `WG_MOCK_DIR` (+ `VPN_MOCK=1`), com o
+input `EXTRA_COMPOSE_FILES` declarado no `nerv.json` ao lado dos demais.
+O item **[blocked] do TODO virou done** com esta prova.
+
+Verificação desta passada (ainda sem provisionamento real): stub do
+disparo gated com o payload **capturado no hub fake local** (o stub de
+curl encaminha o `--data-binary` ao fakehub, que grava o corpo) —
+inputs conferidos no corpo capturado: `VPN_MOCK=1`,
+`VPN_CONF=.../wg-mock/peer.conf`, `WG_MOCK_DIR=.../wg-mock`,
+`EXTRA_COMPOSE_FILES=docker-compose.vpn-mock.yml`, `STACK=anideck`,
+`PLAYER=0`; zero `PrivateKey` no log da lane e no payload capturado;
+diretório de chaves destruído e assertado no teardown (lane stub
+63 checks/0 failed). Suíte completa em snapshot: **260 checks,
+0 failed** (2 needles novas da seleção genérica). O aceite (três
+mockadas consecutivas no dual rebuildado com as seams + cena completa
+na terceira, e a trilha real separada) roda só após o anúncio do pouso
+no binário dual; probes de rota/handshake na primeira subida seguem
+critério do aceite.
+
+### Aceite mock (msg 378) — parada nomeada na M1 por ref do clone, sem M2/M3
+
+Build e dual novos provados antes da sequência: pré-check 13.253.056 KiB
+livres (cache 2,495GB presente, delta `b727cf7..89f6b81` pequeno);
+**projeção nomeada** incremental ≤600MB terminando >12,65M KiB, estrito
+acima do piso de 11.010.048 KiB. Build monitorado sem cruzar (mínimo
+12.832.824 KiB durante, consumo real 434.524 KiB), novo digest
+**`sha256:3f2608c24546245ec1774489f549d5a251f4dc10b8737dd0a26c7e4d301281b9`**
+(o `7324b92d…` anterior segue acessível por digest p/ rollback do
+dual). Troca do dual provada: binário extraído `bc2e8672…`, processo
+antigo encerrado com graça preservando o state dir (backup
+`nervature-bin.prev-64c05fda`), relançado com mesmos args/token/18097 —
+`/health` 200 e `sha256(/proc/exe)` == extraído.
+
+**M1 (run 10, gate-only) FALHOU antes de qualquer container subir** —
+sequência **parada** conforme o desenho aprovado (sem M2/M3, sem 8097,
+sem trocar mecanismo no meio):
+
+```
+stage 'provision': extra compose file docker-compose.vpn-mock.yml not found
+in workspace .../runs/10-media-stack-10 (declared via EXTRA_COMPOSE_FILES)
+```
+
+Causa-raiz medida (não é o seam EXTRA_COMPOSE_FILES, que trabalhou como
+desenhado): o clone do workspace vem da ref declarada
+`executor_source.ref=develop` do `nerv.json` commitado, e o overlay só
+existe na feat — `develop:docker-compose.vpn-mock.yml` **ausente**
+(conferido via `git cat-file`), workspace da run 10 sem o arquivo ao
+lado dos overlays VPN do develop. A lane gerou as chaves efêmeras e as
+destruiu com asserção no teardown (log preservado; zero `PrivateKey`
+nele); normalização, gate, probes de rota/handshake e cena nunca foram
+alcançados — nenhum container da run 10 chegou a existir. Teardown:
+temp/chaves da lane limpos pelo trap; workspace residual da run 10
+removido à mão e provado zero (containers/redes/workspace), junto do
+esqueleto residual da run 9 (só `.provision-failure.json`; o registro
+dela no hub agora consta `failed`). Evidência completa:
+`mockM1-lane.log`, `mockM1-run10.json` em `/var/tmp/pe2e-prov2-evidence/`;
+build em `/var/tmp/pe2e-mockseams-build.log`. df final 12.791.624 KiB.
+
+Destrava por decisão do manager/operador, sem improviso meu: (a) pousar
+a feat (com o overlay) no `develop` que o executor_source declara e
+recomeçar a sequência do zero; (b) manifesto temporário apontando a ref
+da feat **pushada** (meu push segue proibido nesta passada); ou (c) seam
+do executor-1 para sincronizar os extras do stack-dir local quando o
+clone por ref divergir. O stub não podia pegar isto: ele não clona por
+ref — a ausência do arquivo no clone só aparece no gated real.
+
+### Aceite mock relançado (opção b) — parada nomeada na R1 por deadlock do act com o mock
+
+Push só da feat pelo hook normal (journey 7/7 PASS, sem SKIP): remote
+`feat/provision-e2e-download` == HEAD local
+`74f475b94839352f5c46d554ea1d00eeb00a8a4a` conferido por `ls-remote`, com
+`docker-compose.vpn-mock.yml` na árvore do SHA; `develop` intocado
+(`6a476f8…` antes/depois). Cópia temporária do manifesto em
+`/var/tmp/pe2e-prov2-evidence/nerv.feat.json`: URL https pública mantida,
+diff de **uma linha** (`ref: develop` → `feat/provision-e2e-download`);
+o `nerv.json` commitado permanece `develop`.
+
+**R1 (run 11, gate-only) FALHOU — sequência parada sem R2/R3/cena:**
+a run ficou `running` além do poll de 900s da lane (lane 45 checks/
+1 failed; chaves geradas/destruídas com asserção, zero `PrivateKey` no
+log). O watcher registrou a única transição: `vpn` StartedAt
+`20:43:29Z` com **os dois IPs** (`172.16.0.2` media + `10.255.255.2`
+paralela — dual-homing e conf sintético corretos: o gluetun discou
+`Connecting to 10.255.255.2:51820` repetidamente), `starting` →
+`unhealthy` em `20:45:10Z`, e só existiu **um** container o tempo todo
+(`media-stack-11-vpn`): o `wg-mock` **nunca iniciou** — logo o handshake
+nunca fechou e o healthcheck do gluetun repetiu `lookup
+github.com/cloudflare.com: i/o timeout` (log preservado).
+
+Causa-raiz no act endurecido (`provision_engine.rs` @ `89f6b81`): o act
+sobe a VPN sozinha (`up -d --no-deps vpn`, ~:3315), **espera o healthy**
+(`wait_for_vpn_health` → `:3327`) e só então roda o `up` completo.
+`--no-deps` exclui o `wg-mock` (dependência declarada do `vpn` no
+overlay), que só nasceria no up completo — deadlock de sequenciação:
+o healthy da VPN exige o handshake com o mock, o mock exige o up
+completo, o up completo exige o healthy. Nenhum container `wg-mock`
+jamais existiu na run 11 (provado por `docker ps` do projeto durante e
+depois). Sem restart manual, sem trocar mecanismo no meio: parada
+nomeada com evidência completa (`mockR1-lane.log`, `mockR1-run11.json`,
+`mockR1-vpn.log`, watcher `mock-R1-watch.log` em
+`/var/tmp/pe2e-prov2-evidence/`). Teardown: trap da lane derrubou
+temp/chaves; container `vpn`, redes `media_net`+`wgmock_net` e workspace
+da run 11 removidos por mim com prova de zero (runs/ vazio); registro
+da run 11 segue `running` no hub dual — mesmo resíduo de estado já
+visto na B1, incluindo a espera interna ultrapassar o teto nominal de
+600s (`:1285`@b727cf7 / leitura equivalente no 89f6b81) sem o poll de
+900s da lane fechar a run. df: antes do push 12.795.940 KiB, antes da
+R1 12.794.760 KiB, ao fim 12.792.060 KiB — nunca perto do piso de 2GiB.
+
+Destrava por seam do engine (executor-1) + rebuild dual + sequência do
+zero, sem improviso na lane: (i) o passo vpn-only do act sobe também as
+dependências declaradas da VPN nos extras (p.ex. `wg-mock` quando
+presente no fileset); ou (ii) com `VPN_MOCK` declarado, o act pula a
+espera isolada e deixa o `up` completo julgar o `depends_on`. A escolha
+e o desenho do gesto são do dono do engine via manager.
+
+### Garantia do zero pós-fix (msg 396) — parada nomeada na G1 por bug do entrypoint do mock
+
+Rebuild sobre o fix `58a47f6` (pré-up sem `--no-deps`): pré-check
+12.770.820 KiB livres, projeção nomeada ≤~435MB (cache quente + delta de
+1 arquivo); build monitorado sem cruzar o piso (mínimo 12.351.484 KiB
+durante, consumo real 445.688 KiB), novo digest
+**`sha256:63d5cdec9c1284abc6d163918a34ddde8ccf7ae263de55b733f2e14e6affe92b`**;
+dual trocado e provado (binário `bdaf0e8f…`, `/health` 200,
+`sha256(/proc/exe)` == extraído, backup `.prev-bc2e8672`).
+
+**G1 (run 12, gate-only) FALHOU no pre-up — sequência parada sem
+G2/G3/cena.** O fix do act funcionou como desenhado: o pre-up subiu
+**as duas** pontas juntas (`wg-mock` Created/Starting/Started/Waiting) —
+e o `wg-mock` **saiu com erro 1** em crash-loop (~31s entre restarts),
+deixando a VPN só em `Created` (dependência `service_healthy` nunca
+atendida): `dependency failed to start: container media-stack-12-wg-mock
+exited (1)`. Causa provada no log preservado do container
+(`mockG1-wgmock.log`, inteiro):
+
+```
+Line unrecognized: `Address=10.255.254.1/24'
+Configuration parsing error
+```
+
+Bug do **meu** entrypoint (`wg-mock/entrypoint.sh`): passo o
+`server.conf` cru ao `wg setconf`, mas `Address` é chave do wg-quick,
+não do `wg setconf` — que rejeita a linha e o `set -eu` derruba o
+container antes de qualquer handshake. O resto da cadeia respondeu
+certo até aí: conf sintético copiado pelo ramo custom (`vpn/warp.conf
+already identical to the VPN_CONF source; preserving it` no erro da
+run), chaves geradas/destruídas com asserção, zero `PrivateKey` no log
+da lane. Watcher capturou os restarts do `wg-mock` até o teto
+(`mock-G1-watch.log`); probes de rota/handshake não tiveram contraparte
+viva além do crash-loop. Teardown: trap da lane + remoção manual de
+container/redes/workspaces das runs 12 **e 11** (esqueleto recriado no
+restart do dual) — zero provado (runs/ vazio), df final 12.311.804 KiB,
+dual/produção saudáveis. Evidências: `mockG1-lane.log`,
+`mockG1-run12.json`, `mockG1-wgmock.log`, `mock-G1-watch.log`.
+
+Correção proposta (não aplicada — mecanismo não se troca no meio da
+sequência; aguarda designação): filtrar a linha `Address` para um conf
+temporário antes do `wg setconf` no entrypoint (o `Address` segue sendo
+lido pelo script para o `ip addr add`; `ListenPort` é chave válida e
+fica), rebuild só da imagem `nervature/wg-mock:local` (alpine presente,
+segundos de cache) e sequência do zero com G1..G3/cena.
+
+### Correção do entrypoint aplicada (msg 402) — imagem nova provada em fixture, sem provisionamento
+
+Correção conforme o desenho aprovado: o entrypoint gera um conf
+temporário filtrando as chaves só-wg-quick (`Address`, `DNS`, `MTU`,
+`Table`, `PreUp`, `PostUp`, `PreDown`, `PostDown`, `SaveConfig`) e passa
+**esse** ao `wg setconf` (`/tmp/wg0-setconf.conf`), mantendo
+`ListenPort` e as demais chaves do núcleo; o `Address` original segue
+lido do conf para o `ip addr add` e nenhum segredo vai a log. Recon
+executado inline pelo dono (o harness não expõe ferramenta de despacho
+de subagentes; os dois fronts autorizados foram lidos/provados aqui,
+com evidência citada): (a) formato do `wg setconf` provado no container
+efêmero de fixture abaixo — chaves do núcleo aceitas, linha
+wg-quick-only rejeitada reproduzida no log da G1; (b) hipótese de
+rota/`gw_priority` nas evidências preservadas: render com
+`gw_priority: 100` presente, dual-homing e alvo de discagem corretos na
+R1, mas o efeito runtime do `gw_priority` **segue não provado** (nenhum
+`ip route get` foi capturado — as probes só disparam com a VPN healthy,
+o que nunca ocorreu); continua critério da primeira subida do aceite,
+com o fallback de `AllowedIPs` nomeado.
+
+Rebuild **só** da imagem do mock sobre o alpine presente, sem pull
+(`--pull=false`; log em `/var/tmp/pe2e-wgmock2-build.log`): projeção
+nomeada de camada de script sobre cache quente (poucos MB), df
+monitorado a cada 3s sem cruzar 11.010.048 KiB — antes 12.235.696 KiB,
+depois ~12,23M KiB. Novo digest **`nervature/wg-mock:local`
+`sha256:bced8dd87e5bd060e24c99afcdf811648aee05534d978080912055cb60f6a49a`**
+(o `ba030a16…` fica por digest). Prova funcional em container efêmero
+de fixture (entrypoint real, conf gerado pela lane com
+`Address/DNS/MTU/Table` presentes): `wg0` sobe no Address original
+(`10.255.254.1/24`), `wg show` sem chave privada em log (só `(hidden)`),
+`latest-handshakes` consultável (0 sem peer, esperado), dnsmasq
+escutando em `10.255.254.1:53` e log do container com **1 linha**, zero
+`PrivateKey` e zero erro de parse. Suíte completa em snapshot:
+**263 checks, 0 failed**, com regressão nova que extrai a linha de
+filtro **real** do entrypoint, aplica num fixture com as quatro chaves
+e assevera a saída sem elas (negativa) com as 4 chaves válidas
+presentes (positiva) e o Address original intacto. Nenhum
+provisionamento foi disparado; a sequência do zero (G1..G3 + cena)
+roda só após o anúncio do manager com este digest conferido. Commits:
+`6c101ee` (fix+suíte+TODO) e este registro.
+
+### Garantia mock do zero (msg 406) — TRÊS CONSECUTIVAS VERDES, parada antes da 8097
+
+Pré-checks: livre 12.232.912 KiB, dual na 18097 com o binário das seams
+(`bdaf0e8f…`, sha conferido no `/proc/exe`), zero efêmeros próprios,
+imagens `nervature/wg-mock:local` (`bced8dd8…`) e AniDeck e2e
+(`65ffcb00…`) presentes; manifesto temporário ref-feat (diff de 1
+linha, remote conferido em `74f475b`) reusado das rodadas anteriores.
+Watcher por run com probes na primeira VPN healthy de cada uma;
+instantes abaixo são `StartedAt` + primeira amostra healthy (poll 3s):
+
+| run | pre-up: wg-mock → vpn (starts) | vpn healthy (amostra) | IPs (media/paralela) | gate | chaves |
+|---|---|---|---|---|---|
+| G1 run 13 | 23:01:20.198Z → 23:01:25.839Z | ≤23:01:33Z | vpn .2/.3, mock .2, anideck .3, nginx .4, hub .5 | 200 (watcher 23:01:33Z; lane nomeado pós-normalização) | geradas/destruídas c/ asserção |
+| G2 run 14 | 23:02:15.159Z → 23:02:20.800Z | ≤23:02:26Z | vpn .2/.3, mock .2, anideck .4, nginx .5, hub .3 | 200 (watcher 23:02:29Z; lane nomeado) | idem |
+| G3 run 15 | 23:03:06.756Z → 23:03:12.429Z | ≤23:03:17Z | vpn .2/.3, mock .2, anideck .5, nginx .3, hub .4 | 200 (watcher 23:03:24Z; lane nomeado) | idem |
+
+Probes de rota/handshake (todas as runs, amostras preservadas):
+`ip route get 10.255.255.2` resolve pela iface paralela (`src
+10.255.255.3`) nas três; `wg show wg0` no servidor com **latest
+handshake há 5–8s** e transferência nos dois sentidos (75–80KiB rx /
+314–320KiB tx nas amostras) — o túnel mockado transportou o tráfego de
+verdade (healthcheck da VPN healthy nas três é a prova ponta a ponta).
+Detalhe honesto: a rota **default** dentro do gluetun permaneceu via
+`media_net` nas amostras — o `gw_priority` não se manifestou como troca
+de gateway após o rewiring do gluetun; quem garantiu o caminho do
+endpoint foi a rota conectada `/24` da paralela (longest-prefix), sem
+precisar do fallback de `AllowedIPs`.
+
+G1/G2 (gate-only, `E2E_DOWNLOAD_SCENE=0`): lane 48 checks/0 failed nas
+duas — assentamento vpn healthy + probe interno + IP estável em duas
+sondas, restart único do anideck, gate via nginx 200 uma vez, teardown
+com asserções (workspace/containers/portas) e chaves destruídas; zero
+`PrivateKey` nos logs. **Gap nomeado do teardown da lane:** ela remove
+só a rede `media_net` por nome — a `<projeto>_wgmock_net` sobrou nas
+três runs e foi removida na minha verificação pós-run (zero provado
+nas três: containers/redes/workspaces 0 ao fim de cada uma). Correção
+de uma linha no teardown provisioner fica como follow-up sugerido,
+fora desta sequência.
+
+G3 (cena completa) — tabela DL medida na lane (driver `RESULTADO
+checks=17 failed=0`; lane `checks=66 failed=0`):
+
+- DL-00 wg-mock + provisioner + `waitRun` succeeded + dl-result.json: ok
+- DL-01 release escolhido (seeders=154, 1080p) e aceite 202 sem duplicar: ok
+- DL-02 estado inicial `published`, item único ativo: ok
+- DL-03 torrent 100% → importing → imported (hash conferido no cliente): ok
+- DL-04 entrega ao hub interno (delivery `transmission-add`) + payload completo capturado: ok
+- DL-05 antes sem arquivo (negativas GET+disco) e depois arquivo renomeado na biblioteca (1.475.525.001 bytes): ok
+- DL-06 `hasFile=true` via API: ok
+- DL-08/DL-09 estado final `imported` terminal, `lastError` vazio: ok
+- DL-10 `PLAYER_ENABLED=0` no tracker + playback 503 `player_disabled`: ok
+- DL-11 `ANIME_INPLACE=0`: pousou em downloads e a importação copiou/renomeou: ok
+- DL-13 **downloading emitido** (amostrado em 67,2%/99,9%/100%;
+  timeline final `queued>published>downloading>importing>imported`): ok
+- DL-07/DL-12: fora da cena, como nas rodadas anteriores (nomeado)
+
+df por etapa: pré-check 12.232.912 KiB → G1 fim ~14,29M (liberação
+externa paralela na janela, registrada) → G2 fim 14.265.904 → G3 início
+14.229.024 → fim 14.293.076 KiB; nunca perto do piso de 2GiB, nenhum
+prune. Evidências em `/var/tmp/pe2e-prov2-evidence/mockZ{1,2,3}-lane.log`,
+`mock-Z{1,2,3}-watch.log`, `mock-Z{1,2,3}-probes.txt` e
+`mock-Z{1,2,3}-run.env`. **Parada aqui por desenho:** a 8097 real e o
+deploy do binário endurecido nela são decisão/designação separada do
+manager (executor-1), posterior a esta garantia dual.
+
+### Gap de teardown da `wgmock_net` fechado na lane (msg 419)
+
+O follow-up nomeado na garantia virou correção na lane: no bloco
+compartilhado do `teardown_project` (depois dos ramos provisioner e
+local, antes da limpeza de volumes), com `E2E_VPN_MOCK=1` a lane agora
+remove `${PROJECT}_wgmock_net` por nome e **assevera a ausência** da rede
+(`docker network ls` do nome == 0 → `ok teardown wg-mock: rede
+<projeto>_wgmock_net ausente (zero)`; presente vira FAIL nomeado).
+Com o mock desligado o bloco nem é citado — o caminho real não muda.
+Prova em stub nos dois estados, com o stub de docker registrando os
+comandos de rede: **ligado** — ordem `network rm <p>_media_net` →
+`network rm <p>_wgmock_net` no log de comandos e asserção verde na lane
+(64 checks/0 failed); **desligado** — zero menções a `wgmock_net` nos
+comandos e no log, remoção da `media_net` intacta (61/0). O caminho
+local compartilha o mesmo bloco de asserção (a remoção lá é do
+`compose down` sobre o fileset, como sempre); o stub manual não emula
+o `up` local com fidelidade para um terceiro run — a prova de ordem/
+comando foi exercitada no caminho gated, que é o do aceite. Suíte
+completa em snapshot: **265 checks, 0 failed** (2 needles novas do
+teardown). Nenhum build de imagem do nervature, nenhuma run de
+provisionamento/cena nesta passada curta.
+
+### Final na 8097 real (msg 424) — parada nomeada no clone `develop`, cena não executada
+
+Passo (1) já estava cumprido e conferido: o fix de teardown
+(`bd30068`) é ancestral do HEAD `0d7c44c` limpo, com a suíte de 265/0
+medida na passada anterior sobre esse código. Deploy do endurecido na
+8097 conferido por mim antes da run: pid 440961 com `/proc/exe`
+`bdaf0e8f…` (= binário do fix de sequência), `/health` 200, livre
+14.272.900 KiB, imagens do mock (`bced8dd8…`) e AniDeck e2e (`65ffcb00…`)
+presentes, zero efêmeros meus.
+
+A final (lane gated contra a 8097, **manifesto commitado `develop`**
+sem cópia temporária, mock ligado, cena ligada) **falhou pre-up** —
+run **51** do hub de produção:
+
+```
+stage 'provision': extra compose file docker-compose.vpn-mock.yml not found
+in workspace ~/.local/state/nervature/executor-bootstrap/runs/51-media-stack-51
+(declared via EXTRA_COMPOSE_FILES)
+```
+
+Mesma causa-raiz da M1 do dual, agora na produção: o clone do workspace
+segue a ref `develop` declarada, e `develop` (remoto `6a476f8…` e o
+stack-dir local `/home/ravi/projects/media-stack`, também `develop`)
+**não contém** `docker-compose.vpn-mock.yml` — conferido nas duas
+árvores antes do disparo. O seam trabalhou como desenhado (bail
+nomeado, nenhum container criado). Tabela DL da final: **nenhum DL
+executado** — FAIL nomeado no DL-00 provisioner, cena não invocada
+(lane 47 checks/2 failed); o veredito DL-13 permanece o da garantia
+dual G3 (emitido), não desta tentativa. Teardown: trap da lane com
+asserções verdes (chaves destruídas; `wgmock_net` ausente no projeto
+local; zero containers/portas), workspace residual da run 51 removido
+por mim com prova de zero (containers/redes/workspace 0; nenhum outro
+resíduo em runs/ da produção tocado), hub 8097 saudável ao fim **no
+mesmo binário `bdaf0e8f…`** (pid 440961), df final 14.266.828 KiB.
+Evidências: `mockFIN-lane.log`, `mockFIN-run51.json` (status+erro
+filtrados) em `/var/tmp/pe2e-prov2-evidence/`.
+
+Destrave para repetir a final idêntica (decisão do manager/operador,
+sem improviso meu): (a) pousar no `develop` ao menos o
+`docker-compose.vpn-mock.yml` (merge da feat ou cherry-pick do arquivo
+— a imagem do mock já é resolvida por tag local, então o clone só
+precisa do overlay); (b) designar manifesto temporário ref-feat como
+no dual (excluído nesta rodada por instrução); ou (c) seam do
+executor-1 sincronizando extras do stack-dir. Com (a) ou (b), o mesmo
+comando desta final é a rerun.
+
+**Reconferência pré-disparo (msg 429, 23:30Z):** a rodada final foi
+re-anunciada sobre o deploy já pousado, mas a pré-condição do clone
+**não mudou** — `develop` remoto segue `6a476f8…` sem o overlay
+(conferido por `ls-remote` + `cat-file` no SHA remoto) e o stack-dir de
+produção (`/home/ravi/projects/media-stack`, branch `develop` em
+`83dc065`) também não tem o arquivo. Redisparar o comando idêntico só
+reproduziria o bail da run 51 sem nenhuma informação nova; segurei o
+disparo e reportei ao manager com esta evidência, aguardando a
+designação entre (a) pousar o overlay no `develop`, (b) manifesto
+temporário ref-feat, ou (c) seam de sync do executor-1. Nenhuma run foi
+queimada nesta reconferência; o fix de teardown (passo 1 da msg 424)
+segue pousado e conferido no HEAD.
+
+### Final na 8097 com manifesto temporário ref-feat (msg 440, opção b) — VERDE, run 52
+
+Premissa trocada e só ela: cópia temporária **nova** regenerada do
+`nerv.json` commitado (diff de 1 linha: `ref: develop` →
+`ref: feat/provision-e2e-download`, URL https pública mantida;
+commitado segue `develop`), apontada pela lane via
+`E2E_PROVISION_MANIFEST`. Clone esperado: remote feat
+`74f475b94839352f5c46d554ea1d00eeb00a8a4a` conferido por `ls-remote`
+antes do disparo, com o overlay na árvore. Pré-checks: livre
+14.270.404 KiB, 8097 health 200 no pid 440961 com `/proc/exe`
+`bdaf0e8f…`, imagens wg-mock `bced8dd8…` e AniDeck e2e `65ffcb00…`
+presentes, zero efêmeros próprios.
+
+**Run 52 da 8097 `succeeded`** (afirmado no waitRun da cena e no
+registro do hub): warp sintético fresco pelo ramo custom com o wg-mock
+subindo junto no pre-up, assentamento da normalização v2
+(`vpn=healthy`, probe interno ok, `ip_estavel=1` ip `172.16.0.4`),
+restart único do anideck, gate via nginx 200 nomeado além do verify —
+sem restart manual fora do desenhado. Cena completa verde (driver
+`RESULTADO checks=17 failed=0`; lane `checks=67 failed=0`):
+
+- DL-01 release (seeders=151, 1080p) + aceite 202 sem duplicar; DL-02 estado inicial `published`, item único
+- DL-03 torrent 100% → importing → imported (hash único no cliente)
+- DL-04 entrega pelo hub interno (delivery 15, `transmission-add`) + payload completo capturado
+- DL-05 antes sem arquivo (negativas GET+disco) → renomeado na biblioteca (1.475.525.001 bytes)
+- DL-06 `hasFile=true`; DL-08/09 `imported` terminal, `lastError` vazio
+- DL-10 inspect `PLAYER_ENABLED=0` + playback **503** `player_disabled`
+- DL-11 `ANIME_INPLACE=0` (downloads → cópia p/ biblioteca)
+- DL-13 **downloading emitido** com a imagem customizada (amostrado:
+  published@0/46,6/99,9 → downloading@99,9/100 → importing@100 →
+  imported; timeline final
+  `queued>published>downloading>importing>imported`)
+- DL-07/DL-12 fora da cena, como nas rodadas anteriores (nomeado)
+
+O download real do torrent atravessou transmission→túnel mock→NAT do
+host (a netns da VPN só sai pelo túnel), o que prova funcionalmente o
+caminho; as probes dedicadas de rota/handshake desta run não foram
+capturadas pelo watcher (o `runs/` de produção tem workspaces de outros
+atores e a escolha por mais recente não achou o `.env` da run a tempo)
+— as evidências de rota/handshake vigentes são as das G1–G3 do dual.
+Teardown **pela própria lane, agora incluindo a `wgmock_net`**:
+asserções verdes de chaves destruídas, workspace removido, **rede
+`media-stack-52_wgmock_net` ausente (zero)** pela linha nova do fix,
+zero containers e portas livres; zero residual conferido por fora
+(containers/redes/workspace 0, nenhum outro resíduo de `runs/` tocado).
+Hub 8097 saudável ao fim **no mesmo binário `bdaf0e8f…`** (pid 440961,
+sha conferido), dual também saudável. df por etapa: pré 14.270.404 KiB
+→ fim da cena (log da lane) 13.548.204 KiB → conferência final
+14.258.896 KiB (variação externa paralela na janela); nunca perto do
+piso de 2GiB, nenhum prune/build nesta rodada. Evidências:
+`mockFIN2-lane.log` em `/var/tmp/pe2e-prov2-evidence/` (manifesto
+temporário em `nerv.feat.json` no mesmo diretório). **Veredito DL-13
+da final: PASS** — `downloading` emitido com a imagem AniDeck e2e
+exercitada ponta a ponta na 8097 real.
+
 ## Rerun completa verde no provisioner (push + imagem e2e + builder novo)
 
 Sequência executada: push só da feat (após o gate do hook abortar a
@@ -908,6 +1866,27 @@ no HEAD mergeado (**2069 passed | 1 skipped**, `nx test api`), push só
 da default e `ls-remote` conferido; relatório do repo atualizado em
 commit próprio já pushado (`1977e0b`). Nenhuma imagem publicada ou
 deploy em produção nesta convergência; `media-stack-48` alheia intacta.
+
+## Rerun na 8097 nova (deploy do engine) — gate de saúde FAIL nomeado
+
+Pré-checks: livre 12503628 KiB antes do disparo; imagem e2e
+`65ffcb00…` conferida sem rebuild; hub 8097 saudável no binário novo
+(pid 1559624, sha `3597a5d7…`). Disparo gated com manifesto commitado
+`develop` (sem cópia temporária): run **50 `succeeded`**, `.env` gerado
+com `PLAYER=0` e `ANIME_IMAGE` customizada capturados no workspace, e
+container anideck com `PLAYER_ENABLED=0` por inspect — a cadeia
+builder→`.env`→container da DL-10 está provada no provisioner. Mas o
+**gate de saúde via nginx falhou de novo**: probe interno ok, restart
+único da normalização aplicado, e ainda assim 502 por 180s
+(`saude nginx` respondendo 502; hub/transmission não alcançados nesta
+passada porque o gate para ali). Cena não invocada (sem grab/seed);
+DL-01..13 BLOQUEADO neste gate (DL-07/12 NAO EXERCITADO), com DL-10
+provada só no nível de env/inspect. Teardown completo pela lane com
+prova de zero dos meus efêmeros; hub 8097 intacto no mesmo binário/
+digest e `/health` 200 ao fim. Divergência nomeada para decisão:
+recreate do engine + restart da lane não bastaram nesta topologia — a
+cura observada na run 47 (restart manual) não se repetiu como sequência
+automática; mecanismo segue não provado além da primeira-instância.
 
 ## Runbook pós-deploy no hub 8097 (pronto p/ executar no anúncio)
 
