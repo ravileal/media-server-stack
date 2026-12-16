@@ -22,7 +22,8 @@ def check(name, ok, detail=""):
         print(f"FAIL - {name}" + (f" :: {detail}" if detail else ""))
 
 REMOVED = ["NGINX_HTTP_PORT", "NGINX_ALT_PORT", "NAME_PREFIX",
-           "COMPOSE_PROJECT_NAME", "STACK_DIR"]
+           "COMPOSE_PROJECT_NAME", "STACK_DIR",
+           "ENVIRONMENT_STACK_DIR", "ENVIRONMENT_PROJECT_NAME"]
 CATALOG = {"provision_stack", "sync_stack", "verify_stack"}
 
 # ---------- provision.yaml ----------
