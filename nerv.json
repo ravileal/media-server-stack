@@ -73,6 +73,7 @@
         },
         {
           "name": "ANIME_IMAGE",
+          "hidden": true,
           "label": "AniDeck image (override)",
           "kind": "text",
           "required": false,
