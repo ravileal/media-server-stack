@@ -8,12 +8,13 @@
       "description": "Provisiona o stack a partir dos inputs declarados no provision.yaml, aplica as configs versionadas e verifica a saude do stack ao final. Nome de projeto, portas e destino nascem por run no motor (ou do environment de producao declarado no manifesto); nunca sao input do usuario.",
       "executor_source": {
         "url": "https://github.com/ravileal/media-server-stack.git",
-        "ref": "develop",
+        "ref": "env-teste",
         "scripts_path": "executor/scripts"
       },
       "environments": {
         "local": {},
-        "anime2": {}
+        "anime2": {},
+        "teste": {}
       },
       "inputs": [
         {

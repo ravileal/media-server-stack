@@ -96,6 +96,9 @@ environments:
   anime2:
     stack_dir: /opt/stacks/anime2
     project_name: anime2
+  teste:
+    stack_dir: /home/ravi/teste/media-stack-teste
+    project_name: teste
 
 stages:
   - name: provision
