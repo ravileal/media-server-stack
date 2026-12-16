@@ -246,6 +246,12 @@ check("nerv.json stages point at builtin actions, no command key",
 check("nerv.json stage timeouts preserved 1800000/900000/300000",
       [s.get("timeout_ms") for s in nstages if isinstance(s, dict)] == [1800000, 900000, 300000],
       f"got={[s.get('timeout_ms') for s in nstages if isinstance(s, dict)]!r}")
+check("nerv.json pipeline environments exactly local/anime2 (empty env sets)",
+      (pipe.get("environments") or None) == {"local": {}, "anime2": {}},
+      f"got={pipe.get('environments')!r}")
+check("nerv.json environment names == provision.yaml environment names",
+      set(pipe.get("environments") or {}) == set(envs),
+      f"nerv={sorted(pipe.get('environments') or {})} provision={sorted(envs)}")
 
 print(f"CHECKS={checks} FAILS={fails}")
 sys.exit(1 if fails else 0)

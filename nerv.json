@@ -11,6 +11,10 @@
         "ref": "develop",
         "scripts_path": "executor/scripts"
       },
+      "environments": {
+        "local": {},
+        "anime2": {}
+      },
       "inputs": [
         {
           "name": "MEDIA_DIR",
