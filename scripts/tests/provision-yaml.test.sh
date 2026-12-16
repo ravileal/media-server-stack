@@ -105,7 +105,7 @@ FLAVOR_FIELDS = {
     },
 }
 PROFILE_KEYS = {"media_server", "anime", "requires_secret", "image",
-                "compose_files", "stack_flavor", "nginx_base"}
+                "compose_files", "conditional_compose_files", "stack_flavor", "nginx_base"}
 for _name, _want in FLAVOR_FIELDS.items():
     _prof = profiles.get(_name) or {}
     check(f"profile {_name} keys subset of the declared vocabulary",
@@ -219,9 +219,10 @@ check("executor_source kept verbatim",
           "ref": "develop", "scripts_path": "executor/scripts"},
       f"got={pipe.get('executor_source')!r}")
 ninputs = pipe.get("inputs") or []
-check("nerv.json input set exactly MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM",
+check("nerv.json input set exactly MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/PLAYER/VPN/ANIME_IMAGE/VPN_MOCK/VPN_CONF/WG_MOCK_DIR/EXTRA_COMPOSE_FILES",
       [i.get("name") for i in ninputs if isinstance(i, dict)]
-      == ["MEDIA_DIR", "STACK", "LAN_DOMAIN", "PLEX_CLAIM"],
+      == ["MEDIA_DIR", "STACK", "LAN_DOMAIN", "PLEX_CLAIM", "PLAYER", "VPN",
+          "ANIME_IMAGE", "VPN_MOCK", "VPN_CONF", "WG_MOCK_DIR", "EXTRA_COMPOSE_FILES"],
       f"got={[i.get('name') for i in ninputs if isinstance(i, dict)]!r}")
 check("no derived input name anywhere in nerv.json",
       all(n not in ntext for n in REMOVED))

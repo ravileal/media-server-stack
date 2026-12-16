@@ -14,6 +14,11 @@
 # pela lane default, fora daqui). O caminho real-up e' exercitado com stubs de
 # docker/curl (sem container real): disco pre-up, saude nomeada, teardown
 # assertado, falha nomeada com cauda de log e skip de teardown com E2E_KEEP=1.
+# A secao 7 pina o wiring do modo E2E_DOWNLOAD (spec 2026-12-14): recusas
+# dinamicas na lane shell (sem E2E_REAL_UP=1 no mesmo run / fora do flavor
+# anideck, com stubs), contrato de integracao com o driver Node da cena
+# (scripts/e2e-download-scene.mjs: interruptor, rotulos DL-01..13 e ausencia
+# da cena no shell) e a regra DL-10 no render do fileset.
 # ============================================================
 set -uo pipefail
 
@@ -790,10 +795,16 @@ green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission" ""
 green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission" ""
 unset -f green_flavor
 
-# --- 5c. compose aceita MEDIA_NET_SUBNET setada E nao setada (default) -------
+# --- 5c. compose aceita MEDIA_NET_SUBNET setada E nao setada (sem default) ---
 # Os tres filesets do manifesto renderizam nos dois modos: com a variavel no
-# ambiente a media_net carrega a subnet injetada; sem ela cai no default
-# 172.31.0.0/24 (o comportamento do uso manual/setup). Nada sobe: e' `config`.
+# ambiente a media_net carrega a subnet injetada; sem ela o render nao carrega
+# subnet nenhuma (ipam.config [{}], lido aqui como ''). Correcao nomeada da
+# expectativa (nao relaxamento): o commit 77d3667 removeu deliberadamente o
+# default 172.31.0.0/24 do compose ("leave media_net subnet to the
+# implementing runtime") — quem aloca e injeta e' o runtime (lane em
+# scripts/e2e-provision.sh, engine via MEDIA_NET_SUBNET em docker_adapter.rs),
+# logo esperar 172.31.0.0/24 sem a variavel ficou stale desde esse commit.
+# Nada sobe: e' `config`.
 SUBNET_COPY=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-subnet.XXXXXX")
 trap 'rm -rf "$SUBNET_COPY"' EXIT
 (cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
@@ -817,7 +828,7 @@ for flavor, prof in (spec.get("profiles") or {}).items():
     args = ["docker", "compose", "--project-directory", root]
     for f in files:
         args += ["-f", os.path.join(root, f)]
-    for mode, want in (("setada", "172.16.77.0/24"), ("nao-setada", "172.31.0.0/24")):
+    for mode, want in (("setada", "172.16.77.0/24"), ("nao-setada", "")):
         env = {k: v for k, v in os.environ.items() if k != "MEDIA_NET_SUBNET"}
         if mode == "setada":
             env["MEDIA_NET_SUBNET"] = want
@@ -837,13 +848,15 @@ PY
 )
 while IFS='|' read -r _f _m _rc _sub _want; do
   [ -n "$_f" ] || continue
+  _want_show="$_want"
+  [ -n "$_want_show" ] || _want_show='<vazia: sem subnet no render, runtime injeta>'
   if [ "$_rc" = "0" ] && [ "$_sub" = "$_want" ]; then
-    ok "compose config flavor $_f com MEDIA_NET_SUBNET $_m: media_net=$_want (rc=0)"
+    ok "compose config flavor $_f com MEDIA_NET_SUBNET $_m: media_net=$_want_show (rc=0)"
   else
-    fail "compose config flavor $_f com MEDIA_NET_SUBNET $_m: esperado $_want, veio rc=$_rc subnet='${_sub:-?}'"
+    fail "compose config flavor $_f com MEDIA_NET_SUBNET $_m: esperado $_want_show, veio rc=$_rc subnet='${_sub:-?}'"
   fi
 done <<< "$_SUBNET_ROWS"
-unset _SUBNET_ROWS _f _m _rc _sub _want
+unset _SUBNET_ROWS _f _m _rc _sub _want _want_show
 rm -rf "$SUBNET_COPY"
 trap - EXIT
 
@@ -903,6 +916,242 @@ for mode in 'journey)' 'cases)' 'anime)' 'run_journey' 'run_cases' 'run_anime'; 
   check_contains "$CI_LOCAL" "$mode" "ci-local mantem: $mode"
 done
 if bash -n "$CI_LOCAL" 2>/dev/null; then ok "bash -n no ci-local"; else fail "bash -n no ci-local"; fi
+
+# --- 7. wiring E2E_DOWNLOAD (DL-01..13): recusas, cena Node e DL-10 ----------
+# Contrato do modo novo (spec 2026-12-14 + extracao Node decidida pelo
+# operador): a lane shell mante'm validacao/recusas e ciclo de vida e chama o
+# driver scripts/e2e-download-scene.mjs apos a saude; E2E_DOWNLOAD=1 exige
+# E2E_REAL_UP=1 no mesmo run e so' vale no flavor anideck; as afirmacoes da
+# cena imprimem o rotulo DL-xx da regra; e PLAYER=0 propaga PLAYER_ENABLED=0
+# ao tracker (DL-10). As recusas rodam com stubs de docker/curl (mesmo padrao
+# de 4p): antes da implementacao da lane elas nunca viram `up` real.
+DL_STUB_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-download-stub.XXXXXX")
+DL_STUB_LOG="$DL_STUB_DIR/docker.calls"
+cat > "$DL_STUB_DIR/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  compose)
+    case " $* " in
+      *" up -d "*) exit 0 ;;
+      *" down "*) exit 0 ;;
+    esac
+    exec /usr/bin/docker "$@" ;;
+  volume) exit 0 ;;
+  ps) exit 0 ;;
+  inspect) echo running; exit 0 ;;
+  logs) echo "stub log line"; exit 0 ;;
+  *) exec /usr/bin/docker "$@" ;;
+esac
+STUB
+cat > "$DL_STUB_DIR/curl" <<'STUB'
+#!/usr/bin/env bash
+echo 200
+exit 0
+STUB
+chmod +x "$DL_STUB_DIR/docker" "$DL_STUB_DIR/curl"
+: > "$DL_STUB_LOG"
+
+# 7a. E2E_DOWNLOAD sem E2E_REAL_UP no mesmo run: recusa exit 2 nomeando os dois
+# opts, antes de criar temp/container.
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(env -u E2E_REAL_UP PATH="$DL_STUB_DIR:$PATH" STUB_LOG="$DL_STUB_LOG" E2E_NO_VPN=1 E2E_DOWNLOAD=1 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && printf '%s' "$OUT" | grep -q 'E2E_REAL_UP' && [ "$_before" = "$_after" ]; then
+  ok "DL wiring: E2E_DOWNLOAD=1 sem E2E_REAL_UP=1 recusado (exit 2 nomeando os dois opts, nada criado)"
+else
+  fail "DL wiring: E2E_DOWNLOAD=1 sem E2E_REAL_UP=1 tinha de recusar exit 2 nomeando os dois opts (rc=$RC)"
+fi
+unset _before _after
+
+# 7b. E2E_DOWNLOAD fora do flavor anideck (mesmo com real-up): recusa exit 2
+# nomeando o modo e o flavor valido, antes de qualquer `up`.
+for _dl_bad_flavor in plex jellyfin; do
+  _before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  : > "$DL_STUB_LOG"
+  OUT=$(PATH="$DL_STUB_DIR:$PATH" STUB_LOG="$DL_STUB_LOG" E2E_FLAVOR="$_dl_bad_flavor" E2E_NO_VPN=1 E2E_REAL_UP=1 E2E_DOWNLOAD=1 bash "$LANE" 2>&1); RC=$?
+  _after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+  if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && printf '%s' "$OUT" | grep -q 'anideck' && [ "$_before" = "$_after" ] && ! grep -qE 'compose .* up -d' "$DL_STUB_LOG"; then
+    ok "DL wiring: E2E_DOWNLOAD=1 no flavor $_dl_bad_flavor recusado (exit 2 nomeando anideck, nenhum up, nada criado)"
+  else
+    fail "DL wiring: E2E_DOWNLOAD=1 no flavor $_dl_bad_flavor tinha de recusar exit 2 nomeando anideck (rc=$RC)"
+  fi
+done
+unset _before _after _dl_bad_flavor
+
+# 7b2. E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1: recusa exit 2 nomeando os dois
+# opts, antes de criar temp/container (o modo gated exige a cena do run).
+_before=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+OUT=$(env -u E2E_DOWNLOAD -u E2E_REAL_UP E2E_PROVISIONER=1 bash "$LANE" 2>&1); RC=$?
+_after=$(ls -d "${TMPDIR:-/tmp}"/pe2e-run.* 2>/dev/null | wc -l)
+if [ "$RC" = "2" ] && printf '%s' "$OUT" | grep -q 'E2E_PROVISIONER' && printf '%s' "$OUT" | grep -q 'E2E_DOWNLOAD' && [ "$_before" = "$_after" ]; then
+  ok "DL wiring: E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1 recusado (exit 2 nomeando os dois, nada criado)"
+else
+  fail "DL wiring: E2E_PROVISIONER=1 sem E2E_DOWNLOAD=1 tinha de recusar exit 2 nomeando os dois (rc=$RC)"
+fi
+unset _before _after
+
+# 7c. interruptor, rotulos DL-01..13 e o RESULTADO final moram no driver Node
+# da cena; a lane o chama (contrato de integracao refinado: envs PROJECT,
+# RUN_DIR, MEDIA_DIR_LANE, DOWNLOAD_DIR_LANE e E2E_DOWNLOAD_*; driver fecha
+# com RESULTADO + JSON em $RUN_DIR/dl-result.json, exit != 0 se fails > 0; a
+# lane soma o RESULTADO uma vez e falha nomeada se ele nao vier/parsear) e a
+# cena nao existe mais no shell. Pos-freeze do SDK piloto (nervature), as
+# needles do consumo DL-04 (entrega ao hub) e DL-13 (timeline/trace) entram
+# neste bloco com os nomes congelados anunciados pelo manager.
+SCENE="$ROOT/scripts/e2e-download-scene.mjs"
+check_contains "$LANE" 'e2e-download-scene.mjs' "DL wiring: lane chama o driver Node e2e-download-scene.mjs (contrato de integracao)"
+check_contains "$SCENE" 'E2E_DOWNLOAD' "DL wiring: cena Node cita o interruptor E2E_DOWNLOAD"
+for _dl in DL-01 DL-02 DL-03 DL-04 DL-05 DL-06 DL-07 DL-08 DL-09 DL-10 DL-11 DL-12 DL-13; do
+  check_contains "$SCENE" "$_dl" "DL wiring: rotulo $_dl nas afirmacoes da cena Node"
+done
+check_contains "$SCENE" 'RESULTADO' "DL wiring: cena Node fecha com RESULTADO (checks/fails do driver)"
+check_contains "$SCENE" 'dl-result.json' "DL wiring: cena Node grava o JSON do resultado em dl-result.json"
+check_contains "$SCENE" 'MEDIA_DIR_LANE' "DL wiring: cena Node recebe MEDIA_DIR_LANE no env"
+check_contains "$SCENE" 'DOWNLOAD_DIR_LANE' "DL wiring: cena Node recebe DOWNLOAD_DIR_LANE no env"
+check_contains "$LANE" 'E2E_PROVISIONER' "DL wiring: lane tem o modo gated E2E_PROVISIONER"
+check_contains "$LANE" '/nerv/run' "DL wiring: orquestracao dispara o setup-apply via POST /nerv/run"
+check_contains "$LANE" 'E2E_PIPELINE_RUN_ID' "DL wiring: lane passa E2E_PIPELINE_RUN_ID ao driver"
+check_contains "$LANE" 'normalize_stack_endpoint' "DL wiring: normalizacao v2 espera assentamento (vpn+app healthy, IP estavel) antes do restart"
+check_contains "$LANE" 'ip_estavel' "DL wiring: normalizacao exige IP estavel do anideck entre sondas antes do restart"
+check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
+check_contains "$LANE" 'E2E_PROVISION_MANIFEST' "DL wiring: disparo gated aceita manifesto alternativo por env (copia temporaria do dual)"
+check_contains "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto declara o input ANIME_IMAGE (imagem customizada da cena)"
+# --- wiring do perfil VPN mockado (templates/lane; selecao gated pelo
+# mecanismo generico EXTRA_COMPOSE_FILES do engine — o overlay entra no
+# fileset so quando a lane o declara no disparo mock; o profile real nunca
+# o referencia, e a ausencia abaixo pina o caminho real intocado).
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'nervature/wg-mock:local' "mock wiring: overlay define o servico wg-mock com a imagem derivada local"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.0/24' "mock wiring: rede paralela efemera wgmock_net no overlay"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" '10.255.255.2' "mock wiring: servidor wg-mock com IP estatico interno .2 (sem porta no host)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'gw_priority: 100' "mock wiring: gluetun com wgmock_net como gateway primario (gw_priority; override de ordem nao sobrevive ao append do engine — provado no render)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'WG_MOCK_DIR' "mock wiring: conf do servidor montado de WG_MOCK_DIR (diretorio efemero da lane)"
+check_contains "$ROOT/docker-compose.vpn-mock.yml" 'service_healthy' "mock wiring: vpn so sobe apos wg-mock healthy"
+check_contains "$ROOT/wg-mock/Dockerfile" 'FROM alpine' "mock wiring: imagem derivada do alpine presente (nenhum pull de imagem dedicada)"
+check_contains "$ROOT/wg-mock/Dockerfile" 'wireguard-tools' "mock wiring: imagem instala wireguard-tools via apk"
+check_contains "$ROOT/wg-mock/Dockerfile" 'dnsmasq' "mock wiring: imagem instala dnsmasq (DNS local do tunel)"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'wg setconf' "mock wiring: entrypoint programa a interface wg via wg setconf"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'MASQUERADE' "mock wiring: entrypoint instala NAT de saida do tunel p/ egress da bridge"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'dnsmasq' "mock wiring: entrypoint sobe dnsmasq local na iface do tunel"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'X25519' "mock wiring: gerador de chaves efemeras X25519 da lane"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'ListenPort = 51820' "mock wiring: conf do servidor escuta na porta interna do tunel"
+check_contains "$ROOT/scripts/wg-mock-gen.py" 'Endpoint = ' "mock wiring: conf do peer nasce com Endpoint interno campo a campo"
+check_contains "$LANE" 'E2E_VPN_MOCK' "mock wiring: lane tem o interruptor E2E_VPN_MOCK (default desligado)"
+check_contains "$LANE" 'E2E_DOWNLOAD_SCENE' "gate-only wiring: lane tem o interruptor E2E_DOWNLOAD_SCENE (0=gate sem cena no gated)"
+check_contains "$LANE" 'wg-mock-gen.py' "mock wiring: lane gated gera chaves efemeras via wg-mock-gen.py"
+check_contains "$LANE" 'destroy_wg_mock_keys' "mock wiring: lane destroi as chaves do mock no teardown com assercao"
+check_contains "$LANE" '"VPN_CONF"' "mock wiring: disparo gated declara VPN_CONF (ramo custom do ensure)"
+check_contains "$LANE" '"WG_MOCK_DIR"' "mock wiring: disparo gated declara WG_MOCK_DIR (bind do servidor)"
+check_contains "$ROOT/nerv.json" '"VPN_MOCK"' "mock wiring: manifesto declara o input VPN_MOCK"
+check_contains "$ROOT/nerv.json" '"name": "VPN"' "vpn wiring: manifesto declara o input VPN (opt-in)"
+check_contains "$ROOT/nerv.json" '"label": "VPN (opt-in)"' "vpn wiring: VPN rotulado opt-in no manifesto"
+check_contains "$ROOT/nerv.json" '"value": "none", "label": "Off (default)"' "vpn wiring: VPN desligada e o default declarado"
+check_contains "$ROOT/nerv.json" '"VPN_CONF"' "mock wiring: manifesto declara o input VPN_CONF"
+check_contains "$ROOT/nerv.json" '"WG_MOCK_DIR"' "mock wiring: manifesto declara o input WG_MOCK_DIR"
+check_contains "$LANE" '"EXTRA_COMPOSE_FILES":"docker-compose.vpn-mock.yml"' "mock wiring: disparo gated anexa o overlay mock via EXTRA_COMPOSE_FILES generico"
+check_contains "$ROOT/nerv.json" '"EXTRA_COMPOSE_FILES"' "mock wiring: manifesto declara o input EXTRA_COMPOSE_FILES"
+check_absent "$ROOT/provision.yaml" 'vpn-mock' "mock wiring: profile real NAO referencia o overlay mock (selecao so via EXTRA_COMPOSE_FILES generico; caminho real intocado)"
+check_contains "$LANE" 'docker network rm "${PROJECT}_wgmock_net"' "mock teardown: lane remove a rede wgmock_net do projeto no teardown (gap G1-G3 fechado)"
+check_contains "$LANE" 'teardown wg-mock: rede' "mock teardown: lane assevera a ausencia da wgmock_net (zero) com o mock ligado"
+check_contains "$ROOT/wg-mock/entrypoint.sh" 'wg setconf wg0 /tmp/wg0-setconf.conf' "mock wiring: entrypoint passa o conf FILTRADO (sem chaves wg-quick-only) ao wg setconf"
+# Regressao de formato do setconf (bug G1): o wg setconf rejeita Address/DNS/
+# MTU/Table (chaves wg-quick-only). O teste extrai a linha de filtro REAL do
+# entrypoint, aplica num fixture com essas linhas e assevera a entrada do
+# setconf sem elas (negativa) com ListenPort/PrivateKey/PublicKey/AllowedIPs
+# presentes (positiva); o Address original segue no conf p/ o ip addr add.
+_WG_ENTRY="$ROOT/wg-mock/entrypoint.sh"
+_WG_FIX=$(mktemp -d "${TEST_TMP_PARENT}/pe2e-wgmock-fix.XXXXXX")
+if python3 "$ROOT/scripts/wg-mock-gen.py" --dir "$_WG_FIX" >/dev/null 2>&1; then
+  sed -i '/^Address =/a DNS = 10.255.254.1\nMTU = 1280\nTable = off' "$_WG_FIX/server.conf"
+  _WG_LINE=$(grep -F 'wg0-setconf.conf' "$_WG_ENTRY" | grep -v '^[[:space:]]*#' | head -1)
+  _WG_LINE=${_WG_LINE//\$CONF/$_WG_FIX/server.conf}
+  _WG_LINE=${_WG_LINE//\/tmp\/wg0-setconf.conf/$_WG_FIX/filtered.conf}
+  eval "$_WG_LINE"
+  _WG_BAD=$(grep -cE '^(Address|DNS|MTU|Table)[[:space:]]*=' "$_WG_FIX/filtered.conf" || true)
+  _WG_GOOD=$(grep -cE '^(ListenPort|PrivateKey|PublicKey|AllowedIPs)[[:space:]]*=' "$_WG_FIX/filtered.conf" || true)
+  if [ "$_WG_BAD" = "0" ] && [ "$_WG_GOOD" = "4" ] && grep -q '^Address = 10.255.254.1/24' "$_WG_FIX/server.conf"; then
+    ok "mock wiring: filtro do entrypoint remove Address/DNS/MTU/Table do setconf e mantem as chaves validas (Address original preservado p/ ip addr)"
+  else
+    fail "mock wiring: filtro do entrypoint quebrou o formato do setconf (bad=$_WG_BAD good=$_WG_GOOD)"
+  fi
+else
+  fail "mock wiring: wg-mock-gen.py nao gerou o fixture da regressao de formato"
+fi
+rm -rf "$_WG_FIX"
+unset _WG_ENTRY _WG_FIX _WG_LINE _WG_BAD _WG_GOOD
+check_contains "$SCENE" 'nerv-test-sdk/dist/index.js' "DL wiring: cena importa a dist vendored nerv-test-sdk por caminho relativo"
+check_contains "$SCENE" 'waitForDelivery' "DL wiring: cena consome SDK waitForDelivery (DL-04 entrega ao hub)"
+check_contains "$SCENE" 'traces.get' "DL wiring: cena consome SDK traces.get (DL-13 timeline/trace)"
+check_contains "$SCENE" 'waitRun' "DL wiring: cena consome SDK waitRun (setup-apply do provisioner)"
+check_contains "$SCENE" 'scope(' "DL wiring: cena abre scope do SDK (teardown idempotente no fim)"
+check_contains "$ROOT/scripts/lib/nerv-test-sdk/dist/types.d.ts" 'waitForDelivery' "SDK vendored: tipos congelados expoem waitForDelivery (commit 26d6e44)"
+check_contains "$ROOT/scripts/lib/nerv-test-sdk/PROVENANCE.md" '26d6e44' "SDK vendored: proveniencia registra o commit da dist"
+unset _dl SCENE
+check_contains "$LANE" 'dl-result.json' "DL wiring: lane le o dl-result.json da cena (soma o RESULTADO uma vez, falha nomeada se nao vier)"
+check_absent "$LANE" 'run_download_scene' "DL wiring: cena fora do shell (run_download_scene nao existe mais na lane)"
+check_absent "$LANE" 'dl_episode_field' "DL wiring: cena fora do shell (dl_episode_field nao existe mais na lane)"
+rm -rf "$DL_STUB_DIR"
+unset DL_STUB_DIR DL_STUB_LOG
+
+# 7d. DL-10: com PLAYER=0 no .env, o service anideck renderiza PLAYER_ENABLED=0
+# (nunca o 1 fixo). Renderiza o fileset do manifesto como na secao 5c, sem subir
+# container; PLAYER_ENABLED sai do ambiente do subprocesso para o valor ter de
+# vir da propagacao PLAYER -> tracker, nao de vazamento do ambiente do teste.
+DL10_COPY=$(mktemp -d "${TMPDIR:-/tmp}/pe2e-dl10.XXXXXX")
+trap 'rm -rf "$DL10_COPY"' EXIT
+(cd "$ROOT" && tar -cf - --exclude='./.git' --exclude='*/node_modules' --exclude='*/__pycache__' .) \
+  | tar -xf - -C "$DL10_COPY"
+mkdir -p "$DL10_COPY/media" "$DL10_COPY/downloads" "$DL10_COPY/hub-data"
+printf '%s\n' \
+  "MEDIA_DIR=$DL10_COPY/media" \
+  "DOWNLOAD_DIR=$DL10_COPY/downloads" \
+  "STACK=headless" "ANIME=1" "HUB=1" "PTBR_SUBS=0" "PLAYER=0" "VPN=none" \
+  "NAME_PREFIX=e2e-dl10-" "COMPOSE_PROJECT_NAME=e2e-dl10" \
+  "ANIME_DATA=$DL10_COPY/media" "HUB_DATA=$DL10_COPY/hub-data" \
+  "HUB_EVENTS=$DL10_COPY/events.json" "HUB_PROXY_FILE=$DL10_COPY/proxy.json" \
+  "HUB_SCRIPTS_DIR=$DL10_COPY/executor/scripts" \
+  "MEDIA_NET_SUBNET=" > "$DL10_COPY/.env"
+_DL10_GOT=$(python3 - "$DL10_COPY" <<'PY'
+import json, os, subprocess, sys, yaml
+root = sys.argv[1]
+spec = yaml.safe_load(open(os.path.join(root, "provision.yaml"), encoding="utf-8"))
+files = list((spec.get("profiles") or {}).get("anideck", {}).get("compose_files") or []) \
+    + ["docker-compose.nginx-conf.yml"]
+args = ["docker", "compose", "--project-directory", root]
+for f in files:
+    args += ["-f", os.path.join(root, f)]
+args += ["config", "--format", "json"]
+env = {k: v for k, v in os.environ.items() if k not in ("MEDIA_NET_SUBNET", "PLAYER_ENABLED")}
+p = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+got = "?"
+if p.returncode == 0:
+    try:
+        data = json.loads(p.stdout)
+        svc = ((data.get("services") or {}).get("anideck") or {})
+        e = svc.get("environment")
+        if isinstance(e, dict):
+            got = str(e.get("PLAYER_ENABLED"))
+        elif isinstance(e, list):
+            got = "?"
+            for item in e:
+                if isinstance(item, str) and item.startswith("PLAYER_ENABLED="):
+                    got = item.split("=", 1)[1]
+    except Exception:  # noqa: BLE001 - report como divergencia, nunca traceback
+        got = "?"
+else:
+    got = "rc=%s" % p.returncode
+print(got)
+PY
+)
+if [ "$_DL10_GOT" = "0" ]; then
+  ok "DL-10: PLAYER=0 renderiza PLAYER_ENABLED=0 no tracker"
+else
+  fail "DL-10: PLAYER=0 tinha de renderizar PLAYER_ENABLED=0 no tracker (veio '${_DL10_GOT:-?}')"
+fi
+check_absent "$ROOT/docker-compose.anime.yml" 'PLAYER_ENABLED: 1' "DL-10: compose do anime sem o 1 fixo de PLAYER_ENABLED"
+rm -rf "$DL10_COPY"
+trap - EXIT
+unset _DL10_GOT
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

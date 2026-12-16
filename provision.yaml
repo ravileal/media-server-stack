@@ -43,6 +43,13 @@ profiles:
       - docker-compose.headless.yml
       - docker-compose.hub.yml
       - docker-compose.anime.yml
+    conditional_compose_files:
+      - file: docker-compose.translator.yml
+        input: PLAYER
+        equals: "1"
+      - file: docker-compose.player.yml
+        input: PLAYER
+        equals: "1"
     stack_flavor: headless
     nginx_base: nginx/nginx.conf
   plex:

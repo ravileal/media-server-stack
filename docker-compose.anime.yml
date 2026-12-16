@@ -120,12 +120,13 @@ services:
       TORRENT_WATCHDOG_STRIKES: ${ANIME_TORRENT_WATCHDOG_STRIKES:-2}
       TORRENT_WATCHDOG_MAX_SWAPS: ${ANIME_TORRENT_WATCHDOG_MAX_SWAPS:-2}
       TORRENT_WATCHDOG_PROBE_TIMEOUT_MS: ${ANIME_TORRENT_WATCHDOG_PROBE_TIMEOUT_MS:-20000}
-      # Playback (T36). 1 e' literal de proposito: `playerFindings` do deployment-env.spec.ts trata
-      # "o overlay do player declara o service" como "as rotas tem de responder", e uma referencia
-      # (`${PLAYER:-0}`) nao prova nada sobre o valor que chega ao container. Sem esta chave a api
-      # ficava no default 0 e respondia 503 player_disabled em toda rota de playback com um player
-      # saudavel na media_net.
-      PLAYER_ENABLED: 1
+      # Playback (T36) / DL-10: deriva de PLAYER, a chave canonica do stack (o setup.sh e a lane
+      # sempre a escrevem no .env): PLAYER=0 desliga o recurso no tracker (PLAYER_ENABLED=0) e a
+      # importacao conclui com o episodio lendo player_disabled; PLAYER=1 liga. Sem PLAYER em
+      # lugar nenhum (journey/bare compose, onde o fileset traz o overlay do player) o default 1
+      # preserva o comportamento anterior. Divergencia conhecida: o deployment-env.spec.ts do
+      # AniDeck pinava o literal 1 aqui (playerFindings) — repo fora dos owner paths desta frente.
+      PLAYER_ENABLED: ${PLAYER:-1}
       # PLAYER_URL e' a origem PUBLICA (o que o navegador carrega): o ingress do nginx, nao o
       # service da media_net. PLAYER_INTERNAL_URL e' o endereco que a api chama por dentro.
       # Sao dois valores porque o navegador e o container vivem em redes diferentes: `player:8080`
