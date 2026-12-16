@@ -49,6 +49,7 @@
         },
         {
           "name": "PLAYER",
+          "hidden": true,
           "label": "Player (opt-in)",
           "kind": "select",
           "required": false,
@@ -60,6 +61,7 @@
         },
         {
           "name": "VPN",
+          "hidden": true,
           "label": "VPN (opt-in)",
           "kind": "select",
           "required": false,
@@ -78,6 +80,7 @@
         },
         {
           "name": "VPN_MOCK",
+          "hidden": true,
           "label": "VPN mock (e2e gated)",
           "kind": "select",
           "required": false,
@@ -89,6 +92,7 @@
         },
         {
           "name": "VPN_CONF",
+          "hidden": true,
           "label": "WireGuard peer conf override",
           "kind": "text",
           "required": false,
@@ -96,6 +100,7 @@
         },
         {
           "name": "WG_MOCK_DIR",
+          "hidden": true,
           "label": "WireGuard mock dir",
           "kind": "text",
           "required": false,
@@ -103,6 +108,7 @@
         },
         {
           "name": "EXTRA_COMPOSE_FILES",
+          "hidden": true,
           "label": "Extra compose overlays",
           "kind": "text",
           "required": false,
