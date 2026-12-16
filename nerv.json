@@ -52,7 +52,7 @@
           "label": "Player (opt-in)",
           "kind": "select",
           "required": false,
-          "default": "0",
+          "default": "1",
           "options": [
             { "value": "0", "label": "Off (DL-10: PLAYER_ENABLED=0)" },
             { "value": "1", "label": "On" }
