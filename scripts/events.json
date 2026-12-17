@@ -273,9 +273,10 @@
       }
     }
   },
-  "mdns": {
+    "mdns": {
     "enabled": true,
     "names": [
+      "anideck",
       "plex",
       "sonarr",
       "transmission",
