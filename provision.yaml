@@ -75,7 +75,9 @@ profiles:
 
 execution:
   isolation: per-run
-  project_name: media-stack-{run_id}
+  project_name: media-stack-{uuid8}
+  # destino criado por run dentro do Directory informado: <Directory>/media-stack-<uuid8>
+  stack_dir: "{media_dir}/media-stack-{uuid8}"
   ports:
     http:
       preferred: 80
@@ -88,17 +90,6 @@ execution:
   teardown:
     enabled: false
     scope: per-run
-
-environments:
-  local:
-    stack_dir: null
-    project_name: null
-  anime2:
-    stack_dir: /opt/stacks/anime2
-    project_name: anime2
-  teste:
-    stack_dir: /home/ravi/teste/media-stack-teste
-    project_name: teste
 
 stages:
   - name: provision

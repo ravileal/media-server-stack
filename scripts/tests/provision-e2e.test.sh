@@ -1016,7 +1016,7 @@ check_contains "$LANE" 'normalize_stack_endpoint' "DL wiring: normalizacao v2 es
 check_contains "$LANE" 'ip_estavel' "DL wiring: normalizacao exige IP estavel do anideck entre sondas antes do restart"
 check_contains "$LANE" 'docker restart' "DL wiring: normalizacao reinicia so' o nginx uma vez"
 check_contains "$LANE" 'E2E_PROVISION_MANIFEST' "DL wiring: disparo gated aceita manifesto alternativo por env (copia temporaria do dual)"
-check_contains "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto declara o input ANIME_IMAGE (imagem customizada da cena)"
+check_absent "$ROOT/nerv.json" '"ANIME_IMAGE"' "DL wiring: manifesto nao expoe input ANIME_IMAGE (imagem vem do perfil provision.yaml)"
 # --- wiring do perfil VPN mockado (templates/lane; selecao gated pelo
 # mecanismo generico EXTRA_COMPOSE_FILES do engine — o overlay entra no
 # fileset so quando a lane o declara no disparo mock; o profile real nunca

@@ -5,16 +5,11 @@
     {
       "slug": "setup-apply",
       "name": "Media stack setup (declarative)",
-      "description": "Provisiona o stack a partir dos inputs declarados no provision.yaml, aplica as configs versionadas e verifica a saude do stack ao final. Nome de projeto, portas e destino nascem por run no motor (ou do environment de producao declarado no manifesto); nunca sao input do usuario.",
+      "description": "Provisiona o stack a partir dos inputs declarados no provision.yaml, aplica as configs versionadas e verifica a saude do stack ao final. Nome de projeto, portas e destino nascem por run no motor; nunca sao input do usuario.",
       "executor_source": {
         "url": "https://github.com/ravileal/media-server-stack.git",
         "ref": "develop",
         "scripts_path": "executor/scripts"
-      },
-      "environments": {
-        "local": {},
-        "anime2": {},
-        "teste": {}
       },
       "inputs": [
         {
@@ -75,14 +70,6 @@
             { "value": "none", "label": "Off (default)" },
             { "value": "gluetun", "label": "On (gluetun/WARP)" }
           ]
-        },
-        {
-          "name": "ANIME_IMAGE",
-          "label": "AniDeck image",
-          "kind": "text",
-          "required": true,
-          "default": "ghcr.io/ravileal/anideck-api:latest",
-          "help": "AniDeck API image (registry + tag). Default pulls from ghcr.io."
         },
         {
           "name": "VPN_MOCK",

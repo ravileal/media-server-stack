@@ -47,9 +47,11 @@ execution = spec.get("execution") or {}
 envs = spec.get("environments") or {}
 stages = spec.get("stages") or []
 
-check("top-level keys exactly schema/inputs/profiles/execution/environments/stages",
-      set(spec) == {"schema", "inputs", "profiles", "execution", "environments", "stages"},
+check("top-level keys exactly schema/inputs/profiles/execution/stages (no environments)",
+      set(spec) == {"schema", "inputs", "profiles", "execution", "stages"},
       f"got={sorted(spec)}")
+check("no environments section in provision.yaml",
+      "environments" not in spec, f"got={sorted(spec)}")
 check("schema declared", isinstance(spec.get("schema"), str) and bool(spec.get("schema")))
 check("input set exactly media_dir/product/lan_domain/plex_claim",
       set(inp) == {"media_dir", "product", "lan_domain", "plex_claim"},
@@ -147,9 +149,12 @@ check("every nginx_base exists in the repo",
       all(Path(_p.get("nginx_base")).is_file() for _p in profiles.values()
           if isinstance(_p, dict) and _p.get("nginx_base")),
       f"got={sorted({str(_p.get('nginx_base')) for _p in profiles.values() if isinstance(_p, dict)})}")
-check("per-run project_name media-stack-{run_id}",
-      execution.get("project_name") == "media-stack-{run_id}",
+check("per-run project_name media-stack-{uuid8}",
+      execution.get("project_name") == "media-stack-{uuid8}",
       f"got={execution.get('project_name')!r}")
+check("per-run stack_dir template <media_dir>/media-stack-{uuid8}",
+      execution.get("stack_dir") == "{media_dir}/media-stack-{uuid8}",
+      f"got={execution.get('stack_dir')!r}")
 ports = execution.get("ports") or {}
 def port(name):
     p = ports.get(name) or {}
@@ -163,16 +168,7 @@ teardown = execution.get("teardown") or {}
 check("teardown declared per-run but disabled (persistent by default)",
       teardown.get("enabled") is False and teardown.get("scope") == "per-run",
       f"got={teardown!r}")
-check("environments exactly local/anime2", set(envs) == {"local", "anime2"},
-      f"got={sorted(envs)}")
-anime2 = envs.get("anime2") or {}
-check("anime2 environment carries production stack_dir",
-      anime2.get("stack_dir") == "/opt/stacks/anime2", f"got={anime2.get('stack_dir')!r}")
-check("anime2 environment carries production project_name",
-      anime2.get("project_name") == "anime2", f"got={anime2.get('project_name')!r}")
-local = envs.get("local") or {}
-check("local environment carries no production values",
-      not local.get("stack_dir") and not local.get("project_name"), f"got={local!r}")
+check("provision.yaml declares no environments values", not envs, f"got={envs!r}")
 check("stage names exactly provision/sync-stack/verify",
       [s.get("name") for s in stages if isinstance(s, dict)] == ["provision", "sync-stack", "verify"],
       f"got={[s.get('name') for s in stages if isinstance(s, dict)]!r}")
@@ -219,11 +215,13 @@ check("executor_source kept verbatim",
           "ref": "develop", "scripts_path": "executor/scripts"},
       f"got={pipe.get('executor_source')!r}")
 ninputs = pipe.get("inputs") or []
-check("nerv.json input set exactly MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/PLAYER/VPN/ANIME_IMAGE/VPN_MOCK/VPN_CONF/WG_MOCK_DIR/EXTRA_COMPOSE_FILES",
+check("nerv.json input set exactly MEDIA_DIR/STACK/LAN_DOMAIN/PLEX_CLAIM/PLAYER/VPN/VPN_MOCK/VPN_CONF/WG_MOCK_DIR/EXTRA_COMPOSE_FILES (no ANIME_IMAGE)",
       [i.get("name") for i in ninputs if isinstance(i, dict)]
       == ["MEDIA_DIR", "STACK", "LAN_DOMAIN", "PLEX_CLAIM", "PLAYER", "VPN",
-          "ANIME_IMAGE", "VPN_MOCK", "VPN_CONF", "WG_MOCK_DIR", "EXTRA_COMPOSE_FILES"],
+          "VPN_MOCK", "VPN_CONF", "WG_MOCK_DIR", "EXTRA_COMPOSE_FILES"],
       f"got={[i.get('name') for i in ninputs if isinstance(i, dict)]!r}")
+check("nerv.json has no ANIME_IMAGE input/label",
+      '"ANIME_IMAGE"' not in ntext and "AniDeck image" not in ntext)
 check("no derived input name anywhere in nerv.json",
       all(n not in ntext for n in REMOVED))
 by_name = {i.get("name"): i for i in ninputs if isinstance(i, dict)}
@@ -248,12 +246,8 @@ check("nerv.json stages point at builtin actions, no command key",
 check("nerv.json stage timeouts preserved 1800000/900000/300000",
       [s.get("timeout_ms") for s in nstages if isinstance(s, dict)] == [1800000, 900000, 300000],
       f"got={[s.get('timeout_ms') for s in nstages if isinstance(s, dict)]!r}")
-check("nerv.json pipeline environments exactly local/anime2 (empty env sets)",
-      (pipe.get("environments") or None) == {"local": {}, "anime2": {}},
-      f"got={pipe.get('environments')!r}")
-check("nerv.json environment names == provision.yaml environment names",
-      set(pipe.get("environments") or {}) == set(envs),
-      f"nerv={sorted(pipe.get('environments') or {})} provision={sorted(envs)}")
+check("nerv.json declares no environments (wizard never asks environment)",
+      "environments" not in pipe, f"got={pipe.get('environments')!r}")
 stage_envs = {s.get("name"): s.get("env") for s in nstages if isinstance(s, dict)}
 check("nerv.json stage env arrays pinned (pass-through divergence signals, never absorbed)",
       stage_envs == {
