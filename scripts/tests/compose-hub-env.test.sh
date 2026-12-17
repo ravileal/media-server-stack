@@ -83,5 +83,22 @@ else
   fail "hub command --db is not /data/nervature.db"
 fi
 
+# OTel opt-in do hub: flags presentes no command renderizado, com sampler default 0.01.
+if printf '%s\n' "$OUT" | grep -Fq -- '--otel-enabled'; then
+  ok "--otel-enabled present in hub command"
+else
+  fail "--otel-enabled missing from hub command"
+fi
+if printf '%s\n' "$OUT" | grep -Fq -- '--otel-sample'; then
+  ok "--otel-sample present in hub command"
+else
+  fail "--otel-sample missing from hub command"
+fi
+if printf '%s\n' "$OUT" | grep -Fxq '      - "0.01"'; then
+  ok "--otel-sample default is 0.01"
+else
+  fail "--otel-sample default is not 0.01"
+fi
+
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

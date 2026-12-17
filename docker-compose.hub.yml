@@ -20,6 +20,11 @@ services:
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
               "--executor-image", "${HUB_EXECUTOR_IMAGE:-hub-executor:local}",
+              # OTel opt-in do hub: spans vao para o SQLite local (/data/nervature.db)
+              # e sao lidos em /trace/<trace_id>/spans|wide. Sem coletor/endpoint externo.
+              # Sampling default 0.01 (mesmo default do hub); ajuste por HUB_OTEL_SAMPLE.
+              "--otel-enabled",
+              "--otel-sample", "${HUB_OTEL_SAMPLE:-0.01}",
               # config do fluxo de events: routes do `POST /ingest` (o Sonarr manda o payload
               # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
               # reconcilia no boot. Copiada pro directory do stack no deploy.

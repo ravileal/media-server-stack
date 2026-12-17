@@ -638,7 +638,9 @@ da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda s
 
 - Ajustes por env: `HUB_VERSION` (tag do hub usada pelo stack, default em `setup.sh`), `HUB_IMAGE`
   (override completo; `event-hub:local` volta a construir do fonte em `HUB_DIR`), `HUB_DIR`
-  (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`).
+  (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`), `HUB_OTEL_SAMPLE`
+  (razão do sampler OTel, default `0.01`; spans ficam no SQLite do hub e são lidos em
+  `/trace/<trace_id>/spans` e `/trace/<trace_id>/wide` com `x-mesh-token`).
 - **Nenhuma port publicada**: o acesso é pelo nginx (`Host: hub.localhost`) e o consumo entre containers
   é pelo name `hub:8095`.
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
