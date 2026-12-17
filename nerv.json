@@ -18,7 +18,7 @@
           "kind": "text",
           "required": true,
           "default": "$cwd",
-          "help": "Existing media library directory; downloads live in <dir>/downloads"
+          "help": "Parent directory; the setup creates <dir>/media-stack-<uuid8>/ with media/ and configs"
         },
         {
           "name": "STACK",
