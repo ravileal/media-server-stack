@@ -288,8 +288,8 @@
       "qbittorrent",
       "seerr"
     ],
-    "domain": "${HOSTNAME}.local",
-    "address": "auto",
+    "domain": "ravipc-cachy.local",
+    "address": "192.168.1.12",
     "refresh_secs": 15
   },
   "anime": {

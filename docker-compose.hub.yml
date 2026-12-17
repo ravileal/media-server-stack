@@ -221,6 +221,9 @@ services:
       - DEPLOY_REGISTRY=${DEPLOY_REGISTRY:-}
       - DEPLOY_REGISTRY_USER=${DEPLOY_REGISTRY_USER:-}
       - DEPLOY_REGISTRY_TOKEN=${DEPLOY_REGISTRY_TOKEN:-}
+      # nome do ambiente (derivado do projeto compose) usado pelo template mDNS do hub
+      # ({env} em {service}.{env}.{hostname}.local)
+      - NERVATURE_ENV=${COMPOSE_PROJECT_NAME:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # cache do clone do bootstrap: RW e com identidade host==container (a mesma
