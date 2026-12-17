@@ -17,6 +17,7 @@ services:
         PUID: ${PUID:-1000}
         PGID: ${PGID:-1000}
     image: translator:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}translator
     environment:
       - TRADUZ_NOME=PT-BR

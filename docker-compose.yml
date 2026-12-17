@@ -5,6 +5,7 @@
 services:
   plex:
     image: lscr.io/linuxserver/plex:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}plex
     environment:
       - PUID=${PUID:-1000}
@@ -24,6 +25,7 @@ services:
 
   transmission:
     image: lscr.io/linuxserver/transmission:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}transmission
     environment:
       - PUID=${PUID:-1000}
@@ -46,6 +48,7 @@ services:
 
   nginx:
     image: nginx:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}nginx
     ports:
       - "${NGINX_HTTP_PORT:-80}:80"     # host: NGINX_HTTP_PORT (e2e usa 8080)
@@ -58,6 +61,7 @@ services:
 
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}sonarr
     environment:
       - PUID=${PUID:-1000}
@@ -77,6 +81,7 @@ services:
   # scripts/seerr-setup.py (server type Plex) roda no pos-up do setup.sh.
   seerr:
     image: seerr/seerr:v3.4.1
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}seerr
     environment:
       - PUID=${PUID:-1000}
