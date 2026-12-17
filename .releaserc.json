@@ -1,21 +1,36 @@
 {
-  "branches": ["main"],
+  "branches": [
+    {
+      "name": "main",
+      "prerelease": "beta"
+    }
+  ],
   "tagFormat": "v${version}",
   "plugins": [
     [
       "@semantic-release/commit-analyzer",
       {
         "releaseRules": [
-          { "breaking": true, "release": "major" },
-          { "type": "feat", "release": "minor" },
-          { "type": "*", "release": "patch" }
+          {
+            "breaking": true,
+            "release": "major"
+          },
+          {
+            "type": "feat",
+            "release": "minor"
+          },
+          {
+            "type": "*",
+            "release": "patch"
+          }
         ]
       }
     ],
     [
       "@semantic-release/exec",
       {
-        "generateNotesCmd": "./scripts/generate-release-notes.sh \"${lastRelease.gitTag}\" \"${nextRelease.version}\""
+        "generateNotesCmd": "./scripts/generate-release-notes.sh \"${lastRelease.gitTag}\" \"${nextRelease.version}\"",
+        "successCmd": "echo \"published=true\" >> $GITHUB_OUTPUT && echo \"version=${nextRelease.version}\" >> $GITHUB_OUTPUT"
       }
     ],
     "@semantic-release/github"
