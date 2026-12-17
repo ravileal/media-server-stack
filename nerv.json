@@ -78,11 +78,11 @@
         },
         {
           "name": "ANIME_IMAGE",
-          "hidden": true,
-          "label": "AniDeck image (override)",
+          "label": "AniDeck image",
           "kind": "text",
-          "required": false,
-          "help": "Optional registry image override for the anideck service (e.g. a locally built e2e tag); empty uses the profile image"
+          "required": true,
+          "default": "ghcr.io/ravileal/anideck-api:latest",
+          "help": "AniDeck API image (registry + tag). Default pulls from ghcr.io."
         },
         {
           "name": "VPN_MOCK",
