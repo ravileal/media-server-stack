@@ -275,17 +275,18 @@
   },
     "mdns": {
     "enabled": true,
-    "names": [
-      "anideck-{env}",
-      "plex-{env}",
-      "sonarr-{env}",
-      "transmission-{env}",
-      "anime-{env}",
-      "jellyfin-{env}",
-      "hub-{env}",
-      "player-{env}",
-      "qbittorrent-{env}",
-      "seerr-{env}"
+    "template": "{service}.{env}.{hostname}.local",
+    "services": [
+      "anideck",
+      "plex",
+      "sonarr",
+      "transmission",
+      "anime",
+      "jellyfin",
+      "hub",
+      "player",
+      "qbittorrent",
+      "seerr"
     ],
     "domain": "${HOSTNAME}.local",
     "address": "auto",
