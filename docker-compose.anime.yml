@@ -56,6 +56,7 @@ services:
       dockerfile: apps/api/Dockerfile
     container_name: ${NAME_PREFIX:-}anideck
     restart: unless-stopped
+    pull_policy: always
     # Roda como o MESMO uid/gid do host que o transmission, o sonarr e o plex (PUID/PGID do .env),
     # e nao como o `node` (1000) fixo da imagem. A api escreve em DOIS binds do host — /data
     # (ANIME_DATA, o SQLite) e /animes (o importer copia o arquivo importado para a biblioteca) — e
@@ -170,6 +171,7 @@ services:
     image: ghcr.io/tursodatabase/libsql-server:latest
     container_name: ${NAME_PREFIX:-}anime-db
     restart: unless-stopped
+    pull_policy: always
     user: "${PUID:-1000}:${PGID:-1000}"
     entrypoint: ["/bin/sqld"]
     command: ["--http-listen-addr", "0.0.0.0:8080", "--db-path", "/data/sqld"]
