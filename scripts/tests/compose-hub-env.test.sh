@@ -91,7 +91,7 @@ import sys, yaml
 d = yaml.safe_load(sys.stdin.read())
 hub = d["services"]["hub"]
 img = str(hub.get("image") or "")
-ok = (img == "ghcr.io/ravileal/nervature:1.1.0"
+ok = (img == "ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
       and not img.endswith(":latest") and not img.endswith(":local")
       and hub.get("pull_policy") == "missing")
 raise SystemExit(0 if ok else 1)

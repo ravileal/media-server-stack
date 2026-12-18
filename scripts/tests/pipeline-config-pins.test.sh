@@ -35,7 +35,7 @@ def read(rel):
 
 ANIDECK_PIN = ("ghcr.io/ravileal/anideck-api@sha256:"
                "77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140")
-HUB_PIN = "ghcr.io/ravileal/nervature:1.1.0"
+HUB_PIN = "ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
 PLAYER_PIN = "v0.6.17"
 
 # ---------- provision.yaml: pins de producao ----------
@@ -57,7 +57,8 @@ check("provision.yaml keeps wg-mock/liveplay:source/anideck-api:local out of pro
 # ---------- setup.sh: defaults e guards ----------
 setup_text = read("setup.sh")
 check("setup.sh HUB_VERSION default is exact published version",
-      'HUB_VERSION="${HUB_VERSION:-1.1.0}"' in setup_text)
+      'HUB_VERSION="${HUB_VERSION:-1.1.0}"' in setup_text and
+      f'HUB_IMAGE="{HUB_PIN}"' in setup_text)
 check("setup.sh ANIME_IMAGE default is the immutable digest pin",
       f'ANIME_IMAGE="${{ANIME_IMAGE:-{ANIDECK_PIN}}}"' in setup_text)
 check("setup.sh rejects mutable ANIME_IMAGE :latest",

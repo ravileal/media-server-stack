@@ -516,9 +516,11 @@ esac
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-# O default e' a versao exata publicada `1.1.0` (ultima versao imutavel no pacote); HUB_IMAGE de
-# registro explicita continua vencendo tudo.
+# O default e' o digest imutavel da build publicada 1.1.0 atual (a tag `1.1.0` antiga ficou
+# presa a um build anterior ao mdns.template); HUB_VERSION explicito continua escolhendo a tag
+# `ghcr.io/ravileal/nervature:<versao>`, e HUB_IMAGE de registro/vizinho vence tudo.
 # >>> hub-image-env >>>
+_HUB_VERSION_EXPLICIT="${HUB_VERSION:-}"
 HUB_VERSION="${HUB_VERSION:-1.1.0}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
 # `nervature:local` (build do fonte, opt-in dev): essa escolha precisa sobreviver entre rodadas.
@@ -531,8 +533,15 @@ if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
     *) HUB_IMAGE="$_hub_image_env" ;;
   esac
 fi
-# image do hub: default e' a tag de release exata; valor com "/" e' registro e vira pull (ver bloco do build)
-HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
+# image do hub: default = digest imutavel da build publicada; HUB_VERSION explicito
+# escolhe a tag exata `<repo>:<versao>`; valor com "/" e' registro e vira pull.
+if [ -n "${HUB_IMAGE:-}" ]; then
+  :
+elif [ -n "$_HUB_VERSION_EXPLICIT" ]; then
+  HUB_IMAGE="ghcr.io/ravileal/nervature:${HUB_VERSION}"
+else
+  HUB_IMAGE="ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
+fi
 # Politica de pull coerente com o pin (docker-compose.hub.yml usa
 # ${HUB_PULL_POLICY:-missing}): digest (@sha256:) e tag imutavel de versao exata
 # (v?X.Y.Z...) nao puxam de novo (missing); tag mutavel de registro

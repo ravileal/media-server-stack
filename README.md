@@ -625,7 +625,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 
 | peça | o que é |
 |---|---|
-| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/nervature:local`, SQLite em `./hub-data`) |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image pinada por digest imutável (`ghcr.io/ravileal/nervature@sha256:aea280f9…`), SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
 | `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
@@ -638,8 +638,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import, refresh
 da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda sem hub (o setup implica `HUB=1`).
 
-- Ajustes por env: `HUB_VERSION` (tag de release exata do hub usada pelo stack, default `1.1.0`
-  em `setup.sh`; nunca `latest`/`:local` implícito), `HUB_IMAGE` (override completo; para dev local
+- Ajustes por env: `HUB_VERSION` (tag de release exata do hub quando setada explicitamente; o default é o digest imutável da build publicada em `setup.sh`, nunca `latest`/`:local` implícito), `HUB_IMAGE` (override completo; para dev local
   explícito `HUB_IMAGE=nervature:local` builda do fonte em `HUB_DIR`), `HUB_PULL_POLICY` (`missing`
   para digest/tag imutável de versão, `always` para tag mutável), `HUB_DIR`
   (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`), `HUB_OTEL_SAMPLE`
