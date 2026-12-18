@@ -35,6 +35,7 @@ has "COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm"
 has "dpkg-dev"
 has "createrepo-c"
 has "pacman-package-manager"
+has "makepkg"
 has "cargo"
 has "gzip"
 

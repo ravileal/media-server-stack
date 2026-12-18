@@ -42,12 +42,13 @@ COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm
 # Debian, so the package names are the Debian ones: `docker-cli` ships the client and
 # `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
 # Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
-# (createrepo-c), repo-add (pacman-package-manager), cargo for the pinned nervature
-# binary build, plus gzip/tar used by the index manifests.
+# (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts),
+# cargo for the pinned nervature binary build, plus gzip/tar used by the index
+# manifests.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash curl jq git ca-certificates \
       docker-cli docker-compose \
-      cargo dpkg-dev createrepo-c gzip pacman-package-manager \
+      cargo dpkg-dev createrepo-c gzip pacman-package-manager makepkg \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py

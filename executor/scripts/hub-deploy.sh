@@ -45,7 +45,10 @@
 # The previous reference (container image ref / host binary path), the
 # previous image id / binary sha256, the drift fingerprint, the snapshot
 # path + sha256 and (host) the run.sh sha256 are kept in a per-instance
-# state file ($HUB_DEPLOY_STATE_DIR/<instance>.state).
+# state file ($HUB_DEPLOY_STATE_DIR/<instance>.state). A green apply (and a
+# successful rollback) refreshes the expected fingerprint to the running
+# instance, so the next deploy cycle with the same state dir does not report
+# false drift for the StartedAt/restarts/binary it just created.
 #
 # Drift fingerprint: container StartedAt + RestartCount (docker inspect);
 # host = sha256 of the live binary. An expected fingerprint can come from
@@ -374,6 +377,15 @@ current_fingerprint() { # sets FP_*; rc 1 when the instance cannot be read
     FP_RESTARTS="$("$DOCKER" inspect --format '{{.RestartCount}}' "$CONTAINER" 2>/dev/null)" || return 1
     [ -n "$FP_STARTED" ] || return 1
   fi
+  return 0
+}
+
+refresh_expected_fingerprint() { # persist the CURRENT fingerprint as expected after a green swap/rollback
+  current_fingerprint || return 1
+  EXP_STARTED="$FP_STARTED"
+  EXP_RESTARTS="$FP_RESTARTS"
+  EXP_BINARY_SHA="$FP_BINARY_SHA"
+  write_state || return 1
   return 0
 }
 
@@ -829,6 +841,9 @@ rollback_instance() { # rollback_instance <instance> — 0 restored, 1 failed, 6
       return 1
     }
   fi
+  if ! refresh_expected_fingerprint; then
+    log "rollback: warning: could not refresh expected fingerprint for $INST (next gate may report drift)"
+  fi
   log "rollback: $INST restored to the previous reference and snapshot"
   return 0
 }
@@ -900,6 +915,10 @@ apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> a
   # Both face the same after-gate, which rolls back when red.
   log "phase ready: instance=$INST"
   if wait_ready new; then
+    if ! refresh_expected_fingerprint; then
+      log "apply: $INST swapped and ready but could not refresh expected fingerprint in $STATE_FILE"
+      return 1
+    fi
     log "apply: $INST swapped and ready"
     return 0
   fi

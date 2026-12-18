@@ -98,6 +98,19 @@ case " $* " in
         fi
         ;;
     esac
+    # two-cycles test: a real recreate changes StartedAt; arm it explicitly
+    if [ -e "$state/recreate-bumps-started" ]; then
+      case " $* " in
+        *"HUB_IMAGE=nervature:v2.0.0"*|*"HUB_IMAGE=nervature:v1.0.0"*|*"@sha256:"*)
+          n=$(cat "$state/started-bump-count" 2>/dev/null || echo 0)
+          n=$((n + 1))
+          printf '%s' "$n" >"$state/started-bump-count"
+          ts=$(printf '2026-12-15T00:00:%02d.000000000Z' "$n")
+          printf '%s\n' "$ts" >"$state/started-hub"
+          printf '%s\n' "$ts" >"$state/started-anime2-hub"
+          ;;
+      esac
+    fi
     # drift-second-node: an external actor recreates the anime2 hub right
     # after the plex sibling runs (mid-fleet drift, after the precheck)
     if [ -e "$state/drift-second-node" ]; then
@@ -214,7 +227,7 @@ idle_status() {
 JSON
 }
 reset_fake() {
-  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE/drift-after-snapshot" "$STATE/drift-flip-count" "$STATE/ready-version" "$STATE/health-version" "$STATE"/started-*
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE/drift-after-snapshot" "$STATE/drift-flip-count" "$STATE/ready-version" "$STATE/health-version" "$STATE/recreate-bumps-started" "$STATE/started-bump-count" "$STATE"/started-*
   printf 'sha256:prev\n' >"$STATE/prev-id"
   printf 'sha256:new\n' >"$STATE/expected-id"
   printf 'sha256:prev\n' >"$STATE/container-image"
@@ -942,6 +955,96 @@ run_hub \
   -- apply plex
 check_rc 12 "rollback-health-red-ok"
 contains "$STATE/docker.log" "HUB_IMAGE=nervature:v1.0.0" "rollback-health-red-ok: previous ref restored"
+
+# ---- two consecutive applies with the SAME state dir (fingerprint refresh) ----
+reset_fake
+touch "$STATE/recreate-bumps-started"
+W="$STATE/cases/twocycles"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  -- apply plex
+check_rc 0 "two-cycles: cycle 1 apply"
+st1="$(awk -F= '$1 == "EXPECTED_STARTED_AT" {print $2}' "$W/state/plex.state" 2>/dev/null || true)"
+if [ "$st1" = "2026-12-15T00:00:01.000000000Z" ]; then
+  ok "two-cycles: state expected StartedAt refreshed to new container after green apply"
+else
+  fail "two-cycles: state expected StartedAt is '$st1'"
+fi
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  -- apply plex
+check_rc 0 "two-cycles: cycle 2 apply with same state dir"
+st2="$(awk -F= '$1 == "EXPECTED_STARTED_AT" {print $2}' "$W/state/plex.state" 2>/dev/null || true)"
+if [ "$st2" = "2026-12-15T00:00:02.000000000Z" ]; then
+  ok "two-cycles: state expected StartedAt refreshed again after cycle 2"
+else
+  fail "two-cycles: cycle 2 state expected StartedAt is '$st2'"
+fi
+
+# ---- rollback refreshes fingerprint: next gate same state dir is idle, not drift ----
+reset_fake
+touch "$STATE/recreate-bumps-started" "$STATE/ready-fail"
+W="$STATE/cases/rollbackrefresh"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  -- apply plex
+check_rc 12 "rollback-refresh: apply rolled back"
+st_rb="$(awk -F= '$1 == "EXPECTED_STARTED_AT" {print $2}' "$W/state/plex.state" 2>/dev/null || true)"
+if [ "$st_rb" = "2026-12-15T00:00:02.000000000Z" ]; then
+  ok "rollback-refresh: expected StartedAt updated to restored container"
+else
+  fail "rollback-refresh: expected StartedAt is '$st_rb'"
+fi
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- gate plex
+check_rc 0 "rollback-refresh: next gate after rollback is idle (no false drift)"
+
+# ---- host two consecutive applies: expected binary sha refreshed ----
+reset_fake
+W="$STATE/cases/hosttwocycles"; mkdir -p "$W/hoststate" "$W/state"
+printf 'old-binary\n' >"$W/hoststate/nervature-bin"
+write_realistic_run_sh "$W/hoststate/run.sh"
+printf 'db-original\n' >"$W/hoststate/nervature.db"
+printf 'new-binary\n' >"$W/nervature-bin.new"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  -- apply host
+check_rc 0 "host-two-cycles: cycle 1 apply"
+want_sha="$(sha256sum "$W/hoststate/nervature-bin" | awk '{print $1}')"
+want_st="$(awk -F= '$1 == "EXPECTED_BINARY_SHA256" {print $2}' "$W/state/host.state" 2>/dev/null || true)"
+if [ -n "$want_st" ] && [ "$want_st" = "$want_sha" ]; then
+  ok "host-two-cycles: state expected binary sha refreshed to new binary"
+else
+  fail "host-two-cycles: expected sha '$want_st' != live '$want_sha'"
+fi
+cp "$W/hoststate/run.sh" "$W/run.sh.before2"
+run_hub \
+  HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
+  HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
+  -- apply host
+check_rc 0 "host-two-cycles: cycle 2 apply with same state dir"
+if cmp -s "$W/run.sh.before2" "$W/hoststate/run.sh"; then ok "host-two-cycles: run.sh byte-identical"; else fail "host-two-cycles: run.sh changed"; fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

@@ -31,3 +31,9 @@ Não alterar `scripts/events.json`, `setup.sh`, `provision.yaml`, compose nem
 scripts de publish/smoke/promote/prune/pacote (outra frente). Rodar testes,
 commitar caminhos explícitos na branch, sem push/merge/deploy. BAN-LIST:
 `git add -A`, `/opt/stacks`, segredos, deploy real.
+
+
+## Resultado medido (review fix)
+
+- `hub-deploy.sh`: fingerprint esperado (`StartedAt`/restarts/binary sha) atualizado no state após apply verde e rollback OK; `hub-deploy.test.sh` 183/0 (RED 180/5 com dois ciclos no mesmo state dir falhando em drift 11).
+- `executor/Dockerfile`: build real `--no-cache` (tag temporária `hub-executor:verify-43b`) rc=0, ID/digest `sha256:d7b669fda2b8145ed3a063c3ae10f79e9c983b4efa3a55ebc9445a2b93189ca8`; `docker run` rc=0 com nfpm/dpkg-scanpackages/createrepo_c/apk/repo-add(com makepkg)/cargo/gzip/docker/jq/curl/node/python3; `hub-executor:local` intacto e `trace-95538a3` ausente antes/depois; tag temporária removida.
