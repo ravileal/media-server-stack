@@ -196,16 +196,14 @@ if [ "$IP_REGISTRY" != "ghcr.io" ]; then
 fi
 PACKAGE_ENCODED="${IP_PACKAGE//\//%2F}"
 
-# Reference sources: at least one must be declared so the "not in use" proof
-# is explicit instead of an accidental empty allow-list.
+# Reference sources: at least one non-empty reference list is required so
+# the "not in use" proof is explicit. An empty PIPELINE_PRUNE_REFERENCES is
+# not accepted as a source; fail closed instead of treating empty as "none".
 REFERENCES_TEXT=""
-REF_SOURCE_SET=0
-if [ "${PIPELINE_PRUNE_REFERENCES+x}" = "x" ]; then
-  REF_SOURCE_SET=1
+if [ -n "${PIPELINE_PRUNE_REFERENCES:-}" ]; then
   REFERENCES_TEXT+="${PIPELINE_PRUNE_REFERENCES}"$'\n'
 fi
 if [ -n "${PIPELINE_PRUNE_REFERENCE_FILES:-}" ]; then
-  REF_SOURCE_SET=1
   IFS=':' read -r -a REF_FILES <<<"$PIPELINE_PRUNE_REFERENCE_FILES"
   for ref_file in "${REF_FILES[@]}"; do
     [ -n "$ref_file" ] || continue
@@ -217,15 +215,19 @@ if [ -n "${PIPELINE_PRUNE_REFERENCE_FILES:-}" ]; then
   done
 fi
 if [ -n "${PIPELINE_PRUNE_REFERENCE_CMD:-}" ]; then
-  REF_SOURCE_SET=1
   if ! ref_cmd_out=$(bash -c "$PIPELINE_PRUNE_REFERENCE_CMD" 2>/dev/null); then
     log "reference command failed; prune refused"
     exit 1
   fi
   REFERENCES_TEXT+="$ref_cmd_out"$'\n'
 fi
-if [ "$REF_SOURCE_SET" != "1" ]; then
-  log "no reference source configured (PIPELINE_PRUNE_REFERENCES, PIPELINE_PRUNE_REFERENCE_FILES or PIPELINE_PRUNE_REFERENCE_CMD); cannot prove unused"
+REF_TOKENS=()
+if [ -n "$REFERENCES_TEXT" ]; then
+  REF_NORM=$(printf '%s' "$REFERENCES_TEXT" | tr -c 'A-Za-z0-9._:@/=-' ' ')
+  read -r -a REF_TOKENS <<<"$REF_NORM" || true
+fi
+if [ "${#REF_TOKENS[@]}" -eq 0 ]; then
+  log "no reference source configured with references (PIPELINE_PRUNE_REFERENCES, PIPELINE_PRUNE_REFERENCE_FILES or PIPELINE_PRUNE_REFERENCE_CMD); empty is not a proof, refusing prune"
   exit 64
 fi
 
@@ -297,11 +299,6 @@ else
 fi
 
 # Prove every candidate to remove is unreferenced before any DELETE.
-REF_TOKENS=()
-if [ -n "$REFERENCES_TEXT" ]; then
-  REF_NORM=$(printf '%s' "$REFERENCES_TEXT" | tr -c 'A-Za-z0-9._:@/=-' ' ')
-  read -r -a REF_TOKENS <<<"$REF_NORM" || true
-fi
 while IFS= read -r candidate; do
   [ -n "$candidate" ] || continue
   cid=$(printf '%s' "$candidate" | jq -r '.id')

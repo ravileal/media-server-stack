@@ -147,15 +147,33 @@ run_build
 expect_rc "missing-artifact" 64
 expect_empty_stdout "missing-artifact"
 
-# ---------- 2. pass-through image ----------
+# ---------- 2. pass-through image: same canonical contract as source path ----------
 ART_IMG='{"kind":"image","ref":"ghcr.io/x/y:latest","digest":"sha256:'"$(printf 'd%.0s' {1..64})"'","status":"found","pipeline":"'"$PIPELINE"'","run_id":"'"$RUN_ID"'"}'
 run_build EVENT_HUB_ARTIFACT="$ART_IMG"
 expect_rc "pass-through" 0
-if printf '%s' "$(cat "$OUT")" | jq -e '.kind=="image" and .ref=="ghcr.io/x/y:latest"' >/dev/null; then
-  ok "pass-through: image artifact emitted"
-else
-  fail "pass-through: bad stdout $(cat "$OUT")"
-fi
+check_json "pass-through: canonical image keys present (no partial object)" \
+  '.kind=="image" and .ref=="ghcr.io/x/y:latest"
+   and .digest==$digest and .local_image_id=="" and .version=="" and .commit==""
+   and .source_ref=="" and .channel=="" and (.tags|type)=="array" and (.tags|length)==0
+   and .remote_digest=="" and .published==false and .status=="found"
+   and .pipeline==$pipeline and .run_id==$run_id
+   and ((keys | sort) == ["channel","commit","digest","kind","local_image_id","pipeline","published","ref","remote_digest","run_id","source_ref","status","tags","version"])' \
+  --arg digest "sha256:$(printf 'd%.0s' {1..64})" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID"
+ART_IMG_FULL=$(jq -nc --arg digest "sha256:$(printf 'd%.0s' {1..64})" --arg local "$IMAGE_ID" \
+  --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" \
+  '{kind:"image", ref:"ghcr.io/x/y:v1.2.3", digest:$digest, local_image_id:$local,
+    version:"1.2.3", commit:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    source_ref:"https://github.com/ravileal/x.git", channel:"stable",
+    tags:{"v1.2.3":$digest}, remote_digest:$digest, published:true, status:"found",
+    pipeline:$pipeline, run_id:$run_id}')
+run_build EVENT_HUB_ARTIFACT="$ART_IMG_FULL"
+expect_rc "pass-through-preserve" 0
+check_json "pass-through-preserve: canonical fields carried through" \
+  '.ref=="ghcr.io/x/y:v1.2.3" and .local_image_id==$local and .version=="1.2.3"
+   and .commit=="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .channel=="stable"
+   and .tags["v1.2.3"]==$digest and .remote_digest==$digest and .published==true
+   and .source_ref=="https://github.com/ravileal/x.git"' \
+  --arg digest "sha256:$(printf 'd%.0s' {1..64})" --arg local "$IMAGE_ID"
 
 # ---------- 3. source success with path + canonical local artifact ----------
 rm -rf "$SRC_PATH"; mkdir -p "$SRC_PATH"

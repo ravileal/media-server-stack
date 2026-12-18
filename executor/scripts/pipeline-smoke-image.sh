@@ -16,11 +16,18 @@
 #                   version == release; GET /config 200 + version;
 #                   route 2xx/3xx (default /api/v1/series)
 #       liveplay  : GET /api/health 200 + JSON ok == true, version == release,
-#                   contract >= PIPELINE_SMOKE_MIN_CONTRACT (default 1)
+#                   contract >= PIPELINE_SMOKE_MIN_CONTRACT (default 1), plus
+#                   REAL functional checks against the pulled image using an
+#                   external ffmpeg/ffprobe and a small generated fixture:
+#                   thumb JPEG, HLS master/index/first segment/init, throttle
+#                   (ffmpeg paused by liveplay with HLS_THROTTLE_AHEAD=1) and
+#                   lifecycle (DELETE /api/local/hls stops ffmpeg + idempotent
+#                   204, DELETE /api/local/session 204). Fail-closed if the
+#                   external binaries or fixture are missing.
 #       generic   : GET health 200 (+ version when expect-version=1)
 #     Optional PIPELINE_SMOKE_ROUTE and PIPELINE_SMOKE_EXTRA_CMD hook (gets
-#     BASE_URL/REF/REPO/TAG/DIGEST/VERSION/COMMIT in env) cover artifact
-#     functional checks (e.g. liveplay thumb/HLS/lifecycle/throttle).
+#     BASE_URL/REF/REPO/TAG/DIGEST/VERSION/COMMIT in env) cover additional
+#     artifact-specific checks.
 #   - a red check is named on stderr, emits a structured smoke object with
 #     passed:false and exits 1; promote/prune refuse it.
 #
@@ -43,6 +50,19 @@
 #   PIPELINE_SMOKE_CONFIG_PATH, PIPELINE_SMOKE_ROUTE,
 #   PIPELINE_SMOKE_MIN_CONTRACT, PIPELINE_SMOKE_EXPECT_VERSION,
 #   PIPELINE_SMOKE_EXTRA_CMD (optional overrides/hooks)
+#   PIPELINE_SMOKE_FFMPEG / PIPELINE_SMOKE_FFPROBE (default FFMPEG_BIN/
+#                             FFPROBE_BIN or ffmpeg/ffprobe) external binaries
+#                             used to build the liveplay fixture and copied
+#                             into the smoke container
+#   PIPELINE_SMOKE_FIXTURE_SECONDS (default 16), PIPELINE_SMOKE_FIXTURE_SIZE
+#                             (default 320x240), PIPELINE_SMOKE_FIXTURE_RATE
+#                             (default 15)
+#   PIPELINE_SMOKE_HLS_WAIT_SECS (default 60),
+#   PIPELINE_SMOKE_HLS_POLL_INTERVAL (default 0.5),
+#   PIPELINE_SMOKE_HLS_MIN_SEGMENTS (default 2),
+#   PIPELINE_SMOKE_HLS_PRESET (default slow),
+#   PIPELINE_SMOKE_THROTTLE_WAIT_SECS (default 15),
+#   PIPELINE_SMOKE_STOP_WAIT_SECS (default 10)
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (optional for private pulls; login
 #                             always via --password-stdin, never argv/log)
 #   PIPELINE_PUBLISH_USER, PIPELINE_DOCKER (default docker),
@@ -209,6 +229,29 @@ if ! [[ "$POLL_INTERVAL" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   log "invalid PIPELINE_SMOKE_POLL_INTERVAL '$POLL_INTERVAL'"
   exit 64
 fi
+HLS_WAIT_SECS="${PIPELINE_SMOKE_HLS_WAIT_SECS:-60}"
+HLS_POLL_INTERVAL="${PIPELINE_SMOKE_HLS_POLL_INTERVAL:-0.5}"
+HLS_MIN_SEGMENTS="${PIPELINE_SMOKE_HLS_MIN_SEGMENTS:-2}"
+THROTTLE_WAIT_SECS="${PIPELINE_SMOKE_THROTTLE_WAIT_SECS:-15}"
+STOP_WAIT_SECS="${PIPELINE_SMOKE_STOP_WAIT_SECS:-10}"
+for _numeric in "PIPELINE_SMOKE_HLS_WAIT_SECS=$HLS_WAIT_SECS" \
+    "PIPELINE_SMOKE_THROTTLE_WAIT_SECS=$THROTTLE_WAIT_SECS" \
+    "PIPELINE_SMOKE_STOP_WAIT_SECS=$STOP_WAIT_SECS"; do
+  _name="${_numeric%%=*}"
+  _value="${_numeric#*=}"
+  if ! [[ "$_value" =~ ^[0-9]+$ ]]; then
+    log "invalid $_name '$_value'"
+    exit 64
+  fi
+done
+if ! [[ "$HLS_POLL_INTERVAL" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  log "invalid PIPELINE_SMOKE_HLS_POLL_INTERVAL '$HLS_POLL_INTERVAL'"
+  exit 64
+fi
+if ! [[ "$HLS_MIN_SEGMENTS" =~ ^[0-9]+$ ]] || [ "$HLS_MIN_SEGMENTS" -lt 1 ]; then
+  log "invalid PIPELINE_SMOKE_HLS_MIN_SEGMENTS '$HLS_MIN_SEGMENTS'"
+  exit 64
+fi
 
 REF="${REPO}@${DIGEST}"
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-smoke.XXXXXX")
@@ -301,6 +344,72 @@ else
 fi
 if ! [[ "$HOST_PORT" =~ ^[0-9]+$ ]]; then HOST_PORT=18080; fi
 
+LIVE_FIXTURE_HOST=""
+LIVE_FIXTURE_CONTAINER="/tmp/smoke-fixture.mkv"
+LIVE_REF=""
+FFMPEG_RESOLVED=""
+FFPROBE_RESOLVED=""
+if [ "$PROFILE" = "liveplay" ]; then
+  FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-16}"
+  FIXTURE_SIZE="${PIPELINE_SMOKE_FIXTURE_SIZE:-320x240}"
+  FIXTURE_RATE="${PIPELINE_SMOKE_FIXTURE_RATE:-15}"
+  if ! [[ "$FIXTURE_SECONDS" =~ ^[0-9]+$ ]] || [ "$FIXTURE_SECONDS" -lt 1 ] || [ "$FIXTURE_SECONDS" -gt 120 ]; then
+    log "invalid PIPELINE_SMOKE_FIXTURE_SECONDS '$FIXTURE_SECONDS' (want 1..120)"
+    exit 64
+  fi
+  if ! [[ "$FIXTURE_SIZE" =~ ^[0-9]+x[0-9]+$ ]]; then
+    log "invalid PIPELINE_SMOKE_FIXTURE_SIZE '$FIXTURE_SIZE' (want WxH)"
+    exit 64
+  fi
+  if ! [[ "$FIXTURE_RATE" =~ ^[0-9]+$ ]] || [ "$FIXTURE_RATE" -lt 1 ] || [ "$FIXTURE_RATE" -gt 60 ]; then
+    log "invalid PIPELINE_SMOKE_FIXTURE_RATE '$FIXTURE_RATE' (want 1..60)"
+    exit 64
+  fi
+  resolve_tool() {
+    local candidate="$1"
+    if [[ "$candidate" == */* ]]; then
+      if [ -x "$candidate" ]; then printf '%s' "$candidate"; fi
+    else
+      command -v "$candidate" 2>/dev/null || true
+    fi
+  }
+  FFMPEG_INPUT="${PIPELINE_SMOKE_FFMPEG:-${FFMPEG_BIN:-ffmpeg}}"
+  FFMPEG_RESOLVED=$(resolve_tool "$FFMPEG_INPUT" || true)
+  if [ -z "$FFMPEG_RESOLVED" ]; then
+    smoke_fail "liveplay_fixture" "external ffmpeg not found or not executable ($FFMPEG_INPUT)"
+  fi
+  FFPROBE_INPUT="${PIPELINE_SMOKE_FFPROBE:-${FFPROBE_BIN:-}}"
+  if [ -z "$FFPROBE_INPUT" ]; then
+    case "$FFMPEG_RESOLVED" in
+      */ffmpeg)
+        if [ -x "${FFMPEG_RESOLVED%/*}/ffprobe" ]; then
+          FFPROBE_INPUT="${FFMPEG_RESOLVED%/*}/ffprobe"
+        fi
+        ;;
+    esac
+  fi
+  [ -z "$FFPROBE_INPUT" ] && FFPROBE_INPUT="ffprobe"
+  FFPROBE_RESOLVED=$(resolve_tool "$FFPROBE_INPUT" || true)
+  if [ -z "$FFPROBE_RESOLVED" ]; then
+    smoke_fail "liveplay_fixture" "external ffprobe not found or not executable ($FFPROBE_INPUT)"
+  fi
+  LIVE_FIXTURE_HOST="$TMP_DIR/smoke-fixture.mkv"
+  fixture_cmd=("$FFMPEG_RESOLVED" -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc=size=${FIXTURE_SIZE}:rate=${FIXTURE_RATE}:duration=${FIXTURE_SECONDS}" \
+    -f lavfi -i "sine=frequency=440:duration=${FIXTURE_SECONDS}" \
+    -map 0:v:0 -map 1:a:0 \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
+    "$LIVE_FIXTURE_HOST")
+  if ! "${fixture_cmd[@]}" >/dev/null 2>&1 || [ ! -s "$LIVE_FIXTURE_HOST" ]; then
+    smoke_fail "liveplay_fixture" "external ffmpeg failed to generate the smoke fixture ($FFMPEG_RESOLVED)"
+  fi
+  chmod 644 "$LIVE_FIXTURE_HOST" 2>/dev/null || true
+  LIVE_REF=$(printf '%s' "$LIVE_FIXTURE_CONTAINER" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+  if [ -z "$LIVE_REF" ]; then
+    smoke_fail "liveplay_fixture" "could not encode fixture ref"
+  fi
+fi
+
 RUN_ARGS=()
 if [ -n "${PIPELINE_SMOKE_RUN_ARGS:-}" ]; then
   _run_args_norm=$(printf '%s' "$PIPELINE_SMOKE_RUN_ARGS" | tr '\n\t' '  ')
@@ -308,6 +417,14 @@ if [ -n "${PIPELINE_SMOKE_RUN_ARGS:-}" ]; then
 fi
 CONTAINER_NAME="pipeline-smoke-$$-${RANDOM:-0}"
 run_cmd=("$DOCKER" run -d --rm --name "$CONTAINER_NAME" -p "127.0.0.1:${HOST_PORT}:${CONTAINER_PORT}")
+if [ "$PROFILE" = "liveplay" ]; then
+  run_cmd+=(-e LIBRARY_ROOT=/tmp -e HLS_DIR=/tmp/hls
+    -e FFMPEG_BIN=/tmp/smoke-ffmpeg -e FFPROBE_BIN=/tmp/smoke-ffprobe
+    -e HLS_THROTTLE_AHEAD=1 -e HLS_THROTTLE_RESUME=0
+    -e HLS_VIDEO_MODE=force
+    -e "HLS_TRANSCODE_PRESET=${PIPELINE_SMOKE_HLS_PRESET:-slow}"
+    -e SUB_TRANSLATE=off -e TRANSLATOR_MODE=local)
+fi
 if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
   run_cmd+=("${RUN_ARGS[@]}")
 fi
@@ -316,6 +433,16 @@ if ! run_out=$("${run_cmd[@]}" 2>&1); then
   smoke_fail "container_start" "docker run failed for $REF: $run_out"
 fi
 record_check "container_start" true "started clean container $CONTAINER_NAME from $REF"
+if [ "$PROFILE" = "liveplay" ]; then
+  if ! "$DOCKER" cp "$LIVE_FIXTURE_HOST" "$CONTAINER_NAME:${LIVE_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
+    smoke_fail "liveplay_fixture" "docker cp fixture into container failed"
+  fi
+  if ! "$DOCKER" cp "$FFMPEG_RESOLVED" "$CONTAINER_NAME:/tmp/smoke-ffmpeg" >/dev/null 2>&1 ||
+     ! "$DOCKER" cp "$FFPROBE_RESOLVED" "$CONTAINER_NAME:/tmp/smoke-ffprobe" >/dev/null 2>&1; then
+    smoke_fail "liveplay_tools" "docker cp external ffmpeg/ffprobe into container failed"
+  fi
+  record_check "liveplay_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied external tools into container"
+fi
 
 deadline_at=$(( $(date +%s) + WAIT_SECS ))
 while :; do
@@ -365,6 +492,48 @@ check_json() { # name file filter detail [jq args...]
     smoke_fail "$name" "$detail (body: $actual)"
   fi
 }
+http_status() { # method path [outfile]
+  local method="$1"
+  local path="$2"
+  local out="${3:-/dev/null}"
+  local status
+  if [ "$method" = "GET" ]; then
+    if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$out" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
+      return 1
+    fi
+  else
+    if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -X "$method" -o "$out" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
+      return 1
+    fi
+  fi
+  printf '%s' "$status"
+}
+liveplay_process_counts() { # prints "alive stopped" for ffmpeg/ffprobe in the container
+  "$DOCKER" exec "$CONTAINER_NAME" python -c '
+import os
+me = os.getpid()
+alive = 0
+stopped = 0
+for entry in os.listdir("/proc"):
+    if not entry.isdigit() or int(entry) == me:
+        continue
+    try:
+        exe = os.path.basename(os.readlink("/proc/" + entry + "/exe"))
+    except OSError:
+        continue
+    if "ffmpeg" not in exe:
+        continue
+    alive += 1
+    try:
+        with open("/proc/" + entry + "/status") as fh:
+            status = fh.read()
+    except OSError:
+        continue
+    if "State:\tT" in status:
+        stopped += 1
+print("%d %d" % (alive, stopped))
+' 2>/dev/null || true
+}
 
 case "$PROFILE" in
   nervature)
@@ -403,6 +572,101 @@ case "$PROFILE" in
       "GET /api/health ok/version/contract mismatch (want version=$VERSION contract>=$MIN_CONTRACT)" \
       --arg version "$VERSION" --arg min "$MIN_CONTRACT"
     record_check health true "GET /api/health 200 ok version=$VERSION contract>=$MIN_CONTRACT"
+
+    THUMB_PATH="/thumb/local/${LIVE_REF}?t=1&w=160"
+    require_200 thumb "$THUMB_PATH"
+    THUMB_SIZE=$(wc -c <"$PROBE_BODY" | tr -d ' ')
+    THUMB_MAGIC=$(od -An -tx1 -N3 "$PROBE_BODY" | tr -d ' \n')
+    if [ "$THUMB_MAGIC" != "ffd8ff" ] || [ "$THUMB_SIZE" -lt 1000 ]; then
+      smoke_fail "thumb" "GET $THUMB_PATH did not return a real JPEG (magic=$THUMB_MAGIC size=$THUMB_SIZE)"
+    fi
+    record_check thumb true "GET $THUMB_PATH JPEG $THUMB_SIZE bytes"
+
+    require_200 hls "/hls/local/${LIVE_REF}/master.m3u8"
+    if ! grep -Fq "#EXTM3U" "$PROBE_BODY" || ! grep -Fq "index.m3u8" "$PROBE_BODY"; then
+      smoke_fail "hls" "master.m3u8 missing #EXTM3U/index.m3u8"
+    fi
+    INDEX_FILE="$TMP_DIR/index.m3u8"
+    index_deadline_at=$(( $(date +%s) + HLS_WAIT_SECS ))
+    while :; do
+      index_status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$INDEX_FILE" -w '%{http_code}' \
+        "${BASE}/hls/local/${LIVE_REF}/index.m3u8" 2>/dev/null || true)
+      if [ "$index_status" = "200" ] && grep -qE '^#EXTINF:' "$INDEX_FILE"; then
+        index_segments=$(grep -v '^#' "$INDEX_FILE" | grep -cve '^[[:space:]]*$' || true)
+        if [ "${index_segments:-0}" -ge "$HLS_MIN_SEGMENTS" ]; then
+          break
+        fi
+      fi
+      if [ "$(date +%s)" -ge "$index_deadline_at" ]; then
+        smoke_fail "hls" "index.m3u8 not ready with >=$HLS_MIN_SEGMENTS segments (HTTP ${index_status:-error})"
+      fi
+      sleep "$HLS_POLL_INTERVAL"
+    done
+    SEGMENT=$(grep -v '^#' "$INDEX_FILE" | grep -ve '^[[:space:]]*$' | head -n1 | tr -d '\r[:space:]')
+    if ! [[ "$SEGMENT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      smoke_fail "hls" "invalid HLS segment name '$SEGMENT'"
+    fi
+    SEG_PATH="/hls/local/${LIVE_REF}/${SEGMENT}"
+    require_200 hls "$SEG_PATH"
+    SEG_SIZE=$(wc -c <"$PROBE_BODY" | tr -d ' ')
+    if [ "$SEG_SIZE" -lt 1000 ]; then
+      smoke_fail "hls" "HLS segment $SEGMENT too small ($SEG_SIZE bytes)"
+    fi
+    INIT_PATH="/hls/local/${LIVE_REF}/init.mp4"
+    require_200 hls "$INIT_PATH"
+    INIT_SIZE=$(wc -c <"$PROBE_BODY" | tr -d ' ')
+    if [ "$INIT_SIZE" -le 0 ]; then
+      smoke_fail "hls" "HLS init.mp4 is empty"
+    fi
+    record_check hls true "HLS master/index/${SEGMENT} ${SEG_SIZE}b + init.mp4 ${INIT_SIZE}b"
+
+    throttle_deadline_at=$(( $(date +%s) + THROTTLE_WAIT_SECS ))
+    while :; do
+      counts=$(liveplay_process_counts)
+      alive=$(printf '%s' "$counts" | awk '{print $1}')
+      stopped=$(printf '%s' "$counts" | awk '{print $2}')
+      if [[ "$alive" =~ ^[0-9]+$ ]] && [[ "$stopped" =~ ^[0-9]+$ ]] &&
+         [ "$alive" -ge 1 ] && [ "$stopped" -ge 1 ]; then
+        break
+      fi
+      if [ "$(date +%s)" -ge "$throttle_deadline_at" ]; then
+        smoke_fail "throttle" "ffmpeg was not paused by HLS throttle (counts: ${counts:-unavailable})"
+      fi
+      sleep "$HLS_POLL_INTERVAL"
+    done
+    record_check throttle true "HLS throttle paused ffmpeg (alive=$alive stopped=$stopped)"
+
+    if ! del_status=$(http_status DELETE "/api/local/hls?ref=${LIVE_REF}"); then
+      smoke_fail "lifecycle" "DELETE /api/local/hls failed"
+    fi
+    if [ "$del_status" != "204" ]; then
+      smoke_fail "lifecycle" "DELETE /api/local/hls returned HTTP $del_status (want 204)"
+    fi
+    stop_deadline_at=$(( $(date +%s) + STOP_WAIT_SECS ))
+    while :; do
+      counts=$(liveplay_process_counts)
+      alive=$(printf '%s' "$counts" | awk '{print $1}')
+      if [[ "$alive" =~ ^[0-9]+$ ]] && [ "$alive" -eq 0 ]; then
+        break
+      fi
+      if [ "$(date +%s)" -ge "$stop_deadline_at" ]; then
+        smoke_fail "lifecycle" "ffmpeg still alive after DELETE /api/local/hls (counts: ${counts:-unavailable})"
+      fi
+      sleep "$HLS_POLL_INTERVAL"
+    done
+    if ! del_status=$(http_status DELETE "/api/local/hls?ref=${LIVE_REF}"); then
+      smoke_fail "lifecycle" "repeat DELETE /api/local/hls failed"
+    fi
+    if [ "$del_status" != "204" ]; then
+      smoke_fail "lifecycle" "repeat DELETE /api/local/hls returned HTTP $del_status (want 204 idempotent)"
+    fi
+    if ! del_status=$(http_status DELETE "/api/local/session?ref=${LIVE_REF}"); then
+      smoke_fail "lifecycle" "DELETE /api/local/session failed"
+    fi
+    if [ "$del_status" != "204" ]; then
+      smoke_fail "lifecycle" "DELETE /api/local/session returned HTTP $del_status (want 204)"
+    fi
+    record_check lifecycle true "DELETE /api/local/hls stopped ffmpeg (idempotent 204) and /api/local/session purged 204"
     if [ -n "${PIPELINE_SMOKE_ROUTE:-}" ]; then
       require_2xx3xx route "$PIPELINE_SMOKE_ROUTE"
       record_check route true "GET $PIPELINE_SMOKE_ROUTE status $PROBE_STATUS"

@@ -158,8 +158,9 @@ assert_no_deletes() { # desc
   fi
 }
 
+CURRENT_REF="$REPO:v1.3.0"
 BASE_ENV=(EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" PIPELINE_PROMOTE_ARTIFACT="$PROMOTE"
-  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="")
+  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF")
 
 # ---------- 1. prune success: removes old releases/prerelease, keeps current + non-release ----------
 : >"$STATE/requests.jsonl"; : >"$ALL"
@@ -228,47 +229,47 @@ write_config "$(default_versions)"
 
 # ---------- 4. green evidence required (red/missing never runs) ----------
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" \
-  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "missing-smoke" 64; expect_empty_stdout "missing-smoke"; expect_stderr_names "missing-smoke" "missing green smoke"
 assert_no_deletes "missing-smoke"
 
 RED_SMOKE=$(make_smoke false "$DIGEST" "1.3.0" "$COMMIT" stable)
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$RED_SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
-  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "red-smoke" 1; expect_empty_stdout "red-smoke"; expect_stderr_names "red-smoke" "smoke did not pass"
 assert_no_deletes "red-smoke"
 
 WRONG_SMOKE=$(make_smoke true "$OTHER" "1.3.0" "$COMMIT" stable)
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$WRONG_SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
-  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "wrong-smoke" 1; expect_empty_stdout "wrong-smoke"; expect_stderr_names "wrong-smoke" "smoke digest/version/commit"
 assert_no_deletes "wrong-smoke"
 
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
-  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "missing-promote" 64; expect_empty_stdout "missing-promote"; expect_stderr_names "missing-promote" "missing green promote"
 assert_no_deletes "missing-promote"
 
 RED_PROMOTE=$(make_promote false "$DIGEST" "1.3.0" "$COMMIT" stable promoted)
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$RED_PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
-  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "red-promote" 1; expect_empty_stdout "red-promote"; expect_stderr_names "red-promote" "promote did not pass"
 assert_no_deletes "red-promote"
 
 WRONG_PROMOTE=$(make_promote true "$OTHER" "1.3.0" "$COMMIT" stable promoted)
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$WRONG_PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
-  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "wrong-promote" 1; expect_empty_stdout "wrong-promote"; expect_stderr_names "wrong-promote" "promote evidence does not match"
 assert_no_deletes "wrong-promote"
 
 # ---------- 5. token / reference source / repo contract ----------
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
-  PIPELINE_PRUNE_REFERENCES=""
+  PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "missing-token" 64; expect_empty_stdout "missing-token"; expect_stderr_names "missing-token" "missing GHCR_TOKEN"
 assert_no_deletes "missing-token"
 
@@ -280,12 +281,19 @@ assert_no_deletes "missing-reference-source"
 
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" \
-  PIPELINE_PRUNE_REFERENCES="" PIPELINE_PRUNE_KEEP_ROLLBACK="yes"
+  PIPELINE_PRUNE_REFERENCES=""
+expect_rc "empty-reference-source" 64; expect_empty_stdout "empty-reference-source"
+expect_stderr_names "empty-reference-source" "no reference source configured"
+assert_no_deletes "empty-reference-source"
+
+run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
+  PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" \
+  PIPELINE_PRUNE_REFERENCES="$CURRENT_REF" PIPELINE_PRUNE_KEEP_ROLLBACK="yes"
 expect_rc "bad-keep-rollback" 64; expect_empty_stdout "bad-keep-rollback"
 
 run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
   PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="docker.io/ravileal/nervature" \
-  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "non-ghcr" 64; expect_empty_stdout "non-ghcr"; expect_stderr_names "non-ghcr" "GHCR packages only"
 
 # ---------- 6. prerelease after green smoke (no promote) ----------
@@ -298,7 +306,7 @@ PRE_PUB=$(make_pub "1.4.0-beta.1" "$DIGEST" prerelease "v1.4.0-beta.1")
 PRE_SMOKE=$(make_smoke true "$DIGEST" "1.4.0-beta.1" "$COMMIT" prerelease)
 : >"$STATE/requests.jsonl"
 run_prune EVENT_HUB_ARTIFACT="$PRE_PUB" PIPELINE_SMOKE_ARTIFACT="$PRE_SMOKE" \
-  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES=""
+  PIPELINE_IMAGE_REPO="$REPO" GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$CURRENT_REF"
 expect_rc "prerelease-prune" 0
 estic "prerelease-prune: keeps current prerelease, removes older releases" \
   '.passed==true and .channel=="prerelease" and .version=="1.4.0-beta.1"

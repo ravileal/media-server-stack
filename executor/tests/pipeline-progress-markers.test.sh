@@ -136,7 +136,7 @@ done
 
 # -------------------------------------------- build.sh image fast path purity
 build="$SCRIPTS/pipeline-build.sh"
-fast_jq=$(grep -nF 'jq -nc --arg ref "$ref" --arg digest "$digest"' "$build" | head -n 1 | cut -d: -f1 || true)
+fast_jq=$(grep -nF 'jq -nc --argjson art "$ARTIFACT"' "$build" | head -n 1 | cut -d: -f1 || true)
 fast_exit=$(awk -v start="${fast_jq:-0}" 'NR > start && /^[[:space:]]*exit 0[[:space:]]*$/ { print NR; exit }' "$build")
 in_fast=0
 while IFS=: read -r ln content; do

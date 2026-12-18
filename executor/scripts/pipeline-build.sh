@@ -93,11 +93,23 @@ if [ -z "$RUN_ID" ]; then
   exit 64
 fi
 if [ "$kind" = "image" ]; then
-  ref=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
-  digest=$(printf '%s' "$ARTIFACT" | jq -r '.digest // empty')
-  status=$(printf '%s' "$ARTIFACT" | jq -r '.status // "found"')
-  [ -z "$status" ] && status="found"
-  jq -nc --arg ref "$ref" --arg digest "$digest" --arg status "$status" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:$status, pipeline:$pipeline, run_id:$run_id}'
+  # Pass-through keeps the same canonical artifact keys as the source path so
+  # every stage sees one image contract (no partial object).
+  jq -nc --argjson art "$ARTIFACT" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '
+    {kind:"image",
+     ref:($art.ref // ""),
+     digest:($art.digest // ""),
+     local_image_id:($art.local_image_id // ""),
+     version:($art.version // ""),
+     commit:($art.commit // ""),
+     source_ref:($art.source_ref // ""),
+     channel:($art.channel // ""),
+     tags:($art.tags // []),
+     remote_digest:($art.remote_digest // ""),
+     published:($art.published // false),
+     status:($art.status // "found"),
+     pipeline:$pipeline,
+     run_id:$run_id}'
   exit 0
 fi
 if [ "$kind" != "source" ]; then

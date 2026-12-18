@@ -75,6 +75,17 @@ case "${1:-}" in
   rm)
     exit 0
     ;;
+  cp)
+    if [ -e "$state/fail-cp" ]; then
+      echo "fake docker: cp failed" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  exec)
+    cat "$state/ffmpeg-counts" 2>/dev/null || printf '1 0\n'
+    exit 0
+    ;;
   *)
     echo "fake docker: unexpected command $*" >&2
     exit 1
@@ -93,26 +104,39 @@ state="${FAKE_STATE:?}"
 } >>"$state/curl-argv.log"
 outfile=""
 wfmt=""
+method="GET"
 args=("$@")
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then outfile="$a"; fi
   if [ "$prev" = "-w" ]; then wfmt="$a"; fi
+  if [ "$prev" = "-X" ]; then method="$a"; fi
   prev="$a"
 done
 last="${args[${#args[@]}-1]}"
 path=$(printf '%s' "$last" | sed -E 's#^https?://[^/]+##')
 [ -z "$path" ] && path="/"
-entry=$(jq -c --arg p "$path" '.[$p] // empty' "$state/http.json" 2>/dev/null || true)
+entry=$(jq -c --arg m "$method" --arg p "$path" '.[$m + " " + $p] // .[$p] // empty' "$state/http.json" 2>/dev/null || true)
 [ -z "$entry" ] && entry='{"status":"404","body":{}}'
 if [ "$(printf '%s' "$entry" | jq -r '.fail // false')" = "true" ]; then
   exit 7
 fi
 status=$(printf '%s' "$entry" | jq -r '.status // "200"')
-body=$(printf '%s' "$entry" | jq -r 'if has("body") then (.body | if type == "string" then . else tojson end) else "" end')
+body_b64=$(printf '%s' "$entry" | jq -r '.body_b64 // empty')
 if [ -n "$outfile" ] && [ "$outfile" != "/dev/null" ]; then
-  printf '%s' "$body" >"$outfile"
+  if [ -n "$body_b64" ]; then
+    printf '%s' "$body_b64" | base64 -d >"$outfile"
+  else
+    body=$(printf '%s' "$entry" | jq -r 'if has("body") then (.body | if type == "string" then . else tojson end) else "" end')
+    printf '%s' "$body" >"$outfile"
+  fi
 fi
+effect=$(printf '%s' "$entry" | jq -r '.effect // empty')
+case "$effect" in
+  throttled) printf '1 1\n' >"$state/ffmpeg-counts" ;;
+  stopped) printf '0 0\n' >"$state/ffmpeg-counts" ;;
+  started) printf '1 0\n' >"$state/ffmpeg-counts" ;;
+esac
 case "$wfmt" in
   *'%{http_code}'*) printf '%s' "$status" ;;
 esac
@@ -124,8 +148,25 @@ printf '%s\n' "$LOCAL_ID" >"$STATE/local-id"
 printf '{}\n' >"$STATE/http.json"
 
 reset_http() { printf '{}\n' >"$STATE/http.json"; }
-set_http() { # path status body_json
-  jq --arg p "$1" --arg s "$2" --argjson b "$3" '.[$p] = {status:$s, body:$b}' "$STATE/http.json" >"$STATE/http.tmp"
+set_http() { # path status body_json [effect]
+  local effect="${4:-}"
+  jq --arg p "$1" --arg s "$2" --argjson b "$3" --arg e "$effect" \
+    '.[$p] = ({status:$s, body:$b} + (if $e != "" then {effect:$e} else {} end))' \
+    "$STATE/http.json" >"$STATE/http.tmp"
+  mv "$STATE/http.tmp" "$STATE/http.json"
+}
+set_http_b64() { # path status body_b64 [effect]
+  local effect="${4:-}"
+  jq --arg p "$1" --arg s "$2" --arg b "$3" --arg e "$effect" \
+    '.[$p] = ({status:$s, body_b64:$b} + (if $e != "" then {effect:$e} else {} end))' \
+    "$STATE/http.json" >"$STATE/http.tmp"
+  mv "$STATE/http.tmp" "$STATE/http.json"
+}
+set_http_text() { # path status text_body [effect]
+  local effect="${4:-}"
+  jq --arg p "$1" --arg s "$2" --arg b "$3" --arg e "$effect" \
+    '.[$p] = ({status:$s, body:$b} + (if $e != "" then {effect:$e} else {} end))' \
+    "$STATE/http.json" >"$STATE/http.tmp"
   mv "$STATE/http.tmp" "$STATE/http.json"
 }
 set_http_fail() { # path
@@ -135,6 +176,25 @@ set_http_fail() { # path
 set_digests() { # repo digest
   printf '%s@%s\n' "$1" "$2" >"$STATE/repo-digests"
 }
+
+# Stub external ffmpeg/ffprobe for deterministic liveplay fixture tests; the
+# optional real-ffmpeg case below exercises the real binary when available.
+cat >"$STATE/bin/ffmpeg" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{ printf 'argv'; printf ' %s' "$@"; printf '\n'; } >>"$state/ffmpeg-argv.log"
+[ -e "$state/fail-ffmpeg" ] && exit 1
+printf 'fixture-bytes' >"${@: -1}"
+exit 0
+EOF
+cat >"$STATE/bin/ffprobe" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$STATE/bin/ffmpeg" "$STATE/bin/ffprobe"
+printf '%s\n' "$STATE/bin/ffmpeg" >"$STATE/ffmpeg-stub-path"
+printf '%s\n' "$STATE/bin/ffprobe" >"$STATE/ffprobe-stub-path"
+LIVE_REF=$(printf '%s' '/tmp/smoke-fixture.mkv' | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
 
 make_artifact() { # repo version commit digest tag channel
   jq -nc --arg repo "$1" --arg version "$2" --arg commit "$3" --arg digest "$4" \
@@ -147,15 +207,19 @@ make_artifact() { # repo version commit digest tag channel
 }
 
 OUT="$STATE/out"; ERR="$STATE/err"; ALL="$STATE/all-output.log"; RC=0
-run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login
+run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-ffmpeg
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/curl-argv.log"; : >"$STATE/login-stdin"
-  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login"
+  : >"$STATE/ffmpeg-argv.log"
+  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg"
+  printf '1 0\n' >"$STATE/ffmpeg-counts"
   for a in "$@"; do
     case "$a" in
       fail-pull) touch "$STATE/fail-pull" ;;
       fail-run) touch "$STATE/fail-run" ;;
       fail-inspect) touch "$STATE/fail-inspect" ;;
       fail-login) touch "$STATE/fail-login" ;;
+      fail-cp) touch "$STATE/fail-cp" ;;
+      fail-ffmpeg) touch "$STATE/fail-ffmpeg" ;;
     esac
   done
   set +e
@@ -168,6 +232,12 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login
       PIPELINE_SMOKE_CONFIG_PATH PIPELINE_SMOKE_ROUTE \
       PIPELINE_SMOKE_MIN_CONTRACT PIPELINE_SMOKE_EXPECT_VERSION \
       PIPELINE_SMOKE_EXTRA_CMD PIPELINE_PUBLISH_TOKEN PIPELINE_PUBLISH_USER \
+      PIPELINE_SMOKE_FFMPEG PIPELINE_SMOKE_FFPROBE \
+      PIPELINE_SMOKE_FIXTURE_SECONDS PIPELINE_SMOKE_FIXTURE_SIZE \
+      PIPELINE_SMOKE_FIXTURE_RATE PIPELINE_SMOKE_HLS_WAIT_SECS \
+      PIPELINE_SMOKE_HLS_POLL_INTERVAL PIPELINE_SMOKE_HLS_MIN_SEGMENTS \
+      PIPELINE_SMOKE_HLS_PRESET PIPELINE_SMOKE_THROTTLE_WAIT_SECS \
+      PIPELINE_SMOKE_STOP_WAIT_SECS FFMPEG_BIN FFPROBE_BIN \
       GHCR_TOKEN PIPELINE_DOCKER PIPELINE_CURL PIPELINE_NAME EVENT_HUB_EVENT_ID
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -175,10 +245,18 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login
     export PIPELINE_SMOKE_WAIT_SECS=0
     export PIPELINE_SMOKE_POLL_INTERVAL=0
     export PIPELINE_SMOKE_HTTP_TIMEOUT=1
+    export PIPELINE_SMOKE_FFMPEG="$STATE/bin/ffmpeg"
+    export PIPELINE_SMOKE_FFPROBE="$STATE/bin/ffprobe"
+    export PIPELINE_SMOKE_FIXTURE_SECONDS=2
+    export PIPELINE_SMOKE_HLS_WAIT_SECS=0
+    export PIPELINE_SMOKE_HLS_POLL_INTERVAL=0
+    export PIPELINE_SMOKE_HLS_MIN_SEGMENTS=2
+    export PIPELINE_SMOKE_THROTTLE_WAIT_SECS=0
+    export PIPELINE_SMOKE_STOP_WAIT_SECS=0
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -260,18 +338,66 @@ expect_rc "anideck-hub-down" 1
 estic "anideck-hub-down: HTTP 200 with hub=down is red" \
   '.passed==false and (.failures | index("health")) != null'
 
-# ---------- 3. liveplay positive + negative contract ----------
+# ---------- 3. liveplay positive (health + real thumb/HLS/throttle/lifecycle) + negatives ----------
 LIVE_REPO="ghcr.io/ravileal/liveplay"
 LIVE_ART=$(make_artifact "$LIVE_REPO" "0.6.17" "$COMMIT" "$DIGEST" "v0.6.17" stable)
 set_digests "$LIVE_REPO" "$DIGEST"
-reset_http
-set_http /api/health 200 '{"ok":true,"version":"0.6.17","contract":2}'
-run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
-expect_rc "liveplay-ok" 0
-estic "liveplay-ok: health version+contract passed" \
-  '.passed==true and .profile=="liveplay"
-   and ([.checks[] | select(.name=="health" and .passed==true)] | length)==1'
+THUMB_B64=$(python3 -c 'import base64; print(base64.b64encode(b"\xff\xd8\xff" + b"A" * 1200).decode())')
+SEG_B64=$(python3 -c 'import base64; print(base64.b64encode(b"B" * 1200).decode())')
+INIT_B64=$(python3 -c 'import base64; print(base64.b64encode(b"init-segment").decode())')
+liveplay_http_ok() {
+  reset_http
+  set_http /api/health 200 '{"ok":true,"version":"0.6.17","contract":2}'
+  set_http_b64 "/thumb/local/$LIVE_REF?t=1&w=160" 200 "$THUMB_B64"
+  set_http_text "/hls/local/$LIVE_REF/master.m3u8" 200 $'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nindex.m3u8\n'
+  set_http_text "/hls/local/$LIVE_REF/index.m3u8" 200 $'#EXTM3U\n#EXTINF:4.0,\nseg00000.m4s\n#EXTINF:4.0,\nseg00001.m4s\n'
+  set_http_b64 "/hls/local/$LIVE_REF/seg00000.m4s" 200 "$SEG_B64" throttled
+  set_http_b64 "/hls/local/$LIVE_REF/init.mp4" 200 "$INIT_B64"
+  set_http "DELETE /api/local/hls?ref=$LIVE_REF" 204 '{}' stopped
+  set_http "DELETE /api/local/session?ref=$LIVE_REF" 204 '{}' stopped
+}
 
+liveplay_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 GHCR_TOKEN="$TOKEN"
+expect_rc "liveplay-ok" 0
+estic "liveplay-ok: health+thumb+hls+throttle+lifecycle passed, failures empty" \
+  '.passed==true and .profile=="liveplay" and .failures==[]
+   and ([.checks[] | select(.name=="health" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="liveplay_fixture" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="thumb" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="hls" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="throttle" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="lifecycle" and .passed==true)] | length)==1'
+if grep -Fq -- "-e HLS_THROTTLE_AHEAD=1" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e HLS_VIDEO_MODE=force" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e FFMPEG_BIN=/tmp/smoke-ffmpeg" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e LIBRARY_ROOT=/tmp" "$STATE/docker-argv.log"; then
+  ok "liveplay-ok: container env wires throttled forced-transcode with external ffmpeg"
+else
+  fail "liveplay-ok: missing liveplay container env: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "cp " "$STATE/docker-argv.log" &&
+   grep -Fq -- "smoke-fixture.mkv" "$STATE/docker-argv.log" &&
+   grep -Fq -- "smoke-ffmpeg" "$STATE/docker-argv.log" &&
+   grep -Fq -- "smoke-ffprobe" "$STATE/docker-argv.log"; then
+  ok "liveplay-ok: fixture + external ffmpeg/ffprobe copied into container"
+else
+  fail "liveplay-ok: docker cp calls missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "testsrc=size=" "$STATE/ffmpeg-argv.log" &&
+   grep -Fq -- "-c:v libx264" "$STATE/ffmpeg-argv.log"; then
+  ok "liveplay-ok: external ffmpeg generated the fixture"
+else
+  fail "liveplay-ok: ffmpeg fixture argv: $(cat "$STATE/ffmpeg-argv.log")"
+fi
+if grep -Fq -- "argv exec " "$STATE/docker-argv.log"; then
+  ok "liveplay-ok: process count check used docker exec"
+else
+  fail "liveplay-ok: no docker exec for throttle/lifecycle"
+fi
+docker_cleanup_called "liveplay-ok"
+
+# health contract negatives (fail before functional checks)
 reset_http
 set_http /api/health 200 '{"ok":true,"version":"0.6.17","contract":1}'
 run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
@@ -285,6 +411,93 @@ run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
 expect_rc "liveplay-wrong-version" 1
 estic "liveplay-wrong-version: version mismatch is red" \
   '.passed==false and (.failures | index("health")) != null'
+
+# fixture fail-closed: missing ffmpeg or failing ffmpeg => red, no container run
+: >"$STATE/docker-argv.log"
+liveplay_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 \
+  PIPELINE_SMOKE_FFMPEG="/nonexistent/ffmpeg"
+expect_rc "liveplay-missing-ffmpeg" 1
+estic "liveplay-missing-ffmpeg: fixture check fails closed" \
+  '.passed==false and (.failures | index("liveplay_fixture")) != null'
+expect_stderr_names "liveplay-missing-ffmpeg" "external ffmpeg not found"
+if grep -Eq -- 'argv run ' "$STATE/docker-argv.log"; then fail "liveplay-missing-ffmpeg: container run"; else ok "liveplay-missing-ffmpeg: no container run"; fi
+
+liveplay_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 fail-ffmpeg
+expect_rc "liveplay-ffmpeg-fail" 1
+estic "liveplay-ffmpeg-fail: ffmpeg failure is red fixture" \
+  '.passed==false and (.failures | index("liveplay_fixture")) != null'
+
+# thumb negative: non-JPEG body fails even with HTTP 200
+liveplay_http_ok
+set_http "/thumb/local/$LIVE_REF?t=1&w=160" 200 '"not-a-jpeg"'
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
+expect_rc "liveplay-thumb-bad" 1
+estic "liveplay-thumb-bad: non-JPEG thumb is red" \
+  '.passed==false and (.failures | index("thumb")) != null'
+expect_stderr_names "liveplay-thumb-bad" "thumb"
+docker_cleanup_called "liveplay-thumb-bad"
+
+# hls negative: index never ready => named hls failure
+liveplay_http_ok
+set_http "/hls/local/$LIVE_REF/index.m3u8" 503 '{"error":"segment not ready"}'
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
+expect_rc "liveplay-hls-not-ready" 1
+estic "liveplay-hls-not-ready: index 503 is red hls" \
+  '.passed==false and (.failures | index("hls")) != null'
+expect_stderr_names "liveplay-hls-not-ready" "index.m3u8 not ready"
+
+# throttle negative: ffmpeg never paused => named throttle failure
+liveplay_http_ok
+set_http_b64 "/hls/local/$LIVE_REF/seg00000.m4s" 200 "$SEG_B64"
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
+expect_rc "liveplay-throttle-bad" 1
+estic "liveplay-throttle-bad: unpaused ffmpeg is red throttle" \
+  '.passed==false and (.failures | index("throttle")) != null'
+expect_stderr_names "liveplay-throttle-bad" "not paused by HLS throttle"
+docker_cleanup_called "liveplay-throttle-bad"
+
+# lifecycle negative: DELETE 204 but ffmpeg stays alive => named lifecycle failure
+liveplay_http_ok
+set_http "DELETE /api/local/hls?ref=$LIVE_REF" 204 '{}'
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
+expect_rc "liveplay-lifecycle-alive" 1
+estic "liveplay-lifecycle-alive: surviving ffmpeg after DELETE is red lifecycle" \
+  '.passed==false and (.failures | index("lifecycle")) != null'
+expect_stderr_names "liveplay-lifecycle-alive" "still alive after DELETE"
+
+# lifecycle negative: stop endpoint refuses => named lifecycle failure
+liveplay_http_ok
+set_http "DELETE /api/local/hls?ref=$LIVE_REF" 500 '{"error":"boom"}'
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2
+expect_rc "liveplay-lifecycle-status" 1
+estic "liveplay-lifecycle-status: DELETE non-204 is red lifecycle" \
+  '.passed==false and (.failures | index("lifecycle")) != null'
+expect_stderr_names "liveplay-lifecycle-status" "returned HTTP 500"
+
+# real external ffmpeg fixture generation (when host ffmpeg exists)
+if REAL_FFMPEG=$(command -v ffmpeg 2>/dev/null) && REAL_FFPROBE=$(command -v ffprobe 2>/dev/null); then
+  cat >"$STATE/bin/real-ffmpeg" <<EOF
+#!/bin/bash
+{ printf 'argv'; printf ' %s' "\$@"; printf '\n'; } >>"$STATE/ffmpeg-argv.log"
+exec "$REAL_FFMPEG" "\$@"
+EOF
+  chmod +x "$STATE/bin/real-ffmpeg"
+  liveplay_http_ok
+  run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 \
+    PIPELINE_SMOKE_FFMPEG="$STATE/bin/real-ffmpeg" PIPELINE_SMOKE_FFPROBE="$REAL_FFPROBE" \
+    PIPELINE_SMOKE_FIXTURE_SECONDS=1 PIPELINE_SMOKE_FIXTURE_SIZE=160x120 \
+    PIPELINE_SMOKE_FIXTURE_RATE=10
+  expect_rc "liveplay-real-fixture" 0
+  estic "liveplay-real-fixture: real ffmpeg generated fixture and smoke passed" \
+    '.passed==true and ([.checks[] | select(.name=="liveplay_fixture" and .passed==true)] | length)==1'
+  if grep -Fq -- "testsrc=size=160x120:rate=10:duration=1" "$STATE/ffmpeg-argv.log"; then
+    ok "liveplay-real-fixture: real ffmpeg got expected lavfi argv"
+  else
+    fail "liveplay-real-fixture: ffmpeg argv: $(cat "$STATE/ffmpeg-argv.log")"
+  fi
+fi
 
 # ---------- 4. nervature negative health identity / ready ----------
 set_digests "$NERVE_REPO" "$DIGEST"
