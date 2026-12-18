@@ -61,7 +61,7 @@ TOKEN="${GITHUB_TOKEN:-}"
 # including any new test file — runs by default.
 SKIP_TARGETS="${PIPELINE_GATES_SKIP_TARGETS-nrv_chat_e2e nrv_chat_wait}"
 SKIP_TESTS="${PIPELINE_GATES_SKIP_TESTS-host_plugin_refuses_bind_path_outside_roots selection_falls_back_to_noop_without_host_mode boot_capture_sem_targets_sobe_e_loga_captures embedded_skill_served_and_listed_with_empty_skills_dir interpreter_extensions_match_runner_py}"
-TEST_PACKAGES="${PIPELINE_GATES_APT_PACKAGES:-ca-certificates curl git hostname procps util-linux}"
+TEST_PACKAGES="${PIPELINE_GATES_APT_PACKAGES:-ca-certificates curl git hostname procps util-linux python3 bash}"
 
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to test)"
