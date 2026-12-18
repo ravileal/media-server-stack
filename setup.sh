@@ -532,8 +532,16 @@ if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
 fi
 # image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
+# Politica de pull da image do hub (docker-compose.hub.yml usa
+# ${HUB_PULL_POLICY:-always}): referencia de registro (com "/") puxa sempre,
+# porque a tag publicada e' mutavel e um cache local velho deixava o hub em
+# restart loop; tag local sem "/" (build do fonte) so' puxa se faltar.
+case "$HUB_IMAGE" in
+  */*) HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+  *) HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+esac
 # <<< hub-image-env <<<
-export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
+export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_PULL_POLICY HUB_SCRIPTS_DIR
 
 # ANIME=1 (opt-in): liga o fluxo do anideck no stack. Preserva a flag do .env anterior,
 # como HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
@@ -1650,6 +1658,8 @@ HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
 # .env guarda uma tag LOCAL (sem "/", ex.: nervature:local), ela e' preservada de proposito
 # (build do fonte entre rodadas) e o bump de versao nao a substitui.
 HUB_IMAGE=$HUB_IMAGE
+# politica de pull da image do hub (registry: always; tag local: missing)
+HUB_PULL_POLICY=$HUB_PULL_POLICY
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR

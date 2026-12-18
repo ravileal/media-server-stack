@@ -83,6 +83,18 @@ else
   fail "hub command --db is not /data/nervature.db"
 fi
 
+# Hub image is mutable (:local): up must always pull so a cached stale image
+# cannot keep a crashloop after a fixed image is published.
+if printf '%s\n' "$OUT" | python3 -c '
+import sys, yaml
+d = yaml.safe_load(sys.stdin.read())
+raise SystemExit(0 if d["services"]["hub"].get("pull_policy") == "always" else 1)
+'; then
+  ok "hub pull_policy is always (stale cached image cannot stick)"
+else
+  fail "hub pull_policy is not always"
+fi
+
 # OTel opt-in do hub: flags presentes no command renderizado, com sampler default 0.01.
 if printf '%s\n' "$OUT" | grep -Fq -- '--otel-enabled'; then
   ok "--otel-enabled present in hub command"

@@ -13,6 +13,10 @@
 services:
   hub:
     image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
+    # A tag publicada (:local/:latest) e' mutavel: sem pull sempre, um cache
+    # local velho do hub (que quebrava no events.json novo) ficava em loop de
+    # restart e o sync morria em "hub healthy". Tag local sem "/" usa missing.
+    pull_policy: ${HUB_PULL_POLICY:-always}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
     stop_grace_period: 90s

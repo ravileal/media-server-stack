@@ -877,3 +877,9 @@ HD-D3. [done] `hub-deploy.sh` fix (54a0b28): default `HUB_DEPLOY_READY_TRIES` 30
 - [done] FF-1 — `provision.yaml` declara `docker-compose.ffmpeg.yml` em `conditional_compose_files` do anideck para `PLAYER=1`, antes de translator/player — prova: `scripts/tests/provision-yaml.test.sh` 71 checks, 0 failed (teste novo exige ordem ffmpeg → translator → player e arquivos existentes; falhou antes com 1 failed).
 - [done] FF-2 — stack `media-stack-dcf2a958` atualizada no local: `.env` com `COMPOSE_FILE` incluindo `docker-compose.ffmpeg.yml`, `COMPOSE_PROFILES=ffmpeg-player`, `FFMPEG_BIN=/opt/ffmpeg/ffmpeg`, `FFPROBE_BIN=/opt/ffmpeg/ffprobe`; `docker compose up -d` criou `ffmpeg-tools` (binários 7.0.2-static no volume `ffmpeg-bin`) e recriou player/translator — prova: dentro do player `/opt/ffmpeg/ffmpeg -version` ok; `/thumb/local/...` → 200 image/jpeg 5067 bytes; `/hls/local/.../master.m3u8` (Host player.localhost) → 200 com playlist; log `hls throttle: pausing ffmpeg ... (32 segments ahead)`.
 - [done] FF-3 — commit/push no `develop` — prova: commit (ver git log) e `origin/develop` atualizado.
+
+# Hub pull_policy para cache velho (2026-12-18)
+
+- [done] HP-1 — `docker-compose.hub.yml` declara `pull_policy: ${HUB_PULL_POLICY:-always}` no serviço hub; `setup.sh` deriva `HUB_PULL_POLICY=always` para imagem de registro (com "/") e `missing` para tag local sem "/", exporta e grava no `.env` — prova: `compose-hub-env.test.sh` 9/0 (falhou antes 8/1), `pipeline-env.test.sh` 26/0 (falhou antes 22/4), `bash -n setup.sh` ok.
+- [in progress] HP-2 — reproduzir no sandbox com tag local velha/corrompida e instalar stack nova via `nrv pipeline run`; o compose deve puxar a imagem publicada corrigida e o hub ficar healthy — prova: `docker inspect` do hub novo = imagem corrigida + `/ready`/pipeline succeeded.
+- [pending] HP-3 — commit/push no `develop` — prova: `git log` e `ls-remote`.

@@ -84,7 +84,7 @@ run_block() { # run_block <block-file> <dotenv-lines> <VAR=value>...
     cd "$dir"
     set -euo pipefail
     unset PIPELINE_IMAGE DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN \
-      DEPLOY_AUTO ANIME_IMAGE HUB_IMAGE HUB_VERSION
+      DEPLOY_AUTO ANIME_IMAGE HUB_IMAGE HUB_VERSION HUB_PULL_POLICY
     for assignment in "$@"; do
       export "$assignment"
     done
@@ -95,6 +95,7 @@ run_block() { # run_block <block-file> <dotenv-lines> <VAR=value>...
     printf 'DEPLOY_REGISTRY_USER=%s\n' "${DEPLOY_REGISTRY_USER-}"
     printf 'DEPLOY_REGISTRY_TOKEN=%s\n' "${DEPLOY_REGISTRY_TOKEN-}"
     printf 'HUB_IMAGE=%s\n' "${HUB_IMAGE-}"
+    printf 'HUB_PULL_POLICY=%s\n' "${HUB_PULL_POLICY-}"
   )"; then
     rc=0
   else
@@ -169,21 +170,25 @@ expect_field "local tag with DEPLOY_AUTO=0" "$out" DEPLOY_REGISTRY ""
 out="$(run_block "$HUB_FILE" "HUB_IMAGE=event-hub:local" HUB_VERSION=9.9.9)"
 expect_rc "local HUB_IMAGE read-back" "$out" 0
 expect_field "local HUB_IMAGE read-back" "$out" HUB_IMAGE event-hub:local
+expect_field "local HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY missing
 
 out="$(run_block "$HUB_FILE" "HUB_IMAGE=ghcr.io/x/y:tag" HUB_VERSION=1.13.1)"
 expect_rc "registry HUB_IMAGE ignored" "$out" 0
 expect_field "registry HUB_IMAGE ignored" "$out" HUB_IMAGE \
   ghcr.io/ravileal/nervature:1.13.1
+expect_field "registry HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY always
 
 out="$(run_block "$HUB_FILE" "" HUB_VERSION=1.14.0)"
 expect_rc "no HUB_IMAGE in .env" "$out" 0
 expect_field "no HUB_IMAGE in .env" "$out" HUB_IMAGE \
   ghcr.io/ravileal/nervature:1.14.0
+expect_field "no HUB_IMAGE in .env pull policy" "$out" HUB_PULL_POLICY always
 
 out="$(run_block "$HUB_FILE" "")"
 expect_rc "default HUB_IMAGE (sem env nem .env)" "$out" 0
 expect_field "default HUB_IMAGE (sem env nem .env)" "$out" HUB_IMAGE \
   ghcr.io/ravileal/nervature:local
+expect_field "default HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY always
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]
