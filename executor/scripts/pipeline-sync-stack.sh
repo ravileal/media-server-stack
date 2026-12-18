@@ -23,6 +23,9 @@
 #   GITHUB_TOKEN         (optional) clone credential (Basic extraheader)
 #   PIPELINE_DOCKER      (default docker)
 #   PIPELINE_GIT         (default git)
+#   PIPELINE_EXECUTOR_IMAGE (default hub-executor:local) image tag rebuilt
+#                        from the synced executor tree; the pinned
+#                        hub-executor:trace-95538a3 tag is never targeted
 #   EXECUTOR_WRITABLE_ROOT       (optional) writable work copy root in this
 #                               container (provision's STACK_ROOT); its generated
 #                               files are promoted to the host stack below
@@ -31,7 +34,7 @@
 #
 # Exit codes:
 #   0  synced, executor image rebuilt, hub healthy after recreate
-#   64 missing EVENT_HUB_ARTIFACT
+#   64 missing EVENT_HUB_ARTIFACT or refused executor image target
 #   1  malformed artifact, clone/render/build/restart failure
 # ============================================================
 set -euo pipefail
@@ -45,6 +48,7 @@ ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT="${PIPELINE_GIT:-git}"
 RESTART_SCRIPT="${PIPELINE_RESTART_SCRIPT:-/scripts/pipeline-restart-hub.sh}"
+EXECUTOR_IMAGE="${PIPELINE_EXECUTOR_IMAGE:-hub-executor:local}"
 
 # --- destino do sync: contexto explicito, nunca default silencioso ----------
 # O default /opt/stacks/anime2 fez o run LOCAL do hub do host promover os
@@ -87,6 +91,12 @@ if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to sync)"
   exit 64
 fi
+case "$EXECUTOR_IMAGE" in
+  hub-executor:trace-95538a3|*:trace-95538a3)
+    log "refusing to build pinned executor tag '$EXECUTOR_IMAGE' (hub-executor:trace-95538a3 is preserved; nothing touched)"
+    exit 64
+    ;;
+esac
 if ! printf '%s' "$ARTIFACT" | jq -e . >/dev/null 2>&1; then
   log "invalid EVENT_HUB_ARTIFACT (not JSON)"
   exit 1
@@ -140,8 +150,13 @@ fi
 
 mkdir -p "$STACK_DIR/executor/scripts"
 cp -a "$src_root/repo/executor/scripts/." "$STACK_DIR/executor/scripts/"
+for _meta in Dockerfile runner.py; do
+  if [ -f "$src_root/repo/executor/$_meta" ]; then
+    cp "$src_root/repo/executor/$_meta" "$STACK_DIR/executor/$_meta"
+  fi
+done
 cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR/docker-compose.hub.yml"
-log "synced executor scripts + hub compose to $STACK_DIR"
+log "synced executor scripts/package + hub compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
 
 # Promotion (Frente C): files the provision generated in its writable work copy
 # (.env, rendered events.json, nginx confs, transmission settings) return to the
@@ -199,11 +214,11 @@ else
   log "rendered events.json"
 fi
 
-if ! "$DOCKER" build -t hub-executor:local "$src_root/repo/executor" >/dev/null 2>&1; then
-  log "hub-executor image build failed"
+if ! "$DOCKER" build -t "$EXECUTOR_IMAGE" "$src_root/repo/executor" >/dev/null 2>&1; then
+  log "$EXECUTOR_IMAGE image build failed"
   exit 1
 fi
-log "hub-executor:local rebuilt"
+log "$EXECUTOR_IMAGE rebuilt (pinned hub-executor:trace-95538a3 untouched)"
 
 if [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   # Contexto local/de teste: o provision ja subiu ESTE stack a partir dos

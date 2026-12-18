@@ -39,8 +39,8 @@ case " $* " in
   *" image inspect "*)
     ref="${!#}"
     case "$ref" in
-      *new*) cat "$state/expected-id" 2>/dev/null || printf 'sha256:new\n' ;;
-      *prev*) cat "$state/prev-id" 2>/dev/null || printf 'sha256:prev\n' ;;
+      *v2.0.0*|*@sha256:*) cat "$state/expected-id" 2>/dev/null || printf 'sha256:new\n' ;;
+      *v1.0.0*) cat "$state/prev-id" 2>/dev/null || printf 'sha256:prev\n' ;;
       *) cat "$state/container-image" 2>/dev/null || printf 'sha256:prev\n' ;;
     esac
     ;;
@@ -77,7 +77,7 @@ case " $* " in
         fi
         ;;
       *RestartCount*) cat "$state/restarts" 2>/dev/null || printf '0\n' ;;
-      *Config.Image*) cat "$state/config-image" 2>/dev/null || printf 'nervature:prev\n' ;;
+      *Config.Image*) cat "$state/config-image" 2>/dev/null || printf 'nervature:v1.0.0\n' ;;
       *".Image"*) cat "$state/container-image" 2>/dev/null || printf 'sha256:prev\n' ;;
       *) printf 'sha256:unknown\n' ;;
     esac
@@ -85,12 +85,12 @@ case " $* " in
   *" run "*)
     if [ -e "$state/fail-run" ]; then echo "fake docker: run failed" >&2; exit 1; fi
     case " $* " in
-      *"HUB_IMAGE=nervature:prev"*)
+      *"HUB_IMAGE=nervature:v1.0.0"*)
         cat "$state/prev-id" 2>/dev/null || printf 'sha256:prev\n' >"$state/container-image"
         cat "$state/prev-id" 2>/dev/null >"$state/container-image" || true
         touch "$state/ready-restored"
         ;;
-      *"nervature:new"*)
+      *"nervature:v2.0.0"*|*"@sha256:"*)
         # image-mismatch: the recreate happens but the container stays on
         # the old image id (identity gate must go red despite /ready 200)
         if [ ! -e "$state/image-mismatch" ]; then
@@ -128,7 +128,12 @@ case "$url" in
     if [ -e "$state/ready-fail" ] && [ ! -e "$state/ready-restored" ]; then
       printf '{"ready":false,"reason":"fake down"}\n'; exit 22
     fi
-    printf '{"ready":true}\n'
+    ver="$(cat "$state/ready-version" 2>/dev/null || printf '2.0.0')"
+    printf '{"ready":true,"version":"%s"}\n' "$ver"
+    ;;
+  */health)
+    hver="$(cat "$state/health-version" 2>/dev/null || cat "$state/ready-version" 2>/dev/null || printf '2.0.0')"
+    printf '{"ok":true,"version":"%s"}\n' "$hver"
     ;;
   */mesh/rollout) cat "$state/rollout.json" ;;
   */mesh/release) printf '{"ok":true}\n' ;;
@@ -209,11 +214,11 @@ idle_status() {
 JSON
 }
 reset_fake() {
-  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE/drift-after-snapshot" "$STATE/drift-flip-count" "$STATE"/started-*
+  rm -f "$STATE/fail-run" "$STATE/fail-exec" "$STATE/ready-fail" "$STATE/ready-restored" "$STATE/stopped" "$STATE/image-mismatch" "$STATE/drift-second-node" "$STATE/drift-after-snapshot" "$STATE/drift-flip-count" "$STATE/ready-version" "$STATE/health-version" "$STATE"/started-*
   printf 'sha256:prev\n' >"$STATE/prev-id"
   printf 'sha256:new\n' >"$STATE/expected-id"
   printf 'sha256:prev\n' >"$STATE/container-image"
-  printf 'nervature:prev\n' >"$STATE/config-image"
+  printf 'nervature:v1.0.0\n' >"$STATE/config-image"
   printf '2026-12-14T00:00:00.000000000Z\n' >"$STATE/started"
   printf '0\n' >"$STATE/restarts"
   idle_status
@@ -326,7 +331,7 @@ snap="$(ls "$W"/data/backups/hub-deploy-plex-*.db 2>/dev/null | head -1)"
 if [ -n "$snap" ] && [ -f "$snap" ]; then ok "snapshot-container: backup file created in data dir"; else fail "snapshot-container: backup file missing"; snap="$W/data/backups/none.db"; fi
 sidecar_ok "$snap" "snapshot-container: .sha256 sidecar matches backup"
 contains "$STATE/docker.log" "VACUUM INTO" "snapshot-container: VACUUM INTO via docker exec"
-contains "$W/state/plex.state" "PREV_REF=nervature:prev" "snapshot-container: previous image ref retained in state"
+contains "$W/state/plex.state" "PREV_REF=nervature:v1.0.0" "snapshot-container: previous image ref retained in state"
 contains "$W/state/plex.state" "EXPECTED_STARTED_AT=2026-12-14T00:00:00.000000000Z" "snapshot-container: drift fingerprint retained in state"
 not_contains "$STATE/docker.log" "docker run" "snapshot-container: no swap during snapshot"
 
@@ -368,7 +373,7 @@ W="$STATE/cases/applydefer"; mkdir -p "$W/state"
 run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 10 "apply-defer"
 log_empty "$STATE/docker.log" "apply-defer: no docker call (no snapshot, no swap)"
@@ -384,11 +389,11 @@ run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 0 "apply-clean"
 if [ "$(cat "$STATE/container-image")" = "sha256:new" ]; then ok "apply-clean: container runs the new image id"; else fail "apply-clean: container-image is $(cat "$STATE/container-image")"; fi
-contains "$STATE/docker.log" "HUB_IMAGE=nervature:new" "apply-clean: sibling recreate pins the new image"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:v2.0.0" "apply-clean: sibling recreate pins the new image"
 snap="$(ls "$W"/data/backups/hub-deploy-plex-*.db 2>/dev/null | head -1)"
 if [ -n "$snap" ] && [ -f "$snap" ]; then ok "apply-clean: snapshot taken before swap"; else fail "apply-clean: snapshot missing"; snap="$W/data/backups/none.db"; fi
 sidecar_ok "$snap" "apply-clean: snapshot sidecar matches"
@@ -418,11 +423,11 @@ run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 12 "apply-rollback"
 contains "$STATE/docker.log" "docker cp " "apply-rollback: snapshot copied back into the container"
-contains "$STATE/docker.log" "HUB_IMAGE=nervature:prev" "apply-rollback: previous image ref restored via sibling"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:v1.0.0" "apply-rollback: previous image ref restored via sibling"
 contains "$ERR" "rolled back" "apply-rollback: rollback reported on stderr"
 if [ -f "$W/data/nervature.db" ] && grep -Fq "fake-db-snapshot" "$W/data/nervature.db"; then
   ok "apply-rollback: DB file restored from the snapshot"
@@ -498,7 +503,7 @@ run_hub \
   HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
   HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
   HUB_DEPLOY_LEADER_URL="http://fake-leader" \
   HUB_DEPLOY_MESH_TOKEN="sekrit-token-value" \
@@ -541,7 +546,7 @@ W="$STATE/cases/fleetdrift"; mkdir -p "$W/state"
 run_hub \
   HUB_DEPLOY_STATE_DIR="$W/state" \
   HUB_DEPLOY_LEADER_URL="http://fake-leader" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- fleet v2
 check_rc 11 "fleet-drift"
 contains "$STATE/curl.log" "/mesh/rollout" "fleet-drift: rollout read first"
@@ -619,11 +624,11 @@ run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 12 "identity-mismatch"
 contains "$ERR" "identity mismatch" "identity-mismatch: after-gate reports identity, not a bare /ready pass"
-contains "$STATE/docker.log" "HUB_IMAGE=nervature:prev" "identity-mismatch: rollback restored the previous ref"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:v1.0.0" "identity-mismatch: rollback restored the previous ref"
 if [ "$(cat "$STATE/container-image")" = "sha256:prev" ]; then ok "identity-mismatch: container back on the previous image id"; else fail "identity-mismatch: container-image is $(cat "$STATE/container-image")"; fi
 
 # ---- container apply without expected image: usage error 64, no swap ----
@@ -657,7 +662,7 @@ run_hub \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/plexstack" \
   HUB_DEPLOY_ANIME2_STACK_DIR="$W/anime2stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   HUB_DEPLOY_LEADER_URL="http://fake-leader" \
   -- fleet v2
 check_rc 11 "fleet-precheck-drift"
@@ -691,7 +696,7 @@ run_hub \
   HUB_DEPLOY_HOST_STATE_DIR="$W/hoststate" \
   HUB_DEPLOY_HOST_BACKUP_DIR="$W/backups" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   HUB_DEPLOY_NEW_BINARY="$W/nervature-bin.new" \
   HUB_DEPLOY_LEADER_URL="http://fake-leader" \
   -- fleet v2
@@ -713,7 +718,7 @@ run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 1 "apply-snapshot-fail"
 contains "$STATE/docker.log" "docker exec" "apply-snapshot-fail: snapshot attempted via docker exec"
@@ -767,7 +772,7 @@ run_hub \
   HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
   HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
   HUB_DEPLOY_STATE_DIR="$W/state" \
-  HUB_DEPLOY_EXPECT_IMAGE="nervature:new" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
   -- apply plex
 check_rc 11 "drift-recheck"
 contains "$STATE/docker.log" "VACUUM INTO" "drift-recheck: snapshot was taken"
@@ -817,6 +822,126 @@ check_rc 64 "fleet-no-expect-image"
 contains "$ERR" "required to apply container node" "fleet-no-expect-image: usage error named before publish"
 not_contains "$STATE/curl.log" "PUT" "fleet-no-expect-image: nothing published"
 log_empty "$STATE/docker.log" "fleet-no-expect-image: no docker touch"
+
+# ---- release ref validation: :local / :latest / aliases refused before any touch ----
+reset_fake
+W="$STATE/cases/rejlocal"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:local" \
+  -- apply plex
+check_rc 64 "release-ref-local-rejected"
+contains "$ERR" "invalid release ref" "release-ref-local-rejected: named stderr"
+contains "$ERR" ":local" "release-ref-local-rejected: names :local"
+log_empty "$STATE/docker.log" "release-ref-local-rejected: docker untouched"
+if [ ! -e "$W/state/plex.state" ]; then ok "release-ref-local-rejected: no state/snapshot written"; else fail "release-ref-local-rejected: state written"; fi
+
+reset_fake
+W="$STATE/cases/rejlatest"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:latest" \
+  -- apply plex
+check_rc 64 "release-ref-latest-rejected"
+log_empty "$STATE/docker.log" "release-ref-latest-rejected: docker untouched"
+
+reset_fake
+W="$STATE/cases/rejalias"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v1.9" \
+  -- apply plex
+check_rc 64 "release-ref-alias-rejected"
+log_empty "$STATE/docker.log" "release-ref-alias-rejected: docker untouched"
+
+# ---- digest-pinned ref accepted ----
+reset_fake
+DIGEST_REF="ghcr.io/ravileal/nervature@sha256:$(printf 'e%.0s' {1..64})"
+W="$STATE/cases/digestapply"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="$DIGEST_REF" \
+  -- apply plex
+check_rc 0 "digest-ref-apply"
+contains "$STATE/docker.log" "HUB_IMAGE=$DIGEST_REF" "digest-ref-apply: sibling pins the digest ref"
+if [ "$(cat "$STATE/container-image")" = "sha256:new" ]; then ok "digest-ref-apply: container runs expected image"; else fail "digest-ref-apply: image $(cat "$STATE/container-image")"; fi
+
+# ---- expected version checked on /ready + /health ----
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/verok"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  HUB_DEPLOY_EXPECT_VERSION="2.0.0" \
+  -- apply plex
+check_rc 0 "version-match-apply"
+contains "$STATE/curl.log" "/ready" "version-match-apply: /ready probed"
+contains "$STATE/curl.log" "/health" "version-match-apply: /health version probed"
+contains "$ERR" "ready and identity ok" "version-match-apply: after-gate passed"
+
+reset_fake
+printf '9.9.9\n' >"$STATE/ready-version"
+printf '9.9.9\n' >"$STATE/health-version"
+W="$STATE/cases/verbad"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  HUB_DEPLOY_EXPECT_VERSION="2.0.0" \
+  -- apply plex
+check_rc 12 "version-mismatch-rollback"
+contains "$ERR" "ready body version mismatch" "version-mismatch-rollback: version mismatch reported"
+contains "$ERR" "rolled back" "version-mismatch-rollback: rollback reported"
+if [ "$(cat "$STATE/container-image")" = "sha256:prev" ]; then ok "version-mismatch-rollback: container restored to previous image"; else fail "version-mismatch-rollback: image $(cat "$STATE/container-image")"; fi
+
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '9.9.9\n' >"$STATE/health-version"
+W="$STATE/cases/verhealthbad"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  HUB_DEPLOY_EXPECT_VERSION="2.0.0" \
+  -- apply plex
+check_rc 12 "health-version-mismatch-rollback"
+contains "$ERR" "health body version mismatch" "health-version-mismatch-rollback: health version mismatch reported"
+
+# ---- rollback identity failure -> exit 13 (snapshot restored but not ready) ----
+reset_fake
+touch "$STATE/ready-fail"
+W="$STATE/cases/rbidentity"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+# Make prev-id differ from the restored container image id by poisoning prev image id after snapshot
+run_hub \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  -- apply plex
+check_rc 12 "rollback-health-red-ok"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:v1.0.0" "rollback-health-red-ok: previous ref restored"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

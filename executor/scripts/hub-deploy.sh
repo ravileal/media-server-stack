@@ -113,6 +113,13 @@
 #   HUB_DEPLOY_SIBLING_DELAY (default 3) stagger inside the detached sibling
 #   HUB_DEPLOY_READY_TRIES (default 90) / _READY_DELAY (default 2) /
 #   HUB_DEPLOY_INITIAL_DELAY (default 5) after-gate /ready polling
+#   HUB_DEPLOY_EXPECT_VERSION (optional) require GET /ready and GET /health
+#                         JSON bodies to report this version during the
+#                         after-gate (mode new only; rollback ignores it)
+#   HUB_DEPLOY_PRECONDITIONED (default 0) apply skips its own gate+snapshot
+#                         when the caller already ran `gate` and `snapshot`
+#                         (self-deploy pipeline: gate -> snapshot -> apply);
+#                         the drift recheck before the swap still runs
 #   HUB_DEPLOY_LEADER_URL  (default http://127.0.0.1:8097) fleet leader hub
 #   HUB_DEPLOY_MESH_TOKEN / HUB_DEPLOY_MESH_TOKEN_FILE
 #                         mesh token for PUT /mesh/release (header
@@ -150,6 +157,13 @@ PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH
 export PATH
 
 log() { printf 'hub-deploy: %s\n' "$*" >&2; }
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/lib/ref-guard.sh" ]; then
+  echo "hub-deploy: missing helper $SCRIPT_DIR/lib/ref-guard.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/ref-guard.sh"
 
 DOCKER="${PIPELINE_DOCKER:-docker}"
 CURL="${PIPELINE_CURL:-curl}"
@@ -563,6 +577,11 @@ valid_ref() { # valid_ref <image-ref> — safe to embed in the sibling command
   esac
 }
 
+valid_release_ref() { # valid_release_ref <image-ref> — digest or immutable version tag only
+  valid_ref "${1:-}" || return 1
+  ref_guard_is_release_ref "${1:-}"
+}
+
 sibling_up() { # sibling_up <image-ref|empty> — detached recreate of the hub service
   local ref="$1" cmd="" file_args="" f
   local -a _files=()
@@ -595,8 +614,8 @@ swap_container() { # swap_container — schedule the sibling recreate; 0 schedul
     log "swap: HUB_DEPLOY_EXPECT_IMAGE/EXPECT_IMAGE required for container apply (identity gate); nothing scheduled"
     return 64
   fi
-  if ! valid_ref "$desired"; then
-    log "swap: invalid expected image ref: $desired"
+  if ! valid_release_ref "$desired"; then
+    log "swap: invalid release ref '$desired' (must be digest or immutable version tag; :local/:latest refused)"
     return 64
   fi
   sibling_up "$desired" || {
@@ -646,7 +665,7 @@ swap_host() { # swap_host — atomic binary swap + restart; 0 ok, 1 untouched, 2
   return 0
 }
 
-wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 ok, 1 never
+wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity (+ version); 0 ok, 1 never
   local mode="$1"
   # The recreate stops the old hub under its compose stop_grace_period
   # (90s) before the new container starts: 30*2s+5s was shorter than the
@@ -679,11 +698,29 @@ wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 o
     sleep "$initial" || true
   fi
   local i ready_ok id_ok actual live_sha
+  local check_version=""
+  if [ "$mode" = "new" ]; then
+    check_version="${HUB_DEPLOY_EXPECT_VERSION:-}"
+  fi
+  local ready_body health_body version_fail="" last_version_fail=""
   for i in $(seq 1 "$tries"); do
     ready_ok=0
     id_ok=0
-    if "$CURL" -fsS --max-time 3 "$BASE_URL/ready" >/dev/null 2>&1; then
+    version_fail=""
+    if ready_body="$("$CURL" -fsS --max-time 3 "$BASE_URL/ready" 2>/dev/null)"; then
       ready_ok=1
+      if [ -n "$check_version" ]; then
+        if ! printf '%s' "$ready_body" | jq -e --arg v "$check_version"           '(.ready == true) and (((.version // "") | tostring) == $v)' >/dev/null 2>&1; then
+          ready_ok=0
+          version_fail="ready body version mismatch on $INST (expected $check_version)"
+        else
+          health_body="$("$CURL" -fsS --max-time 3 "$BASE_URL/health" 2>/dev/null || true)"
+          if ! printf '%s' "$health_body" | jq -e --arg v "$check_version"             '(.ok == true) and (((.version // "") | tostring) == $v)' >/dev/null 2>&1; then
+            ready_ok=0
+            version_fail="health body version mismatch on $INST (expected $check_version)"
+          fi
+        fi
+      fi
     fi
     if [ "$KIND" = "host" ]; then
       live_sha="$(sha256_of "$HOST_BINARY" 2>/dev/null || true)"
@@ -711,6 +748,10 @@ wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 o
     if [ "$ready_ok" -eq 1 ] && [ "$id_ok" -eq 1 ]; then
       log "ready: $INST ready and identity ok ($mode, try $i/$tries)"
       return 0
+    fi
+    if [ -n "$version_fail" ] && [ "$version_fail" != "$last_version_fail" ]; then
+      log "ready: $version_fail"
+      last_version_fail="$version_fail"
     fi
     sleep "$delay" || true
   done
@@ -794,13 +835,37 @@ rollback_instance() { # rollback_instance <instance> — 0 restored, 1 failed, 6
 
 apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> after-gate (rollback on red)
   local inst="$1" rc=0
-  gate_instance "$inst" || rc=$?
-  [ "$rc" -eq 0 ] || return "$rc"
-  rc=0
-  snapshot_instance "$inst" || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    log "apply: snapshot failed on $INST; nothing swapped"
-    return 1
+  local preconditioned="${HUB_DEPLOY_PRECONDITIONED:-0}"
+  local desired=""
+  # Validate the expected release ref BEFORE any gate/snapshot mutation for
+  # container applies: missing/mutable/:local refs are usage errors (64).
+  case "$inst" in
+    host) ;;
+    plex|anime2)
+      instance_config "$inst" || return 64
+      desired="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+      if [ -z "$desired" ]; then
+        log "swap: HUB_DEPLOY_EXPECT_IMAGE/EXPECT_IMAGE required for container apply (identity gate); nothing scheduled"
+        return 64
+      fi
+      if ! valid_release_ref "$desired"; then
+        log "swap: invalid release ref '$desired' (must be digest or immutable version tag; :local/:latest refused); nothing touched"
+        return 64
+      fi
+      ;;
+  esac
+  if [ "$preconditioned" = "1" ]; then
+    instance_config "$inst" || return 64
+    load_state
+  else
+    gate_instance "$inst" || rc=$?
+    [ "$rc" -eq 0 ] || return "$rc"
+    rc=0
+    snapshot_instance "$inst" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      log "apply: snapshot failed on $INST; nothing swapped"
+      return 1
+    fi
   fi
   # Drift recheck in the snapshot->swap window: another actor recreating
   # the instance between the two phases aborts before we touch anything.
@@ -929,6 +994,10 @@ fleet_main() { # fleet_main <desired-version> — publish via mesh, members firs
     return 1
   }
   local image_ref="${HUB_DEPLOY_EXPECT_IMAGE:-${EXPECT_IMAGE:-}}"
+  if [ -n "$image_ref" ] && ! valid_release_ref "$image_ref"; then
+    log "fleet: invalid release ref '$image_ref' (must be digest or immutable version tag; :local/:latest refused); aborting before publish"
+    return 64
+  fi
   # Fleet precheck (read-only, BEFORE publish): the full gate — idle
   # counts + drift fingerprint — for EVERY node. Any red aborts the whole
   # fleet with the gate code before anything is published or applied.

@@ -33,8 +33,12 @@ if [ "${1:-}" = "clone" ]; then
     exit 1
   fi
   dest="${!#}"
-  mkdir -p "$dest/executor/scripts" "$dest/scripts"
+  mkdir -p "$dest/executor/scripts/lib" "$dest/scripts"
   printf 'synced-script\n' >"$dest/executor/scripts/newcmd.sh"
+  printf 'package-script\n' >"$dest/executor/scripts/pipeline-package-build.sh"
+  printf 'package-lib\n' >"$dest/executor/scripts/lib/pipeline-package-lib.sh"
+  printf 'executor-dockerfile\n' >"$dest/executor/Dockerfile"
+  printf 'runner-py\n' >"$dest/executor/runner.py"
   printf 'compose-hub\n' >"$dest/docker-compose.hub.yml"
   printf '{"topics":{}}\n' >"$dest/scripts/events.json"
   cat >"$dest/scripts/events-render.py" <<'PY'
@@ -81,7 +85,7 @@ run_sync() {
   set +e
   (
     unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
-      STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP
+      STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE
     for a in "$@"; do
       case "$a" in
         fail-clone) touch "$STATE/fail-clone" ;;
@@ -111,7 +115,37 @@ if grep -Fxq '{"rendered":true}' "$STACK/events.json" 2>/dev/null; then
 else
   fail "ok: rendered events missing"
 fi
+if grep -Fxq "package-script" "$STACK/executor/scripts/pipeline-package-build.sh" 2>/dev/null; then
+  ok "ok: package script synced"
+else
+  fail "ok: package script missing"
+fi
+if grep -Fxq "package-lib" "$STACK/executor/scripts/lib/pipeline-package-lib.sh" 2>/dev/null; then
+  ok "ok: package lib synced"
+else
+  fail "ok: package lib missing"
+fi
+if grep -Fxq "executor-dockerfile" "$STACK/executor/Dockerfile" 2>/dev/null; then
+  ok "ok: executor Dockerfile synced"
+else
+  fail "ok: executor Dockerfile missing"
+fi
+if grep -Fxq "runner-py" "$STACK/executor/runner.py" 2>/dev/null; then
+  ok "ok: executor runner.py synced"
+else
+  fail "ok: runner.py missing"
+fi
 if grep -Fq "build" "$STATE/calls.log"; then ok "ok: executor image rebuilt"; else fail "ok: image build missing"; fi
+if grep -Fq -- "argv build -t hub-executor:local " "$STATE/docker-argv.log"; then
+  ok "ok: executor rebuilt as hub-executor:local"
+else
+  fail "ok: build tag not hub-executor:local: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq "trace-95538a3" "$STATE/docker-argv.log"; then
+  fail "ok: pinned trace-95538a3 tag was targeted"
+else
+  ok "ok: pinned trace-95538a3 tag untouched"
+fi
 if grep -Fq "restart-called" "$STATE/calls.log"; then ok "ok: restart script invoked"; else fail "ok: restart not invoked"; fi
 
 run_sync
@@ -120,6 +154,31 @@ if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit 
 run_sync EVENT_HUB_ARTIFACT="$ART_SRC" fail-clone
 if [ "$RC" = 1 ]; then ok "clone-fail: exit 1"; else fail "clone-fail: exit $RC"; fi
 if grep -Fq "restart-called" "$STATE/calls.log"; then fail "clone-fail: restart ran"; else ok "clone-fail: restart never ran"; fi
+
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" PIPELINE_EXECUTOR_IMAGE="hub-executor:trace-95538a3"
+if [ "$RC" = 64 ]; then ok "pinned-guard: exit 64"; else fail "pinned-guard: exit $RC"; fi
+if grep -Fq "refusing to build pinned executor tag" "$ERR"; then
+  ok "pinned-guard: refusal named"
+else
+  fail "pinned-guard: refusal not named ($(tr '\n' '|' <"$ERR"))"
+fi
+if [ -s "$STATE/docker-argv.log" ]; then
+  fail "pinned-guard: docker was invoked"
+else
+  ok "pinned-guard: docker untouched"
+fi
+if [ -s "$STATE/git-argv.log" ]; then
+  fail "pinned-guard: git clone touched"
+else
+  ok "pinned-guard: git untouched"
+fi
+
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" PIPELINE_EXECUTOR_IMAGE="hub-executor:trace-95538a3-copy"
+if [ "$RC" = 0 ]; then
+  ok "custom-tag: non-pinned name allowed"
+else
+  fail "custom-tag: exit $RC"
+fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

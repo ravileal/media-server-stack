@@ -1,0 +1,45 @@
+#!/bin/bash
+# Static contract of executor/Dockerfile:
+#   - distro package tooling available: nfpm, dpkg-scanpackages (dpkg-dev),
+#     createrepo_c, apk (apk-tools-static), repo-add (pacman-package-manager),
+#     cargo + gzip/tar helpers;
+#   - base executor contract preserved: python3.12-slim, node binary,
+#     docker-cli + compose, runner.py entrypoint, /scripts mount point;
+#   - no pinned executor tag literal is built/targeted.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+DOCKERFILE="$HERE/../Dockerfile"
+FAILS=0; CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+[ -f "$DOCKERFILE" ] || { printf 'FAIL - %s missing\n' "$DOCKERFILE"; exit 1; }
+has() { if grep -Fq -- "$1" "$DOCKERFILE"; then ok "Dockerfile has $1"; else fail "Dockerfile missing $1"; fi; }
+has_not() { if grep -Fq -- "$1" "$DOCKERFILE"; then fail "Dockerfile unexpectedly has $1"; else ok "Dockerfile lacks $1"; fi; }
+
+has "FROM python:3.12-slim"
+has "COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node"
+has "COPY runner.py /runner.py"
+has 'ENTRYPOINT ["python3", "/runner.py"]'
+has "mkdir -p /scripts"
+has "docker-cli"
+has "docker-compose"
+has "jq"
+has "curl"
+
+# Package tooling (single stage sources or apt packages)
+has "FROM alpine:3.20 AS apk-tools"
+has "apk add --no-cache apk-tools-static"
+has "COPY --from=apk-tools /sbin/apk.static /usr/local/bin/apk"
+has "FROM goreleaser/nfpm:v2.43.0 AS nfpm"
+has "COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm"
+has "dpkg-dev"
+has "createrepo-c"
+has "pacman-package-manager"
+has "cargo"
+has "gzip"
+
+has_not "trace-95538a3"
+has_not "hub-executor:local"
+
+printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
+[ "$FAILS" -eq 0 ] || exit 1

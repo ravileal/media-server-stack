@@ -19,17 +19,35 @@
 # Measured cost of having node here — transfer (save|gzip) 46 MB -> 89 MB, on-disk layers
 # 196 MB -> 369 MB, container boot unchanged (350-410 ms, no-op run). Drop the COPY line and
 # the .js/.cjs/.mjs entries of runner.py if node ever stops being worth that.
+#
+# Distro package tooling (pipeline-package-build/publish/prune): nfpm builds the 4
+# packages; dpkg-scanpackages (dpkg-dev), createrepo_c, apk (apk-tools-static from
+# Alpine) and repo-add (pacman-package-manager) generate the APT/RPM/APK/pacman
+# indexes. cargo builds the pinned binary release. The pinned executor tag used by the gated capture is never
+# built/retagged by this image.
+FROM alpine:3.20 AS apk-tools
+RUN apk add --no-cache apk-tools-static
+
+FROM goreleaser/nfpm:v2.43.0 AS nfpm
+
 FROM python:3.12-slim
 
 COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=apk-tools /sbin/apk.static /usr/local/bin/apk
+COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm
 
 # docker CLI + compose plugin: the `deploy` command drives the host daemon through the
 # socket the hub mounts for subscribers that declare `docker: true`. They have to be in the
 # SAME apt layer as the rest — a separate RUN would add a layer for no reason. The base is
-# Debian (not Alpine), so the package names are the Debian ones: `docker-cli` ships the
-# client and `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
+# Debian, so the package names are the Debian ones: `docker-cli` ships the client and
+# `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
+# Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
+# (createrepo-c), repo-add (pacman-package-manager), cargo for the pinned nervature
+# binary build, plus gzip/tar used by the index manifests.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash curl jq git ca-certificates docker-cli docker-compose \
+ && apt-get install -y --no-install-recommends bash curl jq git ca-certificates \
+      docker-cli docker-compose \
+      cargo dpkg-dev createrepo-c gzip pacman-package-manager \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py
