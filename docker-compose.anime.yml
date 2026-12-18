@@ -44,7 +44,10 @@ services:
   # local: o contrato do build nao muda. ANIME_IMAGE com "/" e' referencia de registro e vira pull
   # (ver o bloco de build no setup.sh); sem "/" e' tag local e vira build.
   anideck:
-    image: ${ANIME_IMAGE:-anideck-api:local}
+    # PIN DE PRODUCAO: a imagem vem do provision.yaml (digest) ou de um pin explicito
+    # (versao exata/digest). Sem fallback silencioso para tag local mutavel: build
+    # local e' dev-only e exige ANIME_IMAGE explicito (tag local de dev).
+    image: "${ANIME_IMAGE:?ANIME_IMAGE obrigatoria - use versao exata/digest de producao ou build local dev explicito}"
     build:
       # o workspace pnpm precisa da raiz do repo, nao de apps/api
       context: ${ANIME_DIR:-/home/ravi/projects/AniDeck}
@@ -56,7 +59,9 @@ services:
       dockerfile: apps/api/Dockerfile
     container_name: ${NAME_PREFIX:-}anideck
     restart: unless-stopped
-    pull_policy: always
+    # Pin imutavel (digest/tag exata): missing evita pull redundante; tag mutavel
+    # em dev exige ANIME_IMAGE explicito e rebuild intencional.
+    pull_policy: missing
     # Roda como o MESMO uid/gid do host que o transmission, o sonarr e o plex (PUID/PGID do .env),
     # e nao como o `node` (1000) fixo da imagem. A api escreve em DOIS binds do host — /data
     # (ANIME_DATA, o SQLite) e /animes (o importer copia o arquivo importado para a biblioteca) — e

@@ -492,6 +492,9 @@ if [ ! -d "$HUB_DIR" ] && [ -d "$HOME/projects/event-hub" ]; then
 fi
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
+# LOCAL-ONLY (nunca publicada): hub-executor:local e' dev/stack; a tag fixada
+# hub-executor:trace-95538a3 e' preservada (o capture gated do anime2 depende
+# dela) e nunca removida por cleanup/prune.
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
 # Diretorio do HOST com os commands do executor. A image do executor NAO carrega script nenhum:
 # o hub monta este diretorio (read-only) em /scripts no container descartavel, entao plugar um
@@ -502,26 +505,24 @@ case "$HUB_SCRIPTS_DIR" in
   /*) ;;
   *) HUB_SCRIPTS_DIR="$(pwd)/${HUB_SCRIPTS_DIR#./}" ;;
 esac
-# Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
-# credencial). O default e a tag HUB_VERSION; uma tag que nao existe no GHCR nao falha
+# Versao do hub usada pelo stack: PIN DE PRODUCAO em versao publicada exata no GHCR
+# (pacote publico => pull anonimo, sem credencial). O default e' HUB_VERSION (tag exata
+# publicada; nunca `latest`/`local` silencioso). Uma tag que nao existe no GHCR nao falha
 # aqui — ela vira `not found` no meio do `compose up`, longe do arquivo que a prometeu. Por isso o
 # job `journey` do e2e.yml valida a tag com `docker manifest inspect` antes de puxar. O build a
-# partir do FONTE local segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
+# partir do FONTE local segue disponivel APENAS como opt-in dev explicito:
+# HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
 # 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-# O default e a tag `local` PUBLICADA no GHCR a partir da imagem do hub do host
-# (nervature:local-3513d33): a antiga 1.13.1 nunca existiu no registro e o pull
-# morria com `not found` na secao 8 do provision (run 7 do hub local). Publicar
-# uma release nova e bumpar HUB_VERSION volta a valer como antes; HUB_IMAGE de
-# registro explicita continua vencendo tudo. O build a partir do FONTE local
-# segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
+# O default e' a versao exata publicada `1.1.0` (ultima versao imutavel no pacote); HUB_IMAGE de
+# registro explicita continua vencendo tudo.
 # >>> hub-image-env >>>
-HUB_VERSION="${HUB_VERSION:-local}"
+HUB_VERSION="${HUB_VERSION:-1.1.0}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
-# `nervature:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
-# referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.13.1) NAO e' lida de volta,
+# `nervature:local` (build do fonte, opt-in dev): essa escolha precisa sobreviver entre rodadas.
+# Uma referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.1.0) NAO e' lida de volta,
 # senao bumpar HUB_VERSION aqui no script nunca teria efeito.
 if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
   _hub_image_env="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
@@ -530,14 +531,25 @@ if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
     *) HUB_IMAGE="$_hub_image_env" ;;
   esac
 fi
-# image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
+# image do hub: default e' a tag de release exata; valor com "/" e' registro e vira pull (ver bloco do build)
 HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
-# Politica de pull da image do hub (docker-compose.hub.yml usa
-# ${HUB_PULL_POLICY:-always}): referencia de registro (com "/") puxa sempre,
-# porque a tag publicada e' mutavel e um cache local velho deixava o hub em
-# restart loop; tag local sem "/" (build do fonte) so' puxa se faltar.
+# Politica de pull coerente com o pin (docker-compose.hub.yml usa
+# ${HUB_PULL_POLICY:-missing}): digest (@sha256:) e tag imutavel de versao exata
+# (v?X.Y.Z...) nao puxam de novo (missing); tag mutavel de registro
+# (latest/local/alias) puxa sempre para nao ficar presa em cache local velho;
+# tag local sem "/" (build do fonte) so' puxa se faltar.
 case "$HUB_IMAGE" in
-  */*) HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+  *@sha256:*) HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+  */*)
+    case "${HUB_IMAGE##*:}" in
+      latest|local|beta|alpha|edge|main|master|develop|"")
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+      v[0-9]*.[0-9]*.[0-9]*|[0-9]*.[0-9]*.[0-9]*)
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+      *)
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+    esac
+    ;;
   *) HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
 esac
 # <<< hub-image-env <<<
@@ -567,6 +579,9 @@ esac
 # construida (o repo nao mora aqui — mesmo padrao do HUB_DIR/HUB_IMAGE) e o dir do SQLite dentro do
 # stack. Preserva cada um do .env anterior: sem isso, a 2a rodada trocava o path do banco e deixava
 # o anterior inalcancavel (mesmo motivo do STACK/HUB_DIR).
+# PIN DE PRODUCAO: default e' o digest imutavel publicado da api do anideck (nunca
+# `:local`/`:latest` silencioso). Build local e' opt-in dev explicito:
+# ANIME_IMAGE=<tag local de dev> ./setup.sh ... (o compose exige ANIME_IMAGE, sem fallback).
 # ANIME_REPO: de onde o setup CLONA esse checkout quando ANIME_DIR ainda nao existe. O repo do
 # anideck tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
 # existia na maquina do dono. So' e' lido no clone — um checkout existente nunca e' trocado por ele.
@@ -577,7 +592,13 @@ if [ -f .env ]; then
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
   [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
-ANIME_IMAGE="${ANIME_IMAGE:-anideck-api:local}"
+ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140}"
+case "$ANIME_IMAGE" in
+  *:latest)
+    echo "!! ANIME_IMAGE='$ANIME_IMAGE' usa tag mutavel ':latest' — pine versao exata ou digest @sha256:." >&2
+    exit 1
+    ;;
+esac
 ANIME_DIR="${ANIME_DIR:-$HOME/projects/AniDeck}"
 ANIME_DATA="${ANIME_DATA:-./anime-data}"
 ANIME_IMPORT_MODE="${ANIME_IMPORT_MODE:-copy}"
@@ -597,14 +618,13 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   exit 1
 fi
 
-# DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que dispara o
-# pipeline `anideck` no motor do hub; as etapas `capture` e `deploy` rodam em sequencia no
-# executor: a captura resolve o digest da imagem publicada no registry e o deploy faz
-# `docker compose pull` + `up -d --no-deps` de UM servico. Os topicos
-# `pipeline.requested`/`pipeline.deployable`/`pipeline.run.finished` sao so' observabilidade, sem
-# subscriber estatico. Preserva a flag do .env anterior, como ANIME. Sem HUB=1 o bloco nem
-# chega ao events.json (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor
-# que nao muda nada no deploy atual.
+# DEPLOY_AUTO=1 (opt-in): declara o bloco `deploy` no events.json renderizado (topicos
+# observaveis + pipelines de captura/deploy e de release explicita). Sem rotina automatica:
+# nao ha activity periodica de publish/promote/prune; runs rodam sob comando/evento de release.
+# As etapas `capture` e `deploy` rodam no motor do hub: a captura resolve o digest da imagem
+# publicada no registry e o deploy faz `docker compose pull` + `up -d --no-deps` de UM servico.
+# Preserva a flag do .env anterior, como ANIME. Sem HUB=1 o bloco nem chega ao events.json
+# (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor que nao muda nada.
 if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
   DEPLOY_AUTO="$(sed -n 's/^DEPLOY_AUTO=//p' .env | head -1)"
 fi
@@ -615,8 +635,8 @@ case "$DEPLOY_AUTO" in
 esac
 export DEPLOY_AUTO
 
-# O stack ao vivo usa HUB_IMAGE=nervature:local (build do fonte) enquanto o release publicado
-# nao tiver --executor-stack-dir. Um build local feito de um checkout com mudancas nao commitadas
+# Dev opt-in explicito HUB_IMAGE=nervature:local (build do fonte) continua suportado; o default
+# e' o pin de release exato. Um build local feito de um checkout com mudancas nao commitadas
 # nao corresponde a commit nenhum; avisa (nao falha) para a imagem nao virar um artefato sem
 # origem quando o pipeline esta ligado.
 if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
@@ -736,6 +756,12 @@ PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
 # mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
 PLAYER_VERSION="${PLAYER_VERSION:-v0.6.17}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
+case "$PLAYER_VERSION" in
+  latest|local)
+    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.17)." >&2
+    exit 1
+    ;;
+esac
 case "${PLAYER_IMAGE##*/}" in
   *:*)
     echo "!! PLAYER_IMAGE='$PLAYER_IMAGE' carrega tag: a tag e' PLAYER_VERSION (o compose junta" >&2
@@ -854,10 +880,11 @@ if [ "$HUB" = "1" ]; then
   if [ "$ANIME" = "1" ]; then
     _events_extra+=(--with anideck --anime --without sonarr)
   fi
-  # DEPLOY_AUTO=1 acrescenta o pipeline `anideck` (etapas `capture` e `deploy`), os topicos
-  # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
-  # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
-  # events.json sai identico.
+  # DEPLOY_AUTO=1 acrescenta os pipelines comuns/de release (etapas `capture`/`deploy` e
+  # publish/smoke/promote/prune explicitas) e os topicos observaveis. Sem rotina automatica:
+  # nenhuma activity periodica de publish/deploy. Nao ha' subscriber estatico na cadeia: quem
+  # executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o events.json
+  # sai identico.
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy --pipelines "$PIPELINE_FLAVORS")
   fi
@@ -973,8 +1000,9 @@ else
 fi
 export COMPOSE_PROJECT_NAME
 
-# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a activity `pipeline-poll`
-# atualiza, e o directory do stack que o hub monta READ-ONLY em /stack no container do command.
+# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a etapa `deploy` atualiza
+# (sob comando/evento de release), e o directory do stack que o hub monta READ-ONLY em /stack
+# no container do command.
 # DEPLOY_PROJECT default = o projeto deste proprio compose; DEPLOY_SERVICE default vazio (o
 # command sai 64 sem tocar em nada ate o operador escolher o servico); DEPLOY_STACK_DIR e' sempre
 # o directory absoluto de onde o setup roda (e' o caminho do HOST que o daemon resolve no mount).
@@ -1651,19 +1679,19 @@ PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
 PROXY_IP_RANGE=$PROXY_IP_RANGE
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
-# image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default nervature:local
-# para quando roda avulso, e sem esta linha um docker compose up -d depois do setup subiria por
-# engano uma image local antiga — hub sem --executor-scripts, entrega em 64. O setup reescreve
+# image do hub RESOLVIDA (pin de release ou build local dev opt-in): o compose tem default de
+# versao exata para quando roda avulso, e sem esta linha um docker compose up -d depois do setup
+# subiria por engano outra image — hub sem --executor-scripts, entrega em 64. O setup reescreve
 # esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta — EXCECAO: quando o
 # .env guarda uma tag LOCAL (sem "/", ex.: nervature:local), ela e' preservada de proposito
-# (build do fonte entre rodadas) e o bump de versao nao a substitui.
+# (build do fonte entre rodadas, opt-in dev) e o bump de versao nao a substitui.
 HUB_IMAGE=$HUB_IMAGE
-# politica de pull da image do hub (registry: always; tag local: missing)
+# politica de pull da image do hub (digest/versao imutavel: missing; tag mutavel: always)
 HUB_PULL_POLICY=$HUB_PULL_POLICY
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
-# deploy (opt-in DEPLOY_AUTO=1): a activity pipeline-poll dispara o pipeline de 15 em 15 min; a
+# deploy (opt-in DEPLOY_AUTO=1): etapas sob comando/evento de release (sem rotina periodica); a
 # etapa capture (command pipeline-capture) resolve o digest no registry e a etapa deploy (command
 # deploy) faz docker compose pull + up -d --no-deps de UM servico, a partir da imagem publicada.
 # PROJECT default = o projeto do

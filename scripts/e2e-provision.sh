@@ -317,7 +317,7 @@ fi
 MANIFEST="$ROOT/provision.yaml"
 [ -f "$MANIFEST" ] || { echo "FAIL - manifesto ausente: $MANIFEST (a lane precisa dele p/ o flavor $E2E_FLAVOR)" >&2; exit 1; }
 _MANIFEST_OUT=$(python3 - "$MANIFEST" "$E2E_FLAVOR" <<'PY'
-import sys, yaml
+import re, sys, yaml
 path, name = sys.argv[1], sys.argv[2]
 try:
     spec = yaml.safe_load(open(path, encoding="utf-8")) or {}
@@ -341,6 +341,33 @@ print("PROFILE_FILES=" + " ".join(files))
 image = prof.get("image")
 if image is not None and (not isinstance(image, str) or not image):
     sys.exit(f"perfil '{name}': campo 'image' presente mas vazio em {path}")
+if image:
+    if not image.strip() == image or any(c.isspace() for c in image):
+        sys.exit(f"perfil '{name}': imagem de producao '{image}' invalida (espaco)")
+    # PIN DE PRODUCAO: digest @sha256:... ou tag exata de versao X.Y.Z/vX.Y.Z.
+    # Nada de :latest/:local/alias mutavel no provision de producao.
+    if image.endswith(":latest") or image.endswith(":local"):
+        sys.exit(
+            f"perfil '{name}': imagem de producao '{image}' e' mutavel (:latest/:local proibidos); "
+            "pine uma versao exata X.Y.Z ou digest @sha256:"
+        )
+    if "@sha256:" in image:
+        repo, _, digest = image.partition("@sha256:")
+        if not repo or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            sys.exit(f"perfil '{name}': digest @sha256 invalido em '{image}'")
+    else:
+        last = image.rsplit("/", 1)[-1]
+        if ":" not in last:
+            sys.exit(
+                f"perfil '{name}': imagem de producao '{image}' sem tag/digest (mutavel); "
+                "pine versao exata X.Y.Z ou digest @sha256:"
+            )
+        tag = last.rsplit(":", 1)[1]
+        if not re.fullmatch(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?", tag):
+            sys.exit(
+                f"perfil '{name}': imagem de producao '{image}' nao e' pin imutavel "
+                "(use versao exata X.Y.Z ou digest @sha256:)"
+            )
 print("PROFILE_IMAGE=" + (image or ""))
 PY
 ) || { echo "FAIL - leitura do perfil '$E2E_FLAVOR' em $MANIFEST falhou (motivo acima)" >&2; exit 1; }
@@ -794,7 +821,7 @@ COMPOSE_FILE=$COMPOSE_FILE_LANE
 ANIME_DATA=$STACK_DIR/anime-data
 ANIME_INPLACE=$ANIME_INPLACE_LANE
 ANIME_INDEXERS=nyaa,tokyotosho
-HUB_IMAGE=${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
+HUB_IMAGE=${HUB_IMAGE:-ghcr.io/ravileal/nervature:1.1.0}
 HUB_EXECUTOR_IMAGE=${HUB_EXECUTOR_IMAGE:-hub-executor:local}
 HUB_SCRIPTS_DIR=$STACK_DIR/executor/scripts
 HUB_DATA=$STACK_DIR/hub-data

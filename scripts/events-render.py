@@ -17,11 +17,12 @@ anime-tracker nao cita `download.*` nem o producer do hook do transmission — o
 sai byte a byte igual ao de antes do bloco existir.
 
 O bloco `deploy` (topicos observaveis `pipeline.requested`/`pipeline.deployable`/
-`pipeline.run.finished`, o pipeline `anime-tracker` e a activity `pipeline-poll`) segue a mesma
+`pipeline.run.finished`, as pipelines comuns e as pipelines de release explicitas) segue a mesma
 regra: e' OPT-IN com `--deploy` (DEPLOY_AUTO=1 no setup). Sem a flag ele e' descartado e o output
-e' identico ao de antes do bloco existir. Com a flag as etapas do pipeline (captura do digest e
-recriacao do servico) rodam no motor do hub; os topicos existem so' para observabilidade, sem
-subscriber estatico — dois donos da cadeia fariam capture/deploy rodarem duas vezes.
+e' identico ao de antes do bloco existir (as pipelines de release nao vazam para flavors sem
+--deploy). Com a flag as pipelines comuns e de release (publish/smoke/promote/prune) rodam no
+motor do hub; os topicos existem so' para observabilidade, sem subscriber estatico — dois donos
+da cadeia fariam capture/deploy rodarem duas vezes.
 
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
@@ -122,7 +123,7 @@ def parse_args(argv):
     positional = []
     anime = False
     deploy = False
-    pipelines = "anime-tracker,media-stack,event-hub"
+    pipelines = ("anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release")
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -150,7 +151,9 @@ def parse_args(argv):
         i += 1
     pipeline_list = [p.strip() for p in pipelines.split(",") if p.strip()]
     if not pipeline_list:
-        pipeline_list = ["anime-tracker", "media-stack", "event-hub"]
+        pipeline_list = ["anideck", "media-stack", "event-hub",
+                         "anideck-release", "liveplay-release",
+                         "nervature-release", "nervature-packages-release"]
     return positional, stack, extras, absent, anime, deploy, pipeline_list
 
 

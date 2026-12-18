@@ -70,5 +70,22 @@ else
   fail "cannot check minimum version without a default"
 fi
 
+# Pin imutavel: nunca latest/:local silencioso; pull_policy acompanha o pin.
+case "$common_v" in
+  latest|local|*":latest"|*":local")
+    fail "player default '$common_v' is mutable (latest/:local)" ;;
+  *) ok "player default is an exact immutable release tag ($common_v)" ;;
+esac
+if grep -q 'pull_policy: missing' "$COMPOSE"; then
+  ok "player compose pins pull_policy: missing coherent with immutable tag"
+else
+  fail "player compose has no pull_policy: missing for the immutable pin"
+fi
+if grep -q 'PLAYER_VERSION=latest\|PLAYER_VERSION=local' "$SETUP"; then
+  fail "setup.sh allows mutable PLAYER_VERSION default"
+else
+  ok "setup.sh refuses latest/local PLAYER_VERSION guard present"
+fi
+
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

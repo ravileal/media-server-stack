@@ -18,7 +18,10 @@
 # COMPOSE_F so' com PLAYER_FROM_SOURCE=1. Sem a flag o compose nem olha o source tree.
 services:
   player:
+    # PIN DE PRODUCAO: tag exata de release (nunca latest/:local). A tag e' o
+    # PLAYER_VERSION validado no preflight; o compose monta repo:tag.
     image: ${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}:${PLAYER_VERSION:-v0.6.17}
+    pull_policy: missing
     container_name: ${NAME_PREFIX:-}player
     environment:
       - TZ=${TZ:-America/Fortaleza}

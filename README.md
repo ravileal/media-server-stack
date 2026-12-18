@@ -472,10 +472,11 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
-  publicada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:v0.3.11`; o `v` faz parte da tag — o player publica `vX.Y.Z`). A tag é
+  publicada pinada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
+  `ghcr.io/ravileal/liveplay:v0.6.17`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
+  `latest`/`:local`). A tag é
   a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
-  `GET /api/health` responde `{"ok":true,"version":"v0.3.11","contract":1}` e nomeia a versão que o
+  `GET /api/health` responde `{"ok":true,"version":"v0.6.17","contract":1}` e nomeia a versão que o
   `PLAYER_VERSION` prometeu.
 - **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
   de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag
@@ -484,7 +485,8 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 - **Compilar do código em dev** é override, nunca implícito:
   `PLAYER=1 PTBR_SUBS=1 PLAYER_FROM_SOURCE=1 ./setup.sh --yes` soma
   `docker-compose.player.source.yml` ao `COMPOSE_FILE`, que builda `PLAYER_BUILD_CONTEXT`
-  (default `../torrent-play-poc`) e marca a imagem como `liveplay:source`. A tag própria é de
+  (default `../torrent-play-poc`) e marca a imagem como `liveplay:source` (dev-only, fora do
+  provision de produção). A tag própria é de
   propósito: um build local **não** pode sombrear `ghcr.io/ravileal/liveplay:<tag>` no host, senão o
   próximo `pull` vira no-op e código de dev responde por uma release. Com `PLAYER_FROM_SOURCE=0`
   (default) o compose nem olha o source tree.
@@ -636,8 +638,10 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import, refresh
 da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda sem hub (o setup implica `HUB=1`).
 
-- Ajustes por env: `HUB_VERSION` (tag do hub usada pelo stack, default em `setup.sh`), `HUB_IMAGE`
-  (override completo; `event-hub:local` volta a construir do fonte em `HUB_DIR`), `HUB_DIR`
+- Ajustes por env: `HUB_VERSION` (tag de release exata do hub usada pelo stack, default `1.1.0`
+  em `setup.sh`; nunca `latest`/`:local` implícito), `HUB_IMAGE` (override completo; para dev local
+  explícito `HUB_IMAGE=nervature:local` builda do fonte em `HUB_DIR`), `HUB_PULL_POLICY` (`missing`
+  para digest/tag imutável de versão, `always` para tag mutável), `HUB_DIR`
   (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`), `HUB_OTEL_SAMPLE`
   (razão do sampler OTel, default `0.01`; spans ficam no SQLite do hub e são lidos em
   `/trace/<trace_id>/spans` e `/trace/<trace_id>/wide` com `x-mesh-token`).
@@ -820,10 +824,13 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 | `LOG_LEVEL` | `info` (lit do `ANIME_LOG_LEVEL` no ambiente) |
 | `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**, como o webhook do translator. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
 
-- **Imagem:** `ANIME_IMAGE` (default `anime-tracker-api:local`). Com `/` é referência de registro e
-  o setup faz `pull`; sem `/` é tag local e o setup faz `docker compose build anime-tracker` com o
-  contexto em `ANIME_DIR` (default `$HOME/projects/anime-tracker`) — o código do tracker não mora
-  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. **Faltando o checkout**, o setup o clona de
+- **Imagem:** `ANIME_IMAGE` (default de produção: digest imutável
+  `ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140`).
+  Com `/` é referência de registro e o setup faz `pull`; sem `/` é tag local e o setup faz
+  `docker compose build` com o contexto em `ANIME_DIR` — build local é dev-only explícito
+  (override `ANIME_IMAGE` com tag local); o compose exige `ANIME_IMAGE` sem fallback silencioso e
+  `:latest` é rejeitado no preflight. O código do tracker não mora neste repo, mesmo padrão do
+  `HUB_DIR`/`HUB_IMAGE`. **Faltando o checkout**, o setup o clona de
   `ANIME_REPO` (`https://github.com/ravileal/anime-tracker.git`, `--depth 1 --branch main`, num
   `.cloning` temporário que só vira `ANIME_DIR` no fim); com checkout existente ele só faz `fetch
   origin` e **avisa** quando o local está atrás do `origin/main` — nunca reset nem checkout, porque
@@ -832,6 +839,16 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   compilado a partir da raiz do contexto): o mesmo arquivo que o
   `infra/sandbox/docker-compose.yml` usa, então a imagem que roda aqui e a que o E2E do anime
   exercita saem das mesmas instruções.
+- **Pins de produção:** o provision declarativo (`provision.yaml`) e os defaults do setup usam
+  versão exata ou digest imutável; `:latest`/`:local` são rejeitados no provision de produção
+  (aceitos só como override dev explícito). `translator:local` é dev-only local com
+  `pull_policy: missing` (sem `translator:latest`/registry); `ffmpeg-tools:local` e
+  `hub-executor:local` são imagens locais documentadas (never published; `hub-executor:trace-95538a3`
+  preservada); `wg-mock`/`liveplay:source` pertencem só aos overlays de teste/dev.
+- **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
+  `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
+  `pipeline-restart-hub.sh` não é caminho de produção. O contrato de env dessa chamada está em
+  `executor/README.md`.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.
