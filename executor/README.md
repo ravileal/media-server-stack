@@ -111,6 +111,9 @@ foi feita, sai 0 com uma line explicando.
 | `pipeline-source-github` | modo `gated` da pipeline `anime-tracker` (stage `checkout`; ref pelo `SOURCE_REF` ou pelo `input.ref` do run) | resolve um commit no GitHub (`git ls-remote`) e, com `SOURCE_CHECKOUT=1`, clona em temp; publica `pipeline.deployable` como artefato `source`. Env: `REPO_URL`/`SOURCE_URL`, `SOURCE_REF`, `SOURCE_CHECKOUT`, `GITHUB_TOKEN`, `PIPELINE_NAME` |
 | `pipeline-gates` | modo `gated` (stage `gates`, apos `checkout`) | clona a fonte num volume Docker compartilhado e roda `node scripts/gate.sh` (a mesma lane do CI) num container node; publica o artefato `source` recebido. Env: `PIPELINE_GATES_IMAGE` (`node:26-slim`), `PIPELINE_GATES_GIT_IMAGE` (`alpine/git:latest`), `PIPELINE_GATES_VOLUME` (`event-hub-gates-work`), `GITHUB_TOKEN` |
 | `pipeline-build` | modo `gated` (stage `build`, apos `gates`) | consome o artefato `source`, roda `docker build` com `BUILD_CONTEXT`/`BUILD_DOCKERFILE`/`BUILD_TAG` e publica o artefato `image` em `pipeline.deployable`. Env: `BUILD_CONTEXT`, `BUILD_DOCKERFILE`, `BUILD_TAG`, `PIPELINE_NAME` |
+| `pipeline-package-build` | stage `build` da pipeline de release de pacotes | checkout de uma tag/commit pinado do `nervature` em temp, aplica a versao na copia temporaria, roda `cargo build --release --locked`, gera tarball + `SHA256SUMS-linux-x86_64.txt`, os 4 pacotes via `nfpm` (`VERSION=<versao>`) e smoke local de instalacao em container limpo; escreve `packages.json` em `PIPELINE_PACKAGE_DIR`. Env: `PIPELINE_RELEASE_VERSION`, `PIPELINE_RELEASE_CHANNEL` (`stable\|prerelease`), `PIPELINE_PACKAGE_DIR`, `PIPELINE_RELEASE_REF`/`PIPELINE_RELEASE_COMMIT` (pin), `PIPELINE_PACKAGE_REPO_URL`, `GITHUB_TOKEN` (opcional no clone, so via `GIT_CONFIG_*`), `PIPELINE_NFPM`/`PIPELINE_CARGO`/`PIPELINE_PACKAGE_DOCKER` |
+| `pipeline-package-publish` | stage `publish` da pipeline de release de pacotes | monta o tree `apt/`/`rpm/`/`apk/`/`pacman/` + `index.html`, exige SHA256 dos 4 artefatos + indices e validacao local; registra o commit anterior do `gh-pages` como backup, faz commit normal e `git push` com `GITHUB_TOKEN` via env `GIT_CONFIG_*` (header escopado ao host, nunca URL/argv/log), smoke pos-push pela URL (download + SHA256 + instalacao) e rollback `--force-with-lease` ao commit anterior em falha. `prerelease` so publica subtree versionado sem tocar o estavel; `stable` empurra artefatos, roda smoke e so entao promove os indices estaveis num commit separado. Env: `PIPELINE_PACKAGE_DIR`, `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH`, `PIPELINE_PACKAGE_URL_BASE`, `PIPELINE_CURL`/`PIPELINE_PACKAGE_DOCKER` e overrides de ferramentas |
+| `pipeline-package-prune` | stage `prune` pos-verde (F2.4) | mantem so a versao publicada mais recente (default: ultimo estavel; `PIPELINE_RELEASE_VERSION` explicito; `PIPELINE_PACKAGE_KEEP_PREVIOUS=1` guarda o anterior a pedido do operador), remove artefatos antigos dos 4 formatos e diretorios de pre-release, bloqueia se versao removida aparecer em referencia em uso (`PIPELINE_PACKAGE_REFERENCES_FILE`/`PIPELINE_PACKAGE_REFERENCE_FILES`/`PIPELINE_PACKAGE_REFERENCES_CMD`), regenera indices/SHA256SUMS e faz commit/push normal listando removidos. Env: `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH` |
 
 O command `deploy` e' o unico que precisa do Docker: o hub monta o socket (rw) e o directory do
 stack (ro, em `/stack`) **so'** no container descartavel do subscriber que declara `docker: true`.
@@ -473,6 +476,25 @@ O caminho tem de ser **do HOST**: quem resolve o bind mount e' o daemon do Docke
 container do hub.
 
 ## Testar a image
+
+Os commands de pacotes das distros (`pipeline-package-build/publish/prune`) tem testes de
+contrato com `git` real em repo bare local (sem rede) e ferramentas de indice falsas, sem
+publicar de verdade:
+
+```sh
+bash executor/tests/pipeline-package-build.test.sh    # 59/59
+bash executor/tests/pipeline-package-publish.test.sh  # 58/58
+bash executor/tests/pipeline-package-prune.test.sh    # 40/40
+```
+
+Contrato local deles: `pipeline-package-build` consome o `nervature` pinado e gera os 4
+pacotes + tarball/SHA; `pipeline-package-publish` so empurra para `gh-pages` via HTTPS com
+`GITHUB_TOKEN` (nunca em URL/argv/log), valida SHA256 e faz smoke/rollback; `prune` so roda
+apos verde e bloqueia versao ainda referenciada. O executor precisa das ferramentas reais
+`cargo`, `nfpm`, `dpkg-scanpackages`, `gzip`, `createrepo_c`, `apk`, `repo-add`, `git`, `jq` e
+Docker para o smoke em container limpo (ou sobrescrever via `PIPELINE_NFPM`,
+`PIPELINE_CARGO`, `PIPELINE_DPKG_SCANPACKAGES`, `PIPELINE_CREATEREPO`, `PIPELINE_APK`,
+`PIPELINE_REPO_ADD`, `PIPELINE_PACKAGE_DOCKER`).
 
 `executor/tests/runner.test.sh` roda a imagem de verdade com um directory temporário montado
 em `/scripts` — o mesmo caminho do hub — e cobre o dispatch (bash, python, node), o shebang de
