@@ -39,8 +39,11 @@
 #                             artifact tag)
 #   PIPELINE_SMOKE_PROFILE    (optional) nervature|anideck|liveplay|generic
 #   PIPELINE_SMOKE_CONTAINER_PORT (optional, profile defaults 8095/8481/8080)
-#   PIPELINE_SMOKE_BASE_URL   (optional, test seam) probes this URL instead
-#                             of the mapped container port
+#   PIPELINE_SMOKE_BASE_URL   (optional) base URL probed INSIDE the target
+#                             container namespace (default
+#                             http://127.0.0.1:<container port>); the probe
+#                             runs via docker exec in the container, never from
+#                             the executor's loopback
 #   PIPELINE_SMOKE_RUN_ARGS   (optional) extra whitespace-separated argv for
 #                             docker run (e.g. -e HUB_URL=...)
 #   PIPELINE_SMOKE_HUB_SIDECAR (default 1 for anideck when RUN_ARGS has no
@@ -72,7 +75,10 @@
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (optional for private pulls; login
 #                             always via --password-stdin, never argv/log)
 #   PIPELINE_PUBLISH_USER, PIPELINE_DOCKER (default docker),
-#   PIPELINE_CURL (default curl), PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID
+#   PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID. HTTP probes run inside the target
+#   container via docker exec (curl/python3/node/wget detection in
+#   lib/container-probe.sh) and bodies come out with docker cp; the executor's
+#   own 127.0.0.1/PIPELINE_CURL is never used for probes.
 #
 # Output (stdout, exactly one object):
 #   {"kind":"smoke","stage":"smoke","passed":true|false,
@@ -93,7 +99,12 @@ if [ ! -f "$SCRIPT_DIR/lib/image-publish.sh" ]; then
   echo "smoke-image: missing helper $SCRIPT_DIR/lib/image-publish.sh" >&2
   exit 1
 fi
+if [ ! -f "$SCRIPT_DIR/lib/container-probe.sh" ]; then
+  echo "smoke-image: missing helper $SCRIPT_DIR/lib/container-probe.sh" >&2
+  exit 1
+fi
 . "$SCRIPT_DIR/lib/image-publish.sh"
+. "$SCRIPT_DIR/lib/container-probe.sh"
 
 log() { printf 'smoke-image: %s\n' "$*" >&2; }
 
@@ -101,7 +112,6 @@ ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-release}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
-CURL="${PIPELINE_CURL:-curl}"
 TOKEN="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
 
 if [ -z "$ARTIFACT" ]; then
@@ -347,14 +357,13 @@ if ! printf '%s\n' "$REPO_DIGESTS" | tr -d '\r' | grep -Fxq "${REPO}@${DIGEST}";
 fi
 record_check "tag_digest" true "${REPO}:${TAG} resolves to ${DIGEST}"
 
+# BASE is the URL INSIDE the target container namespace (probed via docker
+# exec in lib/container-probe.sh; no host port publish is needed).
 if [ -n "${PIPELINE_SMOKE_BASE_URL:-}" ]; then
   BASE="${PIPELINE_SMOKE_BASE_URL%/}"
-  HOST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 18080)
 else
-  HOST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 18080)
-  BASE="http://127.0.0.1:${HOST_PORT}"
+  BASE="http://127.0.0.1:${CONTAINER_PORT}"
 fi
-if ! [[ "$HOST_PORT" =~ ^[0-9]+$ ]]; then HOST_PORT=18080; fi
 
 LIVE_FIXTURE_HOST=""
 LIVE_FIXTURE_CONTAINER="/tmp/smoke-fixture.mkv"
@@ -445,7 +454,7 @@ if [ -n "${PIPELINE_SMOKE_RUN_ARGS:-}" ]; then
   read -r -a RUN_ARGS <<<"$_run_args_norm" || true
 fi
 CONTAINER_NAME="pipeline-smoke-$$-${RANDOM:-0}"
-run_cmd=("$DOCKER" run -d --rm --name "$CONTAINER_NAME" -p "127.0.0.1:${HOST_PORT}:${CONTAINER_PORT}")
+run_cmd=("$DOCKER" run -d --rm --name "$CONTAINER_NAME")
 if [ "$PROFILE" = "liveplay" ]; then
   run_cmd+=(-e LIBRARY_ROOT=/tmp -e HLS_DIR=/tmp/hls
     -e FFMPEG_BIN=/tmp/smoke-ffmpeg -e FFPROBE_BIN=/tmp/smoke-ffprobe
@@ -512,14 +521,28 @@ if [ "$PROFILE" = "liveplay" ]; then
   record_check "liveplay_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied external tools into container"
 fi
 
+PROBE_PREFERRED=""
+case "$PROFILE" in
+  nervature) PROBE_PREFERRED="curl" ;;
+  anideck) PROBE_PREFERRED="node" ;;
+  liveplay) PROBE_PREFERRED="python3" ;;
+  generic) PROBE_PREFERRED="" ;;
+esac
+if ! container_probe_detect "$DOCKER" "$CONTAINER_NAME" "$PROBE_PREFERRED"; then
+  smoke_fail "probe_tool" "no HTTP probe tool (curl/wget/python3/node) executable inside container $CONTAINER_NAME"
+fi
+PROBE_TOOL="$CONTAINER_PROBE_TOOL"
+record_check "probe_tool" true "HTTP probes run inside $CONTAINER_NAME via docker exec ($PROBE_TOOL)"
+
 deadline_at=$(( $(date +%s) + WAIT_SECS ))
 while :; do
-  _wait_code=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o /dev/null -w '%{http_code}' "${BASE}${HEALTH_PATH}" 2>/dev/null || true)
+  _wait_code=$(container_probe_request "$DOCKER" "$CONTAINER_NAME" "$PROBE_TOOL" GET \
+    "${BASE}${HEALTH_PATH}" "$TMP_DIR/wait.body" "$HTTP_TIMEOUT" 2>/dev/null || true)
   if [ "$_wait_code" = "200" ]; then
     break
   fi
   if [ "$(date +%s)" -ge "$deadline_at" ]; then
-    smoke_fail "health" "no HTTP 200 at ${BASE}${HEALTH_PATH} within ${WAIT_SECS}s (last status ${_wait_code:-none})"
+    smoke_fail "health" "no HTTP 200 at ${BASE}${HEALTH_PATH} probed inside container within ${WAIT_SECS}s (last status ${_wait_code:-none})"
   fi
   sleep "$POLL_INTERVAL"
 done
@@ -531,8 +554,9 @@ probe() { # name path
   local path="$2"
   PROBE_BODY="$TMP_DIR/${name}.body"
   local status
-  if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$PROBE_BODY" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
-    smoke_fail "$name" "GET $path failed"
+  if ! status=$(container_probe_request "$DOCKER" "$CONTAINER_NAME" "$PROBE_TOOL" GET \
+      "${BASE}${path}" "$PROBE_BODY" "$HTTP_TIMEOUT" 2>/dev/null); then
+    smoke_fail "$name" "GET $path failed inside container"
   fi
   PROBE_STATUS="$status"
 }
@@ -564,16 +588,14 @@ check_json() { # name file filter detail [jq args...]
 http_status() { # method path [outfile]
   local method="$1"
   local path="$2"
-  local out="${3:-/dev/null}"
+  local out="${3:-$TMP_DIR/http-status.body}"
+  if [ "$out" = "/dev/null" ]; then
+    out="$TMP_DIR/http-status.body"
+  fi
   local status
-  if [ "$method" = "GET" ]; then
-    if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$out" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
-      return 1
-    fi
-  else
-    if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -X "$method" -o "$out" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
-      return 1
-    fi
+  if ! status=$(container_probe_request "$DOCKER" "$CONTAINER_NAME" "$PROBE_TOOL" "$method" \
+      "${BASE}${path}" "$out" "$HTTP_TIMEOUT" 2>/dev/null); then
+    return 1
   fi
   printf '%s' "$status"
 }
@@ -658,8 +680,8 @@ case "$PROFILE" in
     INDEX_FILE="$TMP_DIR/index.m3u8"
     index_deadline_at=$(( $(date +%s) + HLS_WAIT_SECS ))
     while :; do
-      index_status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$INDEX_FILE" -w '%{http_code}' \
-        "${BASE}/hls/local/${LIVE_REF}/index.m3u8" 2>/dev/null || true)
+      index_status=$(container_probe_request "$DOCKER" "$CONTAINER_NAME" "$PROBE_TOOL" GET \
+        "${BASE}/hls/local/${LIVE_REF}/index.m3u8" "$INDEX_FILE" "$HTTP_TIMEOUT" 2>/dev/null || true)
       if [ "$index_status" = "200" ] && grep -qE '^#EXTINF:' "$INDEX_FILE"; then
         index_segments=$(grep -v '^#' "$INDEX_FILE" | grep -cve '^[[:space:]]*$' || true)
         if [ "${index_segments:-0}" -ge "$HLS_MIN_SEGMENTS" ]; then

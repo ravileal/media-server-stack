@@ -31,12 +31,16 @@
 #   HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL (default media-server-stack repo)
 #   HUB_COMPAT_MANIFEST_DEVELOP_REF      (default develop)
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN, PIPELINE_PUBLISH_USER
-#   PIPELINE_DOCKER (default docker), PIPELINE_CURL (default curl)
+#   PIPELINE_DOCKER (default docker), PIPELINE_CURL (default curl; registry
+#                             digest resolution only — container probes run via
+#                             docker exec inside the hub container, never curl
+#                             on the executor loopback)
 #   PIPELINE_REGISTRY_URL / PIPELINE_CURL (digest resolution)
 #   HUB_COMPAT_WAIT_SECS (default 30), HUB_COMPAT_POLL_INTERVAL (default 1),
 #   HUB_COMPAT_HTTP_TIMEOUT (default 5)
-#   HUB_COMPAT_SKIP_DOCKER (default 0; 1 = validate manifests/matrix plumbing
-#                             without docker, for fixtures only)
+#   HUB_COMPAT_SKIP_DOCKER (default 0; 1 = manifest-only fixture mode: validates
+#                             manifests but fails closed — no cell is marked
+#                             green and no docker call is made)
 #   PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID
 #
 # Manifest dir: either rendered events.json at its root, or
@@ -60,7 +64,7 @@ export PATH
 log() { printf 'hub-compat: %s\n' "$*" >&2; }
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
-for helper in lib/image-publish.sh lib/ref-guard.sh lib/release-inputs.sh pipeline-capture.sh; do
+for helper in lib/image-publish.sh lib/ref-guard.sh lib/release-inputs.sh lib/container-probe.sh pipeline-capture.sh; do
   if [ ! -f "$SCRIPT_DIR/$helper" ]; then
     echo "hub-compat: missing helper $SCRIPT_DIR/$helper" >&2
     exit 1
@@ -69,13 +73,14 @@ done
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/image-publish.sh"
 # shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/container-probe.sh"
+# shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/ref-guard.sh"
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/lib/release-inputs.sh"
 release_load_inputs
 
 DOCKER="${PIPELINE_DOCKER:-docker}"
-CURL="${PIPELINE_CURL:-curl}"
 TOKEN="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
 USER_NAME="${PIPELINE_PUBLISH_USER:-}"
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-release}}"
@@ -150,7 +155,7 @@ fi
 CANDIDATE_REF="${REPO}@${DIGEST}"
 
 # Registry login for private hub digests (password via stdin only).
-if [ -n "$TOKEN" ]; then
+if [ "${HUB_COMPAT_SKIP_DOCKER:-0}" != "1" ] && [ -n "$TOKEN" ]; then
   if ! ip_docker_login "$DOCKER" "$IP_REGISTRY" "${USER_NAME:-$IP_OWNER}" "$TOKEN" hub-compat; then
     log "docker login to $IP_REGISTRY failed"
     exit 1
@@ -324,70 +329,78 @@ CELL_TSV="$WORK/cells.tsv"
 FAILURES_JSON="$WORK/failures.jsonl"
 : >"$FAILURES_JSON"
 
-pick_port() {
-  python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 18095
-}
-
 run_cell() { # run_cell <hub-label> <hub-ref> <manifest-label> <events-file>
   local hub="$1" hub_ref="$2" manifest="$3" events_file="$4"
   local cname="pipeline-compat-${hub}-${manifest}-$$-${RANDOM:-0}"
-  local port base rc=0 detail="" body status
-  port="$(pick_port)"
-  base="http://127.0.0.1:${port}"
+  local base="http://127.0.0.1:8095"
+  local rc=0 detail="" body status sha="" probe_tool="" probe_body=""
+  if [ "$manifest" = "develop" ]; then sha="$DEVELOP_SHA"; else sha="$PROD_SHA"; fi
   if [ "${HUB_COMPAT_SKIP_DOCKER:-0}" = "1" ]; then
-    # Fixture/plumbing mode: validates manifests only; real release runs boot
-    # the hub container below.
-    detail="SKIP_DOCKER fixture check (health/ready/status not booted)"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" "$DEVELOP_SHA" 0 "$detail" >>"$CELL_TSV"
-    return 0
+    # Fixture/manifest-only mode: manifests were validated above, but no hub
+    # was booted, so the cell is explicitly red (never passed=1 masking) and
+    # carries the manifest SHA of its own source.
+    detail="fixture-only: docker smoke skipped (HUB_COMPAT_SKIP_DOCKER=1); manifest validated"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" "$sha" 0 "$detail" >>"$CELL_TSV"
+    return 1
   fi
   local pull_out="" create_out="" cp_out="" start_out=""
   if ! pull_out=$("$DOCKER" pull "$hub_ref" 2>&1); then
     detail="docker pull $hub_ref failed: $(printf '%s' "$pull_out" | tail -c 300)"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" \
-      "$( [ "$manifest" = develop ] && printf '%s' "$DEVELOP_SHA" || printf '%s' "$PROD_SHA")" 0 "$detail" >>"$CELL_TSV"
+      "$sha" 0 "$detail" >>"$CELL_TSV"
     return 1
   fi
   # Create + docker cp + start: the events file lives inside this executor
   # container's /tmp, which the host daemon cannot bind-mount (and /opt/stacks
   # must never be written). docker cp into the container layer keeps the
   # manifest read-only from the stack's point of view.
-  if ! create_out=$("$DOCKER" create --name "$cname" -p "127.0.0.1:${port}:8095" \
+  if ! create_out=$("$DOCKER" create --name "$cname" \
        "$hub_ref" --port 8095 --db /data/nervature.db --config /data/events.json --config-prune 2>&1); then
     detail="docker create failed for $hub_ref x $manifest: $(printf '%s' "$create_out" | tail -c 300)"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" \
-      "$( [ "$manifest" = develop ] && printf '%s' "$DEVELOP_SHA" || printf '%s' "$PROD_SHA")" 0 "$detail" >>"$CELL_TSV"
+      "$sha" 0 "$detail" >>"$CELL_TSV"
     return 1
   fi
   if ! cp_out=$("$DOCKER" cp "$events_file" "$cname:/data/events.json" 2>&1); then
     "$DOCKER" rm -f "$cname" >/dev/null 2>&1 || true
     detail="docker cp manifest failed for $hub_ref x $manifest: $(printf '%s' "$cp_out" | tail -c 300)"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" \
-      "$( [ "$manifest" = develop ] && printf '%s' "$DEVELOP_SHA" || printf '%s' "$PROD_SHA")" 0 "$detail" >>"$CELL_TSV"
+      "$sha" 0 "$detail" >>"$CELL_TSV"
     return 1
   fi
   if ! start_out=$("$DOCKER" start "$cname" 2>&1); then
     "$DOCKER" rm -f "$cname" >/dev/null 2>&1 || true
     detail="docker start failed for $hub_ref x $manifest: $(printf '%s' "$start_out" | tail -c 300)"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" \
-      "$( [ "$manifest" = develop ] && printf '%s' "$DEVELOP_SHA" || printf '%s' "$PROD_SHA")" 0 "$detail" >>"$CELL_TSV"
+      "$sha" 0 "$detail" >>"$CELL_TSV"
     return 1
   fi
+  if ! container_probe_detect "$DOCKER" "$cname" "curl"; then
+    "$DOCKER" rm -f "$cname" >/dev/null 2>&1 || true
+    detail="hub $hub_ref x manifest $manifest red (no HTTP probe tool curl/wget/python3/node inside hub container)"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" "$sha" 0 "$detail" >>"$CELL_TSV"
+    return 1
+  fi
+  probe_tool="$CONTAINER_PROBE_TOOL"
+  probe_body="$WORK/probe-${hub}-${manifest}.body"
   local deadline_at=$(( $(date +%s) + WAIT_SECS ))
-  local health_ok=0 ready_ok=0 status_ok=0 last=""
+  local health_ok=0 ready_ok=0 status_ok=0 last="" code=""
   while :; do
     health_ok=0; ready_ok=0; status_ok=0
-    if body=$("$CURL" -fsS --max-time "$HTTP_TIMEOUT" "$base/health" 2>/dev/null); then
-      if printf '%s' "$body" | jq -e '.ok == true' >/dev/null 2>&1; then health_ok=1; fi
+    if code=$(container_probe_request "$DOCKER" "$cname" "$probe_tool" GET "$base/health" "$probe_body" "$HTTP_TIMEOUT" 2>/dev/null) \
+       && [ "$code" = "200" ]; then
+      if jq -e '.ok == true' "$probe_body" >/dev/null 2>&1; then health_ok=1; fi
     fi
     if [ "$health_ok" = "1" ]; then
-      if body=$("$CURL" -fsS --max-time "$HTTP_TIMEOUT" "$base/ready" 2>/dev/null); then
-        if printf '%s' "$body" | jq -e '.ready == true' >/dev/null 2>&1; then ready_ok=1; fi
+      if code=$(container_probe_request "$DOCKER" "$cname" "$probe_tool" GET "$base/ready" "$probe_body" "$HTTP_TIMEOUT" 2>/dev/null) \
+         && [ "$code" = "200" ]; then
+        if jq -e '.ready == true' "$probe_body" >/dev/null 2>&1; then ready_ok=1; fi
       fi
     fi
     if [ "$ready_ok" = "1" ]; then
-      if body=$("$CURL" -fsS --max-time "$HTTP_TIMEOUT" "$base/status" 2>/dev/null); then
-        if printf '%s' "$body" | jq -e 'type == "object"' >/dev/null 2>&1; then status_ok=1; fi
+      if code=$(container_probe_request "$DOCKER" "$cname" "$probe_tool" GET "$base/status" "$probe_body" "$HTTP_TIMEOUT" 2>/dev/null) \
+         && [ "$code" = "200" ]; then
+        if jq -e 'type == "object"' "$probe_body" >/dev/null 2>&1; then status_ok=1; fi
       fi
     fi
     if [ "$health_ok" = "1" ] && [ "$ready_ok" = "1" ] && [ "$status_ok" = "1" ]; then
@@ -400,10 +413,8 @@ run_cell() { # run_cell <hub-label> <hub-ref> <manifest-label> <events-file>
     sleep "$POLL_INTERVAL"
   done
   "$DOCKER" rm -f "$cname" >/dev/null 2>&1 || true
-  local sha
-  if [ "$manifest" = "develop" ]; then sha="$DEVELOP_SHA"; else sha="$PROD_SHA"; fi
   if [ "$health_ok" = "1" ] && [ "$ready_ok" = "1" ] && [ "$status_ok" = "1" ]; then
-    detail="health 200 ok=true; ready 200 ready=true; status 200 JSON"
+    detail="health 200 ok=true; ready 200 ready=true; status 200 JSON (docker exec $probe_tool inside hub)"
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$hub" "$hub_ref" "$manifest" "$sha" 1 "$detail" >>"$CELL_TSV"
     return 0
   fi

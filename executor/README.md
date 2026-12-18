@@ -441,9 +441,12 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   `mwader/static-ffmpeg`) para o smoke do liveplay; `FFMPEG_BIN`/`FFPROBE_BIN` vindos do `.env`
   do host que nao existam no executor caem para o `ffmpeg`/`ffprobe` do PATH, e
   `PIPELINE_SMOKE_FFMPEG`/`PIPELINE_SMOKE_FFPROBE`/`PIPELINE_SMOKE_RUN_ARGS` sao repassados por
-  `docker-compose.hub.yml`. Para `anideck`, o smoke sobe por padrao um sidecar de hub fake a partir
-  da propria imagem puxada (node HTTP `/health` 200 em `127.0.0.1:8095`, mesma netns) — sem
-  relaxar `status/db/hub=ok`; `PIPELINE_SMOKE_RUN_ARGS` com `HUB_URL=...` desliga o sidecar.
+  `docker-compose.hub.yml`. Os probes HTTP rodam DENTRO do container alvo via `docker exec`
+  (`lib/container-probe.sh`: detecta curl/node/python3/wget, corpo por `docker cp`; sem `-p
+  127.0.0.1` e sem curl no loopback do executor, que vive em `media_net`), falhando fechado sem
+  ferramenta. Para `anideck`, o smoke sobe por padrao um sidecar de hub fake a partir da propria
+  imagem puxada (node HTTP `/health` 200 em `127.0.0.1:8095`, mesma netns) — sem relaxar
+  `status/db/hub=ok`; `PIPELINE_SMOKE_RUN_ARGS` com `HUB_URL=...` desliga o sidecar.
 - Pacotes: `checkout` (`pipeline-source-github` pinado) → `gates` (`pipeline-cargo-gates`:
   `cargo test`) → `build` (`pipeline-package-build`) → `publish`
   (`pipeline-package-publish`, smoke pos-push e rollback; `prerelease` nao altera estavel) →

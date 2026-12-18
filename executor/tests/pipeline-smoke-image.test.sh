@@ -2,11 +2,13 @@
 # ============================================================
 # pipeline-smoke-image.test.sh — contract of scripts/pipeline-smoke-image.sh
 #
-# Real script + fake docker + fake curl (HTTP table in state/http.json).
-# Covers positive profiles nervature/anideck/liveplay (health/version/
-# dependency/contract assertions), negative health/dependency/contract, tag
-# digest mismatch, pull/run failure, container cleanup, input rejects
-# (unpublished/digest/latest/profile), and token hygiene (login stdin only).
+# Real script + fake docker that ONLY answers container operations/exec
+# (HTTP table in state/http.json consumed inside the fake target container).
+# The fake curl is a sentinel that fails if called, proving the executor
+# loopback is never used for probes. Covers positive profiles
+# nervature(curl)/anideck(node+sidecar)/liveplay(python3)/generic,
+# negative health/dependency/contract, tag digest mismatch, pull/run/cp
+# failure, cleanup, missing probe tool, input rejects and token hygiene.
 # ============================================================
 set -euo pipefail
 
@@ -28,6 +30,7 @@ fail() { CHECKS=$((CHECKS+1)); FAILS=$((FAILS+1)); printf 'FAIL - %s\n' "$1"; }
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-smoke-test.XXXXXX")
 export FAKE_STATE="$STATE"
+export FAKE_PROBE_HELPER="$HERE/fake_container_probe.py"
 trap 'rm -rf "$STATE"' EXIT
 mkdir -p "$STATE/bin"
 
@@ -52,7 +55,6 @@ case "${1:-}" in
   image)
     if [ "${2:-}" = "inspect" ]; then
       [ -e "$state/fail-inspect" ] && exit 1
-      # target is always the last argument
       args=("$@"); target="${args[${#args[@]}-1]}"
       joined=" $* "
       if [[ "$joined" == *"RepoDigests"* ]]; then
@@ -73,6 +75,17 @@ case "${1:-}" in
       echo "fake docker: sidecar run failed" >&2
       exit 1
     fi
+    name=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--name" ]; then name="$a"; fi
+      prev="$a"
+    done
+    ref="${!#}"
+    if [ -n "$name" ] && ! printf ' %s ' "$*" | grep -q -- ' --entrypoint node '; then
+      mkdir -p "$state/refs"
+      printf '%s' "$ref" >"$state/refs/$name"
+    fi
     printf 'container-id-123\n'
     exit 0
     ;;
@@ -84,15 +97,35 @@ case "${1:-}" in
       echo "fake docker: cp failed" >&2
       exit 1
     fi
+    src="$2"; dst="$3"
+    case "$src" in
+      *:*)
+        ctr="${src%%:*}"; tmp="${src#*:}"
+        safe="$(printf '%s' "$tmp" | tr '/' '_')"
+        srcfile="$state/cfiles/${ctr}__${safe}"
+        [ -f "$srcfile" ] || { echo "fake docker: missing container file $src" >&2; exit 1; }
+        cp "$srcfile" "$dst"
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
     exit 0
     ;;
   exec)
-    if [[ " $* " == *" pipeline-smoke-hub-"* ]]; then
-      if [ -e "$state/sidecar-unready" ]; then exit 1; fi
-      exit 0
+    ctr="$2"; shift 2
+    if [ -f "$state/force-tools" ]; then
+      tools="$(cat "$state/force-tools")"
+    else
+      ref="$(cat "$state/refs/$ctr" 2>/dev/null || true)"
+      case "$ref" in
+        *nervature*) tools="curl" ;;
+        *anideck*) tools="node" ;;
+        *liveplay*) tools="python3" ;;
+        *) tools="curl python3 node wget" ;;
+      esac
     fi
-    cat "$state/ffmpeg-counts" 2>/dev/null || printf '1 0\n'
-    exit 0
+    FAKE_CONTAINER_TOOLS="$tools" exec python3 "$FAKE_PROBE_HELPER" "$state" "$ctr" "$@"
     ;;
   *)
     echo "fake docker: unexpected command $*" >&2
@@ -105,54 +138,13 @@ chmod +x "$STATE/bin/docker"
 cat >"$STATE/bin/curl" <<'EOF'
 #!/bin/bash
 state="${FAKE_STATE:?}"
-{
-  printf 'argv'
-  printf ' %s' "$@"
-  printf '\n'
-} >>"$state/curl-argv.log"
-outfile=""
-wfmt=""
-method="GET"
-args=("$@")
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "-o" ]; then outfile="$a"; fi
-  if [ "$prev" = "-w" ]; then wfmt="$a"; fi
-  if [ "$prev" = "-X" ]; then method="$a"; fi
-  prev="$a"
-done
-last="${args[${#args[@]}-1]}"
-path=$(printf '%s' "$last" | sed -E 's#^https?://[^/]+##')
-[ -z "$path" ] && path="/"
-entry=$(jq -c --arg m "$method" --arg p "$path" '.[$m + " " + $p] // .[$p] // empty' "$state/http.json" 2>/dev/null || true)
-[ -z "$entry" ] && entry='{"status":"404","body":{}}'
-if [ "$(printf '%s' "$entry" | jq -r '.fail // false')" = "true" ]; then
-  exit 7
-fi
-status=$(printf '%s' "$entry" | jq -r '.status // "200"')
-body_b64=$(printf '%s' "$entry" | jq -r '.body_b64 // empty')
-if [ -n "$outfile" ] && [ "$outfile" != "/dev/null" ]; then
-  if [ -n "$body_b64" ]; then
-    printf '%s' "$body_b64" | base64 -d >"$outfile"
-  else
-    body=$(printf '%s' "$entry" | jq -r 'if has("body") then (.body | if type == "string" then . else tojson end) else "" end')
-    printf '%s' "$body" >"$outfile"
-  fi
-fi
-effect=$(printf '%s' "$entry" | jq -r '.effect // empty')
-case "$effect" in
-  throttled) printf '1 1\n' >"$state/ffmpeg-counts" ;;
-  stopped) printf '0 0\n' >"$state/ffmpeg-counts" ;;
-  started) printf '1 0\n' >"$state/ffmpeg-counts" ;;
-esac
-case "$wfmt" in
-  *'%{http_code}'*) printf '%s' "$status" ;;
-esac
-exit 0
+{ printf 'argv'; printf ' %s' "$@"; printf '\n'; } >>"$state/curl-called.log"
+exit 97
 EOF
 chmod +x "$STATE/bin/curl"
 
 printf '%s\n' "$LOCAL_ID" >"$STATE/local-id"
+: >"$STATE/curl-called.log"
 printf '{}\n' >"$STATE/http.json"
 
 reset_http() { printf '{}\n' >"$STATE/http.json"; }
@@ -216,9 +208,10 @@ make_artifact() { # repo version commit digest tag channel
 
 OUT="$STATE/out"; ERR="$STATE/err"; ALL="$STATE/all-output.log"; RC=0
 run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-ffmpeg
-  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/curl-argv.log"; : >"$STATE/login-stdin"
+  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/login-stdin"
   : >"$STATE/ffmpeg-argv.log"
-  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready"
+  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready" "$STATE/force-tools"
+  rm -rf "$STATE/refs" "$STATE/cfiles"
   printf '1 0\n' >"$STATE/ffmpeg-counts"
   for a in "$@"; do
     case "$a" in
@@ -230,6 +223,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       fail-ffmpeg) touch "$STATE/fail-ffmpeg" ;;
       fail-sidecar) touch "$STATE/fail-sidecar" ;;
       sidecar-unready) touch "$STATE/sidecar-unready" ;;
+      no-tools) : >"$STATE/force-tools" ;;
     esac
   done
   set +e
@@ -252,7 +246,6 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       GHCR_TOKEN PIPELINE_DOCKER PIPELINE_CURL PIPELINE_NAME EVENT_HUB_EVENT_ID
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
-    export PIPELINE_SMOKE_BASE_URL="http://127.0.0.1:9"
     export PIPELINE_SMOKE_WAIT_SECS=0
     export PIPELINE_SMOKE_POLL_INTERVAL=0
     export PIPELINE_SMOKE_HTTP_TIMEOUT=1
@@ -267,7 +260,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -314,6 +307,21 @@ else
 fi
 docker_called_run "nervature-ok"
 docker_cleanup_called "nervature-ok"
+if grep -Fq -- " -p 127.0.0.1:" "$STATE/docker-argv.log"; then
+  fail "nervature-ok: published host loopback port (-p)"
+else
+  ok "nervature-ok: no -p 127.0.0.1 publish"
+fi
+if grep -Fq -- "argv exec pipeline-smoke-" "$STATE/docker-argv.log" && grep -Fq -- "curl --version" "$STATE/docker-argv.log"; then
+  ok "nervature-ok: probes executed via docker exec curl inside the container"
+else
+  fail "nervature-ok: container exec probe missing: $(cat "$STATE/docker-argv.log")"
+fi
+if [ ! -s "$STATE/curl-called.log" ]; then
+  ok "nervature-ok: executor curl never called (no loopback probe)"
+else
+  fail "nervature-ok: executor curl was called: $(cat "$STATE/curl-called.log")"
+fi
 
 # ---------- 2. anideck positive + negative dependencies ----------
 ANIDECK_REPO="ghcr.io/ravileal/anideck-api"
@@ -561,6 +569,31 @@ EOF
   fi
 fi
 
+# generic profile: auto-detect curl on a generic image and probe inside container
+GENERIC_REPO="ghcr.io/ravileal/generic-app"
+GENERIC_ART=$(make_artifact "$GENERIC_REPO" "1.0.0" "$COMMIT" "$DIGEST" "v1.0.0" stable)
+set_digests "$GENERIC_REPO" "$DIGEST"
+reset_http
+set_http /health 200 '{"status":"ok"}'
+run_smoke EVENT_HUB_ARTIFACT="$GENERIC_ART" PIPELINE_SMOKE_PROFILE="generic"
+expect_rc "generic-ok" 0
+estic "generic-ok: auto-detected probe inside container passed" '.passed==true and .profile=="generic"'
+if grep -Fq -- "argv exec pipeline-smoke-" "$STATE/docker-argv.log" && \
+   grep -Eq -- "(python3|node|curl|wget)" "$STATE/docker-argv.log"; then
+  ok "generic-ok: probe auto-detected and executed inside the container via docker exec"
+else
+  fail "generic-ok: missing container probe exec: $(cat "$STATE/docker-argv.log")"
+fi
+
+# missing probe tool inside container -> fail closed named probe_tool
+reset_http
+set_http /health 200 '{"status":"ok"}'
+run_smoke EVENT_HUB_ARTIFACT="$GENERIC_ART" PIPELINE_SMOKE_PROFILE="generic" no-tools
+expect_rc "no-probe-tool" 1
+estic "no-probe-tool: named probe_tool failure, passed:false" \
+  '.passed==false and (.failures | index("probe_tool")) != null'
+expect_stderr_names "no-probe-tool" "probe_tool"
+
 # ---------- 4. nervature negative health identity / ready ----------
 set_digests "$NERVE_REPO" "$DIGEST"
 reset_http
@@ -625,8 +658,15 @@ expect_rc "latest-tag" 64; expect_empty_stdout "latest-tag"; expect_stderr_names
 run_smoke EVENT_HUB_ARTIFACT="$NERVE_ART" PIPELINE_SMOKE_PROFILE="nope"
 expect_rc "bad-profile" 64; expect_empty_stdout "bad-profile"
 
+# no executor loopback curl in any scenario
+if [ ! -s "$STATE/curl-called.log" ]; then
+  ok "no-loopback: executor curl never called in any smoke scenario"
+else
+  fail "no-loopback: executor curl called: $(head -3 "$STATE/curl-called.log")"
+fi
+
 # ---------- 7. token hygiene ----------
-if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log" "$STATE/curl-argv.log" "$ALL"; then
+if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log" "$STATE/curl-called.log" "$ALL"; then
   fail "token-hygiene: token leaked into argv/stdout/stderr"
 else
   ok "token-hygiene: token absent from docker argv, curl argv, stdout and stderr"

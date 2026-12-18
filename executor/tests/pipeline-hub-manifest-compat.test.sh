@@ -3,10 +3,14 @@
 # pipeline-hub-manifest-compat.test.sh — F1.6 hub x media-stack manifest
 # compatibility matrix contract.
 #
-# Real script + fake docker/curl + fixture manifests. Proves:
+# Real script + fake docker that only answers container operations/exec
+# (HTTP table consumed inside the fake hub container) + fake curl sentinel
+# (fails if called, proving no executor loopback probe) + fixture manifests.
+# Proves:
 #   - fixed 3x2 matrix: {prod, latest, candidate} x {develop, prod}
 #   - every hub image is pinned by digest; each cell boots the digest against
-#     the rendered manifest and checks /health + /ready + /status
+#     the rendered manifest and probes /health + /ready + /status via docker
+#     exec inside the hub container (no -p / executor curl)
 #   - input artifact (smoke) is echoed with the compat matrix attached
 #   - latest x develop red blocks promotion (passed:false,
 #     promotion_blocked:true, blocking_cell:latestxdevelop, exit 1)
@@ -14,6 +18,9 @@
 #   - missing prod ref/manifest fails closed (64/1)
 #   - pipeline-promote-image refuses a failed compat matrix and requires
 #     compat evidence when PIPELINE_REQUIRE_COMPAT=1
+#   - HUB_COMPAT_SKIP_DOCKER=1 uses each manifest's own SHA and never masks
+#     a skipped cell as passed (fail closed)
+#   - missing probe tool inside the hub container fails closed per cell
 # ============================================================
 set -euo pipefail
 
@@ -37,6 +44,7 @@ fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-hub-compat-test.XXXXXX")
 export FAKE_STATE="$STATE"
+export FAKE_PROBE_HELPER="$HERE/fake_container_probe.py"
 trap 'rm -rf "$STATE"' EXIT
 mkdir -p "$STATE/bin"
 
@@ -75,7 +83,20 @@ case "${1:-}" in
     exit 0
     ;;
   cp)
-    [ -f "$2" ] || exit 1
+    if [ -e "$state/fail-cp" ]; then exit 1; fi
+    src="$2"; dst="$3"
+    case "$src" in
+      *:*)
+        ctr="${src%%:*}"; tmp="${src#*:}"
+        safe="$(printf '%s' "$tmp" | tr '/' '_')"
+        srcfile="$state/cfiles/${ctr}__${safe}"
+        [ -f "$srcfile" ] || { echo "fake docker: missing container file $src" >&2; exit 1; }
+        cp "$srcfile" "$dst"
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
     exit 0
     ;;
   start)
@@ -84,6 +105,23 @@ case "${1:-}" in
     ;;
   rm)
     exit 0
+    ;;
+  exec)
+    ctr="$2"; shift 2
+    if [ -f "$state/force-tools" ]; then
+      tools="$(cat "$state/force-tools")"
+    else
+      tools="curl"
+    fi
+    table="$state/http.json"
+    if [ -f "$state/fail-cells" ]; then
+      label="$(printf '%s' "$ctr" | sed -E 's/^pipeline-compat-([a-z]+)-([a-z]+)-.*/\1-\2/')"
+      if grep -Fq -- "$label" "$state/fail-cells"; then
+        table="$state/http-fail.json"
+      fi
+    fi
+    FAKE_CONTAINER_TOOLS="$tools" FAKE_HTTP_TABLE="$table" \
+      exec python3 "$FAKE_PROBE_HELPER" "$state" "$ctr" "$@"
     ;;
   *)
     echo "fake docker: unexpected command $*" >&2
@@ -94,33 +132,30 @@ EOF
 cat >"$STATE/bin/curl" <<'EOF'
 #!/bin/bash
 state="${FAKE_STATE:?}"
-line="curl"; for a in "$@"; do line="$line $a"; done
-printf '%s\n' "$line" >>"$state/curl-argv.log"
-url="${!#}"
-if [ -f "$state/current-container" ]; then
-  cname="$(cat "$state/current-container")"
-  if [ -f "$state/fail-cells" ] && grep -Fq -- "$(printf '%s' "$cname" | sed -E 's/^pipeline-compat-([a-z]+)-([a-z]+)-.*/\1-\2/')" "$state/fail-cells"; then
-    case "$url" in
-      */health) printf '{"ok":false}\n' ;;
-      */ready) printf '{"ready":false}\n' ;;
-      */status) printf '{"pipelines":{"running":0}}\n' ;;
-    esac
-    exit 0
-  fi
-fi
-case "$url" in
-  */health) printf '{"ok":true,"version":"1.2.3"}\n' ;;
-  */ready) printf '{"ready":true,"version":"1.2.3"}\n' ;;
-  */status) printf '{"pipelines":{"running":0},"activity_runs":{"running":0}}\n' ;;
-  *) exit 22 ;;
-esac
+{ printf 'argv'; printf ' %s' "$@"; printf '\n'; } >>"$state/curl-called.log"
+exit 97
 EOF
 chmod +x "$STATE/bin/docker" "$STATE/bin/curl"
+jq -n '{
+  "/health": {status:"200", body:{ok:true, version:"1.2.3"}},
+  "/ready": {status:"200", body:{ready:true, version:"1.2.3"}},
+  "/status": {status:"200", body:{pipelines:{running:0}, activity_runs:{running:0}}}
+}' >"$STATE/http.json"
+jq -n '{
+  "/health": {status:"200", body:{ok:false}},
+  "/ready": {status:"200", body:{ready:false}},
+  "/status": {status:"200", body:{pipelines:{running:0}}}
+}' >"$STATE/http-fail.json"
+: >"$STATE/curl-called.log"
 
 OUT="$STATE/out"; ERR="$STATE/err"; RC=0
 run_compat() { # VAR=value...
-  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/curl-argv.log"
-  rm -f "$STATE/current-container" "$STATE/fail-cells" "$STATE/fail-pull" "$STATE/fail-run"
+  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"
+  rm -f "$STATE/current-container" "$STATE/fail-cells" "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-cp" "$STATE/force-tools"
+  rm -rf "$STATE/cfiles"
+  for a in "$@"; do
+    case "$a" in no-tools) : >"$STATE/force-tools" ;; esac
+  done
   set +e
   (
     unset EVENT_HUB_ARTIFACT PIPELINE_IMAGE_REPO PIPELINE_PUBLISH_TOKEN GHCR_TOKEN \
@@ -137,7 +172,10 @@ run_compat() { # VAR=value...
     export HUB_COMPAT_MANIFEST_DEVELOP_DIR="$STATE/manifests/develop"
     export HUB_COMPAT_MANIFEST_PROD_DIR="$STATE/manifests/prod"
     export PIPELINE_NAME="nervature-release" EVENT_HUB_EVENT_ID="evt-compat"
-    for a in "$@"; do export "$a"; done
+    for a in "$@"; do
+      case "$a" in no-tools) continue ;; esac
+      export "$a"
+    done
     bash "$SCRIPT"
   ) >"$OUT" 2>"$ERR"
   RC=$?
@@ -178,7 +216,7 @@ expect_json "matrix-green: pins are digests (candidate/prod/latest)" \
   --arg d "$DIGEST" --arg p "$PROD_DIGEST" --arg l "$LATEST_DIGEST"
 if [ "$(grep -c '^argv create ' "$STATE/docker-argv.log")" = "6" ] && \
    [ "$(grep -c '^argv start ' "$STATE/docker-argv.log")" = "6" ] && \
-   [ "$(grep -c '^argv cp ' "$STATE/docker-argv.log")" = "6" ]; then
+   [ "$(grep -c '^argv cp ' "$STATE/docker-argv.log")" -ge 6 ]; then
   ok "matrix-green: six hub containers created/copied/started (one per cell)"
 else
   fail "matrix-green: create=$(grep -c '^argv create ' "$STATE/docker-argv.log") cp=$(grep -c '^argv cp ' "$STATE/docker-argv.log") start=$(grep -c '^argv start ' "$STATE/docker-argv.log")"
@@ -200,6 +238,22 @@ if grep -Fq -- "@$PROD_DIGEST" "$STATE/docker-argv.log" && \
   ok "matrix-green: all three hub digests pulled/booted"
 else
   fail "matrix-green: missing pinned digest in docker argv"
+fi
+if grep -Fq -- " -p 127.0.0.1:" "$STATE/docker-argv.log"; then
+  fail "matrix-green: published host loopback port (-p)"
+else
+  ok "matrix-green: no -p 127.0.0.1 publish"
+fi
+if grep -Fq -- "argv exec pipeline-compat-" "$STATE/docker-argv.log" && \
+   grep -Fq -- "curl --version" "$STATE/docker-argv.log"; then
+  ok "matrix-green: probes run via docker exec curl inside the hub container"
+else
+  fail "matrix-green: container exec probe missing: $(cat "$STATE/docker-argv.log")"
+fi
+if [ ! -s "$STATE/curl-called.log" ]; then
+  ok "matrix-green: executor curl never called for probes"
+else
+  fail "matrix-green: executor curl called: $(head -3 "$STATE/curl-called.log")"
 fi
 
 # ---------- 2. latest x develop red blocks latest promotion ----------
@@ -258,6 +312,34 @@ expect_json "candidate-prod-red: matrix red but latest x develop not blocked" \
    and .compat.blocking_cell==""
    and ([.compat.matrix[] | select(.hub=="candidate" and .manifest=="prod" and .passed==false)] | length)==1'
 
+# ---------- 3b. missing probe tool inside hub container fails closed ----------
+run_compat EVENT_HUB_ARTIFACT="$SMOKE_ART" no-tools
+expect_rc "no-probe-tool" 1
+expect_json "no-probe-tool: every cell red named, no masking" \
+  '.compat.passed==false and (.compat.matrix | length)==6
+   and ([.compat.matrix[] | select(.passed==false and (.detail | contains("no HTTP probe tool")))] | length)==6
+   and (.compat.failures | length)==6'
+
+# ---------- 3c. HUB_COMPAT_SKIP_DOCKER=1 fixture mode is fail-closed + own SHA ----------
+DEVELOP_SHA=$(sha256sum "$STATE/manifests/develop/events.json" | awk '{print $1}')
+PROD_SHA=$(sha256sum "$STATE/manifests/prod/events.json" | awk '{print $1}')
+run_compat EVENT_HUB_ARTIFACT="$SMOKE_ART" HUB_COMPAT_SKIP_DOCKER=1
+expect_rc "skip-docker-fixture" 1
+expect_json "skip-docker-fixture: never masked green; prod cells carry prod SHA" \
+  '.compat.passed==false and (.compat.matrix | length)==6
+   and ([.compat.matrix[] | select(.passed==false)] | length)==6
+   and ([.compat.matrix[] | select(.manifest=="develop" and .manifest_sha256==$d)] | length)==3
+   and ([.compat.matrix[] | select(.manifest=="prod" and .manifest_sha256==$p)] | length)==3
+   and ([.compat.matrix[] | select(.manifest=="prod" and .manifest_sha256==$d)] | length)==0
+   and ([.compat.matrix[] | select(.detail | contains("HUB_COMPAT_SKIP_DOCKER=1"))] | length)==6
+   and (.compat.failures | length)==6' \
+  --arg d "$DEVELOP_SHA" --arg p "$PROD_SHA"
+if [ ! -s "$STATE/docker-argv.log" ]; then
+  ok "skip-docker-fixture: no docker create/pull/exec in fixture mode"
+else
+  fail "skip-docker-fixture: docker invoked: $(head -3 "$STATE/docker-argv.log")"
+fi
+
 # ---------- 4. invalid/missing inputs fail closed ----------
 run_compat EVENT_HUB_ARTIFACT="$SMOKE_ART" HUB_COMPAT_PROD_REF="" \
   HUB_COMPAT_MANIFEST_PROD_DIR="$STATE/manifests/prod-noenv"
@@ -304,11 +386,11 @@ set -e
 expect_rc "promote-requires-compat" 64
 expect_stderr_contains "promote-requires-compat" "missing compat evidence"
 
-# token hygiene
-if grep -Fq -- "$DIGEST" "$STATE/all-output.log" >/dev/null && [ ! -s "$STATE/all-output.log" ]; then
-  fail "token-hygiene: impossible"
+# no executor loopback curl across all scenarios
+if [ ! -s "$STATE/curl-called.log" ]; then
+  ok "no-loopback: executor curl never called in any compat scenario"
 else
-  ok "token-hygiene: no secret configured or leaked"
+  fail "no-loopback: executor curl called: $(head -3 "$STATE/curl-called.log")"
 fi
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"

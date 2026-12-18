@@ -50,6 +50,7 @@ cleanup() {
 }
 trap cleanup EXIT
 export FAKE_STATE="$STATE"
+export FAKE_PROBE_HELPER="$HERE/fake_container_probe.py"
 
 # ---------------- local bare git repo with VERSION/Cargo files ----------------
 WORK="$STATE/work"
@@ -148,11 +149,53 @@ case "$cmd" in
     exit 0
     ;;
   run)
+    name=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "--name" ]; then name="$a"; fi
+      prev="$a"
+    done
+    ref="${!#}"
+    if [ -n "$name" ] && ! printf ' %s ' "$*" | grep -q -- ' --entrypoint node '; then
+      mkdir -p "$state/refs"
+      printf '%s' "$ref" >"$state/refs/$name"
+    fi
     printf 'fake-container-1\n'
     exit 0
     ;;
-  rm|cp|exec)
+  rm)
     exit 0
+    ;;
+  cp)
+    src="$2"; dst="$3"
+    case "$src" in
+      *:*)
+        ctr="${src%%:*}"; tmp="${src#*:}"
+        safe="$(printf '%s' "$tmp" | tr '/' '_')"
+        srcfile="$state/cfiles/${ctr}__${safe}"
+        [ -f "$srcfile" ] || { echo "fake docker: missing container file $src" >&2; exit 1; }
+        cp "$srcfile" "$dst"
+        ;;
+      *)
+        exit 0
+        ;;
+    esac
+    exit 0
+    ;;
+  exec)
+    ctr="$2"; shift 2
+    if [ -f "$state/force-tools" ]; then
+      tools="$(cat "$state/force-tools")"
+    else
+      ref="$(cat "$state/refs/$ctr" 2>/dev/null || true)"
+      case "$ref" in
+        *nervature*) tools="curl" ;;
+        *anideck*) tools="node" ;;
+        *liveplay*) tools="python3" ;;
+        *) tools="curl python3 node wget" ;;
+      esac
+    fi
+    FAKE_CONTAINER_TOOLS="$tools" exec python3 "$FAKE_PROBE_HELPER" "$state" "$ctr" "$@"
     ;;
   *)
     echo "fake docker: unsupported command $*" >&2
@@ -164,7 +207,7 @@ chmod +x "$STATE/bin/docker"
 
 # ---------------- loopback fake registry + GHCR API + health server ----------------
 port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'; }
-REG_PORT=$(port); GHCR_PORT=$(port); HTTP_PORT=$(port)
+REG_PORT=$(port); GHCR_PORT=$(port)
 REG_STATE="$STATE/registry"; GHCR_STATE="$STATE/ghcr"
 mkdir -p "$REG_STATE" "$GHCR_STATE"
 jq -nc --arg user "ravileal" --arg token "$TOKEN" --arg bearer "$BEARER" \
@@ -183,35 +226,15 @@ python3 "$REGISTRY_SERVER" "$REG_PORT" "$REG_STATE" >"$STATE/registry.out" 2>"$S
 PIDS+=("$!")
 python3 "$GHCR_SERVER" "$GHCR_PORT" "$GHCR_STATE" >"$STATE/ghcr.out" 2>"$STATE/ghcr.err" &
 PIDS+=("$!")
-cat >"$STATE/http-server.py" <<'PY'
-import json, sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-VERSION = sys.argv[2]
-class H(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    def log_message(self, *a): pass
-    def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        body = {
-            "/health": {"status": "ok", "db": "ok", "hub": "ok", "version": VERSION},
-            "/config": {"version": VERSION},
-            "/api/v1/series": [],
-        }.get(path)
-        if body is None:
-            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
-        raw = json.dumps(body).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
-ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-PY
-python3 "$STATE/http-server.py" "$HTTP_PORT" "$VERSION" >"$STATE/http.out" 2>&1 &
-PIDS+=("$!")
+# HTTP fixture for container-internal probes (no executor loopback server).
+jq -n --arg v "$VERSION" '{
+  "/health": {status:"200", body:{status:"ok", db:"ok", hub:"ok", version:$v}},
+  "/config": {status:"200", body:{version:$v}},
+  "/api/v1/series": {status:"200", body:[]}
+}' >"$STATE/http.json"
+: >"$STATE/curl-called.log"
 for _ in $(seq 1 100); do
-  if "$REAL_CURL" -s -o /dev/null "http://127.0.0.1:$HTTP_PORT/health" \
-     && "$REAL_CURL" -s -o /dev/null "http://127.0.0.1:$REG_PORT/token" \
+  if "$REAL_CURL" -s -o /dev/null "http://127.0.0.1:$REG_PORT/token" \
      && "$REAL_CURL" -s -o /dev/null "http://127.0.0.1:$GHCR_PORT/users/ravileal/packages/container/anideck-api/versions"; then
     break
   fi
@@ -456,8 +479,7 @@ assert_rc "build-commit-mismatch" 64
 # ---------------- 3. publish -> smoke -> promote -> prune end to end ----------------
 export PIPELINE_REGISTRY_URL="http://127.0.0.1:$REG_PORT" GHCR_TOKEN="$TOKEN" \
   PIPELINE_GHCR_API_URL="http://127.0.0.1:$GHCR_PORT" \
-  PIPELINE_PRUNE_REFERENCES="ghcr.io/ravileal/anideck-api:v1.2.3" \
-  PIPELINE_SMOKE_BASE_URL="http://127.0.0.1:$HTTP_PORT"
+  PIPELINE_PRUNE_REFERENCES="ghcr.io/ravileal/anideck-api:v1.2.3"
 
 : >"$STATE/push.log"; : >"$STATE/tags.log"
 run_stage "anideck-release" "publish" "$(cat "$BUILD_ART")" "$INPUTS"
@@ -481,6 +503,22 @@ assert_stdout_json "smoke output carries passed result + image_artifact" \
    and .digest==$d and (.image_artifact.kind=="image")
    and (.image_artifact.published==true)' \
   --arg v "$VERSION" --arg c "$COMMIT" --arg d "$DIGEST"
+if grep -Fq -- "argv exec pipeline-smoke-" "$STATE/docker-argv.log" && \
+   grep -Fq -- "typeof fetch" "$STATE/docker-argv.log"; then
+  ok "smoke-stage: probes executed via docker exec node inside the anideck container"
+else
+  fail "smoke-stage: container probe exec missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- " -p 127.0.0.1:" "$STATE/docker-argv.log"; then
+  fail "smoke-stage: published host loopback port (-p)"
+else
+  ok "smoke-stage: no -p 127.0.0.1 publish / no executor loopback dependency"
+fi
+if [ ! -s "$STATE/curl-called.log" ]; then
+  ok "smoke-stage: no executor curl loopback probe"
+else
+  fail "smoke-stage: executor curl called"
+fi
 SMOKE_ART="$STATE/smoke-art.json"; cp "$STATE/out" "$SMOKE_ART"
 
 : >"$STATE/push.log"; : >"$STATE/tags.log"

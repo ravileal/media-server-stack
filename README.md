@@ -853,7 +853,9 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
   pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
   referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
-  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`).
+  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). Smoke e
+  compatibilidade sondam o container alvo por `docker exec` (curl/node/python3/wget dentro do
+  container, nunca curl no loopback do executor em `media_net`), com cleanup e falha fechada.
 - **Compatibilidade hub × manifesto (F1.6):** estágio `compat` da `nervature-release` (antes do
   `promote`) roda a matriz fixa `{hub prod, latest, candidato} × {manifest develop, prod}` por
   digest pinado; `latest × develop` vermelho bloqueia a promoção de `latest` (`promote` recusa a
