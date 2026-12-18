@@ -1,5 +1,7 @@
 # Media Stack reproduzível
 
+> **Deploy em produção:** pela pipeline do hub (`nrv pipeline run`/API/MCP), como no ban central `/home/ravi/AGENTS.md`; os comandos manuais deste README (`setup.sh`, `docker compose ...`) são para desenvolvimento/diagnóstico local.
+
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP por padrão)
 (proxy p/ trackers) — e, na variante jellyfin, **Seerr** (pedidos de mídia)
 — numa network docker `media_net`.
