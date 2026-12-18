@@ -9,7 +9,10 @@
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT          (required) source artifact {"kind":"source",...}
-#   GITHUB_TOKEN                (optional) clone credential (by name only)
+#   GITHUB_TOKEN                (optional) clone credential; injected into the
+#                               clone container through GIT_CONFIG_* env entries
+#                               (scoped http.extraheader, value passed by name
+#                               only), never in the URL, argv, stdout or stderr
 #   PIPELINE_CARGO_IMAGE        (default rust:1-slim) test runtime image
 #   PIPELINE_GATES_GIT_IMAGE    (default alpine/git:latest) clone image
 #   PIPELINE_GATES_VOLUME       (default event-hub-gates-work) shared volume
@@ -80,13 +83,34 @@ if [ -z "$url" ]; then
   exit 1
 fi
 
+# Credential travels as scoped git config env entries (GIT_CONFIG_* names
+# only): URL stays credential-free and the token never enters argv/logs.
+export GIT_TERMINAL_PROMPT=0
+clone_env=(-e GIT_TERMINAL_PROMPT)
 if [ -n "$TOKEN" ]; then
-  export GIT_TOKEN="$TOKEN"
-  clone_env=(-e GIT_TOKEN)
-else
-  clone_env=()
+  SCOPE=""
+  case "$url" in
+    *://*)
+      scheme="${url%%://*}"
+      authority="${url#*://}"
+      authority="${authority%%/*}"
+      authority="${authority##*@}"
+      if [ -n "$scheme" ] && [ -n "$authority" ]; then
+        SCOPE="$scheme://$authority/"
+      fi
+      ;;
+  esac
+  if [ -n "$SCOPE" ]; then
+    _basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0="http.$SCOPE.extraheader"
+    export GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $_basic"
+    clone_env+=(-e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0)
+  else
+    log "GITHUB_TOKEN ignored for non-HTTP URL (no credential config injected)"
+  fi
 fi
-clone_script='u=$1; if [ -n "${GIT_TOKEN:-}" ]; then u=$(printf "%s" "$u" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#"); fi; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
+clone_script='u=$1; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
 progress 2 5 "clonando fonte"
 if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" -c "$clone_script" _ "$url" "$commit" >/dev/null; then
   log "clone failed for $url"

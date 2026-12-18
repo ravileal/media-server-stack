@@ -101,7 +101,9 @@ class Handler(BaseHTTPRequestHandler):
         if cfg.get("fail") or self.headers.get("Authorization", "") != want:
             self.reply(401, {})
             return
-        digest = cfg.get("digest", "sha256:" + "0" * 64)
+        tag = path.rsplit("/", 1)[1]
+        digests = cfg.get("digests") or {}
+        digest = digests.get(tag, cfg.get("digest", "sha256:" + "0" * 64))
         self.reply(200, {
             "Docker-Content-Digest": digest,
             "Content-Type": "application/vnd.oci.image.index.v1+json",

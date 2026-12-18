@@ -4,7 +4,7 @@
 # The helper owns the marker format and writes ONLY to stderr (stdout carries the
 # stage's JSON artifact). Every stage calls `progress n total "label"` at a
 # section boundary. This test pins: helper existence/sink, sourcing with a loud
-# failure when absent, counts 5/5/5/4, monotonic n with constant total, non-empty
+# failure when absent, counts 5/5/4/4, monotonic n with constant total, non-empty
 # labels, plain-shell placement (never in $(...), never under >/dev/null, never
 # inside the image fast path), and an unchanged final jq/printf/exit line.
 set -euo pipefail
@@ -71,11 +71,11 @@ val_eq "helper stderr is exact" "$herr" "PROGRESS 2/5 teste"
 
 # --------------------------------------------------------------- four stages
 names=(pipeline-source-github.sh pipeline-cargo-gates.sh pipeline-build.sh pipeline-restart-hub.sh)
-wants=(5 5 5 4)
+wants=(5 5 4 4)
 finals=(
   $'    status: "found", pipeline: $pipeline, run_id: $run_id}\''
   $'printf \'%s\\n\' "$ARTIFACT"'
-  $'jq -nc --arg ref "$ref" --arg digest "$digest" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" \'{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}\''
+  $'jq -nc --arg ref "$ref" --arg digest "$digest" --arg local_image_id "$image_id" --arg version "$VERSION" --arg commit "$COMMIT" --arg source_ref "$source_ref" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" \'{kind:"image", ref:$ref, digest:$digest, local_image_id:$local_image_id, version:$version, commit:$commit, source_ref:$source_ref, channel:"", tags:[], remote_digest:"", published:false, status:"found", pipeline:$pipeline, run_id:$run_id}\''
   $'exit 1'
 )
 

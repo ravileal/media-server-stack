@@ -1,4 +1,42 @@
 #!/bin/bash
+# ============================================================
+# pipeline-build.sh — hub-executor command (build stage)
+#
+# Common build stage: ALWAYS local. It never logs in, tags for publication
+# or pushes. Release publication lives in the separate publish stage
+# (pipeline-publish-image.sh); a stale PIPELINE_PUBLISH in the environment is
+# rejected by name instead of triggering a hidden publish.
+#
+# Env (never hardcoded):
+#   EVENT_HUB_ARTIFACT          (required) source artifact or pass-through image
+#   EVENT_HUB_EVENT_ID/RUN_ID   run id (or artifact.run_id)
+#   BUILD_CONTEXT               (default .) build context inside the source
+#   BUILD_DOCKERFILE            (default apps/api/Dockerfile)
+#   BUILD_TAG                   (default anime-tracker-api:local)
+#   BUILD_ARGS                  (optional) whitespace/newline-separated KEY=VALUE
+#                               build args; names/values are validated and
+#                               secret-like names are refused; values are never
+#                               logged
+#   BUILD_LABELS                (optional) whitespace/newline-separated
+#                               KEY=VALUE OCI labels (same validation)
+#   BUILD_VERSION / PIPELINE_RELEASE_VERSION  (optional) version recorded in the
+#                               artifact (empty for a plain local build)
+#   PIPELINE_RELEASE_COMMIT     (optional) commit pin recorded in the artifact;
+#                               defaults to the source artifact commit
+#   PIPELINE_PUBLISH            must not arrive here; any non-empty value fails
+#                               the stage with exit 64 (publish is its own stage)
+#
+# Output (stdout, exactly one object) — local image artifact:
+#   {"kind":"image","ref":<tag>,"digest":<local image id>,
+#    "local_image_id":<local image id>,"version":<version>,"commit":<commit>,
+#    "source_ref":<source ref>,"channel":"","tags":[],"remote_digest":"",
+#    "published":false,"status":"found","pipeline":<name>,"run_id":<id>}
+#
+# Exit codes:
+#   0  image built locally (or image artifact passed through)
+#   64 missing artifact/run id, unsupported build flags, or PIPELINE_PUBLISH
+#   1  malformed artifact, source/build/inspect failure
+# ============================================================
 set -euo pipefail
 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
 export PATH
@@ -12,7 +50,11 @@ if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
 fi
 . "$SCRIPT_DIR/pipeline-progress.sh"
 
-progress 1 5 "validando artefato"
+progress 1 4 "validando artefato"
+if [ -n "${PIPELINE_PUBLISH:-}" ]; then
+  log "PIPELINE_PUBLISH is not accepted by the build stage; common builds stay local (use pipeline-publish-image.sh)"
+  exit 64
+fi
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-anime-tracker}"
@@ -22,6 +64,15 @@ BUILD_CONTEXT="${BUILD_CONTEXT:-.}"
 BUILD_DOCKERFILE="${BUILD_DOCKERFILE:-apps/api/Dockerfile}"
 BUILD_TAG="${BUILD_TAG:-anime-tracker-api:local}"
 TMP_ROOT="${PIPELINE_BUILD_TMP:-${PIPELINE_SOURCE_TMP:-${TMPDIR:-/tmp}}}"
+VERSION="${PIPELINE_RELEASE_VERSION:-${BUILD_VERSION:-}}"
+if [ -n "$VERSION" ] && { [[ "$VERSION" == *[[:space:]]* ]] || [[ "$VERSION" == *[[:cntrl:]]* ]]; }; then
+  log "invalid BUILD_VERSION/PIPELINE_RELEASE_VERSION (must be a single token)"
+  exit 64
+fi
+if [ -n "${PIPELINE_RELEASE_COMMIT:-}" ] && [[ "${PIPELINE_RELEASE_COMMIT}" == *[[:space:]]* ]]; then
+  log "invalid PIPELINE_RELEASE_COMMIT (must be a single token)"
+  exit 64
+fi
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to build)"
   exit 64
@@ -33,6 +84,8 @@ fi
 kind=$(printf '%s' "$ARTIFACT" | jq -r '.kind // empty')
 ar_run=$(printf '%s' "$ARTIFACT" | jq -r '.run_id // empty')
 ar_pipe=$(printf '%s' "$ARTIFACT" | jq -r '.pipeline // empty')
+source_ref=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
+source_commit=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
 [ -n "$ar_run" ] && RUN_ID="$ar_run"
 [ -n "$ar_pipe" ] && PIPELINE="$ar_pipe"
 if [ -z "$RUN_ID" ]; then
@@ -51,9 +104,69 @@ if [ "$kind" != "source" ]; then
   log "unsupported artifact kind: ${kind:-<empty>}"
   exit 1
 fi
-progress 2 5 "preparando fonte"
-url=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
-commit=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
+
+# Controlled build args/labels: KEY=VALUE, whitespace/newline separated.
+# Values are validated and passed as separate argv items, never logged, and
+# secret-like keys are refused so credentials cannot leak into image config.
+build_flags=()
+validate_pairs() { # <kind> <spec> <mode: arg|label>
+  local kind="$1"
+  local spec="$2"
+  local mode="$3"
+  local normalized entry key val
+  normalized=$(printf '%s' "$spec" | tr '\n\t' '  ')
+  local -a entries=()
+  if [ -n "$normalized" ]; then
+    read -r -a entries <<<"$normalized" || true
+  fi
+  for entry in "${entries[@]}"; do
+    case "$entry" in
+      *=*) ;;
+      *)
+        log "invalid $kind entry (want KEY=VALUE): $entry"
+        exit 64
+        ;;
+    esac
+    key="${entry%%=*}"
+    val="${entry#*=}"
+    if [ -z "$key" ] || [ -z "$val" ]; then
+      log "invalid $kind entry (empty key or value)"
+      exit 64
+    fi
+    if [[ "$val" == *[[:cntrl:]]* ]]; then
+      log "invalid $kind value for $key (control character)"
+      exit 64
+    fi
+    if [ "$mode" = "arg" ]; then
+      if ! [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        log "invalid build arg name '$key'"
+        exit 64
+      fi
+    else
+      if ! [[ "$key" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]]; then
+        log "invalid label name '$key'"
+        exit 64
+      fi
+    fi
+    case "${key,,}" in
+      *token*|*secret*|*password*|*passwd*|*credential*|*api_key*|*apikey*|*private_key*|*auth*)
+        log "refusing secret-like $kind name '$key' (credentials must not enter the image)"
+        exit 64
+        ;;
+    esac
+    if [ "$mode" = "arg" ]; then
+      build_flags+=(--build-arg "$entry")
+    else
+      build_flags+=(--label "$entry")
+    fi
+  done
+}
+validate_pairs "build arg" "${BUILD_ARGS:-}" arg
+validate_pairs "label" "${BUILD_LABELS:-}" label
+
+progress 2 4 "preparando fonte"
+url="$source_ref"
+commit="$source_commit"
 src_path=$(printf '%s' "$ARTIFACT" | jq -r '.path // empty')
 cleanup_dirs=()
 cleanup() {
@@ -115,9 +228,14 @@ if [ ! -d "$context_path" ]; then
   log "build context not found: $context_path"
   exit 1
 fi
-progress 3 5 "construindo imagem"
+progress 3 4 "construindo imagem"
 log "building $BUILD_TAG from $context_path (dockerfile $dockerfile_path)"
-if ! "$DOCKER" build -t "$BUILD_TAG" -f "$dockerfile_path" "$context_path"; then
+build_cmd=("$DOCKER" build)
+if [ "${#build_flags[@]}" -gt 0 ]; then
+  build_cmd+=("${build_flags[@]}")
+fi
+build_cmd+=(-t "$BUILD_TAG" -f "$dockerfile_path" "$context_path")
+if ! "${build_cmd[@]}"; then
   log "docker build failed"
   exit 1
 fi
@@ -132,41 +250,6 @@ if [ -z "$image_id" ]; then
 fi
 ref="$BUILD_TAG"
 digest="$image_id"
-# Etapa publish LOCAL (padrao desligado): so com PIPELINE_PUBLISH=1. Sem token
-# de registry no ambiente, apenas avisa e mantem o artefato local; com token,
-# faz login+push e o artefato aponta para a ref/digest REMOTE. Falha de push
-# com token presente derruba o estagio (nunca deploya digest nao publicado).
-progress 4 5 "publicando imagem"
-if [ "${PIPELINE_PUBLISH:-0}" = "1" ]; then
-  publish_tag="${PIPELINE_PUBLISH_TAG:-$BUILD_TAG}"
-  publish_token="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
-  publish_host="${publish_tag%%/*}"
-  publish_rest="${publish_tag#*/}"
-  publish_user="${PIPELINE_PUBLISH_USER:-${publish_rest%%/*}}"
-  if [ "$publish_tag" = "$publish_host" ] || ! printf '%s' "$publish_host" | grep -Eq '^[A-Za-z0-9.-]+(:[0-9]+)?$' || ! printf '%s' "$publish_host" | grep -Eq '\.|^localhost(:[0-9]+)?$'; then
-    log "PIPELINE_PUBLISH=1 but publish tag has no registry host: $publish_tag (publish skipped, local artifact kept)"
-  elif [ -z "$publish_token" ]; then
-    log "PIPELINE_PUBLISH=1 but no registry token in env (PIPELINE_PUBLISH_TOKEN/GHCR_TOKEN); publish skipped, local artifact kept"
-  else
-    if [ "$publish_tag" != "$BUILD_TAG" ]; then
-      if ! "$DOCKER" tag "$BUILD_TAG" "$publish_tag"; then
-        log "docker tag $BUILD_TAG $publish_tag failed"
-        exit 1
-      fi
-    fi
-    if ! printf '%s' "$publish_token" | "$DOCKER" login "$publish_host" -u "$publish_user" --password-stdin >/dev/null 2>&1; then
-      log "docker login to $publish_host failed"
-      exit 1
-    fi
-    if ! "$DOCKER" push "$publish_tag" >/dev/null 2>&1; then
-      log "docker push $publish_tag failed"
-      exit 1
-    fi
-    remote_digest=$("$DOCKER" image inspect --format '{{index .RepoDigests 0}}' "$publish_tag" 2>/dev/null | sed 's/.*@//' || true)
-    [ -n "$remote_digest" ] && digest="$remote_digest"
-    ref="$publish_tag"
-    log "published $ref digest $digest"
-  fi
-fi
-progress 5 5 "publicando artefato"
-jq -nc --arg ref "$ref" --arg digest "$digest" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, status:"found", pipeline:$pipeline, run_id:$run_id}'
+COMMIT="${PIPELINE_RELEASE_COMMIT:-$source_commit}"
+progress 4 4 "emitindo artefato"
+jq -nc --arg ref "$ref" --arg digest "$digest" --arg local_image_id "$image_id" --arg version "$VERSION" --arg commit "$COMMIT" --arg source_ref "$source_ref" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, local_image_id:$local_image_id, version:$version, commit:$commit, source_ref:$source_ref, channel:"", tags:[], remote_digest:"", published:false, status:"found", pipeline:$pipeline, run_id:$run_id}'

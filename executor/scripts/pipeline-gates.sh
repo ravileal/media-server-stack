@@ -17,8 +17,10 @@
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT          (required) source artifact JSON from checkout:
 #                               {"kind":"source","ref":<url>,"commit":<sha>,...}
-#   GITHUB_TOKEN                (optional) clone credential; passed to the clone
-#                               container by name only, never on host argv
+#   GITHUB_TOKEN                (optional) clone credential; injected into the
+#                               clone container through GIT_CONFIG_* env entries
+#                               (scoped http.extraheader, value passed by name
+#                               only), never in the URL, argv, stdout or stderr
 #   PIPELINE_GATES_IMAGE        (default node:26-slim) gates runtime image
 #   PIPELINE_GATES_GIT_IMAGE    (default alpine/git:latest) clone image
 #   PIPELINE_GATES_VOLUME       (default event-hub-gates-work) shared volume
@@ -66,15 +68,36 @@ if [ -z "$url" ]; then
   exit 1
 fi
 
-# Clone (and pin the commit) inside the shared volume. The token travels as a
-# named env entry only; the URL is rebuilt inside the container.
+# Clone (and pin the commit) inside the shared volume. The credential travels
+# as git config via GIT_CONFIG_* env names only (scoped http.extraheader, like
+# pipeline-source-github/pipeline-build); the URL stays credential-free and the
+# token never reaches argv/stdout/stderr.
+export GIT_TERMINAL_PROMPT=0
+clone_env=(-e GIT_TERMINAL_PROMPT)
 if [ -n "$TOKEN" ]; then
-  export GIT_TOKEN="$TOKEN"
-  clone_env=(-e GIT_TOKEN)
-else
-  clone_env=()
+  SCOPE=""
+  case "$url" in
+    *://*)
+      scheme="${url%%://*}"
+      authority="${url#*://}"
+      authority="${authority%%/*}"
+      authority="${authority##*@}"
+      if [ -n "$scheme" ] && [ -n "$authority" ]; then
+        SCOPE="$scheme://$authority/"
+      fi
+      ;;
+  esac
+  if [ -n "$SCOPE" ]; then
+    _basic=$(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0="http.$SCOPE.extraheader"
+    export GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $_basic"
+    clone_env+=(-e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0)
+  else
+    log "GITHUB_TOKEN ignored for non-HTTP URL (no credential config injected)"
+  fi
 fi
-clone_script='u=$1; if [ -n "${GIT_TOKEN:-}" ]; then u=$(printf "%s" "$u" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#"); fi; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
+clone_script='u=$1; rm -rf /work/src; git clone "$u" /work/src; if [ -n "$2" ]; then git -C /work/src checkout "$2"; fi'
 if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$GIT_IMAGE" -c "$clone_script" _ "$url" "$commit" >/dev/null; then
   log "clone failed for $url"
   exit 1

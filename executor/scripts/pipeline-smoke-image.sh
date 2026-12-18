@@ -1,0 +1,434 @@
+#!/bin/bash
+# ============================================================
+# pipeline-smoke-image.sh — hub-executor command (smoke stage)
+#
+# Pulls a PUBLISHED image artifact in a clean daemon/container context and
+# verifies exact tag + digest identity and the artifact health contract:
+#   - pull repo@sha256:<remote_digest> and the exact immutable tag;
+#   - reject stale/mismatched tags: RepoDigests of the tag must contain
+#     repo@<remote_digest>;
+#   - run a fresh container from repo@<remote_digest>;
+#   - profile checks (auto-detected from the package name, overridable by
+#     PIPELINE_SMOKE_PROFILE):
+#       nervature : GET /health 200 + JSON version == release; /ready 200;
+#                   route 2xx/3xx (PIPELINE_SMOKE_ROUTE, default /)
+#       anideck   : GET /health 200 + JSON status/db/hub == ok and
+#                   version == release; GET /config 200 + version;
+#                   route 2xx/3xx (default /api/v1/series)
+#       liveplay  : GET /api/health 200 + JSON ok == true, version == release,
+#                   contract >= PIPELINE_SMOKE_MIN_CONTRACT (default 1)
+#       generic   : GET health 200 (+ version when expect-version=1)
+#     Optional PIPELINE_SMOKE_ROUTE and PIPELINE_SMOKE_EXTRA_CMD hook (gets
+#     BASE_URL/REF/REPO/TAG/DIGEST/VERSION/COMMIT in env) cover artifact
+#     functional checks (e.g. liveplay thumb/HLS/lifecycle/throttle).
+#   - a red check is named on stderr, emits a structured smoke object with
+#     passed:false and exits 1; promote/prune refuse it.
+#
+# Env (never hardcoded):
+#   EVENT_HUB_ARTIFACT        (required) published image artifact
+#   PIPELINE_IMAGE_REPO       (optional) registry/owner/pkg; defaults to the
+#                             repo part of artifact.ref
+#   PIPELINE_SMOKE_TAG        (optional) exact immutable tag (default first
+#                             artifact tag)
+#   PIPELINE_SMOKE_PROFILE    (optional) nervature|anideck|liveplay|generic
+#   PIPELINE_SMOKE_CONTAINER_PORT (optional, profile defaults 8095/8481/8080)
+#   PIPELINE_SMOKE_BASE_URL   (optional, test seam) probes this URL instead
+#                             of the mapped container port
+#   PIPELINE_SMOKE_RUN_ARGS   (optional) extra whitespace-separated argv for
+#                             docker run (e.g. -e HUB_URL=...)
+#   PIPELINE_SMOKE_WAIT_SECS  (default 30) readiness window
+#   PIPELINE_SMOKE_POLL_INTERVAL (default 1)
+#   PIPELINE_SMOKE_HTTP_TIMEOUT (default 5)
+#   PIPELINE_SMOKE_HEALTH_PATH, PIPELINE_SMOKE_READY_PATH,
+#   PIPELINE_SMOKE_CONFIG_PATH, PIPELINE_SMOKE_ROUTE,
+#   PIPELINE_SMOKE_MIN_CONTRACT, PIPELINE_SMOKE_EXPECT_VERSION,
+#   PIPELINE_SMOKE_EXTRA_CMD (optional overrides/hooks)
+#   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (optional for private pulls; login
+#                             always via --password-stdin, never argv/log)
+#   PIPELINE_PUBLISH_USER, PIPELINE_DOCKER (default docker),
+#   PIPELINE_CURL (default curl), PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID
+#
+# Output (stdout, exactly one object):
+#   {"kind":"smoke","stage":"smoke","passed":true|false,
+#    "version":...,"commit":...,"digest":...,"image":"<repo>@<digest>",
+#    "repo":...,"tag":...,"channel":...,"profile":...,
+#    "checks":[{"name":...,"passed":bool,"detail":...}],
+#    "failures":[...],"pipeline":...,"run_id":...}
+#
+# Exit codes: 0 passed; 64 invalid env/artifact; 1 smoke red.
+# ============================================================
+set -euo pipefail
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/lib/image-publish.sh" ]; then
+  echo "smoke-image: missing helper $SCRIPT_DIR/lib/image-publish.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/image-publish.sh"
+
+log() { printf 'smoke-image: %s\n' "$*" >&2; }
+
+ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
+RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
+PIPELINE="${PIPELINE_NAME:-release}"
+DOCKER="${PIPELINE_DOCKER:-docker}"
+CURL="${PIPELINE_CURL:-curl}"
+TOKEN="${PIPELINE_PUBLISH_TOKEN:-${GHCR_TOKEN:-}}"
+
+if [ -z "$ARTIFACT" ]; then
+  log "missing EVENT_HUB_ARTIFACT (published image artifact required)"
+  exit 64
+fi
+if ! printf '%s' "$ARTIFACT" | jq -e . >/dev/null 2>&1; then
+  log "invalid EVENT_HUB_ARTIFACT (not JSON)"
+  exit 1
+fi
+kind=$(printf '%s' "$ARTIFACT" | jq -r '.kind // empty')
+if [ "$kind" != "image" ]; then
+  log "unsupported artifact kind '${kind:-<empty>}' (want published image)"
+  exit 1
+fi
+published=$(printf '%s' "$ARTIFACT" | jq -r '.published // false')
+if [ "$published" != "true" ]; then
+  log "smoke requires a published image artifact (published:true with remote_digest)"
+  exit 64
+fi
+DIGEST=$(printf '%s' "$ARTIFACT" | jq -r '.remote_digest // empty')
+if ! ip_is_sha256 "$DIGEST"; then
+  log "invalid or missing artifact remote_digest"
+  exit 64
+fi
+VERSION=$(printf '%s' "$ARTIFACT" | jq -r '.version // empty')
+COMMIT=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
+ARTIFACT_CHANNEL=$(printf '%s' "$ARTIFACT" | jq -r '.channel // empty')
+if [ -z "$VERSION" ] || [[ "$VERSION" == *[[:space:]]* ]]; then
+  log "invalid or missing artifact version"
+  exit 64
+fi
+if [ -z "$COMMIT" ] || [[ "$COMMIT" == *[[:space:]]* ]]; then
+  log "invalid or missing artifact commit"
+  exit 64
+fi
+case "$ARTIFACT_CHANNEL" in
+  stable|prerelease) ;;
+  *)
+    log "invalid artifact channel '${ARTIFACT_CHANNEL}' (want stable or prerelease)"
+    exit 64
+    ;;
+esac
+ARTIFACT_REF=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
+REF_REPO="${ARTIFACT_REF%%@*}"
+if [ -n "${PIPELINE_IMAGE_REPO:-}" ]; then
+  REPO="$PIPELINE_IMAGE_REPO"
+  if [ -n "$REF_REPO" ] && [ "$REF_REPO" != "$PIPELINE_IMAGE_REPO" ]; then
+    log "PIPELINE_IMAGE_REPO ($PIPELINE_IMAGE_REPO) does not match artifact ref repo ($REF_REPO)"
+    exit 64
+  fi
+else
+  REPO="$REF_REPO"
+fi
+if ! ip_parse_repo "$REPO"; then
+  log "invalid image repo '$REPO' (want registry/owner/package)"
+  exit 64
+fi
+if ! printf '%s' "$ARTIFACT" | jq -e --arg digest "$DIGEST" '
+      if (.tags | type) == "object" then ([.tags[]] | all(. == $digest))
+      elif (.tags | type) == "array" then true
+      else false end' >/dev/null 2>&1; then
+  log "invalid artifact tags (tags must list immutable tags mapping to remote_digest)"
+  exit 64
+fi
+mapfile -t ARTIFACT_TAGS < <(printf '%s' "$ARTIFACT" | jq -r '
+  if (.tags | type) == "object" then (.tags | keys[])
+  elif (.tags | type) == "array" then (.tags[])
+  else empty end')
+TAG="${PIPELINE_SMOKE_TAG:-${ARTIFACT_TAGS[0]:-}}"
+if [ -z "$TAG" ]; then
+  log "no exact tag to smoke (artifact has no tags and PIPELINE_SMOKE_TAG is empty)"
+  exit 64
+fi
+case "$TAG" in
+  latest|local|:local)
+    log "refusing mutable tag '$TAG' for smoke (exact immutable tag required)"
+    exit 64
+    ;;
+esac
+if ! [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+  log "invalid smoke tag '$TAG'"
+  exit 64
+fi
+
+PROFILE="${PIPELINE_SMOKE_PROFILE:-}"
+if [ -z "$PROFILE" ]; then
+  case "$IP_PACKAGE" in
+    nervature) PROFILE="nervature" ;;
+    anideck-api|anideck) PROFILE="anideck" ;;
+    liveplay) PROFILE="liveplay" ;;
+    *) PROFILE="generic" ;;
+  esac
+fi
+case "$PROFILE" in
+  nervature|anideck|liveplay|generic) ;;
+  *)
+    log "invalid PIPELINE_SMOKE_PROFILE '$PROFILE' (want nervature|anideck|liveplay|generic)"
+    exit 64
+    ;;
+esac
+case "$PROFILE" in
+  nervature)
+    HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/health}"
+    CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8095}"
+    ;;
+  anideck)
+    HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/health}"
+    CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8481}"
+    ;;
+  liveplay)
+    HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/api/health}"
+    CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8080}"
+    ;;
+  generic)
+    HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/health}"
+    CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8080}"
+    ;;
+esac
+if ! [[ "$CONTAINER_PORT" =~ ^[0-9]+$ ]] || [ "$CONTAINER_PORT" = "0" ]; then
+  log "invalid PIPELINE_SMOKE_CONTAINER_PORT '$CONTAINER_PORT'"
+  exit 64
+fi
+WAIT_SECS="${PIPELINE_SMOKE_WAIT_SECS:-30}"
+POLL_INTERVAL="${PIPELINE_SMOKE_POLL_INTERVAL:-1}"
+HTTP_TIMEOUT="${PIPELINE_SMOKE_HTTP_TIMEOUT:-5}"
+if ! [[ "$WAIT_SECS" =~ ^[0-9]+$ ]]; then
+  log "invalid PIPELINE_SMOKE_WAIT_SECS '$WAIT_SECS'"
+  exit 64
+fi
+if ! [[ "$POLL_INTERVAL" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  log "invalid PIPELINE_SMOKE_POLL_INTERVAL '$POLL_INTERVAL'"
+  exit 64
+fi
+
+REF="${REPO}@${DIGEST}"
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-smoke.XXXXXX")
+CHECKS_FILE="$TMP_DIR/checks.jsonl"
+: >"$CHECKS_FILE"
+CONTAINER_NAME=""
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  if [ -n "$CONTAINER_NAME" ]; then
+    "$DOCKER" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$TMP_DIR"
+  exit "$rc"
+}
+trap cleanup EXIT
+
+record_check() { # name passed(false|true) detail
+  jq -nc --arg name "$1" --argjson passed "$2" --arg detail "$3" \
+    '{name:$name, passed:$passed, detail:$detail}' >>"$CHECKS_FILE"
+}
+emit_smoke() { # passed_token (true|false)
+  local passed="$1"
+  local checks="[]"
+  local failures="[]"
+  if [ -s "$CHECKS_FILE" ]; then
+    checks=$(jq -s '.' "$CHECKS_FILE")
+    failures=$(printf '%s' "$checks" | jq -c '[.[] | select(.passed != true) | .name]')
+  fi
+  jq -nc \
+    --arg kind smoke \
+    --argjson passed "$passed" \
+    --arg version "$VERSION" \
+    --arg commit "$COMMIT" \
+    --arg digest "$DIGEST" \
+    --arg channel "$ARTIFACT_CHANNEL" \
+    --arg repo "$REPO" \
+    --arg tag "$TAG" \
+    --arg image "$REF" \
+    --arg profile "$PROFILE" \
+    --argjson checks "$checks" \
+    --argjson failures "$failures" \
+    --arg pipeline "$PIPELINE" \
+    --arg run_id "${RUN_ID:-release}" \
+    '{kind:$kind, stage:"smoke", passed:$passed, version:$version,
+      commit:$commit, digest:$digest, image:$image, repo:$repo, tag:$tag,
+      channel:$channel, profile:$profile, checks:$checks, failures:$failures,
+      pipeline:$pipeline, run_id:$run_id}'
+}
+smoke_fail() { # name detail
+  log "FAIL $1: $2"
+  record_check "$1" false "$2"
+  emit_smoke false
+  exit 1
+}
+
+USER_NAME="${PIPELINE_PUBLISH_USER:-$IP_OWNER}"
+if [ -n "$TOKEN" ]; then
+  if ! ip_docker_login "$DOCKER" "$IP_REGISTRY" "$USER_NAME" "$TOKEN" smoke-image; then
+    smoke_fail "registry_login" "docker login to $IP_REGISTRY failed"
+  fi
+  record_check "registry_login" true "logged in to $IP_REGISTRY via stdin"
+fi
+
+if ! "$DOCKER" pull "$REF" >/dev/null 2>&1; then
+  smoke_fail "pull_digest" "docker pull $REF failed"
+fi
+if ! "$DOCKER" image inspect "$REF" >/dev/null 2>&1; then
+  smoke_fail "pull_digest" "pulled digest image $REF not present in daemon"
+fi
+record_check "pull_digest" true "pulled $REF"
+
+if ! "$DOCKER" pull "${REPO}:${TAG}" >/dev/null 2>&1; then
+  smoke_fail "pull_tag" "docker pull ${REPO}:${TAG} failed"
+fi
+record_check "pull_tag" true "pulled ${REPO}:${TAG}"
+
+REPO_DIGESTS=$("$DOCKER" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${REPO}:${TAG}" 2>/dev/null || true)
+if ! printf '%s\n' "$REPO_DIGESTS" | tr -d '\r' | grep -Fxq "${REPO}@${DIGEST}"; then
+  smoke_fail "tag_digest" "tag ${REPO}:${TAG} does not resolve to ${DIGEST} (stale tag or digest mismatch)"
+fi
+record_check "tag_digest" true "${REPO}:${TAG} resolves to ${DIGEST}"
+
+if [ -n "${PIPELINE_SMOKE_BASE_URL:-}" ]; then
+  BASE="${PIPELINE_SMOKE_BASE_URL%/}"
+  HOST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 18080)
+else
+  HOST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 18080)
+  BASE="http://127.0.0.1:${HOST_PORT}"
+fi
+if ! [[ "$HOST_PORT" =~ ^[0-9]+$ ]]; then HOST_PORT=18080; fi
+
+RUN_ARGS=()
+if [ -n "${PIPELINE_SMOKE_RUN_ARGS:-}" ]; then
+  _run_args_norm=$(printf '%s' "$PIPELINE_SMOKE_RUN_ARGS" | tr '\n\t' '  ')
+  read -r -a RUN_ARGS <<<"$_run_args_norm" || true
+fi
+CONTAINER_NAME="pipeline-smoke-$$-${RANDOM:-0}"
+run_cmd=("$DOCKER" run -d --rm --name "$CONTAINER_NAME" -p "127.0.0.1:${HOST_PORT}:${CONTAINER_PORT}")
+if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
+  run_cmd+=("${RUN_ARGS[@]}")
+fi
+run_cmd+=("$REF")
+if ! run_out=$("${run_cmd[@]}" 2>&1); then
+  smoke_fail "container_start" "docker run failed for $REF: $run_out"
+fi
+record_check "container_start" true "started clean container $CONTAINER_NAME from $REF"
+
+deadline_at=$(( $(date +%s) + WAIT_SECS ))
+while :; do
+  if "$CURL" -sS --max-time "$HTTP_TIMEOUT" -o /dev/null "${BASE}${HEALTH_PATH}" >/dev/null 2>&1; then
+    break
+  fi
+  if [ "$(date +%s)" -ge "$deadline_at" ]; then
+    smoke_fail "health" "no HTTP response at ${BASE}${HEALTH_PATH} within ${WAIT_SECS}s"
+  fi
+  sleep "$POLL_INTERVAL"
+done
+
+PROBE_BODY=""
+PROBE_STATUS=""
+probe() { # name path
+  local name="$1"
+  local path="$2"
+  PROBE_BODY="$TMP_DIR/${name}.body"
+  local status
+  if ! status=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o "$PROBE_BODY" -w '%{http_code}' "${BASE}${path}" 2>/dev/null); then
+    smoke_fail "$name" "GET $path failed"
+  fi
+  PROBE_STATUS="$status"
+}
+require_200() { # name path
+  probe "$1" "$2"
+  if [ "$PROBE_STATUS" != "200" ]; then
+    smoke_fail "$1" "GET $2 returned HTTP ${PROBE_STATUS:-?} (want 200)"
+  fi
+}
+require_2xx3xx() { # name path
+  probe "$1" "$2"
+  case "$PROBE_STATUS" in
+    2??|3??) ;;
+    *) smoke_fail "$1" "GET $2 returned HTTP ${PROBE_STATUS:-?} (want 2xx/3xx)" ;;
+  esac
+}
+check_json() { # name file filter detail [jq args...]
+  local name="$1"
+  local file="$2"
+  local filter="$3"
+  local detail="$4"
+  shift 4
+  if ! jq -e "$@" "$filter" "$file" >/dev/null 2>&1; then
+    local actual
+    actual=$(jq -c . "$file" 2>/dev/null || head -c 240 "$file" 2>/dev/null || true)
+    smoke_fail "$name" "$detail (body: $actual)"
+  fi
+}
+
+case "$PROFILE" in
+  nervature)
+    require_200 health /health
+    check_json health "$PROBE_BODY" '.version == $version' \
+      "GET /health version mismatch (want $VERSION)" --arg version "$VERSION"
+    record_check health true "GET /health 200 version=$VERSION"
+    READY_PATH="${PIPELINE_SMOKE_READY_PATH:-/ready}"
+    require_200 ready "$READY_PATH"
+    record_check ready true "GET $READY_PATH 200"
+    ROUTE_PATH="${PIPELINE_SMOKE_ROUTE:-/}"
+    require_2xx3xx route "$ROUTE_PATH"
+    record_check route true "GET $ROUTE_PATH status $PROBE_STATUS"
+    ;;
+  anideck)
+    require_200 health /health
+    check_json health "$PROBE_BODY" \
+      '.status == "ok" and .db == "ok" and .hub == "ok" and .version == $version' \
+      "GET /health dependencies/version not ok (want status/db/hub=ok version=$VERSION)" \
+      --arg version "$VERSION"
+    record_check health true "GET /health 200 status/db/hub=ok version=$VERSION"
+    CONFIG_PATH="${PIPELINE_SMOKE_CONFIG_PATH:-/config}"
+    require_200 config "$CONFIG_PATH"
+    check_json config "$PROBE_BODY" '.version == $version' \
+      "GET $CONFIG_PATH version mismatch (want $VERSION)" --arg version "$VERSION"
+    record_check config true "GET $CONFIG_PATH 200 version=$VERSION"
+    ROUTE_PATH="${PIPELINE_SMOKE_ROUTE:-/api/v1/series}"
+    require_2xx3xx route "$ROUTE_PATH"
+    record_check route true "GET $ROUTE_PATH status $PROBE_STATUS"
+    ;;
+  liveplay)
+    require_200 health /api/health
+    MIN_CONTRACT="${PIPELINE_SMOKE_MIN_CONTRACT:-1}"
+    check_json health "$PROBE_BODY" \
+      '.ok == true and .version == $version and (((.contract | tonumber? // -1)) >= ($min | tonumber? // 1))' \
+      "GET /api/health ok/version/contract mismatch (want version=$VERSION contract>=$MIN_CONTRACT)" \
+      --arg version "$VERSION" --arg min "$MIN_CONTRACT"
+    record_check health true "GET /api/health 200 ok version=$VERSION contract>=$MIN_CONTRACT"
+    if [ -n "${PIPELINE_SMOKE_ROUTE:-}" ]; then
+      require_2xx3xx route "$PIPELINE_SMOKE_ROUTE"
+      record_check route true "GET $PIPELINE_SMOKE_ROUTE status $PROBE_STATUS"
+    fi
+    ;;
+  generic)
+    require_200 health "$HEALTH_PATH"
+    if [ "${PIPELINE_SMOKE_EXPECT_VERSION:-0}" = "1" ]; then
+      check_json health "$PROBE_BODY" '.version == $version' \
+        "GET $HEALTH_PATH version mismatch (want $VERSION)" --arg version "$VERSION"
+    fi
+    record_check health true "GET $HEALTH_PATH 200"
+    if [ -n "${PIPELINE_SMOKE_ROUTE:-}" ]; then
+      require_2xx3xx route "$PIPELINE_SMOKE_ROUTE"
+      record_check route true "GET $PIPELINE_SMOKE_ROUTE status $PROBE_STATUS"
+    fi
+    ;;
+esac
+
+if [ -n "${PIPELINE_SMOKE_EXTRA_CMD:-}" ]; then
+  if ! env BASE_URL="$BASE" REF="$REF" REPO="$REPO" TAG="$TAG" DIGEST="$DIGEST" \
+      VERSION="$VERSION" COMMIT="$COMMIT" bash -c "$PIPELINE_SMOKE_EXTRA_CMD" >/dev/null 2>&1; then
+    smoke_fail "extra" "PIPELINE_SMOKE_EXTRA_CMD failed"
+  fi
+  record_check "extra" true "PIPELINE_SMOKE_EXTRA_CMD passed"
+fi
+
+emit_smoke true
+exit 0

@@ -155,6 +155,23 @@ if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
 else
   ok "token-by-name: token value absent from argv"
 fi
+if grep -Eq 'x-access-token|GIT_TOKEN|https://[^" ]*@' "$STATE/docker-argv.log"; then
+  fail "token-by-name: credential injected into clone URL/argv"
+else
+  ok "token-by-name: URL stays credential-free (no x-access-token in argv)"
+fi
+if grep -Fq -- "-e GIT_CONFIG_VALUE_0" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e GIT_CONFIG_KEY_0" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e GIT_TERMINAL_PROMPT" "$STATE/docker-argv.log"; then
+  ok "token-by-name: GIT_CONFIG_* and GIT_TERMINAL_PROMPT passed as named env entries"
+else
+  fail "token-by-name: named env entries missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "http.https://github.com/.extraheader" "$STATE/docker-argv.log"; then
+  fail "token-by-name: extraheader config value leaked into argv"
+else
+  ok "token-by-name: extraheader value not on argv (only env name)"
+fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1
