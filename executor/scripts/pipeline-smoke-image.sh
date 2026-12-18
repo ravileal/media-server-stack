@@ -73,7 +73,8 @@
 #    "version":...,"commit":...,"digest":...,"image":"<repo>@<digest>",
 #    "repo":...,"tag":...,"channel":...,"profile":...,
 #    "checks":[{"name":...,"passed":bool,"detail":...}],
-#    "failures":[...],"pipeline":...,"run_id":...}
+#    "failures":[...],"image_artifact":<published image artifact>,
+#    "pipeline":...,"run_id":...}
 #
 # Exit codes: 0 passed; 64 invalid env/artifact; 1 smoke red.
 # ============================================================
@@ -294,12 +295,13 @@ emit_smoke() { # passed_token (true|false)
     --arg profile "$PROFILE" \
     --argjson checks "$checks" \
     --argjson failures "$failures" \
+    --argjson image_artifact "$ARTIFACT" \
     --arg pipeline "$PIPELINE" \
     --arg run_id "${RUN_ID:-release}" \
     '{kind:$kind, stage:"smoke", passed:$passed, version:$version,
       commit:$commit, digest:$digest, image:$image, repo:$repo, tag:$tag,
       channel:$channel, profile:$profile, checks:$checks, failures:$failures,
-      pipeline:$pipeline, run_id:$run_id}'
+      image_artifact:$image_artifact, pipeline:$pipeline, run_id:$run_id}'
 }
 smoke_fail() { # name detail
   log "FAIL $1: $2"

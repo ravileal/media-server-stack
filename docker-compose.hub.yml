@@ -226,10 +226,8 @@ services:
       # pipelines de release explicitas (publish/smoke/promote/prune e pacotes):
       # valores sem default no repo; build comum nao recebe publish. Tokens seguem
       # somente via ambiente (GITHUB_TOKEN/GHCR_TOKEN/PIPELINE_PUBLISH_TOKEN).
-      - PIPELINE_RELEASE_VERSION=${PIPELINE_RELEASE_VERSION:-}
-      - PIPELINE_RELEASE_CHANNEL=${PIPELINE_RELEASE_CHANNEL:-}
-      - PIPELINE_RELEASE_COMMIT=${PIPELINE_RELEASE_COMMIT:-}
-      - PIPELINE_RELEASE_REF=${PIPELINE_RELEASE_REF:-}
+      # inputs de release chegam do run como EVENT_HUB_INPUT_PIPELINE_RELEASE_*;
+      # aqui ficam apenas ajustes estaticos/opcionais das pipelines de release.
       - PIPELINE_RELEASE_TAGS=${PIPELINE_RELEASE_TAGS:-}
       - PIPELINE_IMAGE_REPO=${PIPELINE_IMAGE_REPO:-}
       - PIPELINE_PUBLISH_TOKEN=${PIPELINE_PUBLISH_TOKEN:-}
@@ -249,7 +247,7 @@ services:
       # self-deploy do hub (nervature-release): o contrato de fase/instancia do
       # hub-deploy.sh esta documentado em executor/README.md; sem valores no repo.
       - HUB_DEPLOY_PHASE=${HUB_DEPLOY_PHASE:-}
-      - HUB_DEPLOY_INSTANCE=${HUB_DEPLOY_INSTANCE:-}
+      - HUB_DEPLOY_INSTANCE=${HUB_DEPLOY_INSTANCE:-anime2}
       - HUB_DEPLOY_EXPECT_IMAGE=${HUB_DEPLOY_EXPECT_IMAGE:-}
       - HUB_DEPLOY_EXPECTED_VERSION=${HUB_DEPLOY_EXPECTED_VERSION:-}
       - HUB_DEPLOY_STACK_DIR=${HUB_DEPLOY_STACK_DIR:-}

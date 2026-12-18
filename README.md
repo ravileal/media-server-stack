@@ -845,10 +845,16 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   `pull_policy: missing` (sem `translator:latest`/registry); `ffmpeg-tools:local` e
   `hub-executor:local` são imagens locais documentadas (never published; `hub-executor:trace-95538a3`
   preservada); `wg-mock`/`liveplay:source` pertencem só aos overlays de teste/dev.
+- **Pipelines de release:** inputs do run chegam como `EVENT_HUB_INPUT_PIPELINE_RELEASE_*`
+  (lidos pelo helper `executor/scripts/lib/release-inputs.sh`); checkout/build validam ref/commit
+  pinados e o build injeta versão/labels OCI. A cadeia publish → smoke → promote → prune carrega
+  os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release só emite
+  tag exata e promote `skipped`, nunca move `latest`.
 - **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
   `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
-  `pipeline-restart-hub.sh` não é caminho de produção. O contrato de env dessa chamada está em
-  `executor/README.md`.
+  `pipeline-restart-hub.sh` não é caminho de produção. A fase vem de `EVENT_HUB_STAGE`/
+  `HUB_DEPLOY_PHASE`, a instância de `HUB_DEPLOY_INSTANCE` (default `anime2`) e o ref esperado
+  do artefato promovido; contrato completo em `executor/README.md`.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.

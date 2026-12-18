@@ -738,7 +738,8 @@
             "PIPELINE_NAME": "anideck-release",
             "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/anideck-api",
             "PIPELINE_SMOKE_PROFILE": "anideck",
-            "DEPLOY_USE_ARTIFACT": "1"
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip"
           }
         },
         "default_environment": "release",
@@ -841,8 +842,6 @@
               "BUILD_ARGS",
               "BUILD_LABELS",
               "BUILD_VERSION",
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_NAME",
               "GITHUB_TOKEN"
             ],
@@ -863,9 +862,6 @@
               "build"
             ],
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_CHANNEL",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_RELEASE_TAGS",
               "PIPELINE_NAME",
               "PIPELINE_DOCKER",
@@ -925,11 +921,7 @@
             "depends_on": [
               "smoke"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
-              "PIPELINE_RELEASE_CHANNEL",
               "PIPELINE_SMOKE_ARTIFACT",
               "PIPELINE_PUBLISH_ARTIFACT",
               "PIPELINE_NAME",
@@ -949,43 +941,13 @@
             ]
           },
           {
-            "name": "deploy",
-            "command": "deploy",
-            "timeout_ms": 900000,
-            "docker": true,
-            "depends_on": [
-              "promote"
-            ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
-            "env": [
-              "DEPLOY_PROJECT",
-              "DEPLOY_SERVICE",
-              "DEPLOY_DIR",
-              "DEPLOY_FILES",
-              "DEPLOY_STACK_DIR",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
-              "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK",
-              "DEPLOY_HEALTH_URL",
-              "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY",
-              "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES",
-              "DEPLOY_USE_ARTIFACT"
-            ]
-          },
-          {
             "name": "prune",
             "command": "pipeline-prune-images",
             "timeout_ms": 600000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "deploy"
+              "promote"
             ],
             "env": [
               "PIPELINE_SMOKE_ARTIFACT",
@@ -1022,13 +984,13 @@
           "release": {
             "REPO_URL": "https://github.com/ravileal/liveplay.git",
             "BUILD_CONTEXT": ".",
-            "BUILD_DOCKERFILE": "Dockerfile",
+            "BUILD_DOCKERFILE": "app/Dockerfile",
             "BUILD_TAG": "liveplay:local",
             "PIPELINE_NAME": "liveplay-release",
             "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/liveplay",
             "PIPELINE_SMOKE_PROFILE": "liveplay",
-            "DEPLOY_USE_ARTIFACT": "1",
-            "DEPLOY_SERVICE": "player"
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip"
           }
         },
         "default_environment": "release",
@@ -1131,8 +1093,6 @@
               "BUILD_ARGS",
               "BUILD_LABELS",
               "BUILD_VERSION",
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_NAME",
               "GITHUB_TOKEN"
             ],
@@ -1153,9 +1113,6 @@
               "build"
             ],
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_CHANNEL",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_RELEASE_TAGS",
               "PIPELINE_NAME",
               "PIPELINE_DOCKER",
@@ -1228,11 +1185,7 @@
             "depends_on": [
               "smoke"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
-              "PIPELINE_RELEASE_CHANNEL",
               "PIPELINE_SMOKE_ARTIFACT",
               "PIPELINE_PUBLISH_ARTIFACT",
               "PIPELINE_NAME",
@@ -1252,43 +1205,13 @@
             ]
           },
           {
-            "name": "deploy",
-            "command": "deploy",
-            "timeout_ms": 900000,
-            "docker": true,
-            "depends_on": [
-              "promote"
-            ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
-            "env": [
-              "DEPLOY_PROJECT",
-              "DEPLOY_SERVICE",
-              "DEPLOY_DIR",
-              "DEPLOY_FILES",
-              "DEPLOY_STACK_DIR",
-              "DEPLOY_REGISTRY",
-              "DEPLOY_REGISTRY_USER",
-              "DEPLOY_REGISTRY_TOKEN",
-              "INGRESS_TRACKER_ALIAS",
-              "INGRESS_NETWORK",
-              "DEPLOY_HEALTH_URL",
-              "DEPLOY_HEALTH_RETRIES",
-              "DEPLOY_HEALTH_DELAY",
-              "DEPLOY_PRUNE_OLD_IMAGES",
-              "DEPLOY_KEEP_PREVIOUS_IMAGES",
-              "DEPLOY_USE_ARTIFACT"
-            ]
-          },
-          {
             "name": "prune",
             "command": "pipeline-prune-images",
             "timeout_ms": 600000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "deploy"
+              "promote"
             ],
             "env": [
               "PIPELINE_SMOKE_ARTIFACT",
@@ -1330,7 +1253,9 @@
             "PIPELINE_NAME": "nervature-release",
             "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/nervature",
             "PIPELINE_SMOKE_PROFILE": "nervature",
-            "DEPLOY_USE_ARTIFACT": "1"
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "HUB_DEPLOY_SKIP_PRERELEASE": "1"
           }
         },
         "default_environment": "release",
@@ -1434,8 +1359,6 @@
               "BUILD_ARGS",
               "BUILD_LABELS",
               "BUILD_VERSION",
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_NAME",
               "GITHUB_TOKEN"
             ],
@@ -1456,9 +1379,6 @@
               "build"
             ],
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_CHANNEL",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_RELEASE_TAGS",
               "PIPELINE_NAME",
               "PIPELINE_DOCKER",
@@ -1518,11 +1438,7 @@
             "depends_on": [
               "smoke"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
-              "PIPELINE_RELEASE_CHANNEL",
               "PIPELINE_SMOKE_ARTIFACT",
               "PIPELINE_PUBLISH_ARTIFACT",
               "PIPELINE_NAME",
@@ -1550,9 +1466,6 @@
             "depends_on": [
               "promote"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
@@ -1570,12 +1483,6 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ],
-            "outputs": [
-              {
-                "kind": "event",
-                "topic": "pipeline.deployable"
-              }
             ]
           },
           {
@@ -1587,9 +1494,6 @@
             "depends_on": [
               "hub-gate"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
@@ -1607,12 +1511,6 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ],
-            "outputs": [
-              {
-                "kind": "event",
-                "topic": "pipeline.deployable"
-              }
             ]
           },
           {
@@ -1624,9 +1522,6 @@
             "depends_on": [
               "hub-snapshot"
             ],
-            "when": {
-              "PIPELINE_RELEASE_CHANNEL": "stable"
-            },
             "env": [
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
@@ -1644,12 +1539,6 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ],
-            "outputs": [
-              {
-                "kind": "event",
-                "topic": "pipeline.deployable"
-              }
             ]
           },
           {
@@ -1698,7 +1587,9 @@
             "PIPELINE_PACKAGE_REPO_URL": "https://github.com/ravileal/nervature.git",
             "PIPELINE_PACKAGE_PAGES_URL": "https://github.com/ravileal/nervature.git",
             "PIPELINE_PACKAGE_PAGES_BRANCH": "gh-pages",
-            "PIPELINE_PACKAGE_URL_BASE": "https://raw.githubusercontent.com/ravileal/nervature/gh-pages"
+            "PIPELINE_PACKAGE_URL_BASE": "https://raw.githubusercontent.com/ravileal/nervature/gh-pages",
+            "SOURCE_CHECKOUT": "0",
+            "PIPELINE_PACKAGE_DIR": "/data"
           }
         },
         "default_environment": "release",
@@ -1750,10 +1641,6 @@
             "max_attempts": 1,
             "docker": true,
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_CHANNEL",
-              "PIPELINE_RELEASE_REF",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_PACKAGE_DIR",
               "PIPELINE_PACKAGE_REPO_URL",
               "PIPELINE_NAME",
@@ -1769,7 +1656,8 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
-            ]
+            ],
+            "data_dir": "/var/lib/nervature/release-packages"
           },
           {
             "name": "publish",
@@ -1781,8 +1669,6 @@
               "build"
             ],
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_CHANNEL",
               "PIPELINE_PACKAGE_DIR",
               "PIPELINE_PACKAGE_PAGES_URL",
               "PIPELINE_PACKAGE_PAGES_BRANCH",
@@ -1805,7 +1691,8 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
-            ]
+            ],
+            "data_dir": "/var/lib/nervature/release-packages"
           },
           {
             "name": "prune",
@@ -1817,8 +1704,6 @@
               "publish"
             ],
             "env": [
-              "PIPELINE_RELEASE_VERSION",
-              "PIPELINE_RELEASE_COMMIT",
               "PIPELINE_PACKAGE_PAGES_URL",
               "PIPELINE_PACKAGE_PAGES_BRANCH",
               "PIPELINE_PACKAGE_KEEP_PREVIOUS",
@@ -1841,7 +1726,8 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
-            ]
+            ],
+            "data_dir": "/var/lib/nervature/release-packages"
           }
         ]
       }

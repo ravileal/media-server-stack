@@ -82,11 +82,15 @@ check("docker-compose.hub.yml default pull_policy is missing for immutable pin",
       "pull_policy: ${HUB_PULL_POLICY:-missing}" in hub)
 check("docker-compose.hub.yml has no legacy PIPELINE_PUBLISH env keys",
       '"PIPELINE_PUBLISH' not in hub and "- PIPELINE_PUBLISH=" not in hub)
-for var in ("PIPELINE_RELEASE_CHANNEL", "PIPELINE_RELEASE_VERSION",
-            "PIPELINE_RELEASE_COMMIT", "PIPELINE_RELEASE_REF",
-            "PIPELINE_IMAGE_REPO", "HUB_DEPLOY_PHASE", "HUB_DEPLOY_INSTANCE"):
+for var in ("PIPELINE_IMAGE_REPO", "HUB_DEPLOY_PHASE", "HUB_DEPLOY_INSTANCE"):
     check(f"docker-compose.hub.yml forwards {var} to hub process",
-          f"- {var}=${{{var}:-}}" in hub)
+          f"- {var}=${{{var}:-" in hub)
+check("docker-compose.hub.yml defaults HUB_DEPLOY_INSTANCE to anime2",
+      "- HUB_DEPLOY_INSTANCE=${HUB_DEPLOY_INSTANCE:-anime2}" in hub)
+for var in ("PIPELINE_RELEASE_CHANNEL", "PIPELINE_RELEASE_VERSION",
+            "PIPELINE_RELEASE_COMMIT", "PIPELINE_RELEASE_REF"):
+    check(f"docker-compose.hub.yml does not inject {var} statically (run input only)",
+          f"- {var}=" not in hub)
 check("docker-compose.hub.yml documents hub-executor local-only and trace tag preserved",
       "hub-executor:local" in hub and "trace-95538a3" in hub)
 
@@ -174,9 +178,15 @@ for slug in ("anideck-release", "liveplay-release", "nervature-release"):
               "pipeline-publish-image", "pipeline-smoke-image",
               "pipeline-promote-image", "pipeline-prune-images"))
           and "promote" in stage_names)
-    promo = next((s for s in p.get("stages") or [] if s["name"] == "promote"), {})
-    check(f"{slug} promote is stable-only (prerelease never moves latest)",
-          promo.get("when") == {"PIPELINE_RELEASE_CHANNEL": "stable"})
+    check(f"{slug} has no dead when on nested inputs",
+          all(not s.get("when") for s in p.get("stages") or []))
+    rel_env = (p.get("environments") or {}).get("release") or {}
+    check(f"{slug} sets the prerelease promote skip policy in its release env",
+          rel_env.get("PIPELINE_PROMOTE_PRERELEASE_POLICY") == "skip")
+    check(f"{slug} declares release inputs but does not list them as plain stage env",
+          all(i.get("name") not in (s.get("env") or [])
+              for s in p.get("stages") or []
+              for i in p.get("inputs") or []))
 pkgs = pipes.get("nervature-packages-release", {})
 check("nervature-packages-release uses real package scripts",
       [s.get("command") for s in pkgs.get("stages") or []] == [
@@ -185,6 +195,22 @@ hub_rel = pipes.get("nervature-release", {})
 hub_cmds = [s.get("command") for s in hub_rel.get("stages") or []]
 check("nervature-release self-deploys via hub-deploy.sh (3 phases, no pipeline-restart-hub)",
       hub_cmds.count("hub-deploy") == 3 and "pipeline-restart-hub" not in events_text)
+check("release pipelines use single release-input helper (EVENT_HUB_INPUT_*)",
+      all((pathlib.Path("executor/scripts") / name).read_text().find("lib/release-inputs.sh") >= 0
+          for name in ("pipeline-source-github.sh", "pipeline-build.sh",
+                       "pipeline-publish-image.sh", "pipeline-promote-image.sh",
+                       "pipeline-package-build.sh", "pipeline-package-publish.sh",
+                       "pipeline-package-prune.sh")))
+check("release pipelines declare no dead when condition on nested inputs",
+      all(not st.get("when")
+          for slug in ("anideck-release", "liveplay-release", "nervature-release",
+                       "nervature-packages-release")
+          for st in (pipes.get(slug) or {}).get("stages") or []))
+check("package release stages share data_dir and PIPELINE_PACKAGE_DIR=/data",
+      all(st.get("data_dir") == "/var/lib/nervature/release-packages"
+          for st in (pipes.get("nervature-packages-release") or {}).get("stages") or [])
+      and ((pipes.get("nervature-packages-release") or {}).get("environments") or {})
+          .get("release", {}).get("PIPELINE_PACKAGE_DIR") == "/data")
 check("nerv.json keeps only setup-apply (no duplicated release pipelines)",
       [p.get("slug") for p in json.loads(read("nerv.json")).get("pipelines") or []] == ["setup-apply"])
 

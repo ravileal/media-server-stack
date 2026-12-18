@@ -50,6 +50,12 @@ if [ ! -f "$SCRIPT_DIR/lib/pipeline-package-lib.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/pipeline-package-lib.sh"
+if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
+  echo "pipeline-package-prune: missing release input helper $SCRIPT_DIR/lib/release-inputs.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/release-inputs.sh"
+release_load_inputs
 
 PKG_LOG_NAME="package-prune"
 

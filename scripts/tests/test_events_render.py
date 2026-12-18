@@ -101,17 +101,22 @@ class EventsRenderTest(unittest.TestCase):
             self.assertEqual(stage_by_name["smoke"]["command"], "pipeline-smoke-image")
             self.assertEqual(stage_by_name["promote"]["command"], "pipeline-promote-image")
             self.assertEqual(stage_by_name["prune"]["command"], "pipeline-prune-images")
-            # Pre-release nunca move latest: promote so existe para stable.
-            self.assertEqual(stage_by_name["promote"]["when"],
-                             {"PIPELINE_RELEASE_CHANNEL": "stable"})
-            self.assertEqual(stage_by_name["publish"]["when"]
-                             if "when" in stage_by_name["publish"] else None, None)
+            # Sem when morto em input aninhado: o script de promote aplica a
+            # politica de skip para prerelease (nunca move latest).
+            self.assertFalse(any(s.get("when") for s in p["stages"]))
+            self.assertEqual(p["environments"]["release"].get(
+                "PIPELINE_PROMOTE_PRERELEASE_POLICY"), "skip")
+            for name in RELEASE_INPUTS:
+                for st in p["stages"]:
+                    self.assertNotIn(name, st.get("env", []))
             self.assertEqual(stage_by_name["publish"]["depends_on"], ["build"])
             self.assertEqual(stage_by_name["smoke"]["depends_on"], ["publish"])
             self.assertEqual(stage_by_name["promote"]["depends_on"], ["smoke"])
+            input_names = [i["name"] for i in p["inputs"]]
             for env in ("PIPELINE_RELEASE_VERSION", "PIPELINE_RELEASE_CHANNEL",
-                        "PIPELINE_RELEASE_COMMIT", "PIPELINE_IMAGE_REPO"):
-                self.assertIn(env, stage_by_name["publish"]["env"])
+                        "PIPELINE_RELEASE_COMMIT"):
+                self.assertIn(env, input_names)
+            self.assertIn("PIPELINE_IMAGE_REPO", stage_by_name["publish"]["env"])
             self.assertNotIn("latest", json.dumps(stage_by_name["publish"]).lower())
             self.assertNotIn(":local", json.dumps(stage_by_name["publish"]).lower())
 

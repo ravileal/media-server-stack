@@ -121,11 +121,14 @@ if isinstance(env, list):
     keys = {str(x).split("=", 1)[0] for x in env}
 else:
     keys = set(env)
-bad = {"PIPELINE_PUBLISH", "PIPELINE_PUBLISH_TAG"} & keys
-want = {"PIPELINE_RELEASE_CHANNEL", "PIPELINE_RELEASE_VERSION",
-        "PIPELINE_RELEASE_COMMIT", "PIPELINE_RELEASE_REF",
-        "PIPELINE_IMAGE_REPO", "HUB_DEPLOY_PHASE"}
-raise SystemExit(0 if not bad and want <= keys else 1)
+bad = ({"PIPELINE_PUBLISH", "PIPELINE_PUBLISH_TAG",
+        "PIPELINE_RELEASE_CHANNEL", "PIPELINE_RELEASE_VERSION",
+        "PIPELINE_RELEASE_COMMIT", "PIPELINE_RELEASE_REF"} & keys)
+want = {"PIPELINE_IMAGE_REPO", "HUB_DEPLOY_PHASE", "HUB_DEPLOY_INSTANCE"}
+inst = str((env.get("HUB_DEPLOY_INSTANCE") if isinstance(env, dict)
+            else next((str(x).split("=",1)[1] for x in env
+                       if str(x).startswith("HUB_DEPLOY_INSTANCE=")), "")))
+raise SystemExit(0 if not bad and want <= keys and inst == "anime2" else 1)
 '; then
   ok "legacy PIPELINE_PUBLISH absent; release/self-deploy env passed to hub"
 else

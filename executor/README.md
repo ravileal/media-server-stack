@@ -437,20 +437,33 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
 - Pacotes: `build` (`pipeline-package-build`) → `publish`
   (`pipeline-package-publish`, smoke pos-push e rollback; `prerelease` nao altera estavel) →
   `prune` (`pipeline-package-prune`).
-- Os inputs de release (`PIPELINE_RELEASE_*`) sao declarados nas pipelines e repassados ao
-  processo do hub via `docker-compose.hub.yml`/`.env` do stack (os scripts das etapas leem
-  `PIPELINE_RELEASE_*` do ambiente; o ambiente `release` fixa repo/perfil de smoke do artefato).
+- Os inputs de release (`PIPELINE_RELEASE_VERSION/CHANNEL/COMMIT/REF`) sao declarados
+  como `inputs` das pipelines; o motor entrega o run input aninhado (`input.inputs`) como
+  `EVENT_HUB_INPUT_<NOME>` (o mesmo `stage_env` do hub). Os scripts das etapas leem esse
+  contrato pelo helper unico `lib/release-inputs.sh` (precedencia
+  `EVENT_HUB_INPUT_*` > `PIPELINE_RELEASE_*` de execucao manual). Nao existe `when` sobre
+  input aninhado: o motor compara chaves de topo e tais condicoes seriam sempre puladas.
+  O ambiente `release` fixa repo/perfil de smoke; `PIPELINE_PROMOTE_PRERELEASE_POLICY=skip`
+  faz `promote` de prerelease emitir `passed:true/result:skipped` (nunca move `latest`).
+- Checkout/build pinados: `pipeline-source-github.sh` usa `PIPELINE_RELEASE_REF/COMMIT` (nao
+  `SOURCE_REF`/main) e valida o commit resolvido/clonado; `pipeline-build.sh` valida o commit
+  efetivamente clonado contra o pin e, quando ha versao de release, injeta
+  `APP_VERSION`/`APP_REVISION`/`APP_SOURCE` + labels OCI `org.opencontainers.image.*`,
+  ajustando `VERSION`/Cargo version apenas na copia temporaria do build.
+- Cadeia de artefatos no unico `EVENT_HUB_ARTIFACT` do motor: `publish` emite o artefato
+  publicado; `smoke` o devolve em `image_artifact`; `promote` aceita `smoke` e carrega
+  `image_artifact`+`smoke_artifact` (stable promovido ou prerelease skipped); `prune` consome
+  esses campos sem depender de env de artefato externo. Pacotes usam o mesmo `data_dir`
+  (`/var/lib/nervature/release-packages` host -> `/data` no executor) em build/publish/prune.
 - Tokens (`GITHUB_TOKEN`, `GHCR_TOKEN`/`PIPELINE_PUBLISH_TOKEN`) chegam somente por ambiente do
   hub/stage (`docker-compose.hub.yml`), nunca no repo/argv/URL/log.
 - Self-deploy do hub: a pipeline `nervature-release` chama `hub-deploy` (script real
-  `hub-deploy.sh`) nas fases `hub-gate` → `hub-snapshot` → `hub-apply`, nunca
-  `pipeline-restart-hub.sh` como caminho de producao. Contrato de env para essa chamada (esta
-  frente nao altera `hub-deploy.sh`, dono na frente de deploy):
-  `EVENT_HUB_STAGE` (ou `HUB_DEPLOY_PHASE`) seleciona a fase
-  (`hub-gate`→`gate`, `hub-snapshot`→`snapshot`, `hub-apply`→`apply`),
-  `HUB_DEPLOY_INSTANCE` (`host|plex|anime2`), `HUB_DEPLOY_EXPECT_IMAGE`,
-  `HUB_DEPLOY_EXPECTED_VERSION` e os demais `HUB_DEPLOY_*` ja documentados no cabecalho do
-  script; `pipeline-restart-hub.sh` fica restrito a contexto local/teste.
+  `hub-deploy.sh`) nas fases `hub-gate` → `hub-snapshot` → `hub-apply` (sem `pipeline-restart-hub.sh`
+  em producao). O script aceita invocacao do pipeline sem argv: fase por `HUB_DEPLOY_PHASE` ou
+  derivada de `EVENT_HUB_STAGE` (`hub-gate`→`gate`, `hub-snapshot`→`snapshot`,
+  `hub-apply`→`apply`), instancia por `HUB_DEPLOY_INSTANCE` (default `anime2` no hub),
+  `HUB_DEPLOY_EXPECT_IMAGE` derivado do `image_artifact.ref` (`repo@digest`) quando ausente;
+  com `HUB_DEPLOY_SKIP_PRERELEASE=1` e canal prerelease a fase sai 0 sem tocar em nada.
 - `nerv.json` continua dono apenas do `setup-apply`; as pipelines de release moram so em
   `scripts/events.json` (sem duplicacao).
 

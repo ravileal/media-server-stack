@@ -51,6 +51,12 @@ fi
 . "$SCRIPT_DIR/pipeline-progress.sh"
 
 progress 1 4 "validando artefato"
+if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
+  echo "build: missing release input helper $SCRIPT_DIR/lib/release-inputs.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/release-inputs.sh"
+release_load_inputs
 if [ -n "${PIPELINE_PUBLISH:-}" ]; then
   log "PIPELINE_PUBLISH is not accepted by the build stage; common builds stay local (use pipeline-publish-image.sh)"
   exit 64
@@ -69,9 +75,11 @@ if [ -n "$VERSION" ] && { [[ "$VERSION" == *[[:space:]]* ]] || [[ "$VERSION" == 
   log "invalid BUILD_VERSION/PIPELINE_RELEASE_VERSION (must be a single token)"
   exit 64
 fi
-if [ -n "${PIPELINE_RELEASE_COMMIT:-}" ] && [[ "${PIPELINE_RELEASE_COMMIT}" == *[[:space:]]* ]]; then
-  log "invalid PIPELINE_RELEASE_COMMIT (must be a single token)"
-  exit 64
+if [ -n "${PIPELINE_RELEASE_COMMIT:-}" ]; then
+  if [[ "${PIPELINE_RELEASE_COMMIT}" == *[[:space:]]* ]] || [[ ! "${PIPELINE_RELEASE_COMMIT}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+    log "invalid PIPELINE_RELEASE_COMMIT (must be a pinned hex commit)"
+    exit 64
+  fi
 fi
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to build)"
@@ -92,6 +100,11 @@ if [ -z "$RUN_ID" ]; then
   log "missing run id (EVENT_HUB_EVENT_ID/EVENT_HUB_RUN_ID or artifact.run_id)"
   exit 64
 fi
+if [ -n "${PIPELINE_RELEASE_COMMIT:-}" ] && [ -n "$source_commit" ] && [ "$source_commit" != "$PIPELINE_RELEASE_COMMIT" ]; then
+  log "source artifact commit $source_commit does not match release commit ${PIPELINE_RELEASE_COMMIT}"
+  exit 64
+fi
+COMMIT="${PIPELINE_RELEASE_COMMIT:-$source_commit}"
 if [ "$kind" = "image" ]; then
   # Pass-through keeps the same canonical artifact keys as the source path so
   # every stage sees one image contract (no partial object).
@@ -173,12 +186,55 @@ validate_pairs() { # <kind> <spec> <mode: arg|label>
     fi
   done
 }
-validate_pairs "build arg" "${BUILD_ARGS:-}" arg
-validate_pairs "label" "${BUILD_LABELS:-}" label
+pair_has_key() { # pair_has_key <spec> <key>
+  local spec="$1" key="$2" normalized entry
+  normalized=$(printf '%s' "$spec" | tr '\n\t' '  ')
+  local -a entries=()
+  if [ -n "$normalized" ]; then
+    read -r -a entries <<<"$normalized" || true
+  fi
+  for entry in "${entries[@]}"; do
+    [ "${entry%%=*}" = "$key" ] && return 0
+  done
+  return 1
+}
+
+pair_append_default() { # pair_append_default <spec> <key> <value>
+  local spec="$1" key="$2" value="$3"
+  if pair_has_key "$spec" "$key"; then
+    printf '%s' "$spec"
+  elif [ -n "$spec" ]; then
+    printf '%s %s=%s' "$spec" "$key" "$value"
+  else
+    printf '%s=%s' "$key" "$value"
+  fi
+}
+
+EFFECTIVE_ARGS="${BUILD_ARGS:-}"
+EFFECTIVE_LABELS="${BUILD_LABELS:-}"
+if [ -n "$VERSION" ]; then
+  EFFECTIVE_ARGS=$(pair_append_default "$EFFECTIVE_ARGS" APP_VERSION "$VERSION")
+  if [ -n "$COMMIT" ]; then
+    EFFECTIVE_ARGS=$(pair_append_default "$EFFECTIVE_ARGS" APP_REVISION "$COMMIT")
+  fi
+  if [ -n "$source_ref" ]; then
+    EFFECTIVE_ARGS=$(pair_append_default "$EFFECTIVE_ARGS" APP_SOURCE "$source_ref")
+  fi
+  EFFECTIVE_LABELS=$(pair_append_default "$EFFECTIVE_LABELS" org.opencontainers.image.version "$VERSION")
+  if [ -n "$COMMIT" ]; then
+    EFFECTIVE_LABELS=$(pair_append_default "$EFFECTIVE_LABELS" org.opencontainers.image.revision "$COMMIT")
+  fi
+  if [ -n "$source_ref" ]; then
+    EFFECTIVE_LABELS=$(pair_append_default "$EFFECTIVE_LABELS" org.opencontainers.image.source "$source_ref")
+  fi
+fi
+validate_pairs "build arg" "$EFFECTIVE_ARGS" arg
+validate_pairs "label" "$EFFECTIVE_LABELS" label
 
 progress 2 4 "preparando fonte"
 url="$source_ref"
-commit="$source_commit"
+commit="${source_commit:-${PIPELINE_RELEASE_COMMIT:-}}"
+cloned=0
 src_path=$(printf '%s' "$ARTIFACT" | jq -r '.path // empty')
 cleanup_dirs=()
 cleanup() {
@@ -198,6 +254,7 @@ else
   fi
   src_root=$(mktemp -d "$TMP_ROOT/pipeline-build.XXXXXX")
   cleanup_dirs+=("$src_root")
+  cloned=1
   # Same credential channel as pipeline-source-github: scoped Basic extraheader
   # via GIT_CONFIG_* env, so the token never reaches argv/stdout/stderr.
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -224,6 +281,71 @@ else
     fi
   fi
 fi
+# Validate the commit that actually exists in the build tree against the
+# artifact/release pin. This closes "ref moved" and "wrong commit built" gaps.
+if [ "$cloned" = "1" ] || { [ -n "${PIPELINE_RELEASE_COMMIT:-}" ] && [ -d "$src_root/.git" ]; }; then
+  actual_commit=$("$GIT" -C "$src_root" rev-parse HEAD 2>/dev/null || true)
+  actual_commit=$(printf '%s' "$actual_commit" | tr -d '[:space:]')
+  if [ -z "$actual_commit" ] || [ "$actual_commit" != "$commit" ]; then
+    log "checked-out commit '${actual_commit:-<unknown>}' does not match expected commit '${commit:-<empty>}'"
+    exit 1
+  fi
+fi
+
+# Release version must be observable in the built image even when the repo's
+# Dockerfile has no version build arg: patch the TEMPORARY source copy (never
+# the checkout/repo) for liveplay VERSION and Cargo.toml/Cargo.lock packages.
+if [ -n "$VERSION" ]; then
+  if [ -f "$src_root/VERSION" ] || [ -f "$src_root/Cargo.toml" ]; then
+    patch_root=$(mktemp -d "$TMP_ROOT/pipeline-build-release.XXXXXX")
+    cleanup_dirs+=("$patch_root")
+    if ! cp -a "$src_root/." "$patch_root/"; then
+      log "could not copy source tree for release version patch"
+      exit 1
+    fi
+    src_root="$patch_root"
+    if [ -f "$src_root/VERSION" ]; then
+      printf '%s\n' "$VERSION" >"$src_root/VERSION"
+    fi
+    if [ -f "$src_root/Cargo.toml" ]; then
+      pkg_name=$(awk -F'"' '/^name = "/{print $2; exit}' "$src_root/Cargo.toml")
+      if [ -n "$pkg_name" ] && grep -qE '^version = "' "$src_root/Cargo.toml"; then
+        sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" "$src_root/Cargo.toml" || {
+          log "failed to apply release version to temporary Cargo.toml"
+          exit 1
+        }
+      fi
+      if [ -n "$pkg_name" ] && [ -f "$src_root/Cargo.lock" ]; then
+        lock_tmp="$src_root/Cargo.lock.tmp"
+        awk -v pname="$pkg_name" -v ver="$VERSION" '
+          /^name = "/ {
+            name_line=$0
+            match($0, /"[^"]*"/)
+            current=substr($0, RSTART+1, RLENGTH-2)
+            print
+            if (current == pname) {
+              in_pkg=1
+            } else {
+              in_pkg=0
+            }
+            next
+          }
+          in_pkg && /^version = "/ {
+            print "version = \"" ver "\""
+            in_pkg=0
+            next
+          }
+          { print }
+        ' "$src_root/Cargo.lock" >"$lock_tmp" || {
+          rm -f "$lock_tmp"
+          log "failed to patch temporary Cargo.lock"
+          exit 1
+        }
+        mv "$lock_tmp" "$src_root/Cargo.lock" || exit 1
+      fi
+    fi
+  fi
+fi
 if [[ "$BUILD_CONTEXT" = /* ]]; then
   context_path="$BUILD_CONTEXT"
 else
@@ -242,11 +364,11 @@ if [ ! -d "$context_path" ]; then
 fi
 progress 3 4 "construindo imagem"
 log "building $BUILD_TAG from $context_path (dockerfile $dockerfile_path)"
-build_cmd=("$DOCKER" build)
+build_cmd=("$DOCKER" build -t "$BUILD_TAG" -f "$dockerfile_path")
 if [ "${#build_flags[@]}" -gt 0 ]; then
   build_cmd+=("${build_flags[@]}")
 fi
-build_cmd+=(-t "$BUILD_TAG" -f "$dockerfile_path" "$context_path")
+build_cmd+=("$context_path")
 if ! "${build_cmd[@]}"; then
   log "docker build failed"
   exit 1
@@ -262,6 +384,5 @@ if [ -z "$image_id" ]; then
 fi
 ref="$BUILD_TAG"
 digest="$image_id"
-COMMIT="${PIPELINE_RELEASE_COMMIT:-$source_commit}"
 progress 4 4 "emitindo artefato"
 jq -nc --arg ref "$ref" --arg digest "$digest" --arg local_image_id "$image_id" --arg version "$VERSION" --arg commit "$COMMIT" --arg source_ref "$source_ref" --arg pipeline "$PIPELINE" --arg run_id "$RUN_ID" '{kind:"image", ref:$ref, digest:$digest, local_image_id:$local_image_id, version:$version, commit:$commit, source_ref:$source_ref, channel:"", tags:[], remote_digest:"", published:false, status:"found", pipeline:$pipeline, run_id:$run_id}'
