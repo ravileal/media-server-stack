@@ -881,5 +881,5 @@ HD-D3. [done] `hub-deploy.sh` fix (54a0b28): default `HUB_DEPLOY_READY_TRIES` 30
 # Hub pull_policy para cache velho (2026-12-18)
 
 - [done] HP-1 — `docker-compose.hub.yml` declara `pull_policy: ${HUB_PULL_POLICY:-always}` no serviço hub; `setup.sh` deriva `HUB_PULL_POLICY=always` para imagem de registro (com "/") e `missing` para tag local sem "/", exporta e grava no `.env` — prova: `compose-hub-env.test.sh` 9/0 (falhou antes 8/1), `pipeline-env.test.sh` 26/0 (falhou antes 22/4), `bash -n setup.sh` ok.
-- [in progress] HP-2 — reproduzir no sandbox com tag local velha/corrompida e instalar stack nova via `nrv pipeline run`; o compose deve puxar a imagem publicada corrigida e o hub ficar healthy — prova: `docker inspect` do hub novo = imagem corrigida + `/ready`/pipeline succeeded.
-- [pending] HP-3 — commit/push no `develop` — prova: `git log` e `ls-remote`.
+- [done] HP-2 — reproduzir no sandbox com tag local velha/corrompida (`docker tag alpine:3.20 ghcr.io/ravileal/nervature:local`, id d9e853e8) e instalar stack nova via `nrv pipeline run --input MEDIA_DIR=/home/ravi/nerv-sandbox/repro-myuser --input STACK=anideck`: run 2 succeeded em `media-stack-6688e562` (hub healthy), a tag local foi puxada de volta para `ffdcbd1b` (imagem corrigida) pelo `pull_policy: always`; stack de repro e clones de validação (`media-stack-1`, `media-stack-2`) removidos; a stack atual `media-stack-dcf2a958` mantida.
+- [done] HP-3 — commit/push no `develop` — prova: `093b72d` em `origin/develop` (`093b72dcc926`).
