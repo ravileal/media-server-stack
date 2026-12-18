@@ -421,7 +421,7 @@ if [ "$PROFILE" = "liveplay" ]; then
   run_cmd+=(-e LIBRARY_ROOT=/tmp -e HLS_DIR=/tmp/hls
     -e FFMPEG_BIN=/tmp/smoke-ffmpeg -e FFPROBE_BIN=/tmp/smoke-ffprobe
     -e HLS_THROTTLE_AHEAD=1 -e HLS_THROTTLE_RESUME=0
-    -e HLS_VIDEO_MODE=force
+    -e HLS_VIDEO_TRANSCODE=force
     -e "HLS_TRANSCODE_PRESET=${PIPELINE_SMOKE_HLS_PRESET:-slow}"
     -e SUB_TRANSLATE=off -e TRANSLATOR_MODE=local)
 fi

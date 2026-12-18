@@ -369,7 +369,7 @@ estic "liveplay-ok: health+thumb+hls+throttle+lifecycle passed, failures empty" 
    and ([.checks[] | select(.name=="throttle" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="lifecycle" and .passed==true)] | length)==1'
 if grep -Fq -- "-e HLS_THROTTLE_AHEAD=1" "$STATE/docker-argv.log" &&
-   grep -Fq -- "-e HLS_VIDEO_MODE=force" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e HLS_VIDEO_TRANSCODE=force" "$STATE/docker-argv.log" &&
    grep -Fq -- "-e FFMPEG_BIN=/tmp/smoke-ffmpeg" "$STATE/docker-argv.log" &&
    grep -Fq -- "-e LIBRARY_ROOT=/tmp" "$STATE/docker-argv.log"; then
   ok "liveplay-ok: container env wires throttled forced-transcode with external ffmpeg"
@@ -389,6 +389,11 @@ if grep -Fq -- "testsrc=size=" "$STATE/ffmpeg-argv.log" &&
   ok "liveplay-ok: external ffmpeg generated the fixture"
 else
   fail "liveplay-ok: ffmpeg fixture argv: $(cat "$STATE/ffmpeg-argv.log")"
+fi
+if grep -Fq -- "HLS_VIDEO_MODE" "$STATE/docker-argv.log"; then
+  fail "liveplay-ok: wrong env name HLS_VIDEO_MODE reached container argv"
+else
+  ok "liveplay-ok: uses liveplay env name HLS_VIDEO_TRANSCODE (not HLS_VIDEO_MODE)"
 fi
 if grep -Fq -- "argv exec " "$STATE/docker-argv.log"; then
   ok "liveplay-ok: process count check used docker exec"
