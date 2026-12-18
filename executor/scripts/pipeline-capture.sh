@@ -166,7 +166,7 @@ if [ -z "$TOKEN" ]; then
   exit 1
 fi
 
-ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
 MANIFEST_URL="$BASE/v2/$REPO/manifests/$TAG"
 MANIFEST_CFG=$(printf 'url = "%s"\nheader = "Authorization: Bearer %s"\nheader = "Accept: %s"\nsilent\nshow-error\nfail\nhead\ndump-header = "-"\n' \
   "$(cfg_escape "$MANIFEST_URL")" \

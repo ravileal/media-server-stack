@@ -400,8 +400,9 @@ check_json "request-shape: manifest HEAD targets /v2/<repo>/manifests/<tag>" "$m
   '.path == $path' --arg path "/v2/$REPO/manifests/$TAG"
 check_json "request-shape: manifest HEAD carries Bearer auth" "$manifest_req" \
   '.headers.authorization == $want' --arg want "Bearer $BEARER"
-check_json "request-shape: manifest HEAD accepts index AND manifest list/v2" "$manifest_req" \
+check_json "request-shape: manifest HEAD accepts index, OCI manifest and manifest list/v2" "$manifest_req" \
   '.headers.accept | contains("application/vnd.oci.image.index.v1+json")
+     and contains("application/vnd.oci.image.manifest.v1+json")
      and contains("application/vnd.docker.distribution.manifest.list.v2+json")
      and contains("application/vnd.docker.distribution.manifest.v2+json")'
 
