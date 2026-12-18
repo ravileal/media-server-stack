@@ -726,7 +726,7 @@ PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
 # A tag e' VERBATIM a publicada no GHCR. O player versiona com prefixo `v` (v0.3.11, v0.3.10, ...),
 # entao `PLAYER_VERSION=0.3.11` aponta para uma tag que nao existe e o deploy morre num pull — o
 # mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
-PLAYER_VERSION="${PLAYER_VERSION:-v0.6.3}"
+PLAYER_VERSION="${PLAYER_VERSION:-v0.6.17}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
 case "${PLAYER_IMAGE##*/}" in
   *:*)

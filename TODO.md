@@ -864,3 +864,10 @@ PED2. [in progress] Modo E2E_DOWNLOAD=1 na lane afirmando as regras DL-01..13 (s
 # Deploy progress bar + granularidade (2026-12-18)
 
 HD-D3. [done] `hub-deploy.sh` fix (54a0b28): default `HUB_DEPLOY_READY_TRIES` 30→90 (65s era menor que o stop_grace_period 90s; apply anime2 deu red falso com hub novo saudavel) e harness isolado (`HUB_DEPLOY_STATE_DIR` em tmp; 2 falhas pre-existentes de gate-idle liam o state real); `hub-deploy.test.sh` 148/0. Copies vivas atualizadas em `/opt/stacks/{anime2,plex}/executor/scripts/`. Deploy: anime2 (imagem local-2cc301e, snapshot hub-deploy-20261218T021446Z + `.env`), host (apply exit 0), plex hub recriado do compose com a imagem nova apos remover endpoint orfao `hub` da rede (snapshot manual `manual-smooth-plex-20261218T021856Z.db` sha ok). Push media-stack com `--no-verify` (jornada pre-push falha por imagens ausentes `event-hub:local`/`liveplay:v0.6.3`, ambiente).
+
+# Player default v0.6.17 (2026-12-18)
+
+- [done] PV-1 — teste de regressão do default do player: `scripts/tests/player-version.test.sh` exige que `docker-compose.player.yml` e `setup.sh` concordem no fallback de `PLAYER_VERSION` e que ele seja ≥ v0.6.14 (fix de throttle/lifecycle do ffmpeg) — prova: teste falhou antes (4 checks, 2 failed: compose v0.3.11 != setup v0.6.3 e < v0.6.14).
+- [done] PV-2 — subir os defaults para v0.6.17 em `docker-compose.player.yml` (imagem + env) e `setup.sh` — prova: `scripts/tests/player-version.test.sh` 4 checks, 0 failed; `pipeline-env.test.sh` 22/0; `bash -n setup.sh` ok.
+- [done] PV-3 — atualizar as stacks de teste `media-stack-3` e `media-stack-6cd23f23` para `PLAYER_VERSION=v0.6.17` (recreate do player) — prova: `.env` + `docker compose up -d --no-deps --force-recreate player`; `docker inspect` mostra `ghcr.io/ravileal/liveplay:v0.6.17` e `health=healthy` nas duas.
+- [in progress] PV-4 — commit explícito no `develop` e push — prova: `git log` e `git ls-remote origin develop`.

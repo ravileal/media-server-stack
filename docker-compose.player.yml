@@ -11,20 +11,20 @@
 # aparece publicado no host — nem o HLS, nem a API.
 #
 # O codigo do player NAO mora neste repo. A imagem vem PUBLICADA:
-#   image: ${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}:${PLAYER_VERSION:-v0.3.11}
+#   image: ${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}:${PLAYER_VERSION:-v0.6.17}
 # O repositorio e a tag sao variaveis separadas, entao subir de versao e' PLAYER_VERSION=vX.Y.Z
 # (o mesmo valor vai no env do container, e /api/health passa a dizer qual release esta no ar).
 # Compilar do checkout virou OVERRIDE: docker-compose.player.source.yml, que o setup.sh soma ao
 # COMPOSE_F so' com PLAYER_FROM_SOURCE=1. Sem a flag o compose nem olha o source tree.
 services:
   player:
-    image: ${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}:${PLAYER_VERSION:-v0.3.11}
+    image: ${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}:${PLAYER_VERSION:-v0.6.17}
     container_name: ${NAME_PREFIX:-}player
     environment:
       - TZ=${TZ:-America/Fortaleza}
       # O que /api/health (e o header Server:) reporta: o MESMO valor da tag, para o health nunca
       # nomear uma release diferente da que esta' rodando.
-      - PLAYER_VERSION=${PLAYER_VERSION:-v0.3.11}
+      - PLAYER_VERSION=${PLAYER_VERSION:-v0.6.17}
       # RPC do Transmission DENTRO da rede do stack. Com VPN gluetun o setup grava aqui o
       # TRANSMISSION_URL resolvido (vpn:9091): o transmission vive no netns da vpn e o nome
       # `transmission` nao resolve para o resto da media_net.
