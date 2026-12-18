@@ -1,0 +1,363 @@
+#!/bin/bash
+# ============================================================
+# pipeline-package-build.sh — hub-executor command (nervature distro packages)
+#
+# Checks out a pinned release of nervature into a temporary directory, applies
+# the release version to the temporary Cargo.toml/Cargo.lock (the source tree is
+# never modified), builds the three release binaries with `cargo build --release
+# --locked`, produces the tarball + SHA256SUMS-linux-x86_64.txt, generates the
+# four distro packages through nfpm (VERSION=<version>) and runs a local install
+# smoke for each format in a clean container.
+#
+# Env (never hardcoded):
+#   EVENT_HUB_EVENT_ID / EVENT_HUB_RUN_ID  (required) run id
+#   PIPELINE_RELEASE_VERSION     (required) exact semver, without leading v
+#   PIPELINE_RELEASE_CHANNEL     (required) stable | prerelease
+#   PIPELINE_PACKAGE_DIR         (required) output dir owned by the pipeline
+#                                (receives packages, tarball, sums, packages.json)
+#   PIPELINE_RELEASE_REF         (default v<version>) tag/ref to checkout
+#   PIPELINE_RELEASE_COMMIT      (optional) pinned commit expected at checkout
+#   PIPELINE_PACKAGE_REPO_URL    (default https://github.com/ravileal/nervature.git)
+#   GITHUB_TOKEN                 (optional) clone token; injected only via
+#                                host-scoped GIT_CONFIG_* env, never argv/log
+#   PIPELINE_NAME                (default nervature-packages-release)
+#   PIPELINE_GIT                 (default git)
+#   PIPELINE_CARGO               (default cargo)
+#   PIPELINE_NFPM                (default nfpm)
+#   PIPELINE_PACKAGE_DOCKER      (default docker) local install smoke runtime
+#   PIPELINE_PACKAGE_TMP         (default PIPELINE_SOURCE_TMP or TMPDIR or /tmp)
+#
+# Output (stdout, exactly one object):
+#   {"kind":"packages","status":"built","version":...,"channel":...,
+#    "commit":...,"ref":...,"pipeline":...,"run_id":...,
+#    "published":false,"tags":[],"local_image_id":"","remote_digest":"",
+#    "artifacts":[{"format":"deb","name":...,"sha256":...}, ...],
+#    "tarball":{...},"checksums":{...},"smoke":{"passed":true,...}}
+#
+# Exit codes: 0 success, 64 missing env, 1 invalid input or build/smoke failure.
+# ============================================================
+set -euo pipefail
+
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}"
+export PATH
+
+log() { echo "package-build: $*" >&2; }
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
+if [ ! -f "$SCRIPT_DIR/pipeline-progress.sh" ]; then
+  echo "package-build: missing progress helper $SCRIPT_DIR/pipeline-progress.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/pipeline-progress.sh"
+if [ ! -f "$SCRIPT_DIR/lib/pipeline-package-lib.sh" ]; then
+  echo "package-build: missing package helper $SCRIPT_DIR/lib/pipeline-package-lib.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/pipeline-package-lib.sh"
+
+PKG_LOG_NAME="package-build"
+
+progress 1 6 "validando ambiente"
+RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
+VERSION="${PIPELINE_RELEASE_VERSION:-}"
+CHANNEL="${PIPELINE_RELEASE_CHANNEL:-}"
+OUT_DIR="${PIPELINE_PACKAGE_DIR:-}"
+URL="${PIPELINE_PACKAGE_REPO_URL:-https://github.com/ravileal/nervature.git}"
+REF="${PIPELINE_RELEASE_REF:-}"
+if [ -z "$REF" ] && [ -n "$VERSION" ]; then
+  REF="v$VERSION"
+fi
+EXPECTED_COMMIT="${PIPELINE_RELEASE_COMMIT:-}"
+PIPELINE="${PIPELINE_NAME:-nervature-packages-release}"
+CARGO_BIN="${PIPELINE_CARGO:-cargo}"
+NFPM_BIN="${PIPELINE_NFPM:-nfpm}"
+TMP_ROOT="${PIPELINE_PACKAGE_TMP:-${PIPELINE_SOURCE_TMP:-${TMPDIR:-/tmp}}}"
+
+missing=""
+[ -n "$RUN_ID" ] || missing="EVENT_HUB_EVENT_ID/EVENT_HUB_RUN_ID"
+[ -n "$VERSION" ] || missing="${missing:+$missing, }PIPELINE_RELEASE_VERSION"
+[ -n "$CHANNEL" ] || missing="${missing:+$missing, }PIPELINE_RELEASE_CHANNEL"
+[ -n "$OUT_DIR" ] || missing="${missing:+$missing, }PIPELINE_PACKAGE_DIR"
+if [ -n "$missing" ]; then
+  log "missing $missing (nothing built)"
+  exit 64
+fi
+
+if ! pkg_validate_version_channel "$VERSION" "$CHANNEL"; then
+  log "invalid release version/channel: version=$VERSION channel=$CHANNEL"
+  exit 1
+fi
+if [ -z "$REF" ] || [[ "$REF" == *[[:space:]]* ]]; then
+  log "invalid PIPELINE_RELEASE_REF='$REF'"
+  exit 1
+fi
+if [ -n "$EXPECTED_COMMIT" ] && ! pkg_is_commit_sha "$EXPECTED_COMMIT"; then
+  log "invalid PIPELINE_RELEASE_COMMIT='$EXPECTED_COMMIT'"
+  exit 1
+fi
+if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
+  log "PIPELINE_PACKAGE_DIR exists and is not a directory: $OUT_DIR"
+  exit 1
+fi
+
+CHECKOUT=$(mktemp -d "$TMP_ROOT/pipeline-package-build.XXXXXX") || {
+  log "could not create temp checkout under $TMP_ROOT"
+  exit 1
+}
+WORK_OUT=$(mktemp -d "$TMP_ROOT/pipeline-package-out.XXXXXX") || {
+  rm -rf "$CHECKOUT"
+  log "could not create temp output under $TMP_ROOT"
+  exit 1
+}
+cleanup() {
+  rm -rf "$CHECKOUT" "$WORK_OUT"
+}
+trap cleanup EXIT
+
+progress 2 6 "clonando release"
+pkg_setup_git_auth "$URL" "${GITHUB_TOKEN:-}" || {
+  log "could not configure git auth"
+  exit 1
+}
+if ! "$GIT_BIN" clone --branch "$REF" --depth 1 "$URL" "$CHECKOUT" >&2; then
+  log "git clone failed for $URL ref $REF"
+  exit 1
+fi
+if ! commit=$("$GIT_BIN" -C "$CHECKOUT" rev-parse HEAD 2>/dev/null); then
+  log "git rev-parse HEAD failed in checkout"
+  exit 1
+fi
+commit=$(printf '%s' "$commit" | tr -d '[:space:]')
+if ! pkg_is_commit_sha "$commit"; then
+  log "invalid checked-out commit: $commit"
+  exit 1
+fi
+if [ -n "$EXPECTED_COMMIT" ] && [ "$commit" != "$EXPECTED_COMMIT" ]; then
+  log "release commit mismatch: expected $EXPECTED_COMMIT got $commit"
+  exit 1
+fi
+log "checked out ref=$REF commit=$commit"
+
+progress 3 6 "aplicando versao da release"
+if [ ! -f "$CHECKOUT/Cargo.toml" ]; then
+  log "checkout has no Cargo.toml"
+  exit 1
+fi
+if [ ! -f "$CHECKOUT/Cargo.lock" ]; then
+  log "checkout has no Cargo.lock (required by --locked)"
+  exit 1
+fi
+version_lines=$(grep -c '^version = ' "$CHECKOUT/Cargo.toml" || true)
+if [ "$version_lines" != "1" ]; then
+  log "expected exactly 1 '^version = ' line in Cargo.toml, found $version_lines"
+  exit 1
+fi
+sed -i "s/^version = \".*\"/version = \"$VERSION\"/" "$CHECKOUT/Cargo.toml" || {
+  log "failed to apply version to temporary Cargo.toml"
+  exit 1
+}
+lock_tmp="$CHECKOUT/Cargo.lock.tmp"
+awk -v ver="$VERSION" '
+  /^name = "nervature"$/ {
+    print
+    if (getline > 0) {
+      if ($0 ~ /^version = "/) {
+        print "version = \"" ver "\""
+        next
+      }
+      print
+    }
+    next
+  }
+  { print }
+' "$CHECKOUT/Cargo.lock" >"$lock_tmp" || {
+  log "failed to rewrite temporary Cargo.lock"
+  rm -f "$lock_tmp"
+  exit 1
+}
+mv "$lock_tmp" "$CHECKOUT/Cargo.lock" || {
+  log "failed to replace temporary Cargo.lock"
+  exit 1
+}
+if ! awk -v ver="$VERSION" '
+  /^name = "nervature"$/ { seen=1; next }
+  seen && /^version = "/ { ok = ($0 == "version = \"" ver "\""); exit }
+  END { exit !(ok) }
+' "$CHECKOUT/Cargo.lock"; then
+  log "temporary Cargo.lock does not carry nervature version $VERSION"
+  exit 1
+fi
+if ! grep -Fq "version = \"$VERSION\"" "$CHECKOUT/Cargo.toml"; then
+  log "temporary Cargo.toml does not carry version $VERSION"
+  exit 1
+fi
+
+progress 4 6 "buildando binarios"
+if ! (cd "$CHECKOUT" && "$CARGO_BIN" build --release --locked) >&2; then
+  log "cargo build --release --locked failed"
+  exit 1
+fi
+for binname in nervature nrv nerv_mcp; do
+  if [ ! -f "$CHECKOUT/target/release/$binname" ]; then
+    log "missing built binary target/release/$binname"
+    exit 1
+  fi
+done
+
+progress 5 6 "gerando tarball e pacotes"
+STAGE_DIR="$WORK_OUT/nerv-linux-x86_64"
+mkdir -p "$STAGE_DIR" || {
+  log "could not create tarball staging dir"
+  exit 1
+}
+cp "$CHECKOUT/target/release/nervature" "$CHECKOUT/target/release/nrv" "$CHECKOUT/target/release/nerv_mcp" "$STAGE_DIR/" || {
+  log "failed to stage binaries"
+  exit 1
+}
+tar -czf "$WORK_OUT/nerv-linux-x86_64.tar.gz" -C "$STAGE_DIR" nervature nrv nerv_mcp || {
+  log "failed to create nerv-linux-x86_64.tar.gz"
+  exit 1
+}
+if ! (cd "$WORK_OUT" && "$SHA256SUM_BIN" nerv-linux-x86_64.tar.gz >SHA256SUMS-linux-x86_64.txt); then
+  log "failed to create SHA256SUMS-linux-x86_64.txt"
+  exit 1
+fi
+
+NFPM_OUT="$WORK_OUT/nfpm"
+mkdir -p "$NFPM_OUT" || {
+  log "could not create nfpm output dir"
+  exit 1
+}
+for pkgfmt in deb rpm apk archlinux; do
+  if ! (cd "$CHECKOUT" && VERSION="$VERSION" "$NFPM_BIN" package -f packaging/nfpm.yaml -p "$pkgfmt" -t "$NFPM_OUT") >&2; then
+    log "nfpm package $pkgfmt failed"
+    exit 1
+  fi
+done
+
+find_one() { # find_one <glob> <label>
+  local pattern="$1" label="$2"
+  local matches=() f
+  while IFS= read -r f; do
+    matches+=("$f")
+  done < <(find "$NFPM_OUT" -maxdepth 1 -type f -name "$pattern" | LC_ALL=C sort)
+  if [ "${#matches[@]}" -ne 1 ]; then
+    log "expected exactly one $label package, found ${#matches[@]}"
+    return 1
+  fi
+  printf '%s\n' "${matches[0]}"
+}
+
+deb_file=$(find_one '*.deb' deb) || exit 1
+rpm_file=$(find_one '*.rpm' rpm) || exit 1
+apk_file=$(find_one '*.apk' apk) || exit 1
+pacman_file=$(find_one '*.pkg.tar.zst' pacman) || exit 1
+for f in "$deb_file" "$rpm_file" "$apk_file" "$pacman_file"; do
+  base=$(basename "$f")
+  case "$base" in
+    *"$VERSION"*) ;;
+    *)
+      log "generated package name lacks release version $VERSION: $base"
+      exit 1
+      ;;
+  esac
+done
+deb_name=$(basename "$deb_file")
+rpm_name=$(basename "$rpm_file")
+apk_name=$(basename "$apk_file")
+pacman_name=$(basename "$pacman_file")
+
+progress 6 6 "smoke local e publicacao do artefato"
+pkg_smoke_install_one "$NFPM_OUT" deb "$deb_name" "$VERSION" || {
+  log "local install smoke failed for deb"
+  exit 1
+}
+pkg_smoke_install_one "$NFPM_OUT" rpm "$rpm_name" "$VERSION" || {
+  log "local install smoke failed for rpm"
+  exit 1
+}
+pkg_smoke_install_one "$NFPM_OUT" apk "$apk_name" "$VERSION" || {
+  log "local install smoke failed for apk"
+  exit 1
+}
+pkg_smoke_install_one "$NFPM_OUT" pacman "$pacman_name" "$VERSION" || {
+  log "local install smoke failed for pacman"
+  exit 1
+}
+
+deb_sha=$(pkg_sha256_file "$NFPM_OUT/$deb_name") || exit 1
+rpm_sha=$(pkg_sha256_file "$NFPM_OUT/$rpm_name") || exit 1
+apk_sha=$(pkg_sha256_file "$NFPM_OUT/$apk_name") || exit 1
+pacman_sha=$(pkg_sha256_file "$NFPM_OUT/$pacman_name") || exit 1
+tar_sha=$(pkg_sha256_file "$WORK_OUT/nerv-linux-x86_64.tar.gz") || exit 1
+sums_sha=$(pkg_sha256_file "$WORK_OUT/SHA256SUMS-linux-x86_64.txt") || exit 1
+
+artifact_json=$(jq -nc \
+  --arg version "$VERSION" \
+  --arg channel "$CHANNEL" \
+  --arg commit "$commit" \
+  --arg ref "$REF" \
+  --arg pipeline "$PIPELINE" \
+  --arg run_id "$RUN_ID" \
+  --arg deb_name "$deb_name" --arg deb_sha "$deb_sha" \
+  --arg rpm_name "$rpm_name" --arg rpm_sha "$rpm_sha" \
+  --arg apk_name "$apk_name" --arg apk_sha "$apk_sha" \
+  --arg pacman_name "$pacman_name" --arg pacman_sha "$pacman_sha" \
+  --arg tar_sha "$tar_sha" \
+  --arg sums_sha "$sums_sha" \
+  '{
+    kind: "packages",
+    status: "built",
+    version: $version,
+    channel: $channel,
+    commit: $commit,
+    ref: $ref,
+    pipeline: $pipeline,
+    run_id: $run_id,
+    published: false,
+    tags: [],
+    local_image_id: "",
+    remote_digest: "",
+    artifacts: [
+      {format: "deb", name: $deb_name, sha256: $deb_sha},
+      {format: "rpm", name: $rpm_name, sha256: $rpm_sha},
+      {format: "apk", name: $apk_name, sha256: $apk_sha},
+      {format: "pacman", name: $pacman_name, sha256: $pacman_sha}
+    ],
+    tarball: {name: "nerv-linux-x86_64.tar.gz", sha256: $tar_sha},
+    checksums: {name: "SHA256SUMS-linux-x86_64.txt", sha256: $sums_sha},
+    smoke: {passed: true, mode: "local", formats: ["deb", "rpm", "apk", "pacman"]}
+  }') || {
+  log "failed to build output artifact JSON"
+  exit 1
+}
+
+mkdir -p "$OUT_DIR" || {
+  log "could not create PIPELINE_PACKAGE_DIR $OUT_DIR"
+  exit 1
+}
+# Output dir belongs to this pipeline: clear only known prior outputs.
+find "$OUT_DIR" -maxdepth 1 -type f \( \
+  -name '*.deb' -o -name '*.rpm' -o -name '*.apk' -o -name '*.pkg.tar.zst' \
+  -o -name 'nerv-linux-x86_64.tar.gz' \
+  -o -name 'SHA256SUMS-linux-x86_64.txt' \
+  -o -name 'packages.json' -o -name 'packages.json.tmp' \
+  \) -delete || {
+  log "failed to clean old outputs in $OUT_DIR"
+  exit 1
+}
+cp "$NFPM_OUT/$deb_name" "$NFPM_OUT/$rpm_name" "$NFPM_OUT/$apk_name" "$NFPM_OUT/$pacman_name" \
+  "$WORK_OUT/nerv-linux-x86_64.tar.gz" "$WORK_OUT/SHA256SUMS-linux-x86_64.txt" "$OUT_DIR/" || {
+  log "failed to copy outputs to $OUT_DIR"
+  exit 1
+}
+printf '%s\n' "$artifact_json" >"$OUT_DIR/packages.json.tmp" || {
+  log "failed to stage packages.json"
+  exit 1
+}
+mv "$OUT_DIR/packages.json.tmp" "$OUT_DIR/packages.json" || {
+  log "failed to finalize packages.json"
+  exit 1
+}
+log "built packages version=$VERSION channel=$CHANNEL commit=$commit dir=$OUT_DIR"
+printf '%s\n' "$artifact_json"
