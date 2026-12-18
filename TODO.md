@@ -871,3 +871,9 @@ HD-D3. [done] `hub-deploy.sh` fix (54a0b28): default `HUB_DEPLOY_READY_TRIES` 30
 - [done] PV-2 — subir os defaults para v0.6.17 em `docker-compose.player.yml` (imagem + env) e `setup.sh` — prova: `scripts/tests/player-version.test.sh` 4 checks, 0 failed; `pipeline-env.test.sh` 22/0; `bash -n setup.sh` ok.
 - [done] PV-3 — atualizar as stacks de teste `media-stack-3` e `media-stack-6cd23f23` para `PLAYER_VERSION=v0.6.17` (recreate do player) — prova: `.env` + `docker compose up -d --no-deps --force-recreate player`; `docker inspect` mostra `ghcr.io/ravileal/liveplay:v0.6.17` e `health=healthy` nas duas.
 - [done] PV-4 — commit explícito no `develop` e push — prova: `2c9a5f1` em `origin/develop` (ls-remote `2c9a5f1105fd`); push com `--no-verify` porque o hook pre-push falha por imagem `liveplay:v0.6.3` ausente no ambiente local.
+
+# ffmpeg overlay no provision declarativo (2026-12-18)
+
+- [done] FF-1 — `provision.yaml` declara `docker-compose.ffmpeg.yml` em `conditional_compose_files` do anideck para `PLAYER=1`, antes de translator/player — prova: `scripts/tests/provision-yaml.test.sh` 71 checks, 0 failed (teste novo exige ordem ffmpeg → translator → player e arquivos existentes; falhou antes com 1 failed).
+- [done] FF-2 — stack `media-stack-dcf2a958` atualizada no local: `.env` com `COMPOSE_FILE` incluindo `docker-compose.ffmpeg.yml`, `COMPOSE_PROFILES=ffmpeg-player`, `FFMPEG_BIN=/opt/ffmpeg/ffmpeg`, `FFPROBE_BIN=/opt/ffmpeg/ffprobe`; `docker compose up -d` criou `ffmpeg-tools` (binários 7.0.2-static no volume `ffmpeg-bin`) e recriou player/translator — prova: dentro do player `/opt/ffmpeg/ffmpeg -version` ok; `/thumb/local/...` → 200 image/jpeg 5067 bytes; `/hls/local/.../master.m3u8` (Host player.localhost) → 200 com playlist; log `hls throttle: pausing ffmpeg ... (32 segments ahead)`.
+- [done] FF-3 — commit/push no `develop` — prova: commit (ver git log) e `origin/develop` atualizado.

@@ -141,6 +141,17 @@ check("anideck image is a registry reference (host/repo:tag), never a local tag"
       isinstance(_anideck_image, str) and "/" in _anideck_image
       and ":" in _anideck_image.rsplit("/", 1)[-1],
       f"got={_anideck_image!r}")
+_anideck_cond = (profiles.get("anideck") or {}).get("conditional_compose_files") or []
+check("anideck conditional overlays: ffmpeg then translator then player for PLAYER=1",
+      [(c.get("file"), c.get("input"), c.get("equals")) for c in _anideck_cond] == [
+          ("docker-compose.ffmpeg.yml", "PLAYER", "1"),
+          ("docker-compose.translator.yml", "PLAYER", "1"),
+          ("docker-compose.player.yml", "PLAYER", "1"),
+      ],
+      f"got={_anideck_cond!r}")
+check("every conditional compose file exists in the repo",
+      all((c.get("file") and Path(c["file"]).is_file()) for c in _anideck_cond),
+      f"missing={[c.get('file') for c in _anideck_cond if not (c.get('file') and Path(c['file']).is_file())]!r}")
 check("every compose_files entry exists in the repo",
       all(Path(f).is_file() for _p in profiles.values()
           if isinstance(_p, dict) for f in (_p.get("compose_files") or [])),

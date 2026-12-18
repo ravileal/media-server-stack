@@ -44,6 +44,9 @@ profiles:
       - docker-compose.hub.yml
       - docker-compose.anime.yml
     conditional_compose_files:
+      - file: docker-compose.ffmpeg.yml
+        input: PLAYER
+        equals: "1"
       - file: docker-compose.translator.yml
         input: PLAYER
         equals: "1"
