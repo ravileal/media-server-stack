@@ -369,7 +369,9 @@ if [ "${#build_flags[@]}" -gt 0 ]; then
   build_cmd+=("${build_flags[@]}")
 fi
 build_cmd+=("$context_path")
-if ! "${build_cmd[@]}"; then
+# Keep the artifact on stdout pure: some docker CLIs (legacy builder) write build
+# progress to stdout, so send the build output to stderr explicitly.
+if ! "${build_cmd[@]}" >&2; then
   log "docker build failed"
   exit 1
 fi
