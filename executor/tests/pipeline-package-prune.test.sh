@@ -9,6 +9,7 @@
 #     or explicit version + keep_previous keeps the immediate predecessor;
 #   - indices are regenerated and SHA256SUMS verifies on the remote tree;
 #   - a removed version referenced in use blocks the prune before any change;
+#   - missing/empty/whitespace-only reference sources fail closed (no push);
 #   - output lists removed versions/paths, backup/published commits;
 #   - token never in argv/stdout/stderr; missing env exits 64.
 # ============================================================
@@ -242,6 +243,47 @@ expect_rc "missing-env" 64
 expect_empty_stdout "missing-env"
 if [ ! -s "$STATE/git-argv.log" ]; then ok "missing-env: no git call"; else fail "missing-env: git called"; fi
 
+# ---------- 1b. empty reference sources fail closed (no push) ----------
+reset_remote
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+  GITHUB_TOKEN="$TOKEN"
+expect_rc "no-reference-source" 1
+expect_empty_stdout "no-reference-source"
+expect_no_push "no-reference-source"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "no-reference-source: remote unchanged" || fail "no-reference-source: remote moved"
+if grep -Fq "no reference source configured with references" "$ERR"; then
+  ok "no-reference-source: stderr names fail-closed reason"
+else
+  fail "no-reference-source: stderr missing reason: $(cat "$ERR")"
+fi
+
+reset_remote
+: >"$STATE/refs-empty.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+  GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-empty.txt"
+expect_rc "empty-reference-file" 1
+expect_empty_stdout "empty-reference-file"
+expect_no_push "empty-reference-file"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "empty-reference-file: remote unchanged" || fail "empty-reference-file: remote moved"
+if grep -Fq "reference sources are empty/whitespace-only" "$ERR"; then
+  ok "empty-reference-file: stderr names empty references"
+else
+  fail "empty-reference-file: stderr missing reason: $(cat "$ERR")"
+fi
+
+reset_remote
+cat >"$STATE/bin/refs-empty-cmd" <<'EOF'
+#!/bin/bash
+printf '   \n\t\n'
+EOF
+chmod +x "$STATE/bin/refs-empty-cmd"
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+  GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_CMD="$STATE/bin/refs-empty-cmd"
+expect_rc "whitespace-reference-cmd" 1
+expect_empty_stdout "whitespace-reference-cmd"
+expect_no_push "whitespace-reference-cmd"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "whitespace-reference-cmd: remote unchanged" || fail "whitespace-reference-cmd: remote moved"
+
 # ---------- 2. referenced removed version blocks prune ----------
 reset_remote
 printf 'PLAYER_VERSION=v1.1.0\nOTHER=1.2.0\n' >"$STATE/refs-block.txt"
@@ -366,8 +408,10 @@ expect_no_token "prune-auto-latest"
 
 # ---------- 4. explicit keep_previous keeps immediate predecessor ----------
 reset_remote
+printf 'KEEP_REF=v1.2.0\n' >"$STATE/refs-prev-ok.txt"
 run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
-  PIPELINE_PACKAGE_KEEP_PREVIOUS=1 GITHUB_TOKEN="$TOKEN"
+  PIPELINE_PACKAGE_KEEP_PREVIOUS=1 GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-prev-ok.txt"
 expect_rc "prune-keep-previous" 0
 NEW_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
 expect_json "prune-keep-previous: kept 1.2.0 and 1.1.0" \
@@ -397,7 +441,9 @@ expect_no_token "prune-keep-previous"
 
 # ---------- 5. nonexistent target version rejected before push ----------
 reset_remote
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION="9.9.9" GITHUB_TOKEN="$TOKEN"
+printf 'KEEP_REF=v1.2.0\n' >"$STATE/refs-target-ok.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION="9.9.9" GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-target-ok.txt"
 expect_rc "unknown-keep-version" 1
 expect_empty_stdout "unknown-keep-version"
 expect_no_push "unknown-keep-version"

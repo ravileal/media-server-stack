@@ -27,6 +27,11 @@
 #                               published+smoke artifacts (never moves latest);
 #                               absent keeps the direct contract: prerelease is
 #                               refused with exit 64
+#   PIPELINE_REQUIRE_COMPAT     (default 0) when 1, the smoke artifact must carry
+#                               a green compat evidence object (F1.6 hub x
+#                               manifest matrix). A failed matrix, including
+#                               latest x develop red, always blocks promotion
+#                               even when the flag is unset.
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (required) registry token
 #   PIPELINE_PUBLISH_USER       optional, defaults to owner
 #   PIPELINE_DOCKER (default docker), PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID,
@@ -177,6 +182,26 @@ fi
 if [ -n "$SMOKE_CHANNEL" ] && [ "$SMOKE_CHANNEL" != "$CHANNEL" ]; then
   log "promote blocked: smoke channel '$SMOKE_CHANNEL' does not match artifact channel '$CHANNEL'"
   exit 1
+fi
+
+# F1.6: promotion of latest is blocked when the hub x manifest compatibility
+# matrix is red (specifically latest x develop), and a required compat
+# evidence must be present on the smoke artifact.
+if printf '%s' "$SMOKE_JSON" | jq -e 'has("compat")' >/dev/null 2>&1; then
+  compat_passed=$(printf '%s' "$SMOKE_JSON" | jq -r '.compat.passed // false')
+  compat_blocked=$(printf '%s' "$SMOKE_JSON" | jq -r '.compat.promotion_blocked // false')
+  compat_latest_dev=$(printf '%s' "$SMOKE_JSON" | jq -r '
+    if (.compat.matrix | type) == "array" then
+      ([.compat.matrix[] | select(.hub == "latest" and .manifest == "develop")] | length) > 0 and
+      ([.compat.matrix[] | select(.hub == "latest" and .manifest == "develop" and .passed == true)] | length) > 0
+    else false end')
+  if [ "$compat_passed" != "true" ] || [ "$compat_blocked" = "true" ] || [ "$compat_latest_dev" != "true" ]; then
+    log "promote blocked: compat matrix red (latest x develop failed or compat.passed != true)"
+    exit 1
+  fi
+elif [ "${PIPELINE_REQUIRE_COMPAT:-0}" = "1" ]; then
+  log "promote blocked: missing compat evidence (F1.6 hub x manifest matrix required)"
+  exit 64
 fi
 
 if [ "$PRERELEASE_SKIP" = "1" ]; then

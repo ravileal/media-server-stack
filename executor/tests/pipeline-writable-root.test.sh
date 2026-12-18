@@ -25,7 +25,7 @@ trap 'rm -rf "$T"' EXIT
 
 # --- B sync: promocao da copia gravavel p/ a stack real -----------------------
 mkdir -p "$T/sync-bin" "$T/host-stack/executor/scripts" "$T/writable-nginx/nginx" "$T/writable-nginx/transmission/config"
-printf 'promovido-env\n' > "$T/writable-nginx/.env"
+printf 'promovido-env\nHUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\n' > "$T/writable-nginx/.env"
 printf 'promovido-events\n' > "$T/writable-nginx/events.json"
 printf 'promovido-nginx\n' > "$T/writable-nginx/nginx/nginx.generated.conf"
 printf 'promovido-settings\n' > "$T/writable-nginx/transmission/config/settings.json"

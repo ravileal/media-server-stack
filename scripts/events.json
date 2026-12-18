@@ -581,7 +581,12 @@
               "DEPLOY_HEALTH_DELAY",
               "DEPLOY_PRUNE_OLD_IMAGES",
               "DEPLOY_KEEP_PREVIOUS_IMAGES",
-              "DEPLOY_USE_ARTIFACT"
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT"
             ]
           }
         ]
@@ -637,7 +642,11 @@
               "PIPELINE_STACK_RENDER_ARGS",
               "DEPLOY_PROJECT",
               "DEPLOY_FILES",
-              "HUB_HEALTH_URL"
+              "HUB_HEALTH_URL",
+              "EXPECT_IMAGE",
+              "HUB_DEPLOY_EXPECT_IMAGE",
+              "HUB_EXPECT_VERSION",
+              "HUB_IMAGE"
             ]
           }
         ]
@@ -739,7 +748,12 @@
             "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/anideck-api",
             "PIPELINE_SMOKE_PROFILE": "anideck",
             "SOURCE_CHECKOUT": "1",
-            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip"
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "anideck",
+            "DEPLOY_HEALTH_REQUIRE": "status=ok,db=ok,hub=ok",
+            "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
+            "DEPLOY_HEALTH_URL": "http://anideck:8481/health"
           }
         },
         "default_environment": "release",
@@ -903,7 +917,13 @@
               "GHCR_TOKEN",
               "PIPELINE_PUBLISH_USER",
               "PIPELINE_IMAGE_REPO",
-              "PIPELINE_REGISTRY_URL"
+              "PIPELINE_REGISTRY_URL",
+              "PIPELINE_SMOKE_HUB_SIDECAR",
+              "PIPELINE_SMOKE_HUB_WAIT_SECS",
+              "PIPELINE_SMOKE_WAIT_SECS",
+              "PIPELINE_SMOKE_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HTTP_TIMEOUT",
+              "PIPELINE_SMOKE_PROFILE"
             ],
             "outputs": [
               {
@@ -941,13 +961,46 @@
             ]
           },
           {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL"
+            ]
+          },
+          {
             "name": "prune",
             "command": "pipeline-prune-images",
             "timeout_ms": 600000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "promote"
+              "deploy"
             ],
             "env": [
               "PIPELINE_SMOKE_ARTIFACT",
@@ -990,7 +1043,12 @@
             "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/liveplay",
             "PIPELINE_SMOKE_PROFILE": "liveplay",
             "SOURCE_CHECKOUT": "1",
-            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip"
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "player",
+            "DEPLOY_HEALTH_REQUIRE": "ok=true",
+            "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
+            "DEPLOY_HEALTH_URL": "http://player:8080/api/health"
           }
         },
         "default_environment": "release",
@@ -1167,7 +1225,13 @@
               "PIPELINE_SMOKE_HLS_MIN_SEGMENTS",
               "PIPELINE_SMOKE_HLS_PRESET",
               "PIPELINE_SMOKE_THROTTLE_WAIT_SECS",
-              "PIPELINE_SMOKE_STOP_WAIT_SECS"
+              "PIPELINE_SMOKE_STOP_WAIT_SECS",
+              "PIPELINE_SMOKE_HUB_SIDECAR",
+              "PIPELINE_SMOKE_HUB_WAIT_SECS",
+              "PIPELINE_SMOKE_WAIT_SECS",
+              "PIPELINE_SMOKE_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HTTP_TIMEOUT",
+              "PIPELINE_SMOKE_PROFILE"
             ],
             "outputs": [
               {
@@ -1205,13 +1269,46 @@
             ]
           },
           {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL"
+            ]
+          },
+          {
             "name": "prune",
             "command": "pipeline-prune-images",
             "timeout_ms": 600000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "promote"
+              "deploy"
             ],
             "env": [
               "PIPELINE_SMOKE_ARTIFACT",
@@ -1243,7 +1340,7 @@
       {
         "slug": "nervature-release",
         "name": "Nervature hub release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/nervature.git",
@@ -1255,7 +1352,8 @@
             "PIPELINE_SMOKE_PROFILE": "nervature",
             "SOURCE_CHECKOUT": "1",
             "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
-            "HUB_DEPLOY_SKIP_PRERELEASE": "1"
+            "HUB_DEPLOY_SKIP_PRERELEASE": "1",
+            "PIPELINE_REQUIRE_COMPAT": "1"
           }
         },
         "default_environment": "release",
@@ -1430,13 +1528,49 @@
             ]
           },
           {
+            "name": "compat",
+            "command": "pipeline-hub-manifest-compat",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "smoke"
+            ],
+            "env": [
+              "GITHUB_TOKEN",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_REGISTRY_URL",
+              "HUB_COMPAT_PROD_REF",
+              "HUB_COMPAT_LATEST_REF",
+              "HUB_COMPAT_MANIFEST_DEVELOP_DIR",
+              "HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL",
+              "HUB_COMPAT_MANIFEST_DEVELOP_REF",
+              "HUB_COMPAT_MANIFEST_PROD_DIR",
+              "HUB_COMPAT_WAIT_SECS",
+              "HUB_COMPAT_POLL_INTERVAL",
+              "HUB_COMPAT_HTTP_TIMEOUT"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "promote",
             "command": "pipeline-promote-image",
             "timeout_ms": 600000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "smoke"
+              "compat"
             ],
             "env": [
               "PIPELINE_SMOKE_ARTIFACT",
@@ -1470,7 +1604,7 @@
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
               "HUB_DEPLOY_EXPECT_IMAGE",
-              "HUB_DEPLOY_EXPECTED_VERSION",
+              "HUB_DEPLOY_EXPECT_VERSION",
               "HUB_DEPLOY_STACK_DIR",
               "HUB_DEPLOY_STATE_DIR",
               "HUB_DEPLOY_CONTAINER",
@@ -1498,7 +1632,7 @@
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
               "HUB_DEPLOY_EXPECT_IMAGE",
-              "HUB_DEPLOY_EXPECTED_VERSION",
+              "HUB_DEPLOY_EXPECT_VERSION",
               "HUB_DEPLOY_STACK_DIR",
               "HUB_DEPLOY_STATE_DIR",
               "HUB_DEPLOY_CONTAINER",
@@ -1526,7 +1660,7 @@
               "HUB_DEPLOY_PHASE",
               "HUB_DEPLOY_INSTANCE",
               "HUB_DEPLOY_EXPECT_IMAGE",
-              "HUB_DEPLOY_EXPECTED_VERSION",
+              "HUB_DEPLOY_EXPECT_VERSION",
               "HUB_DEPLOY_STACK_DIR",
               "HUB_DEPLOY_STATE_DIR",
               "HUB_DEPLOY_CONTAINER",
@@ -1580,7 +1714,7 @@
       {
         "slug": "nervature-packages-release",
         "name": "Nervature distro packages release",
-        "description": "Release explicita dos pacotes das distros (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF): build+somem local -> publish gh-pages (smoke pos-push, prerelease sem tocar estavel) -> prune pos-verde. Sem activity periodica.",
+        "description": "Release explicita dos pacotes das distros (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF): checkout -> gates (cargo test) -> build+somem local -> publish gh-pages (smoke pos-push, prerelease sem tocar estavel) -> prune pos-verde. Sem activity periodica.",
         "environments": {
           "release": {
             "PIPELINE_NAME": "nervature-packages-release",
@@ -1589,7 +1723,8 @@
             "PIPELINE_PACKAGE_PAGES_BRANCH": "gh-pages",
             "PIPELINE_PACKAGE_URL_BASE": "https://raw.githubusercontent.com/ravileal/nervature/gh-pages",
             "SOURCE_CHECKOUT": "0",
-            "PIPELINE_PACKAGE_DIR": "/data"
+            "PIPELINE_PACKAGE_DIR": "/data",
+            "REPO_URL": "https://github.com/ravileal/nervature.git"
           }
         },
         "default_environment": "release",
@@ -1635,6 +1770,51 @@
         ],
         "stages": [
           {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-cargo-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_CARGO_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME",
+              "PIPELINE_GATES_APT_PACKAGES",
+              "PIPELINE_GATES_SKIP_TARGETS",
+              "PIPELINE_GATES_SKIP_TESTS"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "build",
             "command": "pipeline-package-build",
             "timeout_ms": 1800000,
@@ -1657,7 +1837,10 @@
                 "topic": "pipeline.deployable"
               }
             ],
-            "data_dir": "/var/lib/nervature/release-packages"
+            "data_dir": "/var/lib/nervature/release-packages",
+            "depends_on": [
+              "gates"
+            ]
           },
           {
             "name": "publish",

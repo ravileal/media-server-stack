@@ -20,6 +20,13 @@
 #                        refused outside EVENT_HUB_ENVIRONMENT=anime2.
 #   PIPELINE_STACK_RENDER_ARGS (default the anime2 render flags, space-split)
 #   PIPELINE_RESTART_SCRIPT    (default /scripts/pipeline-restart-hub.sh)
+#   EXPECT_IMAGE         (optional) immutable hub image ref expected after the
+#                        restart (digest or exact version tag). When unset it is
+#                        derived from HUB_IMAGE in <STACK_DIR>/.env and validated
+#                        by lib/ref-guard.sh; missing/mutable fails closed before
+#                        the restart (never launches restart without EXPECT_IMAGE).
+#   HUB_EXPECT_VERSION   (optional) hub version reported by /ready+/health; when
+#                        unset derived from an exact version tag (v1.2.3 -> 1.2.3)
 #   GITHUB_TOKEN         (optional) clone credential (Basic extraheader)
 #   PIPELINE_DOCKER      (default docker)
 #   PIPELINE_GIT         (default git)
@@ -44,11 +51,18 @@ export PATH
 
 log() { echo "sync-stack: $*" >&2; }
 
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT="${PIPELINE_GIT:-git}"
 RESTART_SCRIPT="${PIPELINE_RESTART_SCRIPT:-/scripts/pipeline-restart-hub.sh}"
 EXECUTOR_IMAGE="${PIPELINE_EXECUTOR_IMAGE:-hub-executor:local}"
+if [ ! -f "$SCRIPT_DIR/lib/ref-guard.sh" ]; then
+  log "missing helper $SCRIPT_DIR/lib/ref-guard.sh"
+  exit 1
+fi
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/ref-guard.sh"
 
 # --- destino do sync: contexto explicito, nunca default silencioso ----------
 # O default /opt/stacks/anime2 fez o run LOCAL do hub do host promover os
@@ -262,4 +276,35 @@ if [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   exit 0
 fi
 
+# Production/environment sync: restart goes through pipeline-restart-hub.sh,
+# which requires an immutable EXPECT_IMAGE. Derive it from the stack's HUB_IMAGE
+# when the caller did not pass it, and refuse mutable/missing refs before the
+# restart (never call the restart script without EXPECT_IMAGE).
+EXPECT_IMAGE="${EXPECT_IMAGE:-${HUB_DEPLOY_EXPECT_IMAGE:-${HUB_IMAGE:-}}}"
+if [ -z "$EXPECT_IMAGE" ] && [ -f "$STACK_DIR/.env" ]; then
+  EXPECT_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' "$STACK_DIR/.env" | head -1 | tr -d '\"'"'"''"'"'')"
+fi
+if [ -z "$EXPECT_IMAGE" ]; then
+  log "EXPECT_IMAGE/HUB_IMAGE ausente: nao reinicio sem ref imutavel esperada (nada tocado)"
+  exit 64
+fi
+if ! ref_guard_is_release_ref "$EXPECT_IMAGE"; then
+  log "release-ref-refused: EXPECT_IMAGE='$EXPECT_IMAGE' nao e' imutavel (digest ou tag exata; :local/:latest recusados); nada tocado"
+  exit 64
+fi
+export EXPECT_IMAGE
+if [ -z "${HUB_EXPECT_VERSION:-}" ]; then
+  case "$EXPECT_IMAGE" in
+    *@sha256:*) ;;
+    *)
+      _tag="$(ref_guard_tag_of "$EXPECT_IMAGE" 2>/dev/null || true)"
+      if ref_guard_immutable_tag "$_tag"; then
+        HUB_EXPECT_VERSION="${_tag#v}"
+      fi
+      ;;
+  esac
+fi
+if [ -n "${HUB_EXPECT_VERSION:-}" ]; then
+  export HUB_EXPECT_VERSION
+fi
 exec bash "$RESTART_SCRIPT"

@@ -2,7 +2,7 @@
 # Static contract of executor/Dockerfile:
 #   - distro package tooling available: nfpm, dpkg-scanpackages (dpkg-dev),
 #     createrepo_c, apk (apk-tools-static), repo-add (pacman-package-manager),
-#     cargo + gzip/tar helpers;
+#     cargo + gzip/tar helpers; static ffmpeg/ffprobe for the liveplay smoke;
 #   - base executor contract preserved: python3.12-slim, node binary,
 #     docker-cli + compose, runner.py entrypoint, /scripts mount point;
 #   - no pinned executor tag literal is built/targeted.
@@ -38,6 +38,9 @@ has "pacman-package-manager"
 has "makepkg"
 has "cargo"
 has "gzip"
+has "FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg"
+has "COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg"
+has "COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe"
 
 has_not "trace-95538a3"
 has_not "hub-executor:local"

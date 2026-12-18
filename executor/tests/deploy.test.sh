@@ -583,7 +583,7 @@ artifact_reject() { # <label> <artifact-json> [extra env...]
 }
 artifact_reject "artifact-invalid-json" '{not-json'
 artifact_reject "artifact-source-kind" '{"kind":"source","ref":"https://example.com/x.git","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","published":false}'
-artifact_reject "artifact-local-without-optin" '{"kind":"image","ref":"anideck-api:local","local_image_id":"'"$IMG_AFTER"'","published":false}'
+artifact_reject "artifact-local-missing-identity" '{"kind":"image","ref":"anideck-api:local","published":false}'
 artifact_reject "artifact-missing-remote-digest" '{"kind":"image","ref":"ghcr.io/ravileal/anideck-api:v1.2.3","version":"1.2.3","tags":{"v1.2.3":"'"$REMOTE_DIGEST"'"},"published":true}'
 artifact_reject "artifact-local-tag-published" '{"kind":"image","ref":"ghcr.io/ravileal/anideck-api:local","remote_digest":"'"$REMOTE_DIGEST"'","version":"1.2.3","tags":{},"published":true}'
 artifact_reject "artifact-latest-published" '{"kind":"image","ref":"ghcr.io/ravileal/anideck-api:latest","remote_digest":"'"$REMOTE_DIGEST"'","version":"1.2.3","tags":{"latest":"'"$REMOTE_DIGEST"'"},"published":true}'
@@ -597,15 +597,59 @@ expect_rc "artifact-unknown-service" 64
 expect_err_contains "artifact-unknown-service" "no artifact env mapping"
 expect_no_docker "artifact-unknown-service"
 
-# ---------- 18. local artifact dev opt-in (identity = local_image_id) ----------
+# ---------- 18. local artifact common opt-in (identity = local_image_id) ----------
 set_state "$IMG_BEFORE" "$IMG_AFTER"
 set_ref_map "anideck-api:local" "$IMG_AFTER"
 ART_LOCAL='{"kind":"image","ref":"anideck-api:local","local_image_id":"'"$IMG_AFTER"'","version":"","commit":"","published":false,"tags":[],"remote_digest":"","status":"found"}'
 run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="anideck" \
-  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_LOCAL" DEPLOY_ARTIFACT_ALLOW_LOCAL=1
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_LOCAL"
 expect_rc "artifact-local-ok" 0
 expect_stdout "artifact-local-ok" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
 expect_err_contains "artifact-local-ok" "local_id=$IMG_AFTER"
+
+# local artifact injected by DEPLOY_ARTIFACT_ENV without the explicit flag is refused
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="anideck" \
+  DEPLOY_ARTIFACT_ENV="ANIME_IMAGE" EVENT_HUB_ARTIFACT="$ART_LOCAL"
+expect_rc "artifact-local-needs-optin" 64
+expect_no_docker "artifact-local-needs-optin"
+expect_err_contains "artifact-local-needs-optin" "DEPLOY_USE_ARTIFACT=1"
+
+# local artifact still honors the legacy ALLOW_LOCAL opt-in
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="anideck" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_LOCAL" DEPLOY_ARTIFACT_ALLOW_LOCAL=1
+expect_rc "artifact-local-allow-local" 0
+
+# unpublished remote capture: pins repo@remote_digest and verifies RepoDigests
+set_state "$IMG_BEFORE" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST"
+printf '%s\n' "$ANIDEK_REPO@$REMOTE_DIGEST" >"$STATE/repo-digests-$IMG_AFTER"
+printf '%s\n' "$ANIDEK_REPO@$PREV_DIGEST" >"$STATE/repo-digests-$IMG_BEFORE"
+set_ref_map "$ANIDEK_REPO@$REMOTE_DIGEST" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST" "$IMG_BEFORE"
+ART_CAPTURE_REMOTE='{"kind":"image","ref":"ghcr.io/ravileal/anideck-api:latest","digest":"'"$REMOTE_DIGEST"'","remote_digest":"'"$REMOTE_DIGEST"'","local_image_id":"","version":"","commit":"","published":false,"tags":[],"status":"found"}'
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="anideck" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_CAPTURE_REMOTE"
+expect_rc "artifact-remote-capture" 0
+expect_stdout "artifact-remote-capture" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+expect_err_contains "artifact-remote-capture" "ANIME_IMAGE=$ANIDEK_REPO@$REMOTE_DIGEST"
+if [ "$(sed -n '1p' "$STATE/up-refs.log")" = "$ANIDEK_REPO@$REMOTE_DIGEST" ]; then
+  ok "artifact-remote-capture: mutable capture tag was pinned to repo@digest"
+else
+  fail "artifact-remote-capture: up ref '$(sed -n '1p' "$STATE/up-refs.log")'"
+fi
+
+# promote/smoke artifact wraps image_artifact: deploy unwraps it
+set_state "$IMG_BEFORE" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST"
+printf '%s\n' "$ANIDEK_REPO@$REMOTE_DIGEST" >"$STATE/repo-digests-$IMG_AFTER"
+printf '%s\n' "$ANIDEK_REPO@$PREV_DIGEST" >"$STATE/repo-digests-$IMG_BEFORE"
+set_ref_map "$ANIDEK_REPO@$REMOTE_DIGEST" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST" "$IMG_BEFORE"
+ART_PROMOTE=$(jq -nc --argjson img "$ART_PUB" --arg d "$REMOTE_DIGEST" \
+  '{kind:"promote",stage:"promote",passed:true,result:"promoted",digest:$d,image_artifact:$img}')
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="anideck" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_PROMOTE"
+expect_rc "artifact-promote-unwrap" 0
+expect_stdout "artifact-promote-unwrap" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+expect_err_contains "artifact-promote-unwrap" "ANIME_IMAGE=$ANIDEK_REPO@$REMOTE_DIGEST"
 
 # ---------- 19. negative: divergent digest despite healthy 200 -> rollback -> exit 20 ----------
 set_state "$IMG_BEFORE" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST"

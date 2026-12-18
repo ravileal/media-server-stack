@@ -72,7 +72,7 @@ Variaveis opcionais de cada command:
 | `transmission-remove` | `ANIME_INPLACE` (`0`; `1` mantem o dado no `remove` — o payload e' o arquivo da biblioteca), `TRANSMISSION_REMOVE_CURL_TIMEOUT` (20 s por chamada; o script inteiro roda sob `timeout 100`) |
 | `anime-download-progress` | `ANIME_DOWNLOAD_PROGRESS_TOPIC` (`download.progress`), `ANIME_DOWNLOAD_LABEL` (`anime-tracker`), `ANIME_DOWNLOAD_DIR` (`/downloads/anime`), `ANIME_API_URL` (vazio = sem o criterio de hash da fila), `ANIME_DOWNLOAD_CURL_TIMEOUT` (10 s; o script inteiro roda sob `timeout 25`) |
 | `torrent-health` | `TORRENT_HEALTH_MIN_AGE` (120 s), `TORRENT_HEALTH_IDLE_SECONDS` (600 s), `TORRENT_HEALTH_MAX_HASHES` (100), `TORRENT_HEALTH_CURL_TIMEOUT` (10 s por chamada; o script inteiro roda sob `timeout 20`) |
-| `deploy` | `DEPLOY_PROJECT` (obrigatoria), `DEPLOY_SERVICE` (obrigatoria), `DEPLOY_STACK_DIR` (obrigatoria: caminho do stack NO HOST, usado no `--project-directory` para resolver binds relativos e no `--env-file`), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (`/stack/docker-compose.yml`; lista `:`-separada dos `-f` do compose, na ordem do setup), `DEPLOY_REGISTRY`/`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (opcionais: login efêmero no registry antes do `pull`; vazio = registry público), `INGRESS_TRACKER_ALIAS` (opcional: alias reconectado à rede ingress depois do `up`, em stacks secundárias; vazio = não mexe), `INGRESS_NETWORK` (`ingress`: rede onde o alias é reconectado), `DEPLOY_PRUNE_OLD_IMAGES` (`1`: após deploy bem-sucedido remove as imagens antigas do repositório do serviço além das retidas; `0` desliga), `DEPLOY_KEEP_PREVIOUS_IMAGES` (`1`: quantas imagens anteriores manter além da atual, para rollback manual), `DEPLOY_USE_ARTIFACT` (`1`: aplica `EVENT_HUB_ARTIFACT` mapeando por serviço `anideck`→`ANIME_IMAGE`, `player`→`PLAYER_IMAGE`+`PLAYER_VERSION`, `hub`→`HUB_IMAGE`; `DEPLOY_ARTIFACT_ENV` sobrescreve o mapa; artefato publicado exige `remote_digest`/ref imutável e o container é conferido por `RepoDigests`; `DEPLOY_ARTIFACT_ALLOW_LOCAL=1` só dev). `DEPLOY_HEALTH_REQUIRE` (`path=value,...` no JSON de health; HTTP 200 não basta) e `DEPLOY_HEALTH_EXPECT_VERSION`. Saídas nomeadas: `64` inválido/artefato recusado, `20` identidade divergente, `21` health vermelho, `22` rollback falho; prune só após verde |
+| `deploy` | `DEPLOY_PROJECT` (obrigatoria), `DEPLOY_SERVICE` (obrigatoria), `DEPLOY_STACK_DIR` (obrigatoria: caminho do stack NO HOST, usado no `--project-directory` para resolver binds relativos e no `--env-file`), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (`/stack/docker-compose.yml`; lista `:`-separada dos `-f` do compose, na ordem do setup), `DEPLOY_REGISTRY`/`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (opcionais: login efêmero no registry antes do `pull`; vazio = registry público), `INGRESS_TRACKER_ALIAS` (opcional: alias reconectado à rede ingress depois do `up`, em stacks secundárias; vazio = não mexe), `INGRESS_NETWORK` (`ingress`: rede onde o alias é reconectado), `DEPLOY_PRUNE_OLD_IMAGES` (`1`: após deploy bem-sucedido remove as imagens antigas do repositório do serviço além das retidas; `0` desliga), `DEPLOY_KEEP_PREVIOUS_IMAGES` (`1`: quantas imagens anteriores manter além da atual, para rollback manual), `DEPLOY_USE_ARTIFACT` (`1`: aplica `EVENT_HUB_ARTIFACT` mapeando por serviço `anideck`→`ANIME_IMAGE`, `player`→`PLAYER_IMAGE`+`PLAYER_VERSION`, `hub`→`HUB_IMAGE`; `DEPLOY_ARTIFACT_ENV` sobrescreve o mapa; artefato publicado exige `remote_digest`/ref imutável e o container é conferido por `RepoDigests`; artefato comum `published:false` é aceito com o opt-in `DEPLOY_USE_ARTIFACT=1`: local por `local_image_id`, remote capture por `remote_digest`/`repo@digest`; `DEPLOY_ARTIFACT_ALLOW_LOCAL=1` legado). Artefatos `promote`/`smoke` com `image_artifact` são desembrulhados. `DEPLOY_HEALTH_REQUIRE` (`path=value,...` no JSON de health; HTTP 200 não basta), `DEPLOY_HEALTH_EXPECT_VERSION` e `DEPLOY_HEALTH_VERSION_FROM_ARTIFACT=1`. Saídas nomeadas: `64` inválido/artefato recusado, `20` identidade divergente, `21` health vermelho, `22` rollback falho; prune só após verde |
 | `pipeline-capture` | `PIPELINE_IMAGE` (obrigatoria: `registry/owner/repo[:tag]`), `EVENT_HUB_EVENT_ID` (obrigatoria: id do `pipeline.requested`, vira `run_id`), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY` (default: primeiro segmento de `PIPELINE_IMAGE`), `DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (login opcional; o token só vai no stdin do `curl`) |
 | `pipeline-capture-multi` | `CAPTURE_PREFER` (`local`; `registry` prefere o registry), `EVENT_HUB_EVENT_ID` (obrigatoria), `PIPELINE_CAPTURE_REGISTRY_CMD`/`PIPELINE_CAPTURE_LOCAL_CMD` (default: os coletores ao lado do script) — se a fonte preferida falhar, usa a outra (`reason=fallback`) |
 | `pipeline-gates` | `PIPELINE_GATES_IMAGE` (`node:26-slim`), `PIPELINE_GATES_GIT_IMAGE` (`alpine/git:latest`), `PIPELINE_GATES_VOLUME` (`event-hub-gates-work`) |
@@ -105,15 +105,16 @@ foi feita, sai 0 com uma line explicando.
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 | `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
 | `deploy` | `pipeline.deployable` (pipeline comum sob comando; sem rotina periodica) | faz `docker compose pull` da imagem publicada de **um** servico e `up -d --no-deps` so' dele; termina com `deploy: unchanged` ou `deploy: recreated <id>`. Env: `DEPLOY_PROJECT` e `DEPLOY_SERVICE` (obrigatorias), `DEPLOY_STACK_DIR` (obrigatoria: caminho do stack NO HOST, passado de `--project-directory` para resolver binds relativos e de `--env-file`), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (lista `:`-separada dos `-f` do compose, na ordem do setup; default `/stack/docker-compose.yml`), `DEPLOY_REGISTRY`/`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (opcionais: login efêmero antes do `pull`), `INGRESS_TRACKER_ALIAS` (opcional: alias reconectado à rede ingress depois do `up`, em stacks secundárias; vazio = não mexe), `INGRESS_NETWORK` (`ingress`) |
-| `pipeline-capture` | `pipeline.requested` (modo `remote` da pipeline comum `anideck`, sob comando) | resolve no registry o digest da imagem publicada e publica `pipeline.deployable` — **sem** o socket do Docker; termina com um JSON (`run_id`, `pipeline`, `image`, `registry`, `digest`). Env: `PIPELINE_IMAGE` (obrigatoria), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY*` (login opcional) |
-| `pipeline-capture-local` | manual (pipeline `anime-tracker`, modo `local`) | resolve uma imagem **ja' presente no daemon Docker local** (sem pull, sem login) e publica `pipeline.deployable`. Env: `DEPLOY_IMAGE` (ref exata, prioridade), `LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES` (lista alternativa), `PIPELINE_NAME` |
+| `pipeline-capture` | `pipeline.requested` (modo `remote` da pipeline comum `anideck`, sob comando) | resolve no registry o digest da imagem e publica `pipeline.deployable` — **sem** o socket do Docker; emite o artefato canonico com `published:false`, `remote_digest`/`digest` e campos de release vazios (`local_image_id`, `version`, `commit`, `source_ref`, `channel`, `tags:[]`). Env: `PIPELINE_IMAGE` (obrigatoria), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY*` (login opcional) |
+| `pipeline-capture-local` | manual (pipeline `anime-tracker`, modo `local`) | resolve uma imagem **ja' presente no daemon Docker local** (sem pull, sem login) e publica `pipeline.deployable` com `published:false` e `local_image_id` = id local (tambem em `digest`). Env: `DEPLOY_IMAGE` (ref exata, prioridade), `LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES` (lista alternativa), `PIPELINE_NAME` |
 | `pipeline-capture-multi` | — (sem pipeline atribuida; substituido pelos modos `remote`/`local` da pipeline `anideck`) | roda os dois coletores (GHCR + daemon local), valida o JSON de cada um e publica `pipeline.deployable` com a imagem escolhida; `CAPTURE_PREFER=local\|registry` (default `local`) define a preferida e, se ela falhar, usa a outra (`reason=fallback`). Env: união de `PIPELINE_IMAGE`, `PIPELINE_NAME`, `DEPLOY_REGISTRY*`, `DEPLOY_IMAGE`/`LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES`, `CAPTURE_PREFER`, `PIPELINE_REGISTRY_URL`/`PIPELINE_CURL`/`PIPELINE_DOCKER`, `PIPELINE_CAPTURE_REGISTRY_CMD`/`PIPELINE_CAPTURE_LOCAL_CMD` |
 | `pipeline-source-github` | modo `gated` da pipeline `anime-tracker` (stage `checkout`; ref pelo `SOURCE_REF` ou pelo `input.ref` do run) | resolve um commit no GitHub (`git ls-remote`) e, com `SOURCE_CHECKOUT=1`, clona em temp; publica `pipeline.deployable` como artefato `source`. Env: `REPO_URL`/`SOURCE_URL`, `SOURCE_REF`, `SOURCE_CHECKOUT`, `GITHUB_TOKEN`, `PIPELINE_NAME` |
 | `pipeline-gates` | modo `gated` (stage `gates`, apos `checkout`) | clona a fonte num volume Docker compartilhado e roda `node scripts/gate.sh` (a mesma lane do CI) num container node; publica o artefato `source` recebido. Env: `PIPELINE_GATES_IMAGE` (`node:26-slim`), `PIPELINE_GATES_GIT_IMAGE` (`alpine/git:latest`), `PIPELINE_GATES_VOLUME` (`event-hub-gates-work`), `GITHUB_TOKEN` |
 | `pipeline-build` | modo `gated` (stage `build`, apos `gates`) | consome o artefato `source`, roda `docker build` com `BUILD_CONTEXT`/`BUILD_DOCKERFILE`/`BUILD_TAG` e publica o artefato `image` em `pipeline.deployable`. Env: `BUILD_CONTEXT`, `BUILD_DOCKERFILE`, `BUILD_TAG`, `PIPELINE_NAME` |
 | `pipeline-package-build` | stage `build` da pipeline de release de pacotes | checkout de uma tag/commit pinado do `nervature` em temp, aplica a versao na copia temporaria, roda `cargo build --release --locked`, gera tarball + `SHA256SUMS-linux-x86_64.txt`, os 4 pacotes via `nfpm` (`VERSION=<versao>`) e smoke local de instalacao em container limpo; escreve `packages.json` em `PIPELINE_PACKAGE_DIR`. Env: `PIPELINE_RELEASE_VERSION`, `PIPELINE_RELEASE_CHANNEL` (`stable\|prerelease`), `PIPELINE_PACKAGE_DIR`, `PIPELINE_RELEASE_REF`/`PIPELINE_RELEASE_COMMIT` (pin), `PIPELINE_PACKAGE_REPO_URL`, `GITHUB_TOKEN` (opcional no clone, so via `GIT_CONFIG_*`), `PIPELINE_NFPM`/`PIPELINE_CARGO`/`PIPELINE_PACKAGE_DOCKER` |
 | `pipeline-package-publish` | stage `publish` da pipeline de release de pacotes | monta o tree `apt/`/`rpm/`/`apk/`/`pacman/` + `index.html`, exige SHA256 dos 4 artefatos + indices e validacao local; registra o commit anterior do `gh-pages` como backup, faz commit normal e `git push` com `GITHUB_TOKEN` via env `GIT_CONFIG_*` (header escopado ao host, nunca URL/argv/log), smoke pos-push pela URL (download + SHA256 + instalacao) e rollback `--force-with-lease` ao commit anterior em falha. `prerelease` so publica subtree versionado sem tocar o estavel; `stable` empurra artefatos, roda smoke e so entao promove os indices estaveis num commit separado. Env: `PIPELINE_PACKAGE_DIR`, `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH`, `PIPELINE_PACKAGE_URL_BASE`, `PIPELINE_CURL`/`PIPELINE_PACKAGE_DOCKER` e overrides de ferramentas |
-| `pipeline-package-prune` | stage `prune` pos-verde (F2.4) | mantem so a versao publicada mais recente (default: ultimo estavel; `PIPELINE_RELEASE_VERSION` explicito; `PIPELINE_PACKAGE_KEEP_PREVIOUS=1` guarda o anterior a pedido do operador), remove artefatos antigos dos 4 formatos e diretorios de pre-release, bloqueia se versao removida aparecer em referencia em uso (`PIPELINE_PACKAGE_REFERENCES_FILE`/`PIPELINE_PACKAGE_REFERENCE_FILES`/`PIPELINE_PACKAGE_REFERENCES_CMD`), regenera indices/SHA256SUMS e faz commit/push normal listando removidos. Env: `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH` |
+| `pipeline-package-prune` | stage `prune` pos-verde (F2.4) | mantem so a versao publicada mais recente (default: ultimo estavel; `PIPELINE_RELEASE_VERSION` explicito; `PIPELINE_PACKAGE_KEEP_PREVIOUS=1` guarda o anterior a pedido do operador), remove artefatos antigos dos 4 formatos e diretorios de pre-release, exige ao menos uma fonte de referencia nao vazia (fail closed como prune de imagens; `PIPELINE_PACKAGE_REFERENCES_FILE`/`PIPELINE_PACKAGE_REFERENCE_FILES`/`PIPELINE_PACKAGE_REFERENCES_CMD`) e bloqueia se versao removida aparecer em referencia em uso, regenera indices/SHA256SUMS e faz commit/push normal listando removidos. Env: `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH` |
+| `pipeline-hub-manifest-compat` | stage `compat` da release do hub (F1.6; sob comando/release) | roda a matriz fixa `{hub prod, latest, candidato} x {manifest develop, prod}` (6 celulas) com cada hub pinado por digest: pull + create + `docker cp` do events.json renderizado + start e prova `/health`/`/ready`/`/status`; devolve o artefato de entrada (smoke) com `compat.matrix`/`passed`/`promotion_blocked`; `latest x develop` vermelho marca `blocking_cell=latestxdevelop` e bloqueia `promote`. Env: `HUB_COMPAT_PROD_REF`/`HUB_COMPAT_LATEST_REF`, `HUB_COMPAT_PROD_MANIFEST_DIR`/`HUB_COMPAT_MANIFEST_DEVELOP_DIR` (ou clone develop), `PIPELINE_IMAGE_REPO`, `PIPELINE_DOCKER`/`PIPELINE_CURL`, `HUB_COMPAT_WAIT_SECS`. Sem activity/cron/actions; manifest prod e' copia/fixture read-only (`/stack` nunca /opt/stacks) |
 
 O command `deploy` e' o unico que precisa do Docker: o hub monta o socket (rw) e o directory do
 stack (ro, em `/stack`) **so'** no container descartavel do subscriber que declara `docker: true`.
@@ -432,11 +433,21 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
 - Imagens: `build` (`pipeline-build` local) → `publish` (`pipeline-publish-image`: tags imutaveis
   `vX.Y.Z`, nunca `latest`) → `smoke` (`pipeline-smoke-image`: tag exata/digest em daemon limpo)
   → `promote` (`pipeline-promote-image`: somente `stable`, move `latest` apos smoke verde;
-  `prerelease` nunca move `latest`) → `deploy`/self-deploy → `prune`
-  (`pipeline-prune-images`). Sem activity periodica de publish/promote/prune.
-- Pacotes: `build` (`pipeline-package-build`) → `publish`
+  `prerelease` nunca move `latest`) → `deploy` (`deploy` com `DEPLOY_USE_ARTIFACT=1`, artefato
+  remoto/digest do promote, health/verify e rollback do `deploy.sh`; `anideck-release` e
+  `liveplay-release`; no hub o self-deploy e' `hub-deploy`) → `prune` (`pipeline-prune-images`).
+  Sem activity periodica de publish/promote/prune.
+- Smoke: o `executor/Dockerfile` traz `ffmpeg`/`ffprobe` estaticos (multi-stage
+  `mwader/static-ffmpeg`) para o smoke do liveplay; `FFMPEG_BIN`/`FFPROBE_BIN` vindos do `.env`
+  do host que nao existam no executor caem para o `ffmpeg`/`ffprobe` do PATH, e
+  `PIPELINE_SMOKE_FFMPEG`/`PIPELINE_SMOKE_FFPROBE`/`PIPELINE_SMOKE_RUN_ARGS` sao repassados por
+  `docker-compose.hub.yml`. Para `anideck`, o smoke sobe por padrao um sidecar de hub fake a partir
+  da propria imagem puxada (node HTTP `/health` 200 em `127.0.0.1:8095`, mesma netns) — sem
+  relaxar `status/db/hub=ok`; `PIPELINE_SMOKE_RUN_ARGS` com `HUB_URL=...` desliga o sidecar.
+- Pacotes: `checkout` (`pipeline-source-github` pinado) → `gates` (`pipeline-cargo-gates`:
+  `cargo test`) → `build` (`pipeline-package-build`) → `publish`
   (`pipeline-package-publish`, smoke pos-push e rollback; `prerelease` nao altera estavel) →
-  `prune` (`pipeline-package-prune`).
+  `prune` (`pipeline-package-prune`, fail-closed sem referencias nao vazias).
 - Os inputs de release (`PIPELINE_RELEASE_VERSION/CHANNEL/COMMIT/REF`) sao declarados
   como `inputs` das pipelines; o motor entrega o run input aninhado (`input.inputs`) como
   `EVENT_HUB_INPUT_<NOME>` (o mesmo `stage_env` do hub). Os scripts das etapas leem esse
@@ -458,12 +469,30 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
 - Tokens (`GITHUB_TOKEN`, `GHCR_TOKEN`/`PIPELINE_PUBLISH_TOKEN`) chegam somente por ambiente do
   hub/stage (`docker-compose.hub.yml`), nunca no repo/argv/URL/log.
 - Self-deploy do hub: a pipeline `nervature-release` chama `hub-deploy` (script real
-  `hub-deploy.sh`) nas fases `hub-gate` → `hub-snapshot` → `hub-apply` (sem `pipeline-restart-hub.sh`
-  em producao). O script aceita invocacao do pipeline sem argv: fase por `HUB_DEPLOY_PHASE` ou
-  derivada de `EVENT_HUB_STAGE` (`hub-gate`→`gate`, `hub-snapshot`→`snapshot`,
-  `hub-apply`→`apply`), instancia por `HUB_DEPLOY_INSTANCE` (default `anime2` no hub),
-  `HUB_DEPLOY_EXPECT_IMAGE` derivado do `image_artifact.ref` (`repo@digest`) quando ausente;
-  com `HUB_DEPLOY_SKIP_PRERELEASE=1` e canal prerelease a fase sai 0 sem tocar em nada.
+  `hub-deploy.sh`) nas fases `hub-gate` → `hub-snapshot` → `hub-apply` (sem `pipeline-restart-hub.sh` em producao). O script aceita
+  invocacao do pipeline sem argv: fase por `HUB_DEPLOY_PHASE` ou derivada de `EVENT_HUB_STAGE`
+  (`hub-gate`→`gate`, `hub-snapshot`→`snapshot`, `hub-apply`→`apply`), instancia por
+  `HUB_DEPLOY_INSTANCE` (default `anime2` no hub), `HUB_DEPLOY_EXPECT_IMAGE` derivado do
+  `image_artifact.ref` (`repo@digest`) quando ausente e `HUB_DEPLOY_EXPECT_VERSION` derivado do
+  input de release (`EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION`/`PIPELINE_RELEASE_VERSION`) ou do
+  `.image_artifact.version`/`.version` quando ausente (o alias legado
+  `HUB_DEPLOY_EXPECTED_VERSION` continua aceito pelo script, mas events/compose usam so
+  `HUB_DEPLOY_EXPECT_VERSION`); com `HUB_DEPLOY_SKIP_PRERELEASE=1` e canal prerelease a fase
+  sai 0 sem tocar em nada.
+- Sync `media-stack`: `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` de `EXPECT_IMAGE`/
+  `HUB_DEPLOY_EXPECT_IMAGE` ou do `HUB_IMAGE` em `<STACK_DIR>/.env`, valida com `ref-guard.sh`
+  (digest ou tag exata; `:local`/`:latest` recusados) e deriva `HUB_EXPECT_VERSION` da tag exata
+  antes de chamar `pipeline-restart-hub.sh`; sem ref imutavel falha fechado (64) sem restart.
+  `EXPECT_IMAGE`/`HUB_EXPECT_VERSION` chegam pelo `scripts/events.json` e pelo compose.
+- Compatibilidade hub × manifesto (F1.6): a release `nervature-release` roda o estagio `compat`
+  (`pipeline-hub-manifest-compat.sh`) depois do `smoke` e antes do `promote`, com a matriz fixa
+  `{hub prod, latest, candidato} x {media-stack manifest develop, prod}` (6 celulas, cada hub
+  pinado por digest). O resultado viaja no proprio artefato smoke em `.compat`; `promote` recusa
+  matriz vermelha (em especial `latest x develop`, `promotion_blocked=true`) e exige a evidencia
+  com `PIPELINE_REQUIRE_COMPAT=1`. Dono = pipeline de release do hub; gatilho = release
+  explicita ou `nrv pipeline run`/comando do operador; **nenhuma activity/cron/rotina automatica**
+  e nenhuma dependencia de GitHub Actions. Manifest prod e' lido por copia/fixture read-only
+  (`HUB_COMPAT_PROD_MANIFEST_DIR` ou copia de `/stack`); `/opt/stacks` nunca e' escrito.
 - `nerv.json` continua dono apenas do `setup-apply`; as pipelines de release moram so em
   `scripts/events.json` (sem duplicacao).
 
@@ -545,21 +574,25 @@ contrato com `git` real em repo bare local (sem rede) e ferramentas de indice fa
 publicar de verdade:
 
 ```sh
-bash executor/tests/pipeline-package-build.test.sh    # 59/59
+bash executor/tests/pipeline-package-build.test.sh    # 61/61
 bash executor/tests/pipeline-package-publish.test.sh  # 58/58
-bash executor/tests/pipeline-package-prune.test.sh    # 40/40
+bash executor/tests/pipeline-package-prune.test.sh    # 54/54
+bash executor/tests/pipeline-hub-manifest-compat.test.sh # 20/20
+bash executor/tests/pipeline-release-runtime.test.sh  # 54/54
 ```
 
 Contrato local deles: `pipeline-package-build` consome o `nervature` pinado e gera os 4
 pacotes + tarball/SHA; `pipeline-package-publish` so empurra para `gh-pages` via HTTPS com
 `GITHUB_TOKEN` (nunca em URL/argv/log), valida SHA256 e faz smoke/rollback; `prune` so roda
 apos verde e bloqueia versao ainda referenciada. O executor ja traz as ferramentas reais
-`cargo`, `nfpm`, `dpkg-scanpackages`, `gzip`, `createrepo_c`, `apk`, `repo-add`, `git`, `jq` e
-Docker para o smoke em container limpo (ou sobrescrever via `PIPELINE_NFPM`,
+`cargo`, `nfpm`, `dpkg-scanpackages`, `gzip`, `createrepo_c`, `apk`, `repo-add`, `ffmpeg`/`ffprobe`
+estaticos, `git`, `jq` e Docker para o smoke em container limpo (ou sobrescrever via `PIPELINE_NFPM`,
 `PIPELINE_CARGO`, `PIPELINE_DPKG_SCANPACKAGES`, `PIPELINE_CREATEREPO`, `PIPELINE_APK`,
-`PIPELINE_REPO_ADD`, `PIPELINE_PACKAGE_DOCKER`). O self-deploy do hub usa
-`hub-deploy.sh gate -> snapshot -> apply` via `pipeline-restart-hub.sh`; o modo
-`PIPELINE_RESTART_LEGACY=1` fica apenas para contexto local/teste. O `pipeline-sync-stack.sh`
+`PIPELINE_REPO_ADD`, `PIPELINE_PACKAGE_DOCKER`). O self-deploy do hub na release usa
+`hub-deploy` em 3 fases (`hub-gate -> hub-snapshot -> hub-apply`, script `hub-deploy.sh`);
+`pipeline-restart-hub.sh` delega a esse mesmo caminho no modo producao e o modo
+`PIPELINE_RESTART_LEGACY=1` fica apenas para contexto local/teste. No sync, o
+`pipeline-sync-stack.sh` deriva/valida `EXPECT_IMAGE`/`HUB_EXPECT_VERSION` antes do restart. O `pipeline-sync-stack.sh`
 sincroniza scripts/pacote, `Dockerfile`/`runner.py` e compose do hub sem tocar a tag fixada
 `hub-executor:trace-95538a3` (e recusa `PIPELINE_EXECUTOR_IMAGE` apontando para ela).
 

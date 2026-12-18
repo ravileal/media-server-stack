@@ -849,7 +849,7 @@ export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 # command `jellyfin-refresh` (sem JELLYFIN_API_KEY) — delivery impossivel, 4 retries por evento.
 
 # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default
-# anideck,media-stack,event-hub). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
+# anideck,media-stack,event-hub + as releases explicitas). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
 # .env sempre expande a variavel: com HUB=0 e ela unset, `set -u` derrubava o setup em "unbound
 # variable" antes de qualquer config ser gravada. Preserva a flag do .env anterior, como
 # ANIME/DEPLOY_AUTO.
@@ -858,7 +858,7 @@ if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
 fi
 # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o nome
 # do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
-PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub}"
+PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
 export PIPELINE_FLAVORS
 
 if [ "$HUB" = "1" ]; then

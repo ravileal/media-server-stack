@@ -188,9 +188,27 @@ for slug in ("anideck-release", "liveplay-release", "nervature-release"):
               for s in p.get("stages") or []
               for i in p.get("inputs") or []))
 pkgs = pipes.get("nervature-packages-release", {})
-check("nervature-packages-release uses real package scripts",
+check("nervature-packages-release uses checkout+gates before package scripts",
       [s.get("command") for s in pkgs.get("stages") or []] == [
+          "pipeline-source-github", "pipeline-cargo-gates",
           "pipeline-package-build", "pipeline-package-publish", "pipeline-package-prune"])
+for slug in ("anideck-release", "liveplay-release"):
+    rel = pipes.get(slug, {})
+    by_name = {s.get("name"): s for s in rel.get("stages") or []}
+    check(f"{slug} has deploy stage consuming remote artifact after promote",
+          by_name.get("deploy", {}).get("command") == "deploy"
+          and by_name.get("deploy", {}).get("depends_on") == ["promote"]
+          and by_name.get("prune", {}).get("depends_on") == ["deploy"])
+hub_rel = pipes.get("nervature-release", {})
+hub_by_name = {s.get("name"): s for s in hub_rel.get("stages") or []}
+check("nervature-release has compat stage before promote",
+      hub_by_name.get("compat", {}).get("command") == "pipeline-hub-manifest-compat"
+      and hub_by_name.get("promote", {}).get("depends_on") == ["compat"])
+check("nervature-release hub stages use HUB_DEPLOY_EXPECT_VERSION (not EXPECTED)",
+      all("HUB_DEPLOY_EXPECT_VERSION" in (s.get("env") or [])
+          and "HUB_DEPLOY_EXPECTED_VERSION" not in (s.get("env") or [])
+          for s in hub_rel.get("stages") or [] if s.get("command") == "hub-deploy")
+      and "HUB_DEPLOY_EXPECTED_VERSION" not in events_text)
 hub_rel = pipes.get("nervature-release", {})
 hub_cmds = [s.get("command") for s in hub_rel.get("stages") or []]
 check("nervature-release self-deploys via hub-deploy.sh (3 phases, no pipeline-restart-hub)",
@@ -208,7 +226,9 @@ check("release pipelines declare no dead when condition on nested inputs",
           for st in (pipes.get(slug) or {}).get("stages") or []))
 check("package release stages share data_dir and PIPELINE_PACKAGE_DIR=/data",
       all(st.get("data_dir") == "/var/lib/nervature/release-packages"
-          for st in (pipes.get("nervature-packages-release") or {}).get("stages") or [])
+          for st in (pipes.get("nervature-packages-release") or {}).get("stages") or []
+          if st.get("command") in ("pipeline-package-build", "pipeline-package-publish",
+                                   "pipeline-package-prune"))
       and ((pipes.get("nervature-packages-release") or {}).get("environments") or {})
           .get("release", {}).get("PIPELINE_PACKAGE_DIR") == "/data")
 check("nerv.json keeps only setup-apply (no duplicated release pipelines)",
@@ -227,6 +247,31 @@ readme = read("README.md")
 for needle in ("Pins de produção", "digest", "hub-deploy.sh", "translator:local",
                "ffmpeg-tools:local", "hub-executor:local"):
     check(f"README.md documents {needle}", needle in readme)
+
+# ---------- integracao F1.6 / smoke / sync / prune (spec 44) ----------
+sync_env = next(s for s in pipes["media-stack"]["stages"] if s["name"] == "sync").get("env") or []
+check("media-stack sync stage receives EXPECT_IMAGE/HUB_EXPECT_VERSION",
+      "EXPECT_IMAGE" in sync_env and "HUB_EXPECT_VERSION" in sync_env)
+check("compose forwards EXPECT_IMAGE/HUB_EXPECT_VERSION to hub",
+      "EXPECT_IMAGE=${EXPECT_IMAGE:-}" in hub and "HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}" in hub)
+check("compose forwards PIPELINE_SMOKE_FFMPEG/FFPROBE/RUN_ARGS",
+      all(f"- {v}=${{{v}:-}}" in hub for v in (
+          "PIPELINE_SMOKE_FFMPEG", "PIPELINE_SMOKE_FFPROBE", "PIPELINE_SMOKE_RUN_ARGS")))
+check("compose forwards PIPELINE_PACKAGE_REFERENCE* sources",
+      all(f"- {v}=${{{v}:-}}" in hub for v in (
+          "PIPELINE_PACKAGE_REFERENCES_FILE", "PIPELINE_PACKAGE_REFERENCE_FILES",
+          "PIPELINE_PACKAGE_REFERENCES_CMD")))
+check("compose uses HUB_DEPLOY_EXPECT_VERSION (no EXPECTED alias)",
+      "- HUB_DEPLOY_EXPECT_VERSION=${HUB_DEPLOY_EXPECT_VERSION:-}" in hub
+      and "- HUB_DEPLOY_EXPECTED_VERSION=" not in hub)
+check("compose forwards compatibility matrix env",
+      all(f"- {v}=${{{v}:-}}" in hub for v in (
+          "HUB_COMPAT_PROD_REF", "HUB_COMPAT_LATEST_REF",
+          "HUB_COMPAT_MANIFEST_DEVELOP_DIR", "HUB_COMPAT_MANIFEST_PROD_DIR")))
+check("hub executor Dockerfile provides static ffmpeg/ffprobe",
+      "FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg" in read("executor/Dockerfile")
+      and "COPY --from=ffmpeg /ffmpeg" in read("executor/Dockerfile")
+      and "COPY --from=ffmpeg /ffprobe" in read("executor/Dockerfile"))
 
 print(f"CHECKS={checks} FAILS={fails}")
 sys.exit(1 if fails else 0)

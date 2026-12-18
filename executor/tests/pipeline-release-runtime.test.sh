@@ -316,7 +316,7 @@ assert_stdout_json() { # <desc> <filter> [jq args...]
 INPUTS=$(jq -nc --arg v "$VERSION" --arg c "$COMMIT" --arg r "v1.2.3" \
   '{PIPELINE_RELEASE_VERSION:$v, PIPELINE_RELEASE_CHANNEL:"stable",
     PIPELINE_RELEASE_COMMIT:$c, PIPELINE_RELEASE_REF:$r}')
-for st in checkout gates build publish smoke promote prune; do
+for st in checkout gates build publish smoke promote deploy prune; do
   envtxt=$(motor_env "anideck-release" "$st" "" "$INPUTS")
   if printf '%s' "$envtxt" | grep -Eq "export EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION='?$VERSION'?$" \
      && printf '%s' "$envtxt" | grep -Eq "export EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL='?stable'?$" \
@@ -362,6 +362,41 @@ if printf '%s' "$HUB_ENVTXT" | grep -Fq "export EVENT_HUB_STAGE=hub-apply" \
   ok "hub-deploy stage env exposes stage/instance/skip flag and release channel input"
 else
   fail "hub-deploy stage env missing runtime contract"
+fi
+if ! grep -Fq "HUB_DEPLOY_EXPECTED_VERSION" "$EVENTS" \
+   && grep -Fq "HUB_DEPLOY_EXPECT_VERSION" "$EVENTS"; then
+  ok "events.json uses HUB_DEPLOY_EXPECT_VERSION (aligned with hub-deploy.sh)"
+else
+  fail "events.json still uses HUB_DEPLOY_EXPECTED_VERSION"
+fi
+if python3 - "$EVENTS" <<'PY'
+import json, sys
+d=json.load(open(sys.argv[1]))
+pipes={p["slug"]:p for p in d["deploy"]["pipelines"]}
+for slug in ("anideck-release","liveplay-release"):
+    by={s["name"]:s for s in pipes[slug]["stages"]}
+    assert by["deploy"]["command"]=="deploy", slug
+    assert by["deploy"]["depends_on"]==["promote"], slug
+    assert by["prune"]["depends_on"]==["deploy"], slug
+    assert pipes[slug]["environments"]["release"]["DEPLOY_USE_ARTIFACT"]=="1", slug
+hr={s["name"]:s for s in pipes["nervature-release"]["stages"]}
+assert hr["compat"]["command"]=="pipeline-hub-manifest-compat"
+assert hr["compat"]["depends_on"]==["smoke"]
+assert hr["promote"]["depends_on"]==["compat"]
+pk=[s["command"] for s in pipes["nervature-packages-release"]["stages"]]
+assert pk[:2]==["pipeline-source-github","pipeline-cargo-gates"], pk
+PY
+then
+  ok "release pipelines wire deploy/compat/gates stages per contract"
+else
+  fail "release pipeline stage wiring mismatch"
+fi
+COMPAT_ENVTXT=$(motor_env "nervature-release" "compat" "" "$INPUTS")
+if printf '%s' "$COMPAT_ENVTXT" | grep -Fq "export EVENT_HUB_STAGE=compat" \
+   && printf '%s' "$COMPAT_ENVTXT" | grep -Fq "MOTOR_SKIP=0"; then
+  ok "compat stage is runnable through the motor env (compat evidence before promote)"
+else
+  fail "compat stage not runnable through motor env"
 fi
 
 # ---------------- 1. checkout pinned to release ref/commit ----------------

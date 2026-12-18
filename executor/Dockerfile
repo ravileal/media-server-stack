@@ -30,17 +30,26 @@ RUN apk add --no-cache apk-tools-static
 
 FROM goreleaser/nfpm:v2.43.0 AS nfpm
 
+# Static ffmpeg/ffprobe for the liveplay release smoke (pipeline-smoke-image.sh
+# copies the binaries into the clean player container; a dynamic build would
+# miss its libs in python:3.12-slim). PIPELINE_SMOKE_FFMPEG/PIPELINE_SMOKE_FFPROBE
+# can still override them per run.
+FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg
+
 FROM python:3.12-slim
 
 COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=apk-tools /sbin/apk.static /usr/local/bin/apk
 COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm
+COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 
 # docker CLI + compose plugin: the `deploy` command drives the host daemon through the
 # socket the hub mounts for subscribers that declare `docker: true`. They have to be in the
 # SAME apt layer as the rest — a separate RUN would add a layer for no reason. The base is
 # Debian, so the package names are the Debian ones: `docker-cli` ships the client and
 # `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
+# Static ffmpeg/ffprobe come from the ffmpeg multi-stage above (liveplay smoke).
 # Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
 # (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts),
 # cargo for the pinned nervature binary build, plus gzip/tar used by the index

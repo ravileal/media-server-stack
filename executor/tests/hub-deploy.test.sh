@@ -207,7 +207,9 @@ run_hub() {
       EVENT_HUB_STAGE HUB_DEPLOY_PHASE HUB_DEPLOY_INSTANCE \
       HUB_DEPLOY_SKIP_PRERELEASE HUB_DEPLOY_DESIRED_VERSION \
       EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL PIPELINE_RELEASE_CHANNEL \
-      EVENT_HUB_ARTIFACT
+      EVENT_HUB_ARTIFACT HUB_DEPLOY_EXPECT_VERSION HUB_DEPLOY_EXPECTED_VERSION \
+      EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION PIPELINE_RELEASE_VERSION \
+      HUB_DEPLOY_PRECONDITIONED
     export FAKE_STATE="$STATE"
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -1083,6 +1085,85 @@ run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$
   --
 check_rc 0 "pipeline-apply-from-artifact"
 contains "$STATE/docker.log" "HUB_IMAGE=nervature:new@sha256:" "pipeline-apply-from-artifact: sibling pins artifact ref"
+
+# ---- expected version aligned with HUB_DEPLOY_EXPECT_VERSION / artifact ----
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/pipelinever"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+ARTV='{"kind":"promote","image_artifact":{"kind":"image","ref":"nervature:new@sha256:1111111111111111111111111111111111111111111111111111111111111111","published":true,"version":"2.0.0"}}'
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$ARTV" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 0 "pipeline-version-derived-from-artifact"
+contains "$STATE/curl.log" "/health" "pipeline-version-derived-from-artifact: /health checked"
+
+reset_fake
+printf '9.9.9\n' >"$STATE/ready-version"
+printf '9.9.9\n' >"$STATE/health-version"
+W="$STATE/cases/pipelineverbad"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$ARTV" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 12 "pipeline-version-mismatch-rollback"
+contains "$ERR" "ready body version mismatch" "pipeline-version-mismatch-rollback: mismatch named"
+
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/pipelineverinput"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+ARTI='{"kind":"promote","image_artifact":{"kind":"image","ref":"nervature:new@sha256:1111111111111111111111111111111111111111111111111111111111111111","published":true}}'
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$ARTI" \
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION=2.0.0 \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 0 "pipeline-version-derived-from-input"
+contains "$STATE/curl.log" "/health" "pipeline-version-derived-from-input: /health checked"
+
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/legacyver"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  HUB_DEPLOY_EXPECTED_VERSION="2.0.0" \
+  -- apply plex
+check_rc 0 "legacy-expected-version-alias"
+
+# ---- pipeline self-deploy phase sequence: gate -> snapshot -> apply ----
+reset_fake
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/pipelineseq"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub EVENT_HUB_STAGE=hub-gate HUB_DEPLOY_INSTANCE=plex \
+  FAKE_CONTAINER_DATA_DIR="$W/data" HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- >/dev/null
+check_rc 0 "self-deploy-seq: gate phase"
+run_hub EVENT_HUB_STAGE=hub-snapshot HUB_DEPLOY_INSTANCE=plex \
+  FAKE_CONTAINER_DATA_DIR="$W/data" HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- >/dev/null
+check_rc 0 "self-deploy-seq: snapshot phase"
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex HUB_DEPLOY_PRECONDITIONED=1 \
+  EVENT_HUB_ARTIFACT="$ARTV" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- >/dev/null
+check_rc 0 "self-deploy-seq: apply phase derived image/version"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:new@sha256:" "self-deploy-seq: artifact ref used"
+contains "$STATE/curl.log" "/health" "self-deploy-seq: derived version verified on /health"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

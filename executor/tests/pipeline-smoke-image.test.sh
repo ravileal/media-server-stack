@@ -69,6 +69,10 @@ case "${1:-}" in
       echo "fake docker: run failed" >&2
       exit 1
     fi
+    if [[ " $* " == *" --entrypoint node "* ]] && [ -e "$state/fail-sidecar" ]; then
+      echo "fake docker: sidecar run failed" >&2
+      exit 1
+    fi
     printf 'container-id-123\n'
     exit 0
     ;;
@@ -83,6 +87,10 @@ case "${1:-}" in
     exit 0
     ;;
   exec)
+    if [[ " $* " == *" pipeline-smoke-hub-"* ]]; then
+      if [ -e "$state/sidecar-unready" ]; then exit 1; fi
+      exit 0
+    fi
     cat "$state/ffmpeg-counts" 2>/dev/null || printf '1 0\n'
     exit 0
     ;;
@@ -210,7 +218,7 @@ OUT="$STATE/out"; ERR="$STATE/err"; ALL="$STATE/all-output.log"; RC=0
 run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-ffmpeg
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/curl-argv.log"; : >"$STATE/login-stdin"
   : >"$STATE/ffmpeg-argv.log"
-  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg"
+  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready"
   printf '1 0\n' >"$STATE/ffmpeg-counts"
   for a in "$@"; do
     case "$a" in
@@ -220,6 +228,8 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       fail-login) touch "$STATE/fail-login" ;;
       fail-cp) touch "$STATE/fail-cp" ;;
       fail-ffmpeg) touch "$STATE/fail-ffmpeg" ;;
+      fail-sidecar) touch "$STATE/fail-sidecar" ;;
+      sidecar-unready) touch "$STATE/sidecar-unready" ;;
     esac
   done
   set +e
@@ -238,6 +248,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       PIPELINE_SMOKE_HLS_POLL_INTERVAL PIPELINE_SMOKE_HLS_MIN_SEGMENTS \
       PIPELINE_SMOKE_HLS_PRESET PIPELINE_SMOKE_THROTTLE_WAIT_SECS \
       PIPELINE_SMOKE_STOP_WAIT_SECS FFMPEG_BIN FFPROBE_BIN \
+      PIPELINE_SMOKE_HUB_SIDECAR PIPELINE_SMOKE_HUB_WAIT_SECS \
       GHCR_TOKEN PIPELINE_DOCKER PIPELINE_CURL PIPELINE_NAME EVENT_HUB_EVENT_ID
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -256,7 +267,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -316,7 +327,45 @@ run_smoke EVENT_HUB_ARTIFACT="$ANIDECK_ART"
 expect_rc "anideck-ok" 0
 estic "anideck-ok: health/config/route passed" \
   '.passed==true and .profile=="anideck"
-   and ([.checks[] | select(.passed==true and (.name=="health" or .name=="config" or .name=="route"))] | length)==3'
+   and ([.checks[] | select(.passed==true and (.name=="health" or .name=="config" or .name=="route"))] | length)==3
+   and ([.checks[] | select(.passed==true and .name=="hub_sidecar")] | length)==1'
+if grep -Fq -- "--entrypoint node" "$STATE/docker-argv.log" &&
+   grep -Fq -- "--network container:pipeline-smoke-" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e HUB_URL=http://127.0.0.1:8095" "$STATE/docker-argv.log"; then
+  ok "anideck-ok: fake hub sidecar shares the app netns and HUB_URL points at loopback"
+else
+  fail "anideck-ok: sidecar/HUB_URL wiring missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Eq -- 'rm -f pipeline-smoke-hub-' "$STATE/docker-argv.log"; then
+  ok "anideck-ok: hub sidecar cleanup invoked"
+else
+  fail "anideck-ok: no hub sidecar cleanup"
+fi
+
+# AniDeck smoke refuses without a working hub sidecar (fail closed, health still strict)
+run_smoke EVENT_HUB_ARTIFACT="$ANIDECK_ART" fail-sidecar
+expect_rc "anideck-sidecar-start-fail" 1
+estic "anideck-sidecar-start-fail: named hub_sidecar failure, passed:false" \
+  '.passed==false and (.failures | index("hub_sidecar")) != null'
+expect_stderr_names "anideck-sidecar-start-fail" "hub_sidecar"
+
+run_smoke EVENT_HUB_ARTIFACT="$ANIDECK_ART" sidecar-unready PIPELINE_SMOKE_HUB_WAIT_SECS=0
+expect_rc "anideck-sidecar-unready" 1
+estic "anideck-sidecar-unready: named hub_sidecar failure" \
+  '.passed==false and (.failures | index("hub_sidecar")) != null'
+
+# explicit RUN_ARGS HUB_URL disables the sidecar (external hub path)
+reset_http
+set_http /health 200 '{"status":"ok","db":"ok","hub":"ok","version":"1.4.0"}'
+set_http /config 200 '{"version":"1.4.0"}'
+set_http /api/v1/series 200 '[]'
+run_smoke EVENT_HUB_ARTIFACT="$ANIDECK_ART" PIPELINE_SMOKE_RUN_ARGS="-e HUB_URL=http://hub:8095"
+expect_rc "anideck-external-hub-runargs" 0
+if grep -Fq -- "--entrypoint node" "$STATE/docker-argv.log"; then
+  fail "anideck-external-hub-runargs: sidecar started despite HUB_URL RUN_ARGS"
+else
+  ok "anideck-external-hub-runargs: sidecar skipped when HUB_URL supplied"
+fi
 
 reset_http
 set_http /health 200 '{"status":"ok","db":"down","hub":"ok","version":"1.4.0"}'
@@ -480,6 +529,14 @@ expect_rc "liveplay-lifecycle-status" 1
 estic "liveplay-lifecycle-status: DELETE non-204 is red lifecycle" \
   '.passed==false and (.failures | index("lifecycle")) != null'
 expect_stderr_names "liveplay-lifecycle-status" "returned HTTP 500"
+
+# FFMPEG_BIN pointing to a host-only path falls back to the executor PATH
+liveplay_http_ok
+PATH="$STATE/bin:$PATH" run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 \
+  FFMPEG_BIN="/nonexistent/opt/ffmpeg" FFPROBE_BIN="/nonexistent/opt/ffprobe"
+expect_rc "liveplay-ffmpeg-bin-fallback" 0
+estic "liveplay-ffmpeg-bin-fallback: PATH ffmpeg/ffprobe used when FFMPEG_BIN path is absent" \
+  '.passed==true and (.failures==[])'
 
 # real external ffmpeg fixture generation (when host ffmpeg exists)
 if REAL_FFMPEG=$(command -v ffmpeg 2>/dev/null) && REAL_FFPROBE=$(command -v ffprobe 2>/dev/null); then

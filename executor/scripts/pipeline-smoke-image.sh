@@ -43,6 +43,12 @@
 #                             of the mapped container port
 #   PIPELINE_SMOKE_RUN_ARGS   (optional) extra whitespace-separated argv for
 #                             docker run (e.g. -e HUB_URL=...)
+#   PIPELINE_SMOKE_HUB_SIDECAR (default 1 for anideck when RUN_ARGS has no
+#                             HUB_URL): start a fake hub sidecar from the same
+#                             pulled image (node HTTP /health 200) sharing the
+#                             container network namespace, so /health can prove
+#                             db=ok+hub=ok without a real hub or a local daemon.
+#   PIPELINE_SMOKE_HUB_WAIT_SECS (default 15) sidecar /health readiness window
 #   PIPELINE_SMOKE_WAIT_SECS  (default 30) readiness window
 #   PIPELINE_SMOKE_POLL_INTERVAL (default 1)
 #   PIPELINE_SMOKE_HTTP_TIMEOUT (default 5)
@@ -259,9 +265,13 @@ TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-smoke.XXXXXX")
 CHECKS_FILE="$TMP_DIR/checks.jsonl"
 : >"$CHECKS_FILE"
 CONTAINER_NAME=""
+HUB_SIDECAR_NAME=""
 cleanup() {
   local rc=$?
   trap - EXIT
+  if [ -n "$HUB_SIDECAR_NAME" ]; then
+    "$DOCKER" rm -f "$HUB_SIDECAR_NAME" >/dev/null 2>&1 || true
+  fi
   if [ -n "$CONTAINER_NAME" ]; then
     "$DOCKER" rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
@@ -375,25 +385,42 @@ if [ "$PROFILE" = "liveplay" ]; then
       command -v "$candidate" 2>/dev/null || true
     fi
   }
-  FFMPEG_INPUT="${PIPELINE_SMOKE_FFMPEG:-${FFMPEG_BIN:-ffmpeg}}"
-  FFMPEG_RESOLVED=$(resolve_tool "$FFMPEG_INPUT" || true)
+  # Explicit PIPELINE_SMOKE_FFMPEG is authoritative (a missing explicit path
+  # stays fail-closed). FFMPEG_BIN comes from the stack .env and may point to a
+  # host-only path (e.g. /opt/ffmpeg/ffmpeg): if it is not executable in this
+  # executor, fall back to the ffmpeg installed in the executor PATH.
+  FFMPEG_RESOLVED=""
+  if [ -n "${PIPELINE_SMOKE_FFMPEG:-}" ]; then
+    FFMPEG_RESOLVED=$(resolve_tool "$PIPELINE_SMOKE_FFMPEG" || true)
+  else
+    if [ -n "${FFMPEG_BIN:-}" ]; then
+      FFMPEG_RESOLVED=$(resolve_tool "$FFMPEG_BIN" || true)
+    fi
+    [ -n "$FFMPEG_RESOLVED" ] || FFMPEG_RESOLVED=$(resolve_tool ffmpeg || true)
+  fi
   if [ -z "$FFMPEG_RESOLVED" ]; then
-    smoke_fail "liveplay_fixture" "external ffmpeg not found or not executable ($FFMPEG_INPUT)"
+    smoke_fail "liveplay_fixture" "external ffmpeg not found or not executable (${PIPELINE_SMOKE_FFMPEG:-${FFMPEG_BIN:-ffmpeg}})"
   fi
-  FFPROBE_INPUT="${PIPELINE_SMOKE_FFPROBE:-${FFPROBE_BIN:-}}"
-  if [ -z "$FFPROBE_INPUT" ]; then
-    case "$FFMPEG_RESOLVED" in
-      */ffmpeg)
-        if [ -x "${FFMPEG_RESOLVED%/*}/ffprobe" ]; then
-          FFPROBE_INPUT="${FFMPEG_RESOLVED%/*}/ffprobe"
-        fi
-        ;;
-    esac
+  FFPROBE_RESOLVED=""
+  if [ -n "${PIPELINE_SMOKE_FFPROBE:-}" ]; then
+    FFPROBE_RESOLVED=$(resolve_tool "$PIPELINE_SMOKE_FFPROBE" || true)
+  else
+    if [ -n "${FFPROBE_BIN:-}" ]; then
+      FFPROBE_RESOLVED=$(resolve_tool "$FFPROBE_BIN" || true)
+    fi
+    if [ -z "$FFPROBE_RESOLVED" ]; then
+      case "$FFMPEG_RESOLVED" in
+        */ffmpeg)
+          if [ -x "${FFMPEG_RESOLVED%/*}/ffprobe" ]; then
+            FFPROBE_RESOLVED="${FFMPEG_RESOLVED%/*}/ffprobe"
+          fi
+          ;;
+      esac
+    fi
+    [ -n "$FFPROBE_RESOLVED" ] || FFPROBE_RESOLVED=$(resolve_tool ffprobe || true)
   fi
-  [ -z "$FFPROBE_INPUT" ] && FFPROBE_INPUT="ffprobe"
-  FFPROBE_RESOLVED=$(resolve_tool "$FFPROBE_INPUT" || true)
   if [ -z "$FFPROBE_RESOLVED" ]; then
-    smoke_fail "liveplay_fixture" "external ffprobe not found or not executable ($FFPROBE_INPUT)"
+    smoke_fail "liveplay_fixture" "external ffprobe not found or not executable (${PIPELINE_SMOKE_FFPROBE:-${FFPROBE_BIN:-ffprobe}})"
   fi
   LIVE_FIXTURE_HOST="$TMP_DIR/smoke-fixture.mkv"
   fixture_cmd=("$FFMPEG_RESOLVED" -hide_banner -loglevel error -y \
@@ -426,6 +453,13 @@ if [ "$PROFILE" = "liveplay" ]; then
     -e HLS_VIDEO_TRANSCODE=force
     -e "HLS_TRANSCODE_PRESET=${PIPELINE_SMOKE_HLS_PRESET:-slow}"
     -e SUB_TRANSLATE=off -e TRANSLATOR_MODE=local)
+elif [ "$PROFILE" = "anideck" ]; then
+  # A clean AniDeck container needs a hub for /health to report hub=ok. If the
+  # caller did not supply HUB_URL in RUN_ARGS, point it at the loopback fake
+  # hub sidecar started below (same network namespace, port 8095).
+  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
+    run_cmd+=(-e HUB_URL=http://127.0.0.1:8095)
+  fi
 fi
 if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
   run_cmd+=("${RUN_ARGS[@]}")
@@ -435,6 +469,38 @@ if ! run_out=$("${run_cmd[@]}" 2>&1); then
   smoke_fail "container_start" "docker run failed for $REF: $run_out"
 fi
 record_check "container_start" true "started clean container $CONTAINER_NAME from $REF"
+if [ "$PROFILE" = "anideck" ] && [ "${PIPELINE_SMOKE_HUB_SIDECAR:-1}" != "0" ] \
+   && ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
+  HUB_SIDECAR_NAME="pipeline-smoke-hub-$$-${RANDOM:-0}"
+  HUB_SIDECAR_CODE='const http=require("node:http");http.createServer((q,r)=>{r.writeHead(200,{"content-type":"application/json"});r.end("{\"ok\":true,\"status\":\"ok\"}");}).listen(8095,"127.0.0.1",()=>console.error("hub-sidecar ready"));'
+  if ! sidecar_out=$("$DOCKER" run -d --rm --name "$HUB_SIDECAR_NAME" \
+       --network "container:$CONTAINER_NAME" --entrypoint node "$REF" -e "$HUB_SIDECAR_CODE" 2>&1); then
+    smoke_fail "hub_sidecar" "failed to start fake hub sidecar from $REF: $sidecar_out"
+  fi
+  HUB_WAIT_SECS="${PIPELINE_SMOKE_HUB_WAIT_SECS:-15}"
+  if ! [[ "$HUB_WAIT_SECS" =~ ^[0-9]+$ ]]; then
+    log "invalid PIPELINE_SMOKE_HUB_WAIT_SECS '$HUB_WAIT_SECS'"
+    exit 64
+  fi
+  hub_deadline_at=$(( $(date +%s) + HUB_WAIT_SECS ))
+  hub_ready=0
+  while :; do
+    if "$DOCKER" exec "$HUB_SIDECAR_NAME" node -e \
+        'fetch("http://127.0.0.1:8095/health").then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' \
+        >/dev/null 2>&1; then
+      hub_ready=1
+      break
+    fi
+    if [ "$(date +%s)" -ge "$hub_deadline_at" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$hub_ready" != "1" ]; then
+    smoke_fail "hub_sidecar" "fake hub sidecar $HUB_SIDECAR_NAME did not answer /health within ${HUB_WAIT_SECS}s"
+  fi
+  record_check "hub_sidecar" true "fake hub sidecar answered /health 200 on 127.0.0.1:8095"
+fi
 if [ "$PROFILE" = "liveplay" ]; then
   if ! "$DOCKER" cp "$LIVE_FIXTURE_HOST" "$CONTAINER_NAME:${LIVE_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
     smoke_fail "liveplay_fixture" "docker cp fixture into container failed"
@@ -448,11 +514,12 @@ fi
 
 deadline_at=$(( $(date +%s) + WAIT_SECS ))
 while :; do
-  if "$CURL" -sS --max-time "$HTTP_TIMEOUT" -o /dev/null "${BASE}${HEALTH_PATH}" >/dev/null 2>&1; then
+  _wait_code=$("$CURL" -sS --max-time "$HTTP_TIMEOUT" -o /dev/null -w '%{http_code}' "${BASE}${HEALTH_PATH}" 2>/dev/null || true)
+  if [ "$_wait_code" = "200" ]; then
     break
   fi
   if [ "$(date +%s)" -ge "$deadline_at" ]; then
-    smoke_fail "health" "no HTTP response at ${BASE}${HEALTH_PATH} within ${WAIT_SECS}s"
+    smoke_fail "health" "no HTTP 200 at ${BASE}${HEALTH_PATH} within ${WAIT_SECS}s (last status ${_wait_code:-none})"
   fi
   sleep "$POLL_INTERVAL"
 done

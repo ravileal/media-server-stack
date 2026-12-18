@@ -70,7 +70,11 @@ exit 0
 EOF
 cat >"$STATE/restart-stub.sh" <<'EOF'
 #!/bin/bash
-echo "restart-called STACK_DIR=${STACK_DIR:-}" >>"$FAKE_STATE/calls.log"
+if [ -z "${EXPECT_IMAGE:-}" ]; then
+  echo "restart-stub: missing EXPECT_IMAGE" >&2
+  exit 64
+fi
+echo "restart-called STACK_DIR=${STACK_DIR:-} EXPECT_IMAGE=${EXPECT_IMAGE:-} HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}" >>"$FAKE_STATE/calls.log"
 exit 0
 EOF
 chmod +x "$STATE/bin/git" "$STATE/bin/docker" "$STATE/restart-stub.sh"
@@ -82,10 +86,16 @@ run_sync() {
   rm -f "$STATE/fail-clone"
   rm -rf "$STACK"
   mkdir -p "$STACK/executor/scripts"
+  if [ -f "$STATE/stack-env-override" ]; then
+    cp "$STATE/stack-env-override" "$STACK/.env"
+  elif [ "${SKIP_DEFAULT_STACK_ENV:-0}" != "1" ]; then
+    printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\n' >"$STACK/.env"
+  fi
   set +e
   (
     unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
-      STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE
+      STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
+      EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION
     for a in "$@"; do
       case "$a" in
         fail-clone) touch "$STATE/fail-clone" ;;
@@ -147,6 +157,11 @@ else
   ok "ok: pinned trace-95538a3 tag untouched"
 fi
 if grep -Fq "restart-called" "$STATE/calls.log"; then ok "ok: restart script invoked"; else fail "ok: restart not invoked"; fi
+if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:1.1.0 HUB_EXPECT_VERSION=1.1.0" "$STATE/calls.log"; then
+  ok "ok: EXPECT_IMAGE derived from stack .env HUB_IMAGE and version derived from exact tag"
+else
+  fail "ok: restart env missing derived EXPECT_IMAGE/HUB_EXPECT_VERSION: $(cat "$STATE/calls.log")"
+fi
 
 run_sync
 if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
@@ -178,6 +193,34 @@ if [ "$RC" = 0 ]; then
   ok "custom-tag: non-pinned name allowed"
 else
   fail "custom-tag: exit $RC"
+fi
+
+# ---------- production restart env guard (EXPECT_IMAGE ref guard) ----------
+rm -f "$STATE/stack-env-override"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:latest\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 64 ]; then ok "mutable HUB_IMAGE: exit 64"; else fail "mutable HUB_IMAGE: exit $RC"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then fail "mutable HUB_IMAGE: restart invoked"; else ok "mutable HUB_IMAGE: restart never called"; fi
+if grep -Fq "release-ref-refused" "$ERR"; then ok "mutable HUB_IMAGE: refusal named"; else fail "mutable HUB_IMAGE: stderr missing named refusal"; fi
+
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:local\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 64 ]; then ok "local HUB_IMAGE: exit 64"; else fail "local HUB_IMAGE: exit $RC"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then fail "local HUB_IMAGE: restart invoked"; else ok "local HUB_IMAGE: restart never called"; fi
+
+rm -f "$STATE/stack-env-override"
+SKIP_DEFAULT_STACK_ENV=1 run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 64 ]; then ok "missing HUB_IMAGE: exit 64"; else fail "missing HUB_IMAGE: exit $RC"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then fail "missing HUB_IMAGE: restart invoked"; else ok "missing HUB_IMAGE: restart never called"; fi
+if grep -Fq "EXPECT_IMAGE/HUB_IMAGE ausente" "$ERR"; then ok "missing HUB_IMAGE: refusal named"; else fail "missing HUB_IMAGE: stderr missing named refusal"; fi
+
+rm -f "$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" EXPECT_IMAGE="ghcr.io/ravileal/nervature:v2.0.0"
+if [ "$RC" = 0 ]; then ok "explicit EXPECT_IMAGE: exit 0"; else fail "explicit EXPECT_IMAGE: exit $RC"; fi
+if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:v2.0.0 HUB_EXPECT_VERSION=2.0.0" "$STATE/calls.log"; then
+  ok "explicit EXPECT_IMAGE wins over stack .env and derives version"
+else
+  fail "explicit EXPECT_IMAGE env not passed: $(cat "$STATE/calls.log")"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"

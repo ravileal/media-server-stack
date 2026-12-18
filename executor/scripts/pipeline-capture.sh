@@ -37,11 +37,14 @@
 #      response header (case-insensitive);
 #   3. print ONE JSON object on stdout; every human log line goes to stderr.
 #
-# Output (stdout, exactly one object) — the M2c image artifact. The old fields
-# are kept for the M1/M2a consumers; `kind`/`ref`/`digest`/`status` are the
-# contract the pipeline engine stores and hands to later stages:
+# Output (stdout, exactly one object) — the canonical image artifact. The old
+# fields are kept for the M1/M2a consumers; the pipeline contract fields are
+# always present and mark the artifact as an unpublished capture (`published:false`):
 #   {"run_id","pipeline","stage":"capture","image","registry","digest","status":"found",
-#    "kind":"image","ref":<image>}
+#    "kind":"image","ref":<image>,"local_image_id":"","version":"","commit":"",
+#    "source_ref":"","channel":"","tags":[],"remote_digest":<digest>,"published":false}
+# The remote digest is pinned in `remote_digest` so a common/remote deploy can
+# resolve `<repo>@<digest>` without trusting the mutable capture tag.
 #
 # Exit codes:
 #   0  digest resolved and the event printed
@@ -199,4 +202,6 @@ jq -nc \
   --arg status found \
   '{run_id: $run_id, pipeline: $pipeline, stage: $stage, image: $image,
     registry: $registry, digest: $digest, status: $status,
-    kind: "image", ref: $image}'
+    kind: "image", ref: $image, local_image_id: "", version: "",
+    commit: "", source_ref: "", channel: "", tags: [],
+    remote_digest: $digest, published: false}'

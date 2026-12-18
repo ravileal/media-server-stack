@@ -17,11 +17,14 @@
 #                                published version found in the tree
 #   PIPELINE_PACKAGE_KEEP_PREVIOUS (default 0; 1 keeps immediate previous too,
 #                                only on explicit operator decision)
-#   PIPELINE_PACKAGE_REFERENCES_FILE   (optional) file listing/containing
-#                                versions in use (block prune if a removed one hits)
-#   PIPELINE_PACKAGE_REFERENCE_FILES   (optional) colon-separated extra files
-#   PIPELINE_PACKAGE_REFERENCES_CMD    (optional) executable printing used
-#                                versions/references on stdout
+#   PIPELINE_PACKAGE_REFERENCES_FILE   reference source: file listing/containing
+#                                versions in use (blocks prune if a removed one hits)
+#   PIPELINE_PACKAGE_REFERENCE_FILES   colon-separated extra reference files
+#   PIPELINE_PACKAGE_REFERENCES_CMD    executable printing used versions/references
+#                                on stdout
+#   At least one source with non-empty content is REQUIRED (fail closed, like
+#   pipeline-prune-images.sh); no source or empty/whitespace-only references
+#   refuses the prune before touching the remote.
 #   PIPELINE_NAME                (default nervature-packages-release)
 #   PIPELINE_GIT                 (default git)
 #   PIPELINE_PACKAGE_TMP         (default PIPELINE_SOURCE_TMP or TMPDIR or /tmp)
@@ -236,6 +239,16 @@ if [ -n "${PIPELINE_PACKAGE_REFERENCES_CMD:-}" ]; then
   fi
   cat "$REFS_TMP" >>"$REFS_CONTENT" || exit 1
   printf '%s\n' "cmd:$PIPELINE_PACKAGE_REFERENCES_CMD" >>"$REFS_LIST"
+fi
+
+if [ -z "${PIPELINE_PACKAGE_REFERENCES_FILE:-}" ] && [ -z "${PIPELINE_PACKAGE_REFERENCE_FILES:-}" ] \
+   && [ -z "${PIPELINE_PACKAGE_REFERENCES_CMD:-}" ]; then
+  log "no reference source configured with references (PIPELINE_PACKAGE_REFERENCES_FILE, PIPELINE_PACKAGE_REFERENCE_FILES or PIPELINE_PACKAGE_REFERENCES_CMD); empty is not a proof, refusing prune"
+  exit 1
+fi
+if [ ! -s "$REFS_LIST" ] || ! grep -q '[^[:space:]]' "$REFS_CONTENT"; then
+  log "reference sources are empty/whitespace-only; empty is not a proof, refusing prune (nothing changed)"
+  exit 1
 fi
 
 for ver in "${TO_REMOVE[@]}"; do

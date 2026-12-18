@@ -847,14 +847,27 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   preservada); `wg-mock`/`liveplay:source` pertencem só aos overlays de teste/dev.
 - **Pipelines de release:** inputs do run chegam como `EVENT_HUB_INPUT_PIPELINE_RELEASE_*`
   (lidos pelo helper `executor/scripts/lib/release-inputs.sh`); checkout/build validam ref/commit
-  pinados e o build injeta versão/labels OCI. A cadeia publish → smoke → promote → prune carrega
-  os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release só emite
-  tag exata e promote `skipped`, nunca move `latest`.
+  pinados e o build injeta versão/labels OCI. A cadeia publish → smoke → promote → deploy → prune
+  carrega os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release
+  só emite tag exata e promote `skipped`, nunca move `latest`. `anideck-release`/`liveplay-release`
+  têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
+  pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
+  referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
+  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`).
+- **Compatibilidade hub × manifesto (F1.6):** estágio `compat` da `nervature-release` (antes do
+  `promote`) roda a matriz fixa `{hub prod, latest, candidato} × {manifest develop, prod}` por
+  digest pinado; `latest × develop` vermelho bloqueia a promoção de `latest` (`promote` recusa a
+  evidência). Dono = pipeline de release do hub; gatilho = release explícita ou comando do
+  operador, sem rotina automática/cron/Actions; manifest prod só por cópia/fixture read-only.
+- **Sync media-stack:** `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou
+  env, valida ref imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref
+  imutável falha fechado sem reiniciar o hub.
 - **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
   `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
   `pipeline-restart-hub.sh` não é caminho de produção. A fase vem de `EVENT_HUB_STAGE`/
-  `HUB_DEPLOY_PHASE`, a instância de `HUB_DEPLOY_INSTANCE` (default `anime2`) e o ref esperado
-  do artefato promovido; contrato completo em `executor/README.md`.
+  `HUB_DEPLOY_PHASE`, a instância de `HUB_DEPLOY_INSTANCE` (default `anime2`), o ref esperado do
+  artefato promovido e `HUB_DEPLOY_EXPECT_VERSION` derivado do input/artefato; contrato completo
+  em `executor/README.md`.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.

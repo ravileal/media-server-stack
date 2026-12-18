@@ -111,7 +111,8 @@ class EventsRenderTest(unittest.TestCase):
                     self.assertNotIn(name, st.get("env", []))
             self.assertEqual(stage_by_name["publish"]["depends_on"], ["build"])
             self.assertEqual(stage_by_name["smoke"]["depends_on"], ["publish"])
-            self.assertEqual(stage_by_name["promote"]["depends_on"], ["smoke"])
+            self.assertEqual(stage_by_name["promote"]["depends_on"],
+                             ["compat"] if slug == "nervature-release" else ["smoke"])
             input_names = [i["name"] for i in p["inputs"]]
             for env in ("PIPELINE_RELEASE_VERSION", "PIPELINE_RELEASE_CHANNEL",
                         "PIPELINE_RELEASE_COMMIT"):
@@ -120,23 +121,50 @@ class EventsRenderTest(unittest.TestCase):
             self.assertNotIn("latest", json.dumps(stage_by_name["publish"]).lower())
             self.assertNotIn(":local", json.dumps(stage_by_name["publish"]).lower())
 
+        for slug in ("anideck-release", "liveplay-release"):
+            rel = next(p for p in data["pipelines"] if p["slug"] == slug)
+            rel_stages = {s["name"]: s for s in rel["stages"]}
+            self.assertEqual(rel_stages["deploy"]["command"], "deploy")
+            self.assertEqual(rel_stages["deploy"]["depends_on"], ["promote"])
+            self.assertEqual(rel_stages["prune"]["depends_on"], ["deploy"])
+            self.assertEqual(set(rel_stages["deploy"]["env"]),
+                             set(next(s for s in next(p for p in data["pipelines"]
+                                                      if p["slug"] == "anideck")["stages"]
+                                      if s["name"] == "deploy")["env"]))
+
         packages = next(p for p in data["pipelines"]
                         if p["slug"] == "nervature-packages-release")
         self.assertEqual([i["name"] for i in packages["inputs"]], RELEASE_INPUTS)
         self.assertEqual([s["command"] for s in packages["stages"]], [
+            "pipeline-source-github",
+            "pipeline-cargo-gates",
             "pipeline-package-build",
             "pipeline-package-publish",
             "pipeline-package-prune",
         ])
-        self.assertEqual([s["depends_on"] for s in packages["stages"][1:]], [["build"], ["publish"]])
+        pkg_by_name = {s["name"]: s for s in packages["stages"]}
+        self.assertEqual(pkg_by_name["gates"]["depends_on"], ["checkout"])
+        self.assertEqual(pkg_by_name["build"]["depends_on"], ["gates"])
+        self.assertEqual(pkg_by_name["publish"]["depends_on"], ["build"])
+        self.assertEqual(pkg_by_name["prune"]["depends_on"], ["publish"])
 
-        # Hub release: self-deploy exclusivamente via hub-deploy.sh (nunca restart).
+        # Hub release: self-deploy exclusivamente via hub-deploy.sh (nunca restart)
+        # e compat matrix antes de promote (latest x develop bloqueia promoção).
         hub_release = next(p for p in data["pipelines"] if p["slug"] == "nervature-release")
         hub_stage_names = [s["name"] for s in hub_release["stages"]]
-        self.assertEqual(hub_stage_names[-4:], ["hub-gate", "hub-snapshot", "hub-apply", "prune"])
+        self.assertEqual(hub_stage_names[-6:],
+                         ["compat", "promote", "hub-gate", "hub-snapshot", "hub-apply", "prune"])
+        hub_by_name = {s["name"]: s for s in hub_release["stages"]}
+        self.assertEqual(hub_by_name["compat"]["command"], "pipeline-hub-manifest-compat")
+        self.assertEqual(hub_by_name["compat"]["depends_on"], ["smoke"])
+        self.assertEqual(hub_by_name["promote"]["depends_on"], ["compat"])
         hub_commands = [s["command"] for s in hub_release["stages"]]
         self.assertEqual(hub_commands.count("hub-deploy"), 3)
         self.assertNotIn("pipeline-restart-hub", dumped)
+        for st in hub_release["stages"]:
+            if st["command"] == "hub-deploy":
+                self.assertIn("HUB_DEPLOY_EXPECT_VERSION", st["env"])
+                self.assertNotIn("HUB_DEPLOY_EXPECTED_VERSION", st["env"])
         # Nenhuma pipeline comum dispara publish/smoke/promote/prune.
         for slug in ("anideck", "media-stack", "event-hub"):
             p = next(p for p in data["pipelines"] if p["slug"] == slug)

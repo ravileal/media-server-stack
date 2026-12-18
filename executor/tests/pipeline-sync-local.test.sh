@@ -30,7 +30,7 @@ command -v unshare >/dev/null || { echo "FAIL - unshare ausente"; exit 1; }
 T="$(mktemp -d /tmp/opencode/sync-local.XXXXXX)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/fake-bin" "$T/fake-anime2" "$T/work/nginx" "$T/work/transmission/config" "$T/anime2-stack"
-printf 'test-env\n' > "$T/work/.env"
+printf 'test-env\nHUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\n' > "$T/work/.env"
 printf '{"topics":{}}\n' > "$T/work/events.json"
 printf 'test-nginx\n' > "$T/work/nginx/nginx.generated.conf"
 printf 'test-settings\n' > "$T/work/transmission/config/settings.json"

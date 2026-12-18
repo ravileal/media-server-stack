@@ -118,7 +118,11 @@
 #   HUB_DEPLOY_INITIAL_DELAY (default 5) after-gate /ready polling
 #   HUB_DEPLOY_EXPECT_VERSION (optional) require GET /ready and GET /health
 #                         JSON bodies to report this version during the
-#                         after-gate (mode new only; rollback ignores it)
+#                         after-gate (mode new only; rollback ignores it).
+#                         Derived from EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION /
+#                         PIPELINE_RELEASE_VERSION or the carried artifact's
+#                         image_artifact.version/version when unset; legacy
+#                         HUB_DEPLOY_EXPECTED_VERSION is accepted as alias.
 #   HUB_DEPLOY_PRECONDITIONED (default 0) apply skips its own gate+snapshot
 #                         when the caller already ran `gate` and `snapshot`
 #                         (self-deploy pipeline: gate -> snapshot -> apply);
@@ -722,7 +726,7 @@ wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity (+ v
   local i ready_ok id_ok actual live_sha
   local check_version=""
   if [ "$mode" = "new" ]; then
-    check_version="${HUB_DEPLOY_EXPECT_VERSION:-}"
+    check_version="${HUB_DEPLOY_EXPECT_VERSION:-${HUB_DEPLOY_EXPECTED_VERSION:-}}"
   fi
   local ready_body health_body version_fail="" last_version_fail=""
   for i in $(seq 1 "$tries"); do
@@ -1106,7 +1110,7 @@ main() {
   fi
   if [ -z "$arg" ] && [ -n "$phase" ]; then
     if [ "$phase" = "fleet" ]; then
-      arg="${HUB_DEPLOY_DESIRED_VERSION:-${HUB_DEPLOY_EXPECTED_VERSION:-}}"
+      arg="${HUB_DEPLOY_DESIRED_VERSION:-${HUB_DEPLOY_EXPECT_VERSION:-${HUB_DEPLOY_EXPECTED_VERSION:-}}}"
     else
       arg="${HUB_DEPLOY_INSTANCE:-}"
     fi
@@ -1117,6 +1121,11 @@ main() {
       log "release channel prerelease: hub deploy phase '${phase:-none}' skipped (nothing touched)"
       return 0
     fi
+  fi
+  # Legacy alias from the first events/compose wiring; the script canonical
+  # env is HUB_DEPLOY_EXPECT_VERSION.
+  if [ -z "${HUB_DEPLOY_EXPECT_VERSION:-}" ] && [ -n "${HUB_DEPLOY_EXPECTED_VERSION:-}" ]; then
+    export HUB_DEPLOY_EXPECT_VERSION="$HUB_DEPLOY_EXPECTED_VERSION"
   fi
   # Release pipeline stages receive the previous stage artifact in
   # EVENT_HUB_ARTIFACT. Derive the expected immutable image ref (repo@digest)
@@ -1130,6 +1139,19 @@ main() {
     case "$_art_ref" in
       *@sha256:*) export HUB_DEPLOY_EXPECT_IMAGE="$_art_ref" ;;
     esac
+  fi
+  # Derive the expected hub version from the release input or the carried
+  # artifact when the caller did not set it explicitly; the after-gate then
+  # proves /ready + /health report exactly the released version.
+  if [ -z "${HUB_DEPLOY_EXPECT_VERSION:-}" ]; then
+    local _rel_version="${EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION:-${PIPELINE_RELEASE_VERSION:-}}"
+    if [ -z "$_rel_version" ] && [ -n "${EVENT_HUB_ARTIFACT:-}" ] \
+       && printf '%s' "$EVENT_HUB_ARTIFACT" | jq -e . >/dev/null 2>&1; then
+      _rel_version=$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.image_artifact.version // .version // empty' 2>/dev/null || true)
+    fi
+    if [ -n "$_rel_version" ]; then
+      export HUB_DEPLOY_EXPECT_VERSION="$_rel_version"
+    fi
   fi
   case "$phase" in
     gate)

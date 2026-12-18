@@ -23,9 +23,10 @@
 # of the project. `-p "$DEPLOY_PROJECT"` pins the compose project, so a wrong
 # directory can never act on another stack.
 #
-# Artifact override (release deploy):
+# Artifact override (common/release deploy):
 #   When DEPLOY_USE_ARTIFACT=1, EVENT_HUB_ARTIFACT must be a canonical image
-#   artifact. The target env is mapped explicitly by service:
+#   artifact (a promote/smoke artifact carrying .image_artifact is unwrapped).
+#   The target env is mapped explicitly by service:
 #     anideck -> ANIME_IMAGE
 #     hub     -> HUB_IMAGE
 #     player  -> PLAYER_IMAGE + PLAYER_VERSION
@@ -33,11 +34,13 @@
 #   name (full ref). Published artifacts must carry a valid remote_digest and
 #   an immutable ref (digest or exact version tag whose tags entry matches).
 #   The deployed ref is pinned to repo@sha256:<remote_digest> (or repo:tag for
-#   player, where the compose file splits repo and version). Unpublished local
-#   artifacts are refused unless DEPLOY_ARTIFACT_ALLOW_LOCAL=1 (dev only) and
-#   carry a valid local_image_id. After pull/up the running container's image
-#   is verified against the artifact (RepoDigests contains repo@remote_digest,
-#   or image id equals local_image_id): health alone never proves identity.
+#   player, where the compose file splits repo and version). Unpublished
+#   common artifacts (published:false) are accepted only with the explicit
+#   DEPLOY_USE_ARTIFACT=1 opt-in (or DEPLOY_ARTIFACT_ALLOW_LOCAL=1): a local
+#   capture/build carries local_image_id and is identified by image id; a
+#   remote capture carries remote_digest and is pinned to repo@remote_digest
+#   and identified by RepoDigests. After pull/up the running container's image
+#   is verified against the artifact: health alone never proves identity.
 #
 # Env (never hardcoded):
 #   DEPLOY_PROJECT  (required) compose project name (`docker compose -p`)
@@ -60,13 +63,14 @@
 #                       local_image_id)
 #   DEPLOY_ARTIFACT_ENV (optional) explicit image env var (e.g. HUB_IMAGE) overriding
 #                       the per-service map
-#   DEPLOY_ARTIFACT_ALLOW_LOCAL (default 0) dev-only opt-in for unpublished local
-#                       artifacts identified by local_image_id
+#   DEPLOY_ARTIFACT_ALLOW_LOCAL (default 0) extra opt-in for unpublished local
+#                       artifacts; DEPLOY_USE_ARTIFACT=1 is the normal opt-in
 #   DEPLOY_HEALTH_URL   (optional) blue/green health gate URL
 #   DEPLOY_HEALTH_REQUIRE (optional) JSON payload assertions `path=value`, comma/semicolon
 #                       separated (e.g. `status=ok,db=ok,hub=ok`); HTTP 200 alone never
 #                       passes when a requirement is configured
 #   DEPLOY_HEALTH_EXPECT_VERSION (optional) require JSON `.version` equal to this value
+#   DEPLOY_HEALTH_VERSION_FROM_ARTIFACT (default 0; 1 derives the expected version from the artifact.version)
 #   DEPLOY_HEALTH_RETRIES / DEPLOY_HEALTH_DELAY
 #   DEPLOY_PRUNE_OLD_IMAGES (default 1) after a successful deploy, remove old images of
 #                   the deployed service's repository beyond the retention count; 0 disables
@@ -260,6 +264,16 @@ if [ "${DEPLOY_USE_ARTIFACT:-0}" = "1" ] || { [ -n "${DEPLOY_ARTIFACT_ENV:-}" ] 
     exit 64
   fi
   art_kind="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.kind // empty')"
+  case "$art_kind" in
+    promote|smoke)
+      # Release stages carry the previous artifact data under image_artifact.
+      art_carried="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -c '.image_artifact // empty' 2>/dev/null || true)"
+      if [ -n "$art_carried" ] && printf '%s' "$art_carried" | jq -e '.kind == "image"' >/dev/null 2>&1; then
+        EVENT_HUB_ARTIFACT="$art_carried"
+        art_kind="image"
+      fi
+      ;;
+  esac
   if [ "$art_kind" != "image" ]; then
     echo "deploy: artifact-invalid: unsupported artifact kind '${art_kind:-<empty>}' (want image; nothing touched)" >&2
     exit 64
@@ -276,6 +290,11 @@ if [ "${DEPLOY_USE_ARTIFACT:-0}" = "1" ] || { [ -n "${DEPLOY_ARTIFACT_ENV:-}" ] 
   fi
   art_version="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.version // empty')"
   art_tags="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -c '.tags // {}')"
+  if [ "${DEPLOY_HEALTH_VERSION_FROM_ARTIFACT:-0}" = "1" ] && [ -n "$art_version" ] \
+     && [ -n "${DEPLOY_HEALTH_URL:-}" ] && [ -z "${DEPLOY_HEALTH_EXPECT_VERSION:-}" ]; then
+    DEPLOY_HEALTH_EXPECT_VERSION="$art_version"
+    export DEPLOY_HEALTH_EXPECT_VERSION
+  fi
   service_mapping
 
   if [ "$art_published" = "true" ]; then
@@ -336,36 +355,64 @@ if [ "${DEPLOY_USE_ARTIFACT:-0}" = "1" ] || { [ -n "${DEPLOY_ARTIFACT_ENV:-}" ] 
       echo "deploy: artifact image $artifact_ref ($artifact_image_var=$artifact_ref digest=$art_remote)" >&2
     fi
   else
-    if [ "${DEPLOY_ARTIFACT_ALLOW_LOCAL:-0}" != "1" ]; then
-      echo "deploy: artifact-local-refused: unpublished local artifact requires DEPLOY_ARTIFACT_ALLOW_LOCAL=1 dev opt-in (nothing touched)" >&2
-      exit 64
-    fi
-    art_local="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.local_image_id // empty')"
-    if ! ref_guard_valid_digest "$art_local"; then
-      echo "deploy: artifact-invalid: local artifact missing/invalid local_image_id (nothing touched)" >&2
+    if [ "${DEPLOY_USE_ARTIFACT:-0}" != "1" ] && [ "${DEPLOY_ARTIFACT_ALLOW_LOCAL:-0}" != "1" ]; then
+      echo "deploy: artifact-local-refused: unpublished common artifact requires explicit DEPLOY_USE_ARTIFACT=1 opt-in (nothing touched)" >&2
       exit 64
     fi
     if ! [[ "$art_ref" =~ ^[A-Za-z0-9._/:@-]+$ ]]; then
       echo "deploy: artifact-invalid: malformed local ref '$art_ref' (nothing touched)" >&2
       exit 64
     fi
-    artifact_expected_local_id="$art_local"
-    artifact_service_repo="$(ref_guard_repo_of "$art_ref")"
-    if [ "$artifact_target" = "player" ]; then
-      local_tag="$(ref_guard_tag_of "$art_ref" 2>/dev/null || true)"
-      if [ -z "$local_tag" ]; then
-        echo "deploy: artifact-invalid: player local artifact ref needs repo:tag (nothing touched)" >&2
+    art_local="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.local_image_id // empty')"
+    art_remote="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.remote_digest // empty')"
+    if ref_guard_valid_digest "$art_local"; then
+      artifact_expected_local_id="$art_local"
+      artifact_service_repo="$(ref_guard_repo_of "$art_ref")"
+      if [ "$artifact_target" = "player" ]; then
+        local_tag="$(ref_guard_tag_of "$art_ref" 2>/dev/null || true)"
+        if [ -z "$local_tag" ]; then
+          echo "deploy: artifact-invalid: player local artifact ref needs repo:tag (nothing touched)" >&2
+          exit 64
+        fi
+        artifact_ref="$art_ref"
+        export PLAYER_IMAGE="$(ref_guard_repo_of "$art_ref")"
+        export PLAYER_VERSION="$local_tag"
+        artifact_image_var=""
+        echo "deploy: artifact image $artifact_ref (PLAYER_IMAGE=$PLAYER_IMAGE PLAYER_VERSION=$local_tag local_id=$art_local)" >&2
+      else
+        artifact_ref="$art_ref"
+        export "$artifact_image_var=$artifact_ref"
+        echo "deploy: artifact image $artifact_ref ($artifact_image_var=$artifact_ref local_id=$art_local)" >&2
+      fi
+    elif ref_guard_valid_digest "$art_remote"; then
+      # Common remote capture: pin the resolved registry digest, never the tag.
+      artifact_repo="$(ref_guard_repo_of "$art_ref")"
+      if [ -z "$artifact_repo" ] || [[ "$artifact_repo" == "sha256" ]]; then
+        echo "deploy: artifact-invalid: cannot derive repository from '$art_ref' (nothing touched)" >&2
         exit 64
       fi
-      artifact_ref="$art_ref"
-      export PLAYER_IMAGE="$(ref_guard_repo_of "$art_ref")"
-      export PLAYER_VERSION="$local_tag"
-      artifact_image_var=""
-      echo "deploy: artifact image $artifact_ref (PLAYER_IMAGE=$PLAYER_IMAGE PLAYER_VERSION=$local_tag local_id=$art_local)" >&2
+      artifact_expected_digest="$art_remote"
+      artifact_expected_digest_entry="$artifact_repo@$art_remote"
+      artifact_service_repo="$artifact_repo"
+      if [ "$artifact_target" = "player" ]; then
+        remote_tag="$(ref_guard_tag_of "$art_ref" 2>/dev/null || true)"
+        if [ -z "$remote_tag" ] || ! ref_guard_immutable_tag "$remote_tag"; then
+          echo "deploy: artifact-invalid: player remote capture needs an immutable version tag (nothing touched)" >&2
+          exit 64
+        fi
+        artifact_ref="$artifact_repo:$remote_tag"
+        export PLAYER_IMAGE="$artifact_repo"
+        export PLAYER_VERSION="$remote_tag"
+        artifact_image_var=""
+        echo "deploy: artifact image $artifact_ref (PLAYER_IMAGE=$artifact_repo PLAYER_VERSION=$remote_tag digest=$art_remote)" >&2
+      else
+        artifact_ref="$artifact_repo@$art_remote"
+        export "$artifact_image_var=$artifact_ref"
+        echo "deploy: artifact image $artifact_ref ($artifact_image_var=$artifact_ref digest=$art_remote)" >&2
+      fi
     else
-      artifact_ref="$art_ref"
-      export "$artifact_image_var=$artifact_ref"
-      echo "deploy: artifact image $artifact_ref ($artifact_image_var=$artifact_ref local_id=$art_local)" >&2
+      echo "deploy: artifact-invalid: local/common artifact missing valid local_image_id or remote_digest (nothing touched)" >&2
+      exit 64
     fi
   fi
 fi
