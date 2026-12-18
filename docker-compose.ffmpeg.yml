@@ -4,12 +4,19 @@
 # nomeado `ffmpeg-bin` e sai 0. Player e translator so' iniciam depois
 # (service_completed_successfully) e montam o volume SOMENTE-LEITURA em
 # /opt/ffmpeg — os caminhos vem das env FFMPEG_BIN / FFPROBE_BIN geradas no .env.
+#
+# LOCAL-ONLY (dev/stack, nunca publicado): imagem `ffmpeg-tools:local` construida
+# do Dockerfile do repo; nao e' artefato de release/registry. Smoke proprio:
+# geracao de fixture/volume pelos consumidores (ffmpeg/ffprobe no /opt/ffmpeg);
+# a ausencia do overlay nao impede o player/translator de subir com os binarios
+# do proprio PATH. Pin local preservado no cleanup local; nunca vai ao GHCR.
 services:
   ffmpeg-tools:
     build:
       context: .
       dockerfile: ffmpeg-tools/Dockerfile
     image: ffmpeg-tools:local
+    pull_policy: missing
     container_name: ${NAME_PREFIX:-}ffmpeg-tools
     entrypoint: ["sh", "-c", "cp /opt/tools/* /opt/ffmpeg/ && chmod +x /opt/ffmpeg/ffmpeg /opt/ffmpeg/ffprobe && ls -l /opt/ffmpeg/"]
     volumes:

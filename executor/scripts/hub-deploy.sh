@@ -153,6 +153,16 @@
 #   hub-deploy.sh apply    <host|plex|anime2>
 #   hub-deploy.sh rollback <host|plex|anime2>
 #   hub-deploy.sh fleet    <desired-version>
+#
+# Pipeline invocation (no argv; the executor runner passes only the command
+# name): phase may come from HUB_DEPLOY_PHASE or be derived from
+# EVENT_HUB_STAGE (hub-gate -> gate, hub-snapshot -> snapshot, hub-apply ->
+# apply, hub-rollback -> rollback, hub-fleet -> fleet), and instance from
+# HUB_DEPLOY_INSTANCE (fleet: HUB_DEPLOY_DESIRED_VERSION or
+# HUB_DEPLOY_EXPECTED_VERSION). With HUB_DEPLOY_SKIP_PRERELEASE=1 and release
+# channel EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL/PIPELINE_RELEASE_CHANNEL =
+# prerelease, the phase exits 0 without touching anything (prerelease never
+# deploys the hub). Missing phase/instance still exits 64 as before.
 # ============================================================
 set -euo pipefail
 
@@ -1082,6 +1092,45 @@ usage() {
 
 main() {
   local phase="${1:-}" arg="${2:-}" rc=0
+  if [ -z "$phase" ]; then
+    phase="${HUB_DEPLOY_PHASE:-}"
+  fi
+  if [ -z "$phase" ]; then
+    case "${EVENT_HUB_STAGE:-}" in
+      hub-gate|gate) phase="gate" ;;
+      hub-snapshot|snapshot) phase="snapshot" ;;
+      hub-apply|apply) phase="apply" ;;
+      hub-rollback|rollback) phase="rollback" ;;
+      hub-fleet|fleet) phase="fleet" ;;
+    esac
+  fi
+  if [ -z "$arg" ] && [ -n "$phase" ]; then
+    if [ "$phase" = "fleet" ]; then
+      arg="${HUB_DEPLOY_DESIRED_VERSION:-${HUB_DEPLOY_EXPECTED_VERSION:-}}"
+    else
+      arg="${HUB_DEPLOY_INSTANCE:-}"
+    fi
+  fi
+  if [ "${HUB_DEPLOY_SKIP_PRERELEASE:-}" = "1" ]; then
+    local rel_channel="${EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL:-${PIPELINE_RELEASE_CHANNEL:-}}"
+    if [ "$rel_channel" = "prerelease" ]; then
+      log "release channel prerelease: hub deploy phase '${phase:-none}' skipped (nothing touched)"
+      return 0
+    fi
+  fi
+  # Release pipeline stages receive the previous stage artifact in
+  # EVENT_HUB_ARTIFACT. Derive the expected immutable image ref (repo@digest)
+  # from the promote artifact's carried image_artifact when the env var was not
+  # supplied explicitly, so apply does not fail closed on missing EXPECT_IMAGE.
+  if [ -z "${HUB_DEPLOY_EXPECT_IMAGE:-}" ] && [ -z "${EXPECT_IMAGE:-}" ] && [ -n "${EVENT_HUB_ARTIFACT:-}" ]; then
+    local _art_ref=""
+    if printf '%s' "$EVENT_HUB_ARTIFACT" | jq -e . >/dev/null 2>&1; then
+      _art_ref=$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.image_artifact.ref // .ref // empty' 2>/dev/null || true)
+    fi
+    case "$_art_ref" in
+      *@sha256:*) export HUB_DEPLOY_EXPECT_IMAGE="$_art_ref" ;;
+    esac
+  fi
   case "$phase" in
     gate)
       [ -n "$arg" ] || { usage; return 64; }

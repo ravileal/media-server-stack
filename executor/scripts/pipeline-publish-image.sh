@@ -23,9 +23,12 @@
 #                               (kind=image, published=false, local_image_id,
 #                               ref, version/commit, commit pin)
 #   PIPELINE_IMAGE_REPO         (required) registry/owner/pkg (no tag)
-#   PIPELINE_RELEASE_VERSION    (required) X.Y.Z or X.Y.Z-beta.N
-#   PIPELINE_RELEASE_CHANNEL    (required) stable|prerelease
-#   PIPELINE_RELEASE_COMMIT     (optional) commit pin; must match artifact
+#   PIPELINE_RELEASE_VERSION    (required; also EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION)
+#                               X.Y.Z or X.Y.Z-beta.N
+#   PIPELINE_RELEASE_CHANNEL    (required; also EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL)
+#                               stable|prerelease
+#   PIPELINE_RELEASE_COMMIT     (optional; also EVENT_HUB_INPUT_PIPELINE_RELEASE_COMMIT)
+#                               commit pin; must match artifact
 #   PIPELINE_RELEASE_TAGS       (optional) stable immutable alias tags
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (required) registry token
 #   PIPELINE_PUBLISH_USER       (optional, default owner segment)
@@ -55,6 +58,12 @@ if [ ! -f "$SCRIPT_DIR/lib/image-publish.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/image-publish.sh"
+if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
+  echo "publish-image: missing release input helper $SCRIPT_DIR/lib/release-inputs.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/release-inputs.sh"
+release_load_inputs
 
 log() { printf 'publish-image: %s\n' "$*" >&2; }
 

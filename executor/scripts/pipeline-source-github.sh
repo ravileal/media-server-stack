@@ -11,6 +11,8 @@
 # Env (never hardcoded):
 #   REPO_URL               (required) git URL; SOURCE_URL is an accepted alias
 #   SOURCE_URL             (optional) alias used when REPO_URL is unset
+#   PIPELINE_RELEASE_REF   (optional) release input ref; wins over SOURCE_REF
+#   PIPELINE_RELEASE_COMMIT (optional) release commit pin; clone/ref must match
 #   SOURCE_REF             (default main) branch/tag/ref to resolve
 #   SOURCE_CHECKOUT        (default 0) when 1, clone into a temp dir
 #   GITHUB_TOKEN           (optional) token for a private repository. It is
@@ -64,16 +66,28 @@ fi
 . "$SCRIPT_DIR/pipeline-progress.sh"
 
 progress 1 5 "validando ambiente"
+if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
+  echo "source-github: missing release input helper $SCRIPT_DIR/lib/release-inputs.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/release-inputs.sh"
+release_load_inputs
 RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 PIPELINE="${PIPELINE_NAME:-anime-tracker}"
 URL="${REPO_URL:-${SOURCE_URL:-}}"
-REF="${SOURCE_REF:-}"
-# Fall back to the run input ref (EVENT_HUB_EVENT is the run input JSON the engine
-# hands to every stage), then to main. An explicit SOURCE_REF always wins.
+# Release pipelines pin the checkout to PIPELINE_RELEASE_REF/COMMIT (inputs
+# arrive as EVENT_HUB_INPUT_PIPELINE_RELEASE_*; helper maps them). Direct/manual
+# runs keep SOURCE_REF / EVENT_HUB_EVENT.ref fallbacks.
+REF="${PIPELINE_RELEASE_REF:-${SOURCE_REF:-}}"
 if [ -z "$REF" ] && [ -n "${EVENT_HUB_EVENT:-}" ]; then
   REF=$(printf '%s' "$EVENT_HUB_EVENT" | jq -r '.ref // empty' 2>/dev/null || true)
 fi
 [ -z "$REF" ] && REF="main"
+RELEASE_COMMIT="${PIPELINE_RELEASE_COMMIT:-}"
+if [ -n "$RELEASE_COMMIT" ] && [[ ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+  log "invalid PIPELINE_RELEASE_COMMIT=$RELEASE_COMMIT (want a pinned hex commit)"
+  exit 1
+fi
 CHECKOUT="${SOURCE_CHECKOUT:-0}"
 GIT="${PIPELINE_GIT:-git}"
 TOKEN="${GITHUB_TOKEN:-}"
@@ -168,13 +182,18 @@ fi
 
 # The pre-push trigger fires before the push lands: when the run input pins an
 # expected commit, wait briefly for the remote ref to converge to it instead of
-# building the previous HEAD.
+# building the previous HEAD. A release commit pin is validated strictly (it
+# must match the resolved ref and the checked-out HEAD), never converged.
 progress 3 5 "aguardando commit"
-EXPECTED_COMMIT=""
-if [ -n "${EVENT_HUB_EVENT:-}" ]; then
+EXPECTED_COMMIT="${RELEASE_COMMIT}"
+if [ -n "$RELEASE_COMMIT" ] && [ "$COMMIT" != "$RELEASE_COMMIT" ]; then
+  log "release commit pin $RELEASE_COMMIT does not match ref $REF commit $COMMIT"
+  exit 1
+fi
+if [ -z "$EXPECTED_COMMIT" ] && [ -n "${EVENT_HUB_EVENT:-}" ]; then
   EXPECTED_COMMIT=$(printf '%s' "$EVENT_HUB_EVENT" | jq -r '.commit // empty' 2>/dev/null || true)
 fi
-if [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [ "$COMMIT" != "$EXPECTED_COMMIT" ]; then
+if [ -z "$RELEASE_COMMIT" ] && [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] && [ "$COMMIT" != "$EXPECTED_COMMIT" ]; then
   _attempt=0
   while [ "$COMMIT" != "$EXPECTED_COMMIT" ] && [ "$_attempt" -lt 30 ]; do
     sleep 2
@@ -211,6 +230,11 @@ if [ "$CHECKOUT" = "1" ]; then
   if [[ ! "$tree_commit" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
     rm -rf "$CHECKOUT_PATH"
     log "invalid HEAD commit in checkout for $URL ref $REF (nothing published)"
+    exit 1
+  fi
+  if [ -n "$RELEASE_COMMIT" ] && [ "$tree_commit" != "$RELEASE_COMMIT" ]; then
+    rm -rf "$CHECKOUT_PATH"
+    log "checked-out HEAD $tree_commit does not match release commit pin $RELEASE_COMMIT (nothing published)"
     exit 1
   fi
   COMMIT="$tree_commit"

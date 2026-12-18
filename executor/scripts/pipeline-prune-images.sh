@@ -20,8 +20,11 @@
 #     EMPTY stdout.
 #
 # Inputs:
-#   EVENT_HUB_ARTIFACT          published image artifact (or the smoke/promote
-#                               artifact when PIPELINE_PUBLISH_ARTIFACT is set)
+#   EVENT_HUB_ARTIFACT          published image artifact, or the smoke/promote
+#                               artifact carrying `.image_artifact` (and promote
+#                               `.smoke_artifact`) from the previous stage;
+#                               PIPELINE_PUBLISH_ARTIFACT/SMOKE_ARTIFACT env
+#                               carriers remain accepted
 #   PIPELINE_SMOKE_ARTIFACT     smoke evidence JSON (kind=smoke, passed:true)
 #   PIPELINE_PROMOTE_ARTIFACT   promote evidence JSON (required for stable)
 #   PIPELINE_PUBLISH_ARTIFACT   published artifact when EVENT_HUB_ARTIFACT is
@@ -77,16 +80,28 @@ if [ -n "$EVENT_ARTIFACT" ] && printf '%s' "$EVENT_ARTIFACT" | jq -e . >/dev/nul
       ;;
     smoke)
       SMOKE_JSON="$EVENT_ARTIFACT"
-      ARTIFACT="${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}"
+      ARTIFACT=$(printf '%s' "$EVENT_ARTIFACT" | jq -c '.image_artifact // empty' 2>/dev/null || true)
+      ARTIFACT="${ARTIFACT:-${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}}"
       ;;
     promote)
       PROMOTE_JSON="$EVENT_ARTIFACT"
-      ARTIFACT="${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}"
+      _carried_smoke=$(printf '%s' "$EVENT_ARTIFACT" | jq -c '.smoke_artifact // empty' 2>/dev/null || true)
+      if [ -z "$SMOKE_JSON" ]; then
+        SMOKE_JSON="$_carried_smoke"
+      fi
+      ARTIFACT=$(printf '%s' "$EVENT_ARTIFACT" | jq -c '.image_artifact // empty' 2>/dev/null || true)
+      ARTIFACT="${ARTIFACT:-${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}}"
       ;;
   esac
 fi
 if [ -z "$ARTIFACT" ]; then
   ARTIFACT="${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}"
+fi
+if [ -z "$SMOKE_JSON" ] && [ -n "$PROMOTE_JSON" ] && printf '%s' "$PROMOTE_JSON" | jq -e . >/dev/null 2>&1; then
+  SMOKE_JSON=$(printf '%s' "$PROMOTE_JSON" | jq -c '.smoke_artifact // empty' 2>/dev/null || true)
+fi
+if [ -z "$ARTIFACT" ] && [ -n "$PROMOTE_JSON" ] && printf '%s' "$PROMOTE_JSON" | jq -e . >/dev/null 2>&1; then
+  ARTIFACT=$(printf '%s' "$PROMOTE_JSON" | jq -c '.image_artifact // empty' 2>/dev/null || true)
 fi
 if [ -z "$ARTIFACT" ]; then
   log "missing published image artifact"

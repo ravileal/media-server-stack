@@ -4,31 +4,18 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 RENDER = ROOT / "scripts" / "events-render.py"
 BASE = ROOT / "scripts" / "events.json"
 
-ENV_PIPELINE = [
-    "DEPLOY_PROJECT", "DEPLOY_SERVICE", "DEPLOY_DIR", "DEPLOY_FILES",
-    "DEPLOY_STACK_DIR", "DEPLOY_REGISTRY", "DEPLOY_REGISTRY_USER",
-    "DEPLOY_REGISTRY_TOKEN", "INGRESS_TRACKER_ALIAS", "INGRESS_NETWORK",
-    "DEPLOY_HEALTH_URL", "DEPLOY_HEALTH_RETRIES", "DEPLOY_HEALTH_DELAY",
-    "DEPLOY_PRUNE_OLD_IMAGES", "DEPLOY_KEEP_PREVIOUS_IMAGES",
-    "DEPLOY_USE_ARTIFACT",
+RELEASE_SLUGS = [
+    "anideck-release",
+    "liveplay-release",
+    "nervature-release",
+    "nervature-packages-release",
 ]
-ENV_CAPTURE = [
-    "PIPELINE_IMAGE", "PIPELINE_NAME", "DEPLOY_REGISTRY",
-    "DEPLOY_REGISTRY_USER", "DEPLOY_REGISTRY_TOKEN",
-]
-ENV_CAPTURE_LOCAL = [
-    "DEPLOY_IMAGE", "LOCAL_IMAGE", "LOCAL_IMAGE_CANDIDATES", "PIPELINE_NAME",
-]
-ENV_CHECKOUT = [
-    "REPO_URL", "SOURCE_REF", "SOURCE_CHECKOUT", "GITHUB_TOKEN", "PIPELINE_NAME",
-]
-ENV_GATES = [
-    "PIPELINE_NAME", "GITHUB_TOKEN", "PIPELINE_GATES_IMAGE",
-    "PIPELINE_GATES_GIT_IMAGE", "PIPELINE_GATES_VOLUME",
-]
-ENV_BUILD = [
-    "BUILD_CONTEXT", "BUILD_DOCKERFILE", "BUILD_TAG", "PIPELINE_NAME",
-    "GITHUB_TOKEN",
+DEPLOY_SLUGS = ["anideck", "media-stack", "event-hub"] + RELEASE_SLUGS
+RELEASE_INPUTS = [
+    "PIPELINE_RELEASE_CHANNEL",
+    "PIPELINE_RELEASE_VERSION",
+    "PIPELINE_RELEASE_COMMIT",
+    "PIPELINE_RELEASE_REF",
 ]
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 
@@ -51,11 +38,16 @@ class EventsRenderTest(unittest.TestCase):
             before = render(BASE, b)
             self.assertEqual(a.read_bytes(), b.read_bytes())
         self.assertEqual(without_block, before)
-        self.assertNotIn("pipelines", before)
+        slugs = [p["slug"] for p in before.get("pipelines", [])]
+        # Antes: base (telegram-monitor) intacta; nenhuma pipeline do bloco deploy
+        # (comum ou release) aparece sem --deploy.
+        self.assertEqual(slugs, ["telegram-monitor"])
+        for slug in DEPLOY_SLUGS:
+            self.assertNotIn(slug, slugs)
         self.assertFalse(any(t in before["topics"] for t in OBSERVABILITY_TOPICS))
         self.assertFalse(any(a["slug"] == "pipeline-poll" for a in before.get("activities", [])))
 
-    def test_deploy_declares_pipeline_and_observability_topics(self):
+    def test_deploy_declares_common_and_release_pipelines(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"
             data = render(BASE, out, "--deploy")
@@ -67,71 +59,131 @@ class EventsRenderTest(unittest.TestCase):
             self.assertFalse(topics[name].get("subscribers") or [],
                              f"{name} não pode ter subscriber: o motor publica direto")
 
-        pipelines = data["pipelines"]
-        self.assertEqual([p["slug"] for p in pipelines],
-                         ["anideck", "media-stack", "event-hub"])
-        pipeline = [p for p in pipelines if p["slug"] == "anideck"][0]
-        self.assertEqual(pipeline["slug"], "anideck")
-        self.assertEqual(pipeline["name"], "Anime tracker")
-        self.assertEqual(pipeline["stages"], [
-            {
-                "name": "capture-remote",
-                "command": "pipeline-capture",
-                "timeout_ms": 60000,
-                "docker": False,
-                "when": {"mode": "remote"},
-                "env": ENV_CAPTURE,
-                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
-            },
-            {
-                "name": "capture-local",
-                "command": "pipeline-capture-local",
-                "timeout_ms": 60000,
-                "docker": True,
-                "when": {"mode": "local"},
-                "env": ENV_CAPTURE_LOCAL,
-                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
-            },
-            {
-                "name": "checkout",
-                "command": "pipeline-source-github",
-                "timeout_ms": 60000,
-                "docker": False,
-                "when": {"mode": "gated"},
-                "env": ENV_CHECKOUT,
-                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
-            },
-            {
-                "name": "gates",
-                "command": "pipeline-gates",
-                "timeout_ms": 1800000,
-                "max_attempts": 1,
-                "docker": True,
-                "when": {"mode": "gated"},
-                "depends_on": ["checkout"],
-                "env": ENV_GATES,
-                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
-            },
-            {
-                "name": "build",
-                "command": "pipeline-build",
-                "timeout_ms": 600000,
-                "max_attempts": 1,
-                "docker": True,
-                "when": {"mode": "gated"},
-                "depends_on": ["gates"],
-                "env": ENV_BUILD,
-                "outputs": [{"kind": "event", "topic": "pipeline.deployable"}],
-            },
-            {
-                "name": "deploy",
-                "command": "deploy",
-                "timeout_ms": 900000,
-                "docker": True,
-                "depends_on": ["capture-remote", "capture-local", "build"],
-                "env": ENV_PIPELINE,
-            },
+        slugs = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(slugs, ["telegram-monitor"] + DEPLOY_SLUGS)
+
+        # Build comum: somente local, sem publish/alvo :local de registry.
+        anideck = next(p for p in data["pipelines"] if p["slug"] == "anideck")
+        self.assertEqual([s["name"] for s in anideck["stages"]],
+                         ["capture-remote", "capture-local", "checkout", "gates", "build", "deploy"])
+        build = next(s for s in anideck["stages"] if s["name"] == "build")
+        for forbidden in ("PIPELINE_PUBLISH", "PIPELINE_PUBLISH_TAG", "GHCR_TOKEN"):
+            self.assertNotIn(forbidden, build["env"])
+        self.assertNotIn("PIPELINE_PUBLISH", json.dumps(anideck["environments"]))
+
+        event_hub = next(p for p in data["pipelines"] if p["slug"] == "event-hub")
+        self.assertEqual([s["command"] for s in event_hub["stages"]],
+                         ["pipeline-source-github", "pipeline-cargo-gates", "pipeline-build"])
+        self.assertNotIn("PIPELINE_PUBLISH", json.dumps(event_hub))
+        self.assertNotIn("PIPELINE_PUBLISH_TAG", json.dumps(event_hub))
+        self.assertNotIn("pipeline-restart-hub", json.dumps(event_hub))
+
+        # Nenhum alvo de publish :local ou env legado de publish em lugar nenhum.
+        dumped = json.dumps(data)
+        self.assertNotIn('"PIPELINE_PUBLISH"', dumped)
+        self.assertNotIn('"PIPELINE_PUBLISH_TAG"', dumped)
+        self.assertNotIn("ghcr.io/ravileal/anideck-api:local", dumped)
+        self.assertNotIn("ghcr.io/ravileal/nervature:local", dumped)
+
+        # Pipelines de release explicitas por input.
+        for slug in ("anideck-release", "liveplay-release", "nervature-release"):
+            p = next(p for p in data["pipelines"] if p["slug"] == slug)
+            self.assertEqual([i["name"] for i in p["inputs"]], RELEASE_INPUTS)
+            channel = p["inputs"][0]
+            self.assertEqual(channel["kind"], "select")
+            self.assertTrue(channel["required"])
+            self.assertEqual([o["value"] for o in channel["options"]], ["stable", "prerelease"])
+            for name in RELEASE_INPUTS[1:]:
+                self.assertTrue(next(i for i in p["inputs"] if i["name"] == name)["required"])
+            stage_by_name = {s["name"]: s for s in p["stages"]}
+            self.assertEqual(stage_by_name["build"]["command"], "pipeline-build")
+            self.assertEqual(stage_by_name["publish"]["command"], "pipeline-publish-image")
+            self.assertEqual(stage_by_name["smoke"]["command"], "pipeline-smoke-image")
+            self.assertEqual(stage_by_name["promote"]["command"], "pipeline-promote-image")
+            self.assertEqual(stage_by_name["prune"]["command"], "pipeline-prune-images")
+            # Sem when morto em input aninhado: o script de promote aplica a
+            # politica de skip para prerelease (nunca move latest).
+            self.assertFalse(any(s.get("when") for s in p["stages"]))
+            self.assertEqual(p["environments"]["release"].get(
+                "PIPELINE_PROMOTE_PRERELEASE_POLICY"), "skip")
+            for name in RELEASE_INPUTS:
+                for st in p["stages"]:
+                    self.assertNotIn(name, st.get("env", []))
+            self.assertEqual(stage_by_name["publish"]["depends_on"], ["build"])
+            self.assertEqual(stage_by_name["smoke"]["depends_on"], ["publish"])
+            self.assertEqual(stage_by_name["promote"]["depends_on"], ["smoke"])
+            input_names = [i["name"] for i in p["inputs"]]
+            for env in ("PIPELINE_RELEASE_VERSION", "PIPELINE_RELEASE_CHANNEL",
+                        "PIPELINE_RELEASE_COMMIT"):
+                self.assertIn(env, input_names)
+            self.assertIn("PIPELINE_IMAGE_REPO", stage_by_name["publish"]["env"])
+            self.assertNotIn("latest", json.dumps(stage_by_name["publish"]).lower())
+            self.assertNotIn(":local", json.dumps(stage_by_name["publish"]).lower())
+
+        packages = next(p for p in data["pipelines"]
+                        if p["slug"] == "nervature-packages-release")
+        self.assertEqual([i["name"] for i in packages["inputs"]], RELEASE_INPUTS)
+        self.assertEqual([s["command"] for s in packages["stages"]], [
+            "pipeline-package-build",
+            "pipeline-package-publish",
+            "pipeline-package-prune",
         ])
+        self.assertEqual([s["depends_on"] for s in packages["stages"][1:]], [["build"], ["publish"]])
+
+        # Hub release: self-deploy exclusivamente via hub-deploy.sh (nunca restart).
+        hub_release = next(p for p in data["pipelines"] if p["slug"] == "nervature-release")
+        hub_stage_names = [s["name"] for s in hub_release["stages"]]
+        self.assertEqual(hub_stage_names[-4:], ["hub-gate", "hub-snapshot", "hub-apply", "prune"])
+        hub_commands = [s["command"] for s in hub_release["stages"]]
+        self.assertEqual(hub_commands.count("hub-deploy"), 3)
+        self.assertNotIn("pipeline-restart-hub", dumped)
+        # Nenhuma pipeline comum dispara publish/smoke/promote/prune.
+        for slug in ("anideck", "media-stack", "event-hub"):
+            p = next(p for p in data["pipelines"] if p["slug"] == slug)
+            self.assertFalse(any(s["command"] in (
+                "pipeline-publish-image", "pipeline-smoke-image",
+                "pipeline-promote-image", "pipeline-prune-images",
+                "pipeline-package-publish", "pipeline-package-prune",
+            ) for s in p["stages"]))
+
+    def test_deploy_has_no_periodic_publish_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy")
+        activities = data.get("activities", [])
+        # O bloco deploy nao declara nenhuma activity periodica (publish/promote/prune
+        # e deploy rodam sob comando/evento de release explicito).
+        source = json.loads(BASE.read_text())
+        self.assertEqual(source["deploy"].get("activities") or [], [])
+        for slug in RELEASE_SLUGS + ["pipeline-poll"]:
+            self.assertNotIn(slug, [a.get("slug") for a in activities])
+        for act in activities:
+            self.assertNotIn(act.get("pipeline"), RELEASE_SLUGS)
+            self.assertNotIn(act.get("action"), ("publish", "promote", "prune"))
+        # Base preservada (ticks do app continuam, mas nenhum e' publish).
+        self.assertEqual(sorted(a["slug"] for a in activities),
+                         ["progressive-import-tick", "telegram-monitor-poll"])
+
+    def test_pipelines_filter_selects_release_and_never_leaks_without_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy", "--pipelines", "anideck-release")
+        slugs = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(slugs, ["telegram-monitor", "anideck-release"])
+        self.assertNotIn('"PIPELINE_PUBLISH"', json.dumps(data))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy", "--pipelines", "anideck")
+        slugs = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(slugs, ["telegram-monitor", "anideck"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy", "--pipelines", "unknown-slug")
+        slugs = [p["slug"] for p in data["pipelines"]]
+        self.assertEqual(slugs, ["telegram-monitor"])
+        self.assertFalse(any(s in slugs for s in RELEASE_SLUGS))
 
     def test_deploy_removes_static_subscribers_of_the_chain(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -145,21 +197,6 @@ class EventsRenderTest(unittest.TestCase):
         self.assertNotIn("deploy", names)
         self.assertNotIn("pipeline-capture", commands)
         self.assertNotIn("deploy", commands)
-
-    def test_pipeline_poll_activity_survives_prune_as_run_pipeline(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy")
-        polls = [a for a in data["activities"] if a["slug"] == "pipeline-poll"]
-        self.assertEqual(len(polls), 1)
-        poll = polls[0]
-        self.assertEqual(poll["action"], "run_pipeline")
-        self.assertEqual(poll["pipeline"], "anideck")
-        self.assertNotIn("topic", poll)
-        self.assertEqual(poll["payload"], {"reason": "schedule", "mode": "remote"})
-        self.assertEqual(poll["schedule"], {"kind": "interval", "interval_minutes": 15})
-        # As outras atividades `publish_event` continuam com tópico e intactas.
-        self.assertTrue(all("topic" in a for a in data["activities"] if a["slug"] != "pipeline-poll"))
 
     def test_publish_event_activity_with_empty_topic_is_still_pruned(self):
         source = json.loads(BASE.read_text())
@@ -181,11 +218,6 @@ class EventsRenderTest(unittest.TestCase):
         self.assertIn("progressive-import-tick", slugs)
 
     def test_headless_prunes_tick_and_reports_it_in_the_summary(self):
-        # Run 6 do hub 8097 (STACK=headless, sem Sonarr): o subscriber
-        # progressive-import cai no filtro e a atividade e' podada, mas a
-        # linha solta "atividade ... fora do flavor" antes do resumo lia-se
-        # como aviso de falha colado no PROGRESS seguinte. O prune fica; o
-        # relato vai para o resumo final, junto dos subscribers removidos.
         def run_render(*args):
             with tempfile.TemporaryDirectory() as tmp:
                 out = pathlib.Path(tmp) / "out.json"
@@ -195,9 +227,7 @@ class EventsRenderTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 return proc.stdout, json.loads(out.read_text())
 
-        # DURANTE (headless): subscriber import.tick cai por precisar de sonarr.
         stdout, data = run_render("--stack", "headless", "--with", "anideck", "--anime")
-        # DEPOIS: tick fora do JSON e do relato solto; resumo nomeia o prune.
         slugs = [a["slug"] for a in data.get("activities", [])]
         self.assertNotIn("progressive-import-tick", slugs)
         self.assertEqual(data["topics"]["import.tick"]["subscribers"], [])
@@ -207,9 +237,6 @@ class EventsRenderTest(unittest.TestCase):
             "progressive-import-tick (topico import.tick sem subscriber)",
             stdout)
 
-        # ANTES intacto no flavor plex: sonarr presente mantem subscriber e tick
-        # (outras atividades sem servico — airing-scan sem anideck — seguem o
-        # mesmo prune e podem aparecer no resumo; o tick, nao).
         stdout, data = run_render("--stack", "plex")
         slugs = [a["slug"] for a in data.get("activities", [])]
         self.assertIn("progressive-import-tick", slugs)
@@ -227,41 +254,5 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(len(pipelines), 1)
         self.assertEqual([s["name"] for s in pipelines[0]["stages"]],
                          ["capture-remote", "capture-local", "checkout", "gates", "build", "deploy"])
-        polls = [a for a in data["activities"] if a["slug"] == "pipeline-poll"]
-        self.assertEqual(len(polls), 1)
-        self.assertEqual(polls[0]["action"], "run_pipeline")
-        self.assertNotIn("topic", polls[0])
         for name in OBSERVABILITY_TOPICS:
             self.assertFalse(data["topics"][name].get("subscribers") or [])
-
-    def test_pipelines_filter_selects_default_pipeline(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy", "--pipelines", "anideck")
-        pipelines = [p["slug"] for p in data["pipelines"]]
-        self.assertEqual(pipelines, ["anideck"])
-        polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
-        self.assertEqual(polls, ["pipeline-poll"])
-        pipeline = data["pipelines"][0]
-        self.assertEqual([s["command"] for s in pipeline["stages"]],
-                         ["pipeline-capture", "pipeline-capture-local",
-                          "pipeline-source-github", "pipeline-gates",
-                          "pipeline-build", "deploy"])
-
-    def test_pipelines_filter_unknown_slug_yields_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy", "--pipelines", "anime-tracker-local")
-        # The old per-flavor slugs are gone: the single anime-tracker pipeline carries
-        # the remote/local/gated modes, so filtering by a retired slug selects nothing.
-        self.assertEqual([p["slug"] for p in data["pipelines"]], [])
-        polls = [a["slug"] for a in data["activities"] if a.get("action") == "run_pipeline"]
-        self.assertEqual(polls, [])
-
-    def test_deploy_default_pipelines_one_activity(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = pathlib.Path(tmp) / "out.json"
-            data = render(BASE, out, "--deploy")
-        self.assertEqual(len(data["pipelines"]), 3)
-        polls = [a for a in data["activities"] if a.get("action") == "run_pipeline"]
-        self.assertEqual(len(polls), 1)

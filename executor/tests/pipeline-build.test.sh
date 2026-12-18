@@ -90,6 +90,10 @@ if [ "${1:-}" = "clone" ]; then
   exit 0
 fi
 if [ "${1:-}" = "-C" ]; then
+  if [ "${3:-}" = "rev-parse" ]; then
+    cat "$state/git-head" 2>/dev/null || true
+    exit 0
+  fi
   if [ -e "$state/fail-checkout" ]; then
     exit 1
   fi
@@ -100,6 +104,7 @@ EOF
 chmod +x "$STATE/bin/git"
 
 printf '%s\n' "$IMAGE_ID" >"$STATE/image-id"
+printf '%s\n' "$SHA" >"$STATE/git-head"
 : >"$STATE/docker-argv.log"
 : >"$STATE/git-argv.log"
 

@@ -87,10 +87,12 @@ check("plex profile requires the plex_claim secret",
 
 # Per-profile data the generic engine consumes (names are a contract with the
 # nervature engine: exact values and order, nothing extra).
+ANIDECK_PIN = ("ghcr.io/ravileal/anideck-api@sha256:"
+               "77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140")
 FLAVOR_FIELDS = {
     "anideck": {
         "media_server": "anideck", "anime": True,
-        "image": "ghcr.io/ravileal/anideck-api:latest",
+        "image": ANIDECK_PIN,
         "compose_files": ["docker-compose.yml", "docker-compose.headless.yml",
                           "docker-compose.hub.yml", "docker-compose.anime.yml"],
         "stack_flavor": "headless", "nginx_base": "nginx/nginx.conf",
@@ -137,10 +139,30 @@ for _name, _want in FLAVOR_FIELDS.items():
           not any("vpn" in f or f == "docker-compose.nginx-conf.yml" for f in _files),
           f"got={_files!r}")
 _anideck_image = (profiles.get("anideck") or {}).get("image") or ""
-check("anideck image is a registry reference (host/repo:tag), never a local tag",
-      isinstance(_anideck_image, str) and "/" in _anideck_image
-      and ":" in _anideck_image.rsplit("/", 1)[-1],
+check("anideck image is a registry reference pinned by digest (never :latest/:local)",
+      isinstance(_anideck_image, str)
+      and _anideck_image.startswith("ghcr.io/ravileal/anideck-api@sha256:")
+      and len(_anideck_image.split("@sha256:", 1)[1]) == 64,
       f"got={_anideck_image!r}")
+for _pname, _prof in profiles.items():
+    _img = (_prof or {}).get("image") if isinstance(_prof, dict) else None
+    if _img is not None:
+        check(f"profile {_pname} image is immutable (no :latest/:local)",
+              not str(_img).endswith(":latest") and not str(_img).endswith(":local"),
+              f"got={_img!r}")
+    _files = list((_prof or {}).get("compose_files") or []) if isinstance(_prof, dict) else []
+    _cond = [c.get("file") for c in ((_prof or {}).get("conditional_compose_files") or [])
+             if isinstance(c, dict)] if isinstance(_prof, dict) else []
+    check(f"profile {_pname} keeps dev/test overlays out of production provision",
+          not any(("vpn-mock" in str(f) or "player.source" in str(f) or "wg-mock" in str(f))
+                  for f in _files + _cond),
+          f"files={_files + _cond!r}")
+check("provision.yaml production profiles never use :local/:latest/local fallbacks",
+      not any(tok in ytext for tok in (
+          "anideck-api:local", "anideck-api:latest", "liveplay:source",
+          "wg-mock", "nervature:local", "translator:latest",
+      )),
+      "found mutable/dev-only image reference in manifest text")
 _anideck_cond = (profiles.get("anideck") or {}).get("conditional_compose_files") or []
 check("anideck conditional overlays: ffmpeg then translator then player for PLAYER=1",
       [(c.get("file"), c.get("input"), c.get("equals")) for c in _anideck_cond] == [
@@ -259,6 +281,14 @@ check("nerv.json stage timeouts preserved 1800000/900000/300000",
       f"got={[s.get('timeout_ms') for s in nstages if isinstance(s, dict)]!r}")
 check("nerv.json declares no environments (wizard never asks environment)",
       "environments" not in pipe, f"got={pipe.get('environments')!r}")
+check("nerv.json keeps only setup-apply (release pipelines live in scripts/events.json)",
+      [p.get("slug") for p in pipes if isinstance(p, dict)] == ["setup-apply"],
+      f"got={[p.get('slug') for p in pipes if isinstance(p, dict)]!r}")
+check("nerv.json has no publish/release-pipeline references",
+      all(slug not in ntext for slug in (
+          "anideck-release", "liveplay-release", "nervature-release",
+          "nervature-packages-release", "PIPELINE_PUBLISH",
+      )), "found release/publish reference in nerv.json")
 stage_envs = {s.get("name"): s.get("env") for s in nstages if isinstance(s, dict)}
 check("nerv.json stage env arrays pinned (pass-through divergence signals, never absorbed)",
       stage_envs == {

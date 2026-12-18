@@ -1,3 +1,6 @@
+# TEST/DEV-ONLY (fora do provision de producao): o perfil real nunca referencia
+# este overlay; a imagem local `nervature/wg-mock:local` nao e' publicada e o
+# smoke proprio e' a subida wg-mock healthy + tunel VPN mockado na lane gated.
 # Perfil VPN mockado (e2e gated): servidor WireGuard REAL e local numa rede
 # paralela efemera de teste. Endpoint so dentro do Docker (sem porta no host),
 # chaves efemeras por run geradas pela lane (scripts/wg-mock-gen.py) e

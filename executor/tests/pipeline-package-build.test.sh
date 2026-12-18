@@ -359,6 +359,18 @@ else
   fail "prerelease-success: prerelease deb missing"
 fi
 
+# ---------- 6b. release inputs arrive as EVENT_HUB_INPUT_<NAME> ----------
+OUTDIR_INPUT="$STATE/packages-input-env"
+run_build EVENT_HUB_RUN_ID=run-input-env PIPELINE_PACKAGE_DIR="$OUTDIR_INPUT" \
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION="1.16.0" \
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL="stable" \
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_REF="v1.16.0" \
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_COMMIT="$SHA"
+expect_rc "input-env-success" 0
+expect_json "input-env-success: version/channel/ref/commit resolved from EVENT_HUB_INPUT_*" \
+  '.version=="1.16.0" and .channel=="stable" and .ref=="v1.16.0" and .commit==$sha and .run_id=="run-input-env"' \
+  --arg sha "$SHA"
+
 # ---------- 7. cargo failure ----------
 OUTDIR_FAIL="$STATE/packages-fail"
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \

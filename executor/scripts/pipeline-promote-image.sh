@@ -21,6 +21,12 @@
 #                               EVENT_HUB_ARTIFACT is the smoke artifact
 #   PIPELINE_IMAGE_REPO         optional registry/owner/pkg (defaults to the
 #                               repo part of artifact.ref)
+#   PIPELINE_PROMOTE_PRERELEASE_POLICY  (optional) `skip` lets a pipeline run
+#                               prerelease through this stage as an explicit
+#                               passed:true/result:skipped artifact carrying the
+#                               published+smoke artifacts (never moves latest);
+#                               absent keeps the direct contract: prerelease is
+#                               refused with exit 64
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN (required) registry token
 #   PIPELINE_PUBLISH_USER       optional, defaults to owner
 #   PIPELINE_DOCKER (default docker), PIPELINE_NAME, EVENT_HUB_EVENT_ID/RUN_ID,
@@ -46,6 +52,12 @@ if [ ! -f "$SCRIPT_DIR/lib/image-publish.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/image-publish.sh"
+if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
+  echo "promote-image: missing release input helper $SCRIPT_DIR/lib/release-inputs.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/release-inputs.sh"
+release_load_inputs
 
 log() { printf 'promote-image: %s\n' "$*" >&2; }
 
@@ -60,6 +72,9 @@ SMOKE_JSON="${PIPELINE_SMOKE_ARTIFACT:-}"
 if [ -n "$EVENT_ARTIFACT" ] && printf '%s' "$EVENT_ARTIFACT" | jq -e '.kind == "smoke"' >/dev/null 2>&1; then
   SMOKE_JSON="$EVENT_ARTIFACT"
   ARTIFACT="${PIPELINE_PUBLISH_ARTIFACT:-${PIPELINE_IMAGE_ARTIFACT:-}}"
+  if [ -z "$ARTIFACT" ]; then
+    ARTIFACT=$(printf '%s' "$EVENT_ARTIFACT" | jq -c '.image_artifact // empty' 2>/dev/null || true)
+  fi
 fi
 
 if [ -z "$ARTIFACT" ]; then
@@ -92,24 +107,39 @@ if [ -z "$VERSION" ] || [ -z "$COMMIT" ]; then
   log "artifact missing version/commit pin"
   exit 64
 fi
+PRERELEASE_SKIP=0
 case "$CHANNEL" in
   stable) ;;
   prerelease)
-    log "promote refused: channel=prerelease never moves latest"
-    exit 64
+    if [ "${PIPELINE_PROMOTE_PRERELEASE_POLICY:-}" = "skip" ]; then
+      PRERELEASE_SKIP=1
+      if ! ip_validate_release prerelease "$VERSION" promote-image >/dev/null 2>&1; then
+        log "promote refused: prerelease artifact has invalid version '$VERSION'"
+        exit 64
+      fi
+      if [ -n "${PIPELINE_RELEASE_CHANNEL:-}" ] && [ "$PIPELINE_RELEASE_CHANNEL" != "prerelease" ]; then
+        log "promote refused: PIPELINE_RELEASE_CHANNEL=$PIPELINE_RELEASE_CHANNEL is not prerelease"
+        exit 64
+      fi
+    else
+      log "promote refused: channel=prerelease never moves latest"
+      exit 64
+    fi
     ;;
   *)
     log "promote refused: artifact channel '${CHANNEL:-<empty>}' (only stable may move latest)"
     exit 64
     ;;
 esac
-if ! ip_validate_release stable "$VERSION" promote-image >/dev/null 2>&1; then
-  log "promote refused: stable artifact has invalid/prerelease version '$VERSION'"
-  exit 64
-fi
-if [ -n "${PIPELINE_RELEASE_CHANNEL:-}" ] && [ "$PIPELINE_RELEASE_CHANNEL" != "stable" ]; then
-  log "promote refused: PIPELINE_RELEASE_CHANNEL=$PIPELINE_RELEASE_CHANNEL is not stable"
-  exit 64
+if [ "$PRERELEASE_SKIP" != "1" ]; then
+  if ! ip_validate_release stable "$VERSION" promote-image >/dev/null 2>&1; then
+    log "promote refused: stable artifact has invalid/prerelease version '$VERSION'"
+    exit 64
+  fi
+  if [ -n "${PIPELINE_RELEASE_CHANNEL:-}" ] && [ "$PIPELINE_RELEASE_CHANNEL" != "stable" ]; then
+    log "promote refused: PIPELINE_RELEASE_CHANNEL=$PIPELINE_RELEASE_CHANNEL is not stable"
+    exit 64
+  fi
 fi
 
 if [ -z "$SMOKE_JSON" ]; then
@@ -147,6 +177,27 @@ fi
 if [ -n "$SMOKE_CHANNEL" ] && [ "$SMOKE_CHANNEL" != "$CHANNEL" ]; then
   log "promote blocked: smoke channel '$SMOKE_CHANNEL' does not match artifact channel '$CHANNEL'"
   exit 1
+fi
+
+if [ "$PRERELEASE_SKIP" = "1" ]; then
+  log "channel=$CHANNEL tag=latest digest=$DIGEST version=$VERSION commit=$COMMIT result=skipped (prerelease never moves latest)"
+  jq -nc \
+    --arg digest "$DIGEST" \
+    --arg image "${ARTIFACT_REF:-}" \
+    --arg version "$VERSION" \
+    --arg commit "$COMMIT" \
+    --arg local_image_id "$LOCAL_IMAGE_ID" \
+    --arg pipeline "$PIPELINE" \
+    --arg run_id "${RUN_ID:-release}" \
+    --argjson image_artifact "$ARTIFACT" \
+    --argjson smoke_artifact "$SMOKE_JSON" \
+    '{kind:"promote", stage:"promote", passed:true, result:"skipped",
+      channel:"prerelease", tag:"", digest:$digest, remote_digest:$digest,
+      image:$image, version:$version, commit:$commit,
+      local_image_id:$local_image_id, previous_latest:"", tags:{},
+      image_artifact:$image_artifact, smoke_artifact:$smoke_artifact,
+      pipeline:$pipeline, run_id:$run_id}'
+  exit 0
 fi
 
 REF_REPO="${ARTIFACT_REF%%@*}"
@@ -208,8 +259,11 @@ jq -nc \
   --arg previous_latest "$PREVIOUS_LATEST" \
   --arg pipeline "$PIPELINE" \
   --arg run_id "${RUN_ID:-release}" \
+  --argjson image_artifact "$ARTIFACT" \
+  --argjson smoke_artifact "$SMOKE_JSON" \
   '{kind:"promote", stage:"promote", passed:true, result:"promoted",
     channel:"stable", tag:"latest", digest:$digest, remote_digest:$digest,
     image:$image, version:$version, commit:$commit,
     local_image_id:$local_image_id, previous_latest:$previous_latest,
-    tags:{latest:$digest}, pipeline:$pipeline, run_id:$run_id}'
+    tags:{latest:$digest}, image_artifact:$image_artifact,
+    smoke_artifact:$smoke_artifact, pipeline:$pipeline, run_id:$run_id}'

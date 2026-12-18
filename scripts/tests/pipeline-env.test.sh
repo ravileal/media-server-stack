@@ -15,6 +15,10 @@
 #   DEPLOY_AUTO=1 + local tag (no "/") exits 1; DEPLOY_AUTO=0 does not
 #   HUB_IMAGE  a LOCAL tag (no "/") from .env is preserved across runs
 #   HUB_IMAGE  a REGISTRY ref from .env is ignored so the HUB_VERSION default wins
+#   HUB_VERSION default is an exact published release (never latest/local)
+#   HUB_PULL_POLICY: digest/exact version tag -> missing; mutable tag -> always
+#   HUB_IMAGE  :latest/:beta/alias mutavel de registro -> always
+#   HUB_IMAGE  digest @sha256: -> missing
 #
 # Prints ok/FAIL per assertion and exits 1 when any case fails.
 # ============================================================
@@ -176,19 +180,36 @@ out="$(run_block "$HUB_FILE" "HUB_IMAGE=ghcr.io/x/y:tag" HUB_VERSION=1.13.1)"
 expect_rc "registry HUB_IMAGE ignored" "$out" 0
 expect_field "registry HUB_IMAGE ignored" "$out" HUB_IMAGE \
   ghcr.io/ravileal/nervature:1.13.1
-expect_field "registry HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY always
+expect_field "exact version pull policy" "$out" HUB_PULL_POLICY missing
 
 out="$(run_block "$HUB_FILE" "" HUB_VERSION=1.14.0)"
 expect_rc "no HUB_IMAGE in .env" "$out" 0
 expect_field "no HUB_IMAGE in .env" "$out" HUB_IMAGE \
   ghcr.io/ravileal/nervature:1.14.0
-expect_field "no HUB_IMAGE in .env pull policy" "$out" HUB_PULL_POLICY always
+expect_field "no HUB_IMAGE in .env pull policy" "$out" HUB_PULL_POLICY missing
 
 out="$(run_block "$HUB_FILE" "")"
 expect_rc "default HUB_IMAGE (sem env nem .env)" "$out" 0
 expect_field "default HUB_IMAGE (sem env nem .env)" "$out" HUB_IMAGE \
-  ghcr.io/ravileal/nervature:local
-expect_field "default HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY always
+  ghcr.io/ravileal/nervature:1.1.0
+expect_field "default HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY missing
+
+out="$(run_block "$HUB_FILE" "" \
+  HUB_IMAGE=ghcr.io/ravileal/nervature@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)"
+expect_rc "digest HUB_IMAGE" "$out" 0
+expect_field "digest HUB_IMAGE pinned" "$out" HUB_IMAGE \
+  ghcr.io/ravileal/nervature@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+expect_field "digest HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY missing
+
+for mutable in latest local beta edge main; do
+  out="$(run_block "$HUB_FILE" "" HUB_IMAGE="ghcr.io/ravileal/nervature:$mutable")"
+  expect_rc "mutable HUB_IMAGE :$mutable" "$out" 0
+  expect_field "mutable HUB_IMAGE :$mutable pull policy" "$out" HUB_PULL_POLICY always
+done
+
+out="$(run_block "$HUB_FILE" "" HUB_IMAGE=ghcr.io/ravileal/nervature:v0.6.17)"
+expect_rc "v-prefixed exact version" "$out" 0
+expect_field "v-prefixed exact version pull policy" "$out" HUB_PULL_POLICY missing
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

@@ -12,17 +12,21 @@
 
 services:
   hub:
-    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature:local}
-    # A tag publicada (:local/:latest) e' mutavel: sem pull sempre, um cache
-    # local velho do hub (que quebrava no events.json novo) ficava em loop de
-    # restart e o sync morria em "hub healthy". Tag local sem "/" usa missing.
-    pull_policy: ${HUB_PULL_POLICY:-always}
+    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature:1.1.0}
+    # PIN DE PRODUCAO: default e' uma tag de release exata; setup.sh exporta
+    # HUB_PULL_POLICY=missing para digest/tag imutavel e always para tag mutavel
+    # (latest/:local/alias). Sem pull sempre num cache local velho de tag local,
+    # o hub ficava em loop de restart; tag local sem "/" usa missing.
+    pull_policy: ${HUB_PULL_POLICY:-missing}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
     stop_grace_period: 90s
     command: ["--db", "/data/nervature.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
+              # LOCAL-ONLY: hub-executor:local e' imagem de build local (nunca publicada);
+              # a tag fixada hub-executor:trace-95538a3 e' preservada e nunca removida
+              # por cleanup/prune. Smoke: dispatch de command no container executor.
               "--executor-image", "${HUB_EXECUTOR_IMAGE:-hub-executor:local}",
               # OTel opt-in do hub: spans vao para o SQLite local (/data/nervature.db)
               # e sao lidos em /trace/<trace_id>/spans|wide. Sem coletor/endpoint externo.
@@ -211,14 +215,50 @@ services:
       - SOURCE_CHECKOUT=${SOURCE_CHECKOUT:-}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - GHCR_TOKEN=${GHCR_TOKEN:-}
-      - PIPELINE_PUBLISH=${PIPELINE_PUBLISH:-}
-      - PIPELINE_PUBLISH_TAG=${PIPELINE_PUBLISH_TAG:-}
       - BUILD_CONTEXT=${BUILD_CONTEXT:-}
       - BUILD_DOCKERFILE=${BUILD_DOCKERFILE:-}
       - BUILD_TAG=${BUILD_TAG:-}
+      - BUILD_ARGS=${BUILD_ARGS:-}
+      - BUILD_LABELS=${BUILD_LABELS:-}
       - PIPELINE_GATES_IMAGE=${PIPELINE_GATES_IMAGE:-}
       - PIPELINE_GATES_GIT_IMAGE=${PIPELINE_GATES_GIT_IMAGE:-}
       - PIPELINE_GATES_VOLUME=${PIPELINE_GATES_VOLUME:-}
+      # pipelines de release explicitas (publish/smoke/promote/prune e pacotes):
+      # valores sem default no repo; build comum nao recebe publish. Tokens seguem
+      # somente via ambiente (GITHUB_TOKEN/GHCR_TOKEN/PIPELINE_PUBLISH_TOKEN).
+      # inputs de release chegam do run como EVENT_HUB_INPUT_PIPELINE_RELEASE_*;
+      # aqui ficam apenas ajustes estaticos/opcionais das pipelines de release.
+      - PIPELINE_RELEASE_TAGS=${PIPELINE_RELEASE_TAGS:-}
+      - PIPELINE_IMAGE_REPO=${PIPELINE_IMAGE_REPO:-}
+      - PIPELINE_PUBLISH_TOKEN=${PIPELINE_PUBLISH_TOKEN:-}
+      - PIPELINE_PUBLISH_USER=${PIPELINE_PUBLISH_USER:-}
+      - PIPELINE_SMOKE_PROFILE=${PIPELINE_SMOKE_PROFILE:-}
+      - PIPELINE_SMOKE_TAG=${PIPELINE_SMOKE_TAG:-}
+      - PIPELINE_PACKAGE_DIR=${PIPELINE_PACKAGE_DIR:-}
+      - PIPELINE_PACKAGE_REPO_URL=${PIPELINE_PACKAGE_REPO_URL:-}
+      - PIPELINE_PACKAGE_PAGES_URL=${PIPELINE_PACKAGE_PAGES_URL:-}
+      - PIPELINE_PACKAGE_PAGES_BRANCH=${PIPELINE_PACKAGE_PAGES_BRANCH:-}
+      - PIPELINE_PACKAGE_URL_BASE=${PIPELINE_PACKAGE_URL_BASE:-}
+      - PIPELINE_GHCR_API_URL=${PIPELINE_GHCR_API_URL:-}
+      - PIPELINE_PRUNE_KEEP_ROLLBACK=${PIPELINE_PRUNE_KEEP_ROLLBACK:-}
+      - PIPELINE_PRUNE_REFERENCES=${PIPELINE_PRUNE_REFERENCES:-}
+      - PIPELINE_PRUNE_REFERENCE_FILES=${PIPELINE_PRUNE_REFERENCE_FILES:-}
+      - PIPELINE_PRUNE_REFERENCE_CMD=${PIPELINE_PRUNE_REFERENCE_CMD:-}
+      # self-deploy do hub (nervature-release): o contrato de fase/instancia do
+      # hub-deploy.sh esta documentado em executor/README.md; sem valores no repo.
+      - HUB_DEPLOY_PHASE=${HUB_DEPLOY_PHASE:-}
+      - HUB_DEPLOY_INSTANCE=${HUB_DEPLOY_INSTANCE:-anime2}
+      - HUB_DEPLOY_EXPECT_IMAGE=${HUB_DEPLOY_EXPECT_IMAGE:-}
+      - HUB_DEPLOY_EXPECTED_VERSION=${HUB_DEPLOY_EXPECTED_VERSION:-}
+      - HUB_DEPLOY_STACK_DIR=${HUB_DEPLOY_STACK_DIR:-}
+      - HUB_DEPLOY_STATE_DIR=${HUB_DEPLOY_STATE_DIR:-}
+      - HUB_DEPLOY_CONTAINER=${HUB_DEPLOY_CONTAINER:-}
+      - HUB_DEPLOY_PROJECT=${HUB_DEPLOY_PROJECT:-}
+      - HUB_DEPLOY_NEW_BINARY=${HUB_DEPLOY_NEW_BINARY:-}
+      - HUB_DEPLOY_EXPECTED_STARTED_AT=${HUB_DEPLOY_EXPECTED_STARTED_AT:-}
+      - HUB_DEPLOY_EXPECTED_RESTARTS=${HUB_DEPLOY_EXPECTED_RESTARTS:-}
+      - HUB_DEPLOY_LEADER_URL=${HUB_DEPLOY_LEADER_URL:-}
+      - HUB_DEPLOY_MESH_TOKEN_FILE=${HUB_DEPLOY_MESH_TOKEN_FILE:-}
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}

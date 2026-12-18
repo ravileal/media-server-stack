@@ -203,7 +203,11 @@ run_hub() {
       HUB_DEPLOY_EXPECTED_STARTED_AT HUB_DEPLOY_EXPECTED_RESTARTS \
       HUB_DEPLOY_EXPECTED_BINARY_SHA256 HUB_DEPLOY_LEADER_URL \
       HUB_DEPLOY_MESH_TOKEN HUB_DEPLOY_MESH_TOKEN_FILE \
-      HUB_DEPLOY_READY_TRIES HUB_DEPLOY_READY_DELAY HUB_DEPLOY_INITIAL_DELAY
+      HUB_DEPLOY_READY_TRIES HUB_DEPLOY_READY_DELAY HUB_DEPLOY_INITIAL_DELAY \
+      EVENT_HUB_STAGE HUB_DEPLOY_PHASE HUB_DEPLOY_INSTANCE \
+      HUB_DEPLOY_SKIP_PRERELEASE HUB_DEPLOY_DESIRED_VERSION \
+      EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL PIPELINE_RELEASE_CHANNEL \
+      EVENT_HUB_ARTIFACT
     export FAKE_STATE="$STATE"
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -1045,6 +1049,40 @@ run_hub \
   -- apply host
 check_rc 0 "host-two-cycles: cycle 2 apply with same state dir"
 if cmp -s "$W/run.sh.before2" "$W/hoststate/run.sh"; then ok "host-two-cycles: run.sh byte-identical"; else fail "host-two-cycles: run.sh changed"; fi
+# ---- pipeline invocation contract: env phase/instance + artifact + prerelease ----
+reset_fake
+run_hub EVENT_HUB_STAGE=hub-gate HUB_DEPLOY_INSTANCE=plex --
+check_rc 0 "pipeline-gate-env"
+contains "$STATE/curl.log" "/status" "pipeline-gate-env: status read"
+
+reset_fake
+run_hub HUB_DEPLOY_PHASE=gate HUB_DEPLOY_INSTANCE=plex --
+check_rc 0 "pipeline-phase-env"
+
+reset_fake
+run_hub EVENT_HUB_STAGE=hub-gate --
+check_rc 64 "pipeline-missing-instance"
+log_empty "$STATE/docker.log" "pipeline-missing-instance: docker untouched"
+log_empty "$STATE/curl.log" "pipeline-missing-instance: curl untouched"
+
+reset_fake
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex \
+  HUB_DEPLOY_SKIP_PRERELEASE=1 EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL=prerelease --
+check_rc 0 "pipeline-prerelease-skip"
+log_empty "$STATE/docker.log" "pipeline-prerelease-skip: docker untouched"
+log_empty "$STATE/curl.log" "pipeline-prerelease-skip: curl untouched"
+
+reset_fake
+W="$STATE/cases/pipelineapply"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+ART='{"kind":"promote","image_artifact":{"kind":"image","ref":"nervature:new@sha256:1111111111111111111111111111111111111111111111111111111111111111","published":true}}'
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$ART" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 0 "pipeline-apply-from-artifact"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:new@sha256:" "pipeline-apply-from-artifact: sibling pins artifact ref"
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

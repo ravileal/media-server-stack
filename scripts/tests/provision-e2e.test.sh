@@ -25,6 +25,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 LANE="$ROOT/scripts/e2e-provision.sh"
+PIN_IMAGE="ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140"
+export PIN_IMAGE
 CI_LOCAL="$ROOT/scripts/ci-local.sh"
 GUARD_LIB="$ROOT/scripts/e2e-provision-guard.sh"
 
@@ -363,8 +365,10 @@ make_copy
 python3 - "$COPY_DIR/provision.yaml" <<'PY'
 import sys
 path = sys.argv[1]
+import os
+want = "image: " + os.environ["PIN_IMAGE"]
 lines = [l for l in open(path, encoding="utf-8")
-         if not l.lstrip().startswith("image: ghcr.io/ravileal/anideck-api:latest")]
+         if not l.lstrip().startswith(want)]
 open(path, "w", encoding="utf-8").writelines(lines)
 PY
 OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
@@ -382,16 +386,69 @@ python3 - "$COPY_DIR/docker-compose.anime.yml" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-old = "image: ${ANIME_IMAGE:-anideck-api:local}"
-if old not in text:
+lines = text.splitlines(keepends=True)
+replaced = False
+for i, line in enumerate(lines):
+    if line.lstrip().startswith("image:") and "ANIME_IMAGE:" in line:
+        indent = line[:len(line) - len(line.lstrip())]
+        lines[i] = indent + "image: anideck-api:local\n"
+        replaced = True
+        break
+if not replaced:
     sys.exit("compose da copia sem a imagem do anideck na forma esperada")
-open(path, "w", encoding="utf-8").write(text.replace(old, "image: anideck-api:local", 1))
+open(path, "w", encoding="utf-8").write("".join(lines))
 PY
 OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
-if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'DIVERGE imagem do anideck esperado ghcr.io/ravileal/anideck-api:latest observado anideck-api:local'; then
+if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -qF "DIVERGE imagem do anideck esperado $PIN_IMAGE observado anideck-api:local"; then
   ok "compose com tag local: lane reprova nomeando a imagem esperada x observada (rc=$RC)"
 else
   fail "compose com tag local: lane tinha de reprovar nomeando DIVERGE imagem do anideck (rc=$RC)"
+fi
+drop_copy
+
+# 4j2. RED do provision de producao com tag mutavel: :local e :latest sao
+# rejeitados pelo nome antes de qualquer compose/temp.
+for _bad_tag in local latest; do
+  make_copy
+  python3 - "$COPY_DIR/provision.yaml" "$_bad_tag" <<'PY'
+import os, sys
+path, tag = sys.argv[1], sys.argv[2]
+text = open(path, encoding="utf-8").read()
+want = "image: " + os.environ["PIN_IMAGE"]
+if want not in text:
+    sys.exit("manifesto da copia sem o pin esperado")
+open(path, "w", encoding="utf-8").write(
+    text.replace(want, f"image: ghcr.io/ravileal/anideck-api:{tag}", 1))
+PY
+  OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+  if [ "$RC" != "0" ] && printf '%s' "$OUT" | grep -q 'imagem de producao' \
+     && printf '%s' "$OUT" | grep -q 'mutavel' \
+     && printf '%s' "$OUT" | grep -q ":$_bad_tag"; then
+    ok "provision de producao com :$_bad_tag: lane reprova nomeando imagem mutavel (rc=$RC)"
+  else
+    fail "provision de producao com :$_bad_tag: lane tinha de reprovar nomeando imagem mutavel (rc=$RC)"
+  fi
+  drop_copy
+done
+unset _bad_tag
+
+# 4j3. Positivo: tag exata de versao X.Y.Z e' aceita como pin imutavel.
+make_copy
+python3 - "$COPY_DIR/provision.yaml" <<'PY'
+import os, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+want = "image: " + os.environ["PIN_IMAGE"]
+if want not in text:
+    sys.exit("manifesto da copia sem o pin esperado")
+open(path, "w", encoding="utf-8").write(
+    text.replace(want, "image: ghcr.io/ravileal/anideck-api:1.2.3", 1))
+PY
+OUT=$(E2E_NO_VPN=1 bash "$COPY_DIR/scripts/e2e-provision.sh" 2>&1); RC=$?
+if [ "$RC" = "0" ] && printf '%s' "$OUT" | grep -qF 'imagem do anideck == manifesto (ghcr.io/ravileal/anideck-api:1.2.3)'; then
+  ok "provision de producao com versao exata X.Y.Z: aceito como pin imutavel (rc=0)"
+else
+  fail "provision de producao com versao exata X.Y.Z tinha de passar (rc=$RC)"
 fi
 drop_copy
 
@@ -790,7 +847,7 @@ green_flavor() { # <flavor> <binds> <stack do events> <nome LAN> <services exato
     fail "GREEN flavor $f: resumo sem 'flavor=$f ... modo=config-only'"
   fi
 }
-green_flavor anideck 13 headless anime "anideck hub nginx transmission" "ghcr.io/ravileal/anideck-api:latest"
+green_flavor anideck 13 headless anime "anideck hub nginx transmission" "$PIN_IMAGE"
 green_flavor plex 15 plex plex "hub nginx plex seerr sonarr transmission" ""
 green_flavor jellyfin 14 jellyfin jellyfin "hub jellyfin nginx seerr sonarr transmission" ""
 unset -f green_flavor
@@ -816,6 +873,7 @@ printf '%s\n' \
   "STACK=headless" "ANIME=1" "HUB=1" "PTBR_SUBS=0" "PLAYER=0" "VPN=none" \
   "NAME_PREFIX=e2e-subnet-" "COMPOSE_PROJECT_NAME=e2e-subnet" \
   "ANIME_DATA=$SUBNET_COPY/media" "HUB_DATA=$SUBNET_COPY/hub-data" \
+  "ANIME_IMAGE=$PIN_IMAGE" \
   "HUB_EVENTS=$SUBNET_COPY/events.json" "HUB_PROXY_FILE=$SUBNET_COPY/proxy.json" \
   "HUB_SCRIPTS_DIR=$SUBNET_COPY/executor/scripts" \
   "MEDIA_NET_SUBNET=" > "$SUBNET_COPY/.env"
@@ -1108,6 +1166,7 @@ printf '%s\n' \
   "STACK=headless" "ANIME=1" "HUB=1" "PTBR_SUBS=0" "PLAYER=0" "VPN=none" \
   "NAME_PREFIX=e2e-dl10-" "COMPOSE_PROJECT_NAME=e2e-dl10" \
   "ANIME_DATA=$DL10_COPY/media" "HUB_DATA=$DL10_COPY/hub-data" \
+  "ANIME_IMAGE=$PIN_IMAGE" \
   "HUB_EVENTS=$DL10_COPY/events.json" "HUB_PROXY_FILE=$DL10_COPY/proxy.json" \
   "HUB_SCRIPTS_DIR=$DL10_COPY/executor/scripts" \
   "MEDIA_NET_SUBNET=" > "$DL10_COPY/.env"

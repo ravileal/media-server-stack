@@ -37,7 +37,9 @@ profiles:
     # registro, sem clonar nem buildar fonte. Unico perfil com app buildavel a
     # partir de fonte hoje (plex/jellyfin ja' usam as imagens dos compose files);
     # o engine generico do hub consome exatamente este campo.
-    image: ghcr.io/ravileal/anideck-api:latest
+    # PIN DE PRODUCAO: digest imutavel (nunca :latest/:local mutavel). Trocar a
+    # imagem de producao exige atualizar este digest (ou uma tag exata de release).
+    image: ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140
     compose_files:
       - docker-compose.yml
       - docker-compose.headless.yml

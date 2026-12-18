@@ -83,16 +83,56 @@ else
   fail "hub command --db is not /data/nervature.db"
 fi
 
-# Hub image is mutable (:local): up must always pull so a cached stale image
-# cannot keep a crashloop after a fixed image is published.
+# Producao usa pin imutavel por default: imagem de versao exata (nunca
+# :latest/:local) e pull_policy missing; setup.sh troca para always quando o
+# override explicito e' uma tag mutavel.
 if printf '%s\n' "$OUT" | python3 -c '
+import sys, yaml
+d = yaml.safe_load(sys.stdin.read())
+hub = d["services"]["hub"]
+img = str(hub.get("image") or "")
+ok = (img == "ghcr.io/ravileal/nervature:1.1.0"
+      and not img.endswith(":latest") and not img.endswith(":local")
+      and hub.get("pull_policy") == "missing")
+raise SystemExit(0 if ok else 1)
+'; then
+  ok "hub default image is exact release pin and pull_policy missing"
+else
+  fail "hub default image/pull_policy is not the immutable production pin (missing)"
+fi
+if HUB_PULL_POLICY=always docker compose --env-file "$ROOT/.env.example" \
+    -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.hub.yml" config 2>/dev/null \
+    | python3 -c '
 import sys, yaml
 d = yaml.safe_load(sys.stdin.read())
 raise SystemExit(0 if d["services"]["hub"].get("pull_policy") == "always" else 1)
 '; then
-  ok "hub pull_policy is always (stale cached image cannot stick)"
+  ok "explicit mutable-tag override renders pull_policy always"
 else
-  fail "hub pull_policy is not always"
+  fail "explicit HUB_PULL_POLICY=always not honored"
+fi
+
+# Release env pass-through replaces legacy PIPELINE_PUBLISH/PIPELINE_PUBLISH_TAG.
+if printf '%s\n' "$OUT" | python3 -c '
+import sys, yaml
+d = yaml.safe_load(sys.stdin.read())
+env = d["services"]["hub"].get("environment") or {}
+if isinstance(env, list):
+    keys = {str(x).split("=", 1)[0] for x in env}
+else:
+    keys = set(env)
+bad = ({"PIPELINE_PUBLISH", "PIPELINE_PUBLISH_TAG",
+        "PIPELINE_RELEASE_CHANNEL", "PIPELINE_RELEASE_VERSION",
+        "PIPELINE_RELEASE_COMMIT", "PIPELINE_RELEASE_REF"} & keys)
+want = {"PIPELINE_IMAGE_REPO", "HUB_DEPLOY_PHASE", "HUB_DEPLOY_INSTANCE"}
+inst = str((env.get("HUB_DEPLOY_INSTANCE") if isinstance(env, dict)
+            else next((str(x).split("=",1)[1] for x in env
+                       if str(x).startswith("HUB_DEPLOY_INSTANCE=")), "")))
+raise SystemExit(0 if not bad and want <= keys and inst == "anime2" else 1)
+'; then
+  ok "legacy PIPELINE_PUBLISH absent; release/self-deploy env passed to hub"
+else
+  fail "legacy publish env present or release/self-deploy env missing in hub"
 fi
 
 # OTel opt-in do hub: flags presentes no command renderizado, com sampler default 0.01.

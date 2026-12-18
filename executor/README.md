@@ -104,10 +104,10 @@ foi feita, sai 0 com uma line explicando.
 | `transmission-remove` | `file.removed` (anime-tracker e Sonarr) | aplica o `torrent_action` do event: `keep` só tira o arquivo excluído do wanted set do torrent (os outros episódios ficam), `remove` tira o torrent com os dados (com `ANIME_INPLACE=1` mantém o dado, que é o arquivo da biblioteca); campo ausente = `remove`; sem `info_hash` não faz nada |
 | `anime-download-progress` | `download.progress.tick` (atividade `download-progress-tick`, 15 s) | sample o retrato do Transmission e republica em `download.progress` — **so' quando esse topico tem consumidor** |
 | `torrent-health` | — (probe **sincrono** via `POST /run`) | responde, num JSON com uma entrada por hash, por que os torrents pedidos estao parados: peers conectados, trackers, ociosidade e veredito — um unico `torrent-get` para o lote inteiro |
-| `deploy` | `pipeline.deployable` (atividade `pipeline-poll`, 15 min) | faz `docker compose pull` da imagem publicada de **um** servico e `up -d --no-deps` so' dele; termina com `deploy: unchanged` ou `deploy: recreated <id>`. Env: `DEPLOY_PROJECT` e `DEPLOY_SERVICE` (obrigatorias), `DEPLOY_STACK_DIR` (obrigatoria: caminho do stack NO HOST, passado de `--project-directory` para resolver binds relativos e de `--env-file`), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (lista `:`-separada dos `-f` do compose, na ordem do setup; default `/stack/docker-compose.yml`), `DEPLOY_REGISTRY`/`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (opcionais: login efêmero antes do `pull`), `INGRESS_TRACKER_ALIAS` (opcional: alias reconectado à rede ingress depois do `up`, em stacks secundárias; vazio = não mexe), `INGRESS_NETWORK` (`ingress`) |
-| `pipeline-capture` | `pipeline.requested` (atividade `pipeline-poll`, modo `remote` da pipeline `anime-tracker`) | resolve no registry o digest da imagem publicada e publica `pipeline.deployable` — **sem** o socket do Docker; termina com um JSON (`run_id`, `pipeline`, `image`, `registry`, `digest`). Env: `PIPELINE_IMAGE` (obrigatoria), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY*` (login opcional) |
+| `deploy` | `pipeline.deployable` (pipeline comum sob comando; sem rotina periodica) | faz `docker compose pull` da imagem publicada de **um** servico e `up -d --no-deps` so' dele; termina com `deploy: unchanged` ou `deploy: recreated <id>`. Env: `DEPLOY_PROJECT` e `DEPLOY_SERVICE` (obrigatorias), `DEPLOY_STACK_DIR` (obrigatoria: caminho do stack NO HOST, passado de `--project-directory` para resolver binds relativos e de `--env-file`), `DEPLOY_DIR` (`/stack`), `DEPLOY_FILES` (lista `:`-separada dos `-f` do compose, na ordem do setup; default `/stack/docker-compose.yml`), `DEPLOY_REGISTRY`/`DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (opcionais: login efêmero antes do `pull`), `INGRESS_TRACKER_ALIAS` (opcional: alias reconectado à rede ingress depois do `up`, em stacks secundárias; vazio = não mexe), `INGRESS_NETWORK` (`ingress`) |
+| `pipeline-capture` | `pipeline.requested` (modo `remote` da pipeline comum `anideck`, sob comando) | resolve no registry o digest da imagem publicada e publica `pipeline.deployable` — **sem** o socket do Docker; termina com um JSON (`run_id`, `pipeline`, `image`, `registry`, `digest`). Env: `PIPELINE_IMAGE` (obrigatoria), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY*` (login opcional) |
 | `pipeline-capture-local` | manual (pipeline `anime-tracker`, modo `local`) | resolve uma imagem **ja' presente no daemon Docker local** (sem pull, sem login) e publica `pipeline.deployable`. Env: `DEPLOY_IMAGE` (ref exata, prioridade), `LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES` (lista alternativa), `PIPELINE_NAME` |
-| `pipeline-capture-multi` | — (sem pipeline atribuida; substituido pelos modos `remote`/`local` da pipeline `anime-tracker`) | roda os dois coletores (GHCR + daemon local), valida o JSON de cada um e publica `pipeline.deployable` com a imagem escolhida; `CAPTURE_PREFER=local\|registry` (default `local`) define a preferida e, se ela falhar, usa a outra (`reason=fallback`). Env: união de `PIPELINE_IMAGE`, `PIPELINE_NAME`, `DEPLOY_REGISTRY*`, `DEPLOY_IMAGE`/`LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES`, `CAPTURE_PREFER`, `PIPELINE_REGISTRY_URL`/`PIPELINE_CURL`/`PIPELINE_DOCKER`, `PIPELINE_CAPTURE_REGISTRY_CMD`/`PIPELINE_CAPTURE_LOCAL_CMD` |
+| `pipeline-capture-multi` | — (sem pipeline atribuida; substituido pelos modos `remote`/`local` da pipeline `anideck`) | roda os dois coletores (GHCR + daemon local), valida o JSON de cada um e publica `pipeline.deployable` com a imagem escolhida; `CAPTURE_PREFER=local\|registry` (default `local`) define a preferida e, se ela falhar, usa a outra (`reason=fallback`). Env: união de `PIPELINE_IMAGE`, `PIPELINE_NAME`, `DEPLOY_REGISTRY*`, `DEPLOY_IMAGE`/`LOCAL_IMAGE`/`LOCAL_IMAGE_CANDIDATES`, `CAPTURE_PREFER`, `PIPELINE_REGISTRY_URL`/`PIPELINE_CURL`/`PIPELINE_DOCKER`, `PIPELINE_CAPTURE_REGISTRY_CMD`/`PIPELINE_CAPTURE_LOCAL_CMD` |
 | `pipeline-source-github` | modo `gated` da pipeline `anime-tracker` (stage `checkout`; ref pelo `SOURCE_REF` ou pelo `input.ref` do run) | resolve um commit no GitHub (`git ls-remote`) e, com `SOURCE_CHECKOUT=1`, clona em temp; publica `pipeline.deployable` como artefato `source`. Env: `REPO_URL`/`SOURCE_URL`, `SOURCE_REF`, `SOURCE_CHECKOUT`, `GITHUB_TOKEN`, `PIPELINE_NAME` |
 | `pipeline-gates` | modo `gated` (stage `gates`, apos `checkout`) | clona a fonte num volume Docker compartilhado e roda `node scripts/gate.sh` (a mesma lane do CI) num container node; publica o artefato `source` recebido. Env: `PIPELINE_GATES_IMAGE` (`node:26-slim`), `PIPELINE_GATES_GIT_IMAGE` (`alpine/git:latest`), `PIPELINE_GATES_VOLUME` (`event-hub-gates-work`), `GITHUB_TOKEN` |
 | `pipeline-build` | modo `gated` (stage `build`, apos `gates`) | consome o artefato `source`, roda `docker build` com `BUILD_CONTEXT`/`BUILD_DOCKERFILE`/`BUILD_TAG` e publica o artefato `image` em `pipeline.deployable`. Env: `BUILD_CONTEXT`, `BUILD_DOCKERFILE`, `BUILD_TAG`, `PIPELINE_NAME` |
@@ -419,6 +419,69 @@ Estado em `$EVENT_HUB_DATA_DIR` (`/data` RW do stage; no host,
 depois do `seen.json`) — timeout no meio nao deixa o disco meio-avancado.
 Tokens via env do hub (`TELEGRAM_BOT_TOKEN`/`TELEGRAM_ALLOWED_USER_ID` e o par
 `TELEGRAM_ALERT_*`), nunca hardcoded. Prova: `executor/tests/telegram-dedupe.test.sh`.
+
+## Pipelines de release explicitas (config/eventos)
+
+O build comum (`anideck`, `media-stack`, `event-hub`) fica **somente local**: sem
+`PIPELINE_PUBLISH`/`PIPELINE_PUBLISH_TAG`, sem login/push e sem alvo `:local` em registry.
+Publicacao existe apenas nas pipelines explicitas `anideck-release`, `liveplay-release`,
+`nervature-release` e `nervature-packages-release`, declaradas em `scripts/events.json` com
+inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSION`,
+`PIPELINE_RELEASE_COMMIT` e `PIPELINE_RELEASE_REF`.
+
+- Imagens: `build` (`pipeline-build` local) → `publish` (`pipeline-publish-image`: tags imutaveis
+  `vX.Y.Z`, nunca `latest`) → `smoke` (`pipeline-smoke-image`: tag exata/digest em daemon limpo)
+  → `promote` (`pipeline-promote-image`: somente `stable`, move `latest` apos smoke verde;
+  `prerelease` nunca move `latest`) → `deploy`/self-deploy → `prune`
+  (`pipeline-prune-images`). Sem activity periodica de publish/promote/prune.
+- Pacotes: `build` (`pipeline-package-build`) → `publish`
+  (`pipeline-package-publish`, smoke pos-push e rollback; `prerelease` nao altera estavel) →
+  `prune` (`pipeline-package-prune`).
+- Os inputs de release (`PIPELINE_RELEASE_VERSION/CHANNEL/COMMIT/REF`) sao declarados
+  como `inputs` das pipelines; o motor entrega o run input aninhado (`input.inputs`) como
+  `EVENT_HUB_INPUT_<NOME>` (o mesmo `stage_env` do hub). Os scripts das etapas leem esse
+  contrato pelo helper unico `lib/release-inputs.sh` (precedencia
+  `EVENT_HUB_INPUT_*` > `PIPELINE_RELEASE_*` de execucao manual). Nao existe `when` sobre
+  input aninhado: o motor compara chaves de topo e tais condicoes seriam sempre puladas.
+  O ambiente `release` fixa repo/perfil de smoke; `PIPELINE_PROMOTE_PRERELEASE_POLICY=skip`
+  faz `promote` de prerelease emitir `passed:true/result:skipped` (nunca move `latest`).
+- Checkout/build pinados: `pipeline-source-github.sh` usa `PIPELINE_RELEASE_REF/COMMIT` (nao
+  `SOURCE_REF`/main) e valida o commit resolvido/clonado; `pipeline-build.sh` valida o commit
+  efetivamente clonado contra o pin e, quando ha versao de release, injeta
+  `APP_VERSION`/`APP_REVISION`/`APP_SOURCE` + labels OCI `org.opencontainers.image.*`,
+  ajustando `VERSION`/Cargo version apenas na copia temporaria do build.
+- Cadeia de artefatos no unico `EVENT_HUB_ARTIFACT` do motor: `publish` emite o artefato
+  publicado; `smoke` o devolve em `image_artifact`; `promote` aceita `smoke` e carrega
+  `image_artifact`+`smoke_artifact` (stable promovido ou prerelease skipped); `prune` consome
+  esses campos sem depender de env de artefato externo. Pacotes usam o mesmo `data_dir`
+  (`/var/lib/nervature/release-packages` host -> `/data` no executor) em build/publish/prune.
+- Tokens (`GITHUB_TOKEN`, `GHCR_TOKEN`/`PIPELINE_PUBLISH_TOKEN`) chegam somente por ambiente do
+  hub/stage (`docker-compose.hub.yml`), nunca no repo/argv/URL/log.
+- Self-deploy do hub: a pipeline `nervature-release` chama `hub-deploy` (script real
+  `hub-deploy.sh`) nas fases `hub-gate` → `hub-snapshot` → `hub-apply` (sem `pipeline-restart-hub.sh`
+  em producao). O script aceita invocacao do pipeline sem argv: fase por `HUB_DEPLOY_PHASE` ou
+  derivada de `EVENT_HUB_STAGE` (`hub-gate`→`gate`, `hub-snapshot`→`snapshot`,
+  `hub-apply`→`apply`), instancia por `HUB_DEPLOY_INSTANCE` (default `anime2` no hub),
+  `HUB_DEPLOY_EXPECT_IMAGE` derivado do `image_artifact.ref` (`repo@digest`) quando ausente;
+  com `HUB_DEPLOY_SKIP_PRERELEASE=1` e canal prerelease a fase sai 0 sem tocar em nada.
+- `nerv.json` continua dono apenas do `setup-apply`; as pipelines de release moram so em
+  `scripts/events.json` (sem duplicacao).
+
+## Imagens locais/dev-only e pins de producao
+
+- Producao usa pins imutaveis: `provision.yaml` referencia o digest publicado da
+  `ghcr.io/ravileal/anideck-api@sha256:...`; o hub default e' a versao exata `1.1.0`; o player
+  default e' `ghcr.io/ravileal/liveplay:v0.6.17`. `:latest`/`:local` sao rejeitados no provision
+  de producao (e aceitos so como override dev explicito). `HUB_PULL_POLICY` acompanha o pin:
+  `missing` para digest/tag exata, `always` para tag mutavel.
+- `ffmpeg-tools:local` e `hub-executor:local` sao imagens locais, nunca publicadas. Smoke de
+  `ffmpeg-tools:local`: geracao de fixture/saida no volume `/opt/ffmpeg` consumido pelo
+  player/translator (a ausencia do overlay nao impede o player). Smoke de `hub-executor:local`:
+  dispatch de um command no container executor; a tag fixada `hub-executor:trace-95538a3` e'
+  preservada e nunca removida por cleanup/prune (o capture gated do anime2 depende dela).
+- `translator` e' dev-only local (`translator:local`, `pull_policy: missing`, build/smoke no
+  `up --build`; sem `translator:latest`/registry). `wg-mock`, `liveplay:source` e
+  `anideck-api:local` ficam fora do provision de producao (so overlays/opt-in dev).
 
 ## Adicionar um script
 
