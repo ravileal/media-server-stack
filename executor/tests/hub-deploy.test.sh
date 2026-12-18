@@ -191,6 +191,7 @@ run_hub() {
     export PIPELINE_CURL="$STATE/bin/curl"
     export HUB_DEPLOY_SYSTEMCTL="$STATE/bin/systemctl"
     export HUB_DEPLOY_SQLITE3="$STATE/bin/sqlite3"
+    export HUB_DEPLOY_STATE_DIR="$STATE/deploy-state"
     export HUB_DEPLOY_READY_TRIES="${HUB_DEPLOY_READY_TRIES:-3}"
     export HUB_DEPLOY_READY_DELAY=0
     export HUB_DEPLOY_INITIAL_DELAY=0

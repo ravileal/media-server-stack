@@ -111,7 +111,7 @@
 #   HUB_DEPLOY_EXPECTED_BINARY_SHA256  expected drift fingerprint (gate)
 #   HUB_DEPLOY_HTTP_TIMEOUT (default 5)
 #   HUB_DEPLOY_SIBLING_DELAY (default 3) stagger inside the detached sibling
-#   HUB_DEPLOY_READY_TRIES (default 30) / _READY_DELAY (default 2) /
+#   HUB_DEPLOY_READY_TRIES (default 90) / _READY_DELAY (default 2) /
 #   HUB_DEPLOY_INITIAL_DELAY (default 5) after-gate /ready polling
 #   HUB_DEPLOY_LEADER_URL  (default http://127.0.0.1:8097) fleet leader hub
 #   HUB_DEPLOY_MESH_TOKEN / HUB_DEPLOY_MESH_TOKEN_FILE
@@ -648,7 +648,10 @@ swap_host() { # swap_host — atomic binary swap + restart; 0 ok, 1 untouched, 2
 
 wait_ready() { # wait_ready <new|prev> — poll GET /ready (200) + identity; 0 ok, 1 never
   local mode="$1"
-  local tries="${HUB_DEPLOY_READY_TRIES:-30}"
+  # The recreate stops the old hub under its compose stop_grace_period
+  # (90s) before the new container starts: 30*2s+5s was shorter than the
+  # legitimate recreate window and flagged a healthy rollout red.
+  local tries="${HUB_DEPLOY_READY_TRIES:-90}"
   local delay="${HUB_DEPLOY_READY_DELAY:-2}"
   local initial="${HUB_DEPLOY_INITIAL_DELAY:-5}"
   local expected_id="" desired_ref=""
