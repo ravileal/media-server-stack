@@ -2,7 +2,8 @@
 # Static contract of executor/Dockerfile:
 #   - distro package tooling available: nfpm, dpkg-scanpackages (dpkg-dev),
 #     createrepo_c, apk (apk-tools-static), repo-add (pacman-package-manager),
-#     cargo + gzip/tar helpers; static ffmpeg/ffprobe for the liveplay smoke;
+#     modern Rust toolchain copied from rust:1-slim + gzip/tar helpers; static
+#     ffmpeg/ffprobe for the liveplay smoke;
 #   - base executor contract preserved: python3.12-slim, node binary,
 #     docker-cli + compose, runner.py entrypoint, /scripts mount point;
 #   - no pinned executor tag literal is built/targeted.
@@ -36,7 +37,6 @@ has "dpkg-dev"
 has "createrepo-c"
 has "pacman-package-manager"
 has "makepkg"
-has "cargo"
 has "gzip"
 has "libarchive-tools"
 has "binutils"
@@ -51,6 +51,15 @@ if printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "libarchive-tools" && \
 else
   fail "package signing tools are not in the same apt layer"
 fi
+if printf '%s\n' "$RUN_APT_BLOCK" | grep -Eq '(^|[[:space:]])cargo([[:space:]]|$)'; then
+  fail "Dockerfile still installs the old apt cargo"
+else
+  ok "Dockerfile does not install the old apt cargo"
+fi
+has "FROM rust:1-slim AS rust"
+has "COPY --from=rust /usr/local/cargo /usr/local/cargo"
+has "COPY --from=rust /usr/local/rustup /usr/local/rustup"
+has 'ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH'
 has "FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg"
 has "COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg"
 has "COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe"

@@ -23,8 +23,9 @@
 # Distro package tooling (pipeline-package-build/publish/prune): nfpm builds the 4
 # packages; dpkg-scanpackages (dpkg-dev), createrepo_c, apk (apk-tools-static from
 # Alpine) and repo-add (pacman-package-manager) generate the APT/RPM/APK/pacman
-# indexes. cargo builds the pinned binary release. The pinned executor tag used by the gated capture is never
-# built/retagged by this image.
+# indexes. The modern Rust toolchain comes from rust:1-slim (same Debian 13 base)
+# so cargo/rustc satisfy current Cargo.lock MSRV instead of Debian's old apt cargo.
+# The pinned executor tag used by the gated capture is never built/retagged by this image.
 FROM alpine:3.20 AS apk-tools
 RUN apk add --no-cache apk-tools-static
 
@@ -36,6 +37,8 @@ FROM goreleaser/nfpm:v2.43.0 AS nfpm
 # can still override them per run.
 FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg
 
+FROM rust:1-slim AS rust
+
 FROM python:3.12-slim
 
 COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
@@ -43,6 +46,9 @@ COPY --from=apk-tools /sbin/apk.static /usr/local/bin/apk
 COPY --from=nfpm /usr/bin/nfpm /usr/local/bin/nfpm
 COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 
 # docker CLI + compose plugin: the `deploy` command drives the host daemon through the
 # socket the hub mounts for subscribers that declare `docker: true`. They have to be in the
@@ -52,13 +58,13 @@ COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 # Static ffmpeg/ffprobe come from the ffmpeg multi-stage above (liveplay smoke).
 # Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
 # (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts + bsdtar from
-# libarchive-tools), ar (binutils), cargo for the pinned nervature binary build, plus
-# gzip/tar used by the index manifests and gnupg/openssl to sign packages/indices.
+# libarchive-tools), ar (binutils), gcc/libc6-dev as linker for the copied Rust toolchain,
+# plus gzip/tar used by the index manifests and gnupg/openssl to sign packages/indices.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash curl jq git ca-certificates \
       docker-cli docker-compose \
-      cargo dpkg-dev createrepo-c gzip pacman-package-manager makepkg \
-      libarchive-tools binutils gnupg openssl \
+      dpkg-dev createrepo-c gzip pacman-package-manager makepkg \
+      libarchive-tools binutils gnupg openssl gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py
