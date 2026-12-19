@@ -239,19 +239,23 @@ state="${FAKE_STATE:?}"
 for v in NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE; do
   if [ -n "${!v:-}" ]; then printf 'docker:%s set\n' "$v" >>"$state/other-nfpm-env.log"; fi
 done
-keys_src=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-v" ]; then
-    case "$arg" in
-      *:/keys:ro) keys_src="${arg%:/keys:ro}" ;;
-    esac
-  fi
-  prev="$arg"
-done
-if [ -n "$keys_src" ] && [ -d "$keys_src" ] && \
-   compgen -G "$keys_src/nervature-*.asc" >/dev/null && \
-   compgen -G "$keys_src/nervature-apk-*.rsa.pub" >/dev/null; then
+call=$(grep -c '^argv' "$state/docker-argv.log" || true)
+bundle="$state/docker-bundle-$call.tar"
+cat >"$bundle"
+members=$(tar -tf "$bundle" 2>/dev/null || true)
+if [ -n "$members" ]; then
+  printf 'stdin_ok=1\n' >>"$state/docker-stdin.log"
+else
+  printf 'stdin_ok=0\n' >>"$state/docker-stdin.log"
+fi
+printf '%s\n' "$members" >>"$state/docker-members.log"
+mode="repo"
+if printf '%s\n' "$members" | grep -Eq '^pkg/'; then
+  mode="artifact"
+fi
+printf '%s\n' "$mode" >>"$state/docker-mode.log"
+if printf '%s\n' "$members" | grep -Eq '^keys/nervature-[^/]+\.asc$' && \
+   printf '%s\n' "$members" | grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$'; then
   printf 'keys_dir_ok=1\n' >>"$state/docker-keys.log"
 else
   printf 'keys_dir_ok=0\n' >>"$state/docker-keys.log"
@@ -292,7 +296,9 @@ run_build() { # run_build <VAR=value>... (special: fail-* markers)
   : >"$STATE/git-argv.log"; : >"$STATE/git-env.log"
   : >"$STATE/cargo-argv.log"; : >"$STATE/cargo-cwd.log"
   : >"$STATE/nfpm-argv.log"; : >"$STATE/nfpm-env.log"
-  : >"$STATE/docker-argv.log"; : >"$STATE/docker-keys.log"
+  : >"$STATE/docker-argv.log"; : >"$STATE/docker-mode.log"
+  : >"$STATE/docker-keys.log"; : >"$STATE/docker-stdin.log"
+  : >"$STATE/docker-members.log"
   : >"$STATE/other-nfpm-env.log"
   rm -f "$STATE"/fail-* "$STATE"/cargo-toml-seen "$STATE"/cargo-lock-seen
   set +e
@@ -389,12 +395,19 @@ expect_pacman_signature() { # expect_pacman_signature <desc> <outdir>
 expect_signed_smoke_logs() { # expect_signed_smoke_logs <desc>
   local desc="$1"
   if [ "$(grep -c '^argv' "$STATE/docker-argv.log" 2>/dev/null || true)" = "4" ] && \
-     [ "$(grep -c ':/keys:ro' "$STATE/docker-argv.log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c ' run --rm -i ' "$STATE/docker-argv.log" 2>/dev/null || true)" = "4" ] && \
+     ! grep -Fq -- ' -v ' "$STATE/docker-argv.log" && \
+     ! grep -Fq -e ':/pkg:ro' -e ':/keys:ro' "$STATE/docker-argv.log" && \
+     [ "$(grep -c '^stdin_ok=1$' "$STATE/docker-stdin.log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c '^artifact$' "$STATE/docker-mode.log" 2>/dev/null || true)" = "4" ] && \
      [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log" 2>/dev/null || true)" = "4" ] && \
+     grep -Eq '^pkg/nervature' "$STATE/docker-members.log" && \
+     grep -Eq '^keys/nervature-[^/]+\.asc$' "$STATE/docker-members.log" && \
+     grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$' "$STATE/docker-members.log" && \
      grep -Fq 'rpm --checksig' "$STATE/docker-argv.log" && \
      grep -Fq 'apk verify --keys-dir /keys' "$STATE/docker-argv.log" && \
      grep -Fq 'gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"' "$STATE/docker-argv.log"; then
-    ok "$desc: 4 signed smokes mounted real public keys dir"
+    ok "$desc: 4 signed smokes streamed pkg/keys via stdin tar (no bind mounts)"
   else
     fail "$desc: signed smoke docker calls unexpected"
   fi

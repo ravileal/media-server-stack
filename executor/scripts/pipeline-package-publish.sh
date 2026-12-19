@@ -427,7 +427,9 @@ rollback_remote() { # rollback_remote <pushed_commit>
 }
 
 fetch_verify() { # fetch_verify <stage_tree> <relpath>
-  local stage="$1" rel="$2" out="$FETCH_DIR/$rel"
+  local stage="$1"
+  local rel="$2"
+  local out="$FETCH_DIR/$rel"
   mkdir -p "$(dirname "$out")" || return 1
   if ! "$CURL_BIN" -fsSL "${URL_BASE%/}/$rel" -o "$out" >&2; then
     log "post-push URL smoke failed to fetch $rel"

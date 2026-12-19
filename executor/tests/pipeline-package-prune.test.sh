@@ -258,22 +258,23 @@ state="${FAKE_STATE:?}"
   printf ' %s' "$@"
   printf '\n'
 } >>"$state/docker-argv.log"
+call=$(grep -c '^argv' "$state/docker-argv.log" || true)
+bundle="$state/docker-bundle-$call.tar"
+cat >"$bundle"
+members=$(tar -tf "$bundle" 2>/dev/null || true)
+if [ -n "$members" ]; then
+  printf 'stdin_ok=1\n' >>"$state/docker-stdin.log"
+else
+  printf 'stdin_ok=0\n' >>"$state/docker-stdin.log"
+fi
+printf '%s\n' "$members" >>"$state/docker-members.log"
 mode="repo"
-keys_src=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-v" ]; then
-    case "$arg" in
-      *:/pkg:ro) mode="artifact" ;;
-      *:/keys:ro) keys_src="${arg%:/keys:ro}" ;;
-    esac
-  fi
-  prev="$arg"
-done
+if printf '%s\n' "$members" | grep -Eq '^pkg/'; then
+  mode="artifact"
+fi
 printf '%s\n' "$mode" >>"$state/docker-mode.log"
-if [ -n "$keys_src" ] && [ -d "$keys_src" ] && \
-   compgen -G "$keys_src/nervature-*.asc" >/dev/null && \
-   compgen -G "$keys_src/nervature-apk-*.rsa.pub" >/dev/null; then
+if printf '%s\n' "$members" | grep -Eq '^keys/nervature-[^/]+\.asc$' && \
+   printf '%s\n' "$members" | grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$'; then
   printf 'keys_dir_ok=1\n' >>"$state/docker-keys.log"
 else
   printf 'keys_dir_ok=0\n' >>"$state/docker-keys.log"
@@ -387,6 +388,7 @@ run_prune() { # run_prune <VAR=value>...
   : >"$STATE/git-argv.log"
   : >"$STATE/curl-urls.log"; : >"$STATE/docker-argv.log"
   : >"$STATE/docker-mode.log"; : >"$STATE/docker-keys.log"
+  : >"$STATE/docker-stdin.log"; : >"$STATE/docker-members.log"
   : >"$STATE/sign-tool-argv.log"
   : >"$STATE/all-output.log"
   set +e
@@ -686,7 +688,12 @@ if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
    grep -Fq "$URL_BASE/$EXPECTED_APK_PUB_REL" "$STATE/curl-urls.log" && \
    [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
    [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "4" ] && \
+   [ "$(grep -c ' run --rm -i ' "$STATE/docker-argv.log")" = "4" ] && \
+   ! grep -Fq -- ' -v ' "$STATE/docker-argv.log" && \
+   [ "$(grep -c '^stdin_ok=1$' "$STATE/docker-stdin.log")" = "4" ] && \
    [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "4" ] && \
+   grep -Eq '^keys/nervature-[^/]+\.asc$' "$STATE/docker-members.log" && \
+   grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$' "$STATE/docker-members.log" && \
    grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/apk" "$STATE/docker-argv.log" && \

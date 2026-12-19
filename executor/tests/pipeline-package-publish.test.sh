@@ -254,22 +254,23 @@ state="${FAKE_STATE:?}"
   printf ' %s' "$@"
   printf '\n'
 } >>"$state/docker-argv.log"
+call=$(grep -c '^argv' "$state/docker-argv.log" || true)
+bundle="$state/docker-bundle-$call.tar"
+cat >"$bundle"
+members=$(tar -tf "$bundle" 2>/dev/null || true)
+if [ -n "$members" ]; then
+  printf 'stdin_ok=1\n' >>"$state/docker-stdin.log"
+else
+  printf 'stdin_ok=0\n' >>"$state/docker-stdin.log"
+fi
+printf '%s\n' "$members" >>"$state/docker-members.log"
 mode="repo"
-keys_src=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "-v" ]; then
-    case "$arg" in
-      *:/pkg:ro) mode="artifact" ;;
-      *:/keys:ro) keys_src="${arg%:/keys:ro}" ;;
-    esac
-  fi
-  prev="$arg"
-done
+if printf '%s\n' "$members" | grep -Eq '^pkg/'; then
+  mode="artifact"
+fi
 printf '%s\n' "$mode" >>"$state/docker-mode.log"
-if [ -n "$keys_src" ] && [ -d "$keys_src" ] && \
-   compgen -G "$keys_src/nervature-*.asc" >/dev/null && \
-   compgen -G "$keys_src/nervature-apk-*.rsa.pub" >/dev/null; then
+if printf '%s\n' "$members" | grep -Eq '^keys/nervature-[^/]+\.asc$' && \
+   printf '%s\n' "$members" | grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$'; then
   printf 'keys_dir_ok=1\n' >>"$state/docker-keys.log"
 else
   printf 'keys_dir_ok=0\n' >>"$state/docker-keys.log"
@@ -420,6 +421,7 @@ run_publish() { # run_publish <VAR=value>...
   : >"$STATE/git-argv.log"; : >"$STATE/git-env.log"
   : >"$STATE/curl-urls.log"; : >"$STATE/docker-argv.log"
   : >"$STATE/docker-mode.log"; : >"$STATE/docker-keys.log"
+  : >"$STATE/docker-stdin.log"; : >"$STATE/docker-members.log"
   : >"$STATE/sign-tool-argv.log"
   : >"$STATE/observed-heads.log"; : >"$STATE/all-output.log"
   set +e
@@ -512,7 +514,9 @@ if (
   pkg_smoke_signed_repo deb 1.14.0 stable "$URL_BASE" "$STATE/fallback-keys"
 ); then
   if grep -Fq "nervature-aaaa.asc" "$STATE/docker-argv.log" && \
-     grep -Fq "nervature-apk-bbbb.rsa.pub" "$STATE/docker-argv.log"; then
+     grep -Fq "nervature-apk-bbbb.rsa.pub" "$STATE/docker-argv.log" && \
+     grep -Fq "keys/nervature-aaaa.asc" "$STATE/docker-members.log" && \
+     grep -Fq "keys/nervature-apk-bbbb.rsa.pub" "$STATE/docker-members.log"; then
     ok "signed-repo-smoke: fallback selects first public keys without active env"
   else
     fail "signed-repo-smoke: fallback keys not passed to docker"
@@ -751,7 +755,9 @@ else
 fi
 if [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
    [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "4" ] && \
-   [ "$(grep -c ':/keys:ro' "$STATE/docker-argv.log")" = "4" ] && \
+   [ "$(grep -c ' run --rm -i ' "$STATE/docker-argv.log")" = "4" ] && \
+   ! grep -Fq -- ' -v ' "$STATE/docker-argv.log" && \
+   [ "$(grep -c '^stdin_ok=1$' "$STATE/docker-stdin.log")" = "4" ] && \
    [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "4" ] && \
    grep -Fq "$URL_BASE/apt/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/rpm/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
@@ -938,8 +944,12 @@ fi
 if [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "8" ] && \
    [ "$(grep -c '^artifact$' "$STATE/docker-mode.log")" = "4" ] && \
    [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "4" ] && \
-   [ "$(grep -c ':/keys:ro' "$STATE/docker-argv.log")" = "8" ] && \
-   [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "8" ]; then
+   [ "$(grep -c ' run --rm -i ' "$STATE/docker-argv.log")" = "8" ] && \
+   ! grep -Fq -- ' -v ' "$STATE/docker-argv.log" && \
+   [ "$(grep -c '^stdin_ok=1$' "$STATE/docker-stdin.log")" = "8" ] && \
+   [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "8" ] && \
+   grep -Fq 'pkg/nervature-1.14.0-1-x86_64.pkg.tar.zst' "$STATE/docker-members.log" && \
+   grep -Fq 'pkg/nervature-1.14.0-1-x86_64.pkg.tar.zst.sig' "$STATE/docker-members.log"; then
   ok "stable-publish: 4 signed artifact smokes then 4 signed repo smokes with public keys"
 else
   fail "stable-publish: stable smoke docker calls unexpected"

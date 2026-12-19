@@ -628,9 +628,11 @@ pkg_setup_git_auth() { # pkg_setup_git_auth <url> [token]
 }
 
 # Install one package in a clean container and verify the installed binaries.
-# The artifact directory is mounted read-only at /pkg and the public keys at
-# /keys; stdout/stderr of the container goes to stderr so the stage stdout
-# stays reserved for JSON.
+# The package and public keys are staged in a temp dir inside the executor,
+# packed as a tar (pkg/ + keys/) and streamed on docker's stdin, where the
+# container extracts it to /pkg and /keys. No host-visible bind path is needed
+# because the executor and daemon may live in different containers. Container
+# stdout/stderr goes to stderr so the stage stdout stays reserved for JSON.
 pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <version> <keys_dir>
   local dir="${1:-}" format="${2:-}" file="${3:-}" version="${4:-}" keys_dir="${5:-}"
   local image script
@@ -669,18 +671,47 @@ pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <ver
       return 1
       ;;
   esac
-  if ! "$DOCKER_BIN" run --rm -v "$dir:/pkg:ro" -v "$keys_dir:/keys:ro" "$image" \
-       sh -c "$script" sh "$file" "$version" >&2; then
+  local tmp_root stage run_script
+  tmp_root="${PIPELINE_PACKAGE_TMP:-${PIPELINE_SOURCE_TMP:-${TMPDIR:-/tmp}}}"
+  stage=$(mktemp -d "$tmp_root/pipeline-package-smoke.XXXXXX") || {
+    pkg_log "smoke could not create staging dir for format $format"
+    return 1
+  }
+  if ! mkdir -p "$stage/pkg" "$stage/keys" || \
+     [ ! -f "$dir/$file" ] || ! cp "$dir/$file" "$stage/pkg/$file" || \
+     ! cp -a "$keys_dir"/. "$stage/keys/"; then
+    rm -rf "$stage"
+    pkg_log "smoke failed to stage package/keys for format $format ($file)"
+    return 1
+  fi
+  if [ "$format" = "pacman" ]; then
+    if [ ! -f "$dir/$file.sig" ] || ! cp "$dir/$file.sig" "$stage/pkg/$file.sig"; then
+      rm -rf "$stage"
+      pkg_log "smoke failed to stage pacman signature for $file"
+      return 1
+    fi
+  fi
+  if ! tar -cf "$stage/bundle.tar" -C "$stage" pkg keys; then
+    rm -rf "$stage"
+    pkg_log "smoke failed to bundle package/keys for format $format"
+    return 1
+  fi
+  run_script="set -eu; tar -xf - -C /; ${script#set -eu; }"
+  if ! "$DOCKER_BIN" run --rm -i "$image" sh -c "$run_script" \
+       sh "$file" "$version" <"$stage/bundle.tar" >&2; then
+    rm -rf "$stage"
     pkg_log "smoke failed for format $format ($file)"
     return 1
   fi
+  rm -rf "$stage"
   return 0
 }
 
 # Install the package from a published signed repository URL in a clean
 # container (APT signed-by, RPM gpgcheck+repo_gpgcheck, APK key in
 # /etc/apk/keys, pacman SigLevel Required DatabaseOptional + locally signed
-# key). Public keys are mounted read-only at /keys.
+# key). Public keys are streamed as a keys/ tar on docker stdin and extracted
+# to /keys inside the container (no host bind mount).
 pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <url_base> <keys_dir>
   local format="${1:-}" version="${2:-}" channel="${3:-}" url_base="${4:-}" keys_dir="${5:-}"
   if [ -z "$format" ] || [ -z "$version" ] || [ -z "$channel" ] || [ -z "$url_base" ] || [ -z "$keys_dir" ]; then
@@ -763,10 +794,29 @@ pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <
       return 1
       ;;
   esac
-  if ! "$DOCKER_BIN" run --rm -v "$keys_dir:/keys:ro" "$image" \
-       sh -c "$script" sh "$version" "$gpg_name" "$apk_name" >&2; then
+  local tmp_root stage run_script
+  tmp_root="${PIPELINE_PACKAGE_TMP:-${PIPELINE_SOURCE_TMP:-${TMPDIR:-/tmp}}}"
+  stage=$(mktemp -d "$tmp_root/pipeline-package-smoke.XXXXXX") || {
+    pkg_log "signed repo smoke could not create staging dir for format $format"
+    return 1
+  }
+  if ! mkdir -p "$stage/keys" || ! cp -a "$keys_dir"/. "$stage/keys/"; then
+    rm -rf "$stage"
+    pkg_log "signed repo smoke failed to stage keys for format $format"
+    return 1
+  fi
+  if ! tar -cf "$stage/bundle.tar" -C "$stage" keys; then
+    rm -rf "$stage"
+    pkg_log "signed repo smoke failed to bundle keys for format $format"
+    return 1
+  fi
+  run_script="set -eu; tar -xf - -C /; ${script#set -eu; }"
+  if ! "$DOCKER_BIN" run --rm -i "$image" sh -c "$run_script" \
+       sh "$version" "$gpg_name" "$apk_name" <"$stage/bundle.tar" >&2; then
+    rm -rf "$stage"
     pkg_log "signed repo smoke failed for format $format ($channel $version)"
     return 1
   fi
+  rm -rf "$stage"
   return 0
 }
