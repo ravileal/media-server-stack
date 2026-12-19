@@ -894,7 +894,8 @@ repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
 - As chaves públicas versionadas ficam em `keys/` (`keys/nervature-<keyid>.asc` e
   `keys/nervature-apk-<16hex>.rsa.pub`, append-only); o `gh-pages` tem `apt/`, `rpm/`, `apk/` e
   `pacman/` assinados (`InRelease`/`Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` RSA/SHA1,
-  `nervature.db.tar.gz.sig`/`.files.tar.gz.sig`) e `SHA256SUMS` cobrindo chaves e assinaturas. O
+  `nervature.db.tar.gz.sig`/`.files.tar.gz.sig` e cópias regulares `.db`/`.files`/`.db.sig`/`.files.sig`,
+  sem symlinks para Git/raw não devolver o texto do target) e `SHA256SUMS` cobrindo chaves e assinaturas. O
   layout APK é `apk/x86_64/` no estável e `apk/prerelease/<versão>/x86_64/` no prerelease; o
   pacote usa o nome canônico `<pkgname>-<pkgver>.apk` derivado do `.PKGINFO` do APK gerado pelo
   nfpm (`nervature_<pkgver>_x86_64.apk`), que é o nome buscado pelo cliente Alpine, e o APK plano

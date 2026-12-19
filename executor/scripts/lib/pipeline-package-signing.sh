@@ -666,6 +666,24 @@ pkg_sign_apk_index() { # pkg_sign_apk_index <apkindex_gz>
   return 0
 }
 
+_pkg_sign_install_regular_copy() { # <src> <dest>
+  local src="${1:-}" dest="${2:-}" tmp
+  if [ -z "$src" ] || [ -z "$dest" ] || [ ! -f "$src" ]; then
+    return 1
+  fi
+  tmp="${dest}.pkg-sign-copy.$$"
+  rm -f -- "$tmp"
+  if ! cp -- "$src" "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if ! mv -f -- "$tmp" "$dest"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  return 0
+}
+
 pkg_sign_pacman_repo_db() { # pkg_sign_pacman_repo_db <repo_dir>
   _pkg_sign_require_init || return 1
   local repo="${1:-}"
@@ -677,7 +695,7 @@ pkg_sign_pacman_repo_db() { # pkg_sign_pacman_repo_db <repo_dir>
     pkg_sign_log "pkg_sign_pacman_repo_db: repo dir not found"
     return 1
   fi
-  local base file sig link tmp
+  local base file short sig sig_copy tmp
   for base in nervature.db.tar.gz nervature.files.tar.gz; do
     if [ ! -f "$repo/$base" ]; then
       pkg_sign_log "pkg_sign_pacman_repo_db: missing $base"
@@ -686,10 +704,16 @@ pkg_sign_pacman_repo_db() { # pkg_sign_pacman_repo_db <repo_dir>
   done
   for base in nervature.db.tar.gz nervature.files.tar.gz; do
     file="$repo/$base"
+    short="$repo/${base%.tar.gz}"
     sig="$file.sig"
-    link="$repo/${base%.tar.gz}.sig"
+    sig_copy="$short.sig"
     tmp="$repo/.${base}.pkg-sign.$$.sig"
-    rm -f -- "$sig" "$link" "$tmp"
+    rm -f -- "$sig" "$tmp"
+    if ! _pkg_sign_install_regular_copy "$file" "$short"; then
+      rm -f -- "$tmp"
+      pkg_sign_log "pkg_sign_pacman_repo_db: could not create regular copy $base"
+      return 1
+    fi
     if ! _pkg_sign_gpg_sign --detach-sign --no-armor --output "$tmp" "$file"; then
       rm -f -- "$tmp"
       pkg_sign_log "pkg_sign_pacman_repo_db: failed to sign $base"
@@ -707,8 +731,8 @@ pkg_sign_pacman_repo_db() { # pkg_sign_pacman_repo_db <repo_dir>
       pkg_sign_log "pkg_sign_pacman_repo_db: could not install $base.sig"
       return 1
     fi
-    if ! ln -s -- "$(basename -- "$sig")" "$link"; then
-      pkg_sign_log "pkg_sign_pacman_repo_db: could not create symlink for $base"
+    if ! _pkg_sign_install_regular_copy "$sig" "$sig_copy"; then
+      pkg_sign_log "pkg_sign_pacman_repo_db: could not create regular signature copy for $base"
       return 1
     fi
   done
@@ -856,11 +880,12 @@ pkg_sign_verify_tree() { # pkg_sign_verify_tree <tree> <version> <channel>
   fi
   _pkg_sign_apk_verify_file "$apkindex" "$tree_apk_pub" "$PKG_SIGN_APK_KEY_NAME" || return 1
 
-  local base file sig link
+  local base file sig db_copy sig_copy
   for base in nervature.db.tar.gz nervature.files.tar.gz; do
     file="$pacman_base/$base"
     sig="$file.sig"
-    link="$pacman_base/${base%.tar.gz}.sig"
+    db_copy="$pacman_base/${base%.tar.gz}"
+    sig_copy="$db_copy.sig"
     if [ ! -s "$file" ]; then
       pkg_sign_log "verify_tree: missing pacman db $base"
       return 1
@@ -869,13 +894,30 @@ pkg_sign_verify_tree() { # pkg_sign_verify_tree <tree> <version> <channel>
       pkg_sign_log "verify_tree: missing pacman db signature $base.sig"
       return 1
     fi
-    if [ ! -L "$link" ] || [ "$(readlink -- "$link" 2>/dev/null)" != "$base.sig" ]; then
-      pkg_sign_log "verify_tree: missing or invalid pacman signature symlink ${base%.tar.gz}.sig"
+    if [ ! -f "$db_copy" ] || [ -L "$db_copy" ]; then
+      pkg_sign_log "verify_tree: missing or non-regular pacman db copy ${base%.tar.gz}"
+      return 1
+    fi
+    if [ ! -f "$sig_copy" ] || [ -L "$sig_copy" ]; then
+      pkg_sign_log "verify_tree: missing or non-regular pacman signature copy ${base%.tar.gz}.sig"
+      return 1
+    fi
+    if ! cmp -s -- "$file" "$db_copy"; then
+      pkg_sign_log "verify_tree: pacman db copy content mismatch for $base"
+      return 1
+    fi
+    if ! cmp -s -- "$sig" "$sig_copy"; then
+      pkg_sign_log "verify_tree: pacman signature copy content mismatch for $base"
       return 1
     fi
     if ! "$_PKG_SIGN_GPG_BIN" --batch --no-tty --homedir "$_PKG_SIGN_GPG_DIR" \
          --verify "$sig" "$file" >/dev/null 2>&1; then
       pkg_sign_log "verify_tree: invalid pacman db signature for $base"
+      return 1
+    fi
+    if ! "$_PKG_SIGN_GPG_BIN" --batch --no-tty --homedir "$_PKG_SIGN_GPG_DIR" \
+         --verify "$sig_copy" "$db_copy" >/dev/null 2>&1; then
+      pkg_sign_log "verify_tree: invalid pacman db signature copy for $base"
       return 1
     fi
   done

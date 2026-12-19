@@ -175,8 +175,17 @@ pacote e dos índices.
   - **pacman:** roda `repo-add` (sem `--sign`; o `repo-add` 7.0 instalado
     não oferece opção de embutir assinaturas de pacote no índice), depois
     assina com gpg destacado `nervature.db.tar.gz` e
-    `nervature.files.tar.gz`, cria os `.sig` e os symlinks `.db.sig` /
-    `.files.sig`; verifica `gpg --verify` em cada um. Não usa
+    `nervature.files.tar.gz`; verifica `gpg --verify` em cada um. O
+    `repo-add` cria aliases symlink `nervature.db`/`nervature.files` e o
+    assinador `.db.sig`/`.files.sig`; eles são substituídos por **cópias
+    regulares** dos mesmos conteúdos (`pkg_gen_pacman_repo` e
+    `pkg_sign_pacman_repo_db`), porque o Git grava symlink e o
+    `raw.githubusercontent.com`/Pages devolve o texto do target (ex.: 19
+    bytes) em vez do DB/assinatura. `pkg_required_index_paths` e
+    `SHA256SUMS` cobrem `.db`, `.db.sig`, `.files`, `.files.sig` além dos
+    `.tar.gz`/`.tar.gz.sig`; `pkg_sign_verify_tree` exige arquivos regulares
+    com conteúdo idêntico aos `.tar.gz`/`.tar.gz.sig` (rejeita symlink e
+    mismatch). Não usa
     `repo-add --sign` (rc=0 com falha de assinatura). Os `.sig` de pacote
     vêm do build e são copiados para a árvore; o prune valida com
     `pkg_sign_verify_detached` o `.sig` do pacote pacman mantido antes de

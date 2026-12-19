@@ -538,8 +538,9 @@ apaga `keys/`.
   `packages.json` registra `signature` do artefato pacman.
 - **Publish:** assina os indices APT (`InRelease` clearsign + `Release.gpg` armored, topo e
   arch), RPM (`repomd.xml.asc`), APK (`APKINDEX.tar.gz` com prefixo RSA/SHA1 `.SIGN.RSA.<key>`)
-  e pacman (`nervature.db.tar.gz.sig`, `nervature.files.tar.gz.sig` + symlinks
-  `.db.sig`/`.files.sig`); publica as chaves ativas em `keys/`; gera `index.html` com comandos
+  e pacman (`nervature.db.tar.gz.sig`, `nervature.files.tar.gz.sig` e cópias regulares
+  `.db`/`.files`/`.db.sig`/`.files.sig`, nunca symlinks — Git/raw devolve o texto do target);
+  publica as chaves ativas em `keys/`; gera `index.html` com comandos
   assinados (`signed-by=`, `gpgcheck=1`, `repo_gpgcheck=1`, `SigLevel = Required DatabaseOptional`)
   e `SHA256SUMS` cobrindo todos os arquivos regulares, incluindo chaves e assinaturas. O layout
   APK e' `apk/x86_64/<arquivo>` no estavel e `apk/prerelease/<versao>/x86_64/<arquivo>` no

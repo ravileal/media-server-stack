@@ -265,8 +265,12 @@ apt/dists/stable/Release.gpg
 rpm/repodata/repomd.xml
 rpm/repodata/repomd.xml.asc
 apk/x86_64/APKINDEX.tar.gz
+pacman/nervature.db
+pacman/nervature.db.sig
 pacman/nervature.db.tar.gz
 pacman/nervature.db.tar.gz.sig
+pacman/nervature.files
+pacman/nervature.files.sig
 pacman/nervature.files.tar.gz
 pacman/nervature.files.tar.gz.sig
 EOF
@@ -283,8 +287,12 @@ apt/prerelease/$version/dists/$version/Release.gpg
 rpm/prerelease/$version/repodata/repomd.xml
 rpm/prerelease/$version/repodata/repomd.xml.asc
 apk/prerelease/$version/x86_64/APKINDEX.tar.gz
+pacman/prerelease/$version/nervature.db
+pacman/prerelease/$version/nervature.db.sig
 pacman/prerelease/$version/nervature.db.tar.gz
 pacman/prerelease/$version/nervature.db.tar.gz.sig
+pacman/prerelease/$version/nervature.files
+pacman/prerelease/$version/nervature.files.sig
 pacman/prerelease/$version/nervature.files.tar.gz
 pacman/prerelease/$version/nervature.files.tar.gz.sig
 EOF
@@ -447,6 +455,27 @@ pkg_gen_pacman_repo() { # pkg_gen_pacman_repo <tree> <version> <channel>
     pkg_log "repo-add did not create $base/nervature.db.tar.gz"
     return 1
   }
+  local link_name target tmp
+  for link_name in nervature.db nervature.files; do
+    target="$base/$link_name.tar.gz"
+    tmp="$base/.$link_name.pkg-copy.$$"
+    if [ ! -f "$target" ]; then
+      rm -f -- "$tmp"
+      pkg_log "repo-add did not create $target"
+      return 1
+    fi
+    rm -f -- "$tmp"
+    if ! cp -- "$target" "$tmp"; then
+      rm -f -- "$tmp"
+      pkg_log "could not copy $target to regular $base/$link_name"
+      return 1
+    fi
+    if ! mv -f -- "$tmp" "$base/$link_name"; then
+      rm -f -- "$tmp"
+      pkg_log "could not install regular $base/$link_name"
+      return 1
+    fi
+  done
 }
 
 pkg_write_index_html() { # pkg_write_index_html <tree> <gpg_pub_rel> <gpg_fpr> <apk_pub_rel>

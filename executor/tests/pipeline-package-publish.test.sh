@@ -778,11 +778,23 @@ if [ -f "$STATE/pre-tree/apt/prerelease/1.14.0-beta.1/pool/main/nervature_1.14.0
    [ -f "$PRE_APK/APKINDEX.tar.gz" ] && \
    [ -f "$PRE_PAC/nervature.db.tar.gz" ] && [ -f "$PRE_PAC/nervature.db.tar.gz.sig" ] && \
    [ -f "$PRE_PAC/nervature.files.tar.gz" ] && [ -f "$PRE_PAC/nervature.files.tar.gz.sig" ] && \
-   [ -L "$PRE_PAC/nervature.db.sig" ] && [ -L "$PRE_PAC/nervature.files.sig" ] && \
+   [ -f "$PRE_PAC/nervature.db" ] && [ ! -L "$PRE_PAC/nervature.db" ] && \
+   [ -f "$PRE_PAC/nervature.db.sig" ] && [ ! -L "$PRE_PAC/nervature.db.sig" ] && \
+   [ -f "$PRE_PAC/nervature.files" ] && [ ! -L "$PRE_PAC/nervature.files" ] && \
+   [ -f "$PRE_PAC/nervature.files.sig" ] && [ ! -L "$PRE_PAC/nervature.files.sig" ] && \
    [ -f "$STATE/pre-tree/$EXPECTED_GPG_PUB_REL" ] && [ -f "$STATE/pre-tree/$EXPECTED_APK_PUB_REL" ]; then
   ok "prerelease-publish: versioned artifacts, signed metadata, APK layout and keys published in all 4 formats"
 else
   fail "prerelease-publish: versioned/signed files missing"
+fi
+if [ -z "$(find "$PRE_PAC" -type l -print -quit)" ] && \
+   cmp -s "$PRE_PAC/nervature.db.tar.gz" "$PRE_PAC/nervature.db" && \
+   cmp -s "$PRE_PAC/nervature.db.tar.gz.sig" "$PRE_PAC/nervature.db.sig" && \
+   cmp -s "$PRE_PAC/nervature.files.tar.gz" "$PRE_PAC/nervature.files" && \
+   cmp -s "$PRE_PAC/nervature.files.tar.gz.sig" "$PRE_PAC/nervature.files.sig"; then
+  ok "prerelease-publish: pacman db/files/sig aliases are regular content-matching copies (no symlinks)"
+else
+  fail "prerelease-publish: pacman tree still has symlinks or regular copy content mismatch"
 fi
 if [ -f "$STATE/pre-tree/apk/nervature_1.14.2_x86_64.apk" ] && \
    [ -f "$STATE/pre-tree/apk/APKINDEX.tar.gz" ] && \
@@ -809,8 +821,15 @@ if grep -Fq "  $EXPECTED_GPG_PUB_REL" "$STATE/pre-tree/SHA256SUMS" && \
    grep -Fq "  apt/prerelease/1.14.0-beta.1/dists/1.14.0-beta.1/InRelease" "$STATE/pre-tree/SHA256SUMS" && \
    grep -Fq "  rpm/prerelease/1.14.0-beta.1/repodata/repomd.xml.asc" "$STATE/pre-tree/SHA256SUMS" && \
    grep -Fq "  apk/prerelease/1.14.0-beta.1/x86_64/APKINDEX.tar.gz" "$STATE/pre-tree/SHA256SUMS" && \
-   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.db.tar.gz.sig" "$STATE/pre-tree/SHA256SUMS"; then
-  ok "prerelease-publish: SHA256SUMS covers keys and signed indices"
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.db.tar.gz" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.db.tar.gz.sig" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.db" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.db.sig" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.files.tar.gz" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.files.tar.gz.sig" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.files" "$STATE/pre-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/prerelease/1.14.0-beta.1/nervature.files.sig" "$STATE/pre-tree/SHA256SUMS"; then
+  ok "prerelease-publish: SHA256SUMS covers keys and all signed indices/aliases"
 else
   fail "prerelease-publish: SHA256SUMS missing keys/signed indices"
 fi
@@ -961,13 +980,25 @@ if [ -f "$STATE/stable-tree/apt/dists/stable/InRelease" ] && \
    [ -f "$STATE/stable-tree/pacman/nervature.db.tar.gz.sig" ] && \
    [ -f "$STATE/stable-tree/pacman/nervature.files.tar.gz" ] && \
    [ -f "$STATE/stable-tree/pacman/nervature.files.tar.gz.sig" ] && \
-   [ -L "$STATE/stable-tree/pacman/nervature.db.sig" ] && \
-   [ -L "$STATE/stable-tree/pacman/nervature.files.sig" ] && \
+   [ -f "$STATE/stable-tree/pacman/nervature.db" ] && [ ! -L "$STATE/stable-tree/pacman/nervature.db" ] && \
+   [ -f "$STATE/stable-tree/pacman/nervature.db.sig" ] && [ ! -L "$STATE/stable-tree/pacman/nervature.db.sig" ] && \
+   [ -f "$STATE/stable-tree/pacman/nervature.files" ] && [ ! -L "$STATE/stable-tree/pacman/nervature.files" ] && \
+   [ -f "$STATE/stable-tree/pacman/nervature.files.sig" ] && [ ! -L "$STATE/stable-tree/pacman/nervature.files.sig" ] && \
    [ -f "$STATE/stable-tree/$EXPECTED_GPG_PUB_REL" ] && \
    [ -f "$STATE/stable-tree/$EXPECTED_APK_PUB_REL" ]; then
-  ok "stable-publish: signed indices, pacman db/files signatures and keys promoted"
+  ok "stable-publish: signed indices, pacman db/files/sig regular copies and keys promoted"
 else
   fail "stable-publish: promoted signed metadata missing"
+fi
+if [ -z "$(find "$STATE/stable-tree/pacman" -type l -print -quit)" ] && \
+   [ -z "$(git --git-dir="$BARE" ls-tree -r refs/heads/gh-pages -- pacman | awk '$1 == "120000" { print $4 }')" ] && \
+   cmp -s "$STATE/stable-tree/pacman/nervature.db.tar.gz" "$STATE/stable-tree/pacman/nervature.db" && \
+   cmp -s "$STATE/stable-tree/pacman/nervature.db.tar.gz.sig" "$STATE/stable-tree/pacman/nervature.db.sig" && \
+   cmp -s "$STATE/stable-tree/pacman/nervature.files.tar.gz" "$STATE/stable-tree/pacman/nervature.files" && \
+   cmp -s "$STATE/stable-tree/pacman/nervature.files.tar.gz.sig" "$STATE/stable-tree/pacman/nervature.files.sig"; then
+  ok "stable-publish: pacman aliases are regular content-matching copies and Git tree has no symlinks"
+else
+  fail "stable-publish: pacman symlink present, Git symlink mode, or regular copy content mismatch"
 fi
 if [ -f "$STATE/stable-tree/keys/nervature--legacy.asc" ] && \
    grep -Fq "  keys/nervature--legacy.asc" "$STATE/stable-tree/SHA256SUMS" && \
@@ -998,9 +1029,15 @@ if grep -Fq "  $EXPECTED_GPG_PUB_REL" "$STATE/stable-tree/SHA256SUMS" && \
    grep -Fq "  apt/dists/stable/Release.gpg" "$STATE/stable-tree/SHA256SUMS" && \
    grep -Fq "  rpm/repodata/repomd.xml.asc" "$STATE/stable-tree/SHA256SUMS" && \
    grep -Fq "  apk/x86_64/APKINDEX.tar.gz" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.sig" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.tar.gz" "$STATE/stable-tree/SHA256SUMS" && \
    grep -Fq "  pacman/nervature.db.tar.gz.sig" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files.sig" "$STATE/stable-tree/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files.tar.gz" "$STATE/stable-tree/SHA256SUMS" && \
    grep -Fq "  pacman/nervature.files.tar.gz.sig" "$STATE/stable-tree/SHA256SUMS"; then
-  ok "stable-publish: SHA256SUMS covers keys and all signed indices"
+  ok "stable-publish: SHA256SUMS covers keys and all signed indices/aliases"
 else
   fail "stable-publish: SHA256SUMS missing keys/signed indices"
 fi

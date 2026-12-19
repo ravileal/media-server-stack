@@ -491,7 +491,7 @@ run_call pkg_sign_verify_detached \
   "$STATE/pkg-tamper-sig/$(basename "$PKG_FILE").sig"
 expect_rc "pacman tampered package .sig rejected" 1
 
-# ---------- 7. pacman repo db signing + symlinks + tamper negatives -------
+# ---------- 7. pacman repo db signing + regular copies + tamper negatives -
 PAC_UNIT="$STATE/pacman-repo-unit"
 mkdir -p "$PAC_UNIT"
 printf 'db payload\n' >"$PAC_UNIT/nervature.db.tar.gz"
@@ -502,15 +502,27 @@ expect_stdout_empty "pacman repo db sign"
 for db in nervature.db.tar.gz nervature.files.tar.gz; do
   expect_file "pacman db .sig created: $db" "$PAC_UNIT/$db.sig"
   link_name="${db%.tar.gz}.sig"
-  if [ -L "$PAC_UNIT/$link_name" ] && \
-     [ "$(readlink "$PAC_UNIT/$link_name")" = "$db.sig" ]; then
-    ok "pacman db signature symlink $link_name"
+  if [ -f "$PAC_UNIT/$link_name" ] && [ ! -L "$PAC_UNIT/$link_name" ] && \
+     cmp -s "$PAC_UNIT/$db.sig" "$PAC_UNIT/$link_name"; then
+    ok "pacman db signature regular copy $link_name matches $db.sig"
   else
-    fail "pacman db signature symlink $link_name missing/wrong"
+    fail "pacman db signature regular copy $link_name missing/wrong/symlink"
+  fi
+  db_alias="${db%.tar.gz}"
+  if [ -f "$PAC_UNIT/$db_alias" ] && [ ! -L "$PAC_UNIT/$db_alias" ] && \
+     cmp -s "$PAC_UNIT/$db" "$PAC_UNIT/$db_alias"; then
+    ok "pacman db regular copy $db_alias matches $db"
+  else
+    fail "pacman db regular copy $db_alias missing/wrong/symlink"
   fi
   run_call pkg_sign_verify_detached "$PAC_UNIT/$db" "$PAC_UNIT/$db.sig"
   expect_rc "pacman db signature verifies: $db" 0
 done
+if [ -z "$(find "$PAC_UNIT" -type l -print -quit)" ]; then
+  ok "pacman repo unit has no symlinks"
+else
+  fail "pacman repo unit still has symlinks: $(find "$PAC_UNIT" -type l)"
+fi
 
 cp -a "$PAC_UNIT" "$STATE/pacman-tamper-db"
 tamper_byte "$STATE/pacman-tamper-db/nervature.db.tar.gz"
@@ -679,6 +691,19 @@ run_call pkg_sign_verify_tree "$TREE" 1.14.0 stable
 expect_rc "verify tree stable" 0
 expect_stdout_empty "verify tree stable"
 expect_stderr_empty "verify tree stable"
+if [ -z "$(find "$TREE/pacman" -type l -print -quit)" ] && \
+   [ -f "$TREE/pacman/nervature.db" ] && [ ! -L "$TREE/pacman/nervature.db" ] && \
+   [ -f "$TREE/pacman/nervature.db.sig" ] && [ ! -L "$TREE/pacman/nervature.db.sig" ] && \
+   [ -f "$TREE/pacman/nervature.files" ] && [ ! -L "$TREE/pacman/nervature.files" ] && \
+   [ -f "$TREE/pacman/nervature.files.sig" ] && [ ! -L "$TREE/pacman/nervature.files.sig" ] && \
+   cmp -s "$TREE/pacman/nervature.db.tar.gz" "$TREE/pacman/nervature.db" && \
+   cmp -s "$TREE/pacman/nervature.db.tar.gz.sig" "$TREE/pacman/nervature.db.sig" && \
+   cmp -s "$TREE/pacman/nervature.files.tar.gz" "$TREE/pacman/nervature.files" && \
+   cmp -s "$TREE/pacman/nervature.files.tar.gz.sig" "$TREE/pacman/nervature.files.sig"; then
+  ok "stable tree pacman aliases are regular content-matching copies (no symlinks)"
+else
+  fail "stable tree pacman aliases missing/not regular/content mismatch"
+fi
 if cmp -s "$TREE/keys/nervature-old.asc" <(printf 'legacy old key\n'); then
   ok "verify_tree does not remove old keys"
 else
@@ -764,7 +789,16 @@ verify_fail_case "verify tree unsigned pacman db" "$STATE/neg-pacman-db-unsigned
 
 cp -a "$TREE" "$STATE/neg-pacman-link-missing"
 rm -f "$STATE/neg-pacman-link-missing/pacman/nervature.files.sig"
-verify_fail_case "verify tree missing pacman files.sig symlink" "$STATE/neg-pacman-link-missing"
+verify_fail_case "verify tree missing pacman files.sig copy" "$STATE/neg-pacman-link-missing"
+
+cp -a "$TREE" "$STATE/neg-pacman-symlink"
+rm -f "$STATE/neg-pacman-symlink/pacman/nervature.files.sig"
+ln -s nervature.files.tar.gz.sig "$STATE/neg-pacman-symlink/pacman/nervature.files.sig"
+verify_fail_case "verify tree rejects pacman signature symlink" "$STATE/neg-pacman-symlink"
+
+cp -a "$TREE" "$STATE/neg-pacman-db-copy-mismatch"
+printf 'different content\n' >"$STATE/neg-pacman-db-copy-mismatch/pacman/nervature.db"
+verify_fail_case "verify tree rejects pacman db copy content mismatch" "$STATE/neg-pacman-db-copy-mismatch"
 
 cp -a "$TREE" "$STATE/neg-pacman-db-tampered"
 tamper_byte "$STATE/neg-pacman-db-tampered/pacman/nervature.db.tar.gz.sig"

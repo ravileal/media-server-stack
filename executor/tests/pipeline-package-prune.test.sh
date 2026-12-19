@@ -681,11 +681,23 @@ if [ -f "$PRUNED_TREE/apt/dists/stable/InRelease" ] && \
    [ "$(head -c 2 "$PRUNED_TREE/apk/x86_64/APKINDEX.tar.gz" | od -An -tx1 | tr -d ' \n')" = "1f8b" ] && \
    [ -f "$PRUNED_TREE/pacman/nervature.db.tar.gz.sig" ] && \
    [ -f "$PRUNED_TREE/pacman/nervature.files.tar.gz.sig" ] && \
-   [ -L "$PRUNED_TREE/pacman/nervature.db.sig" ] && \
-   [ -L "$PRUNED_TREE/pacman/nervature.files.sig" ]; then
+   [ -f "$PRUNED_TREE/pacman/nervature.db" ] && [ ! -L "$PRUNED_TREE/pacman/nervature.db" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature.db.sig" ] && [ ! -L "$PRUNED_TREE/pacman/nervature.db.sig" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature.files" ] && [ ! -L "$PRUNED_TREE/pacman/nervature.files" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature.files.sig" ] && [ ! -L "$PRUNED_TREE/pacman/nervature.files.sig" ]; then
   ok "prune-auto-latest: APT/RPM/APK/pacman indices re-signed"
 else
   fail "prune-auto-latest: regenerated indices are not all signed"
+fi
+if [ -z "$(find "$PRUNED_TREE/pacman" -type l -print -quit)" ] && \
+   [ -z "$(git --git-dir="$BARE" ls-tree -r refs/heads/gh-pages -- pacman | awk '$1 == "120000" { print $4 }')" ] && \
+   cmp -s "$PRUNED_TREE/pacman/nervature.db.tar.gz" "$PRUNED_TREE/pacman/nervature.db" && \
+   cmp -s "$PRUNED_TREE/pacman/nervature.db.tar.gz.sig" "$PRUNED_TREE/pacman/nervature.db.sig" && \
+   cmp -s "$PRUNED_TREE/pacman/nervature.files.tar.gz" "$PRUNED_TREE/pacman/nervature.files" && \
+   cmp -s "$PRUNED_TREE/pacman/nervature.files.tar.gz.sig" "$PRUNED_TREE/pacman/nervature.files.sig"; then
+  ok "prune-auto-latest: pacman db/files/sig aliases are regular content-matching copies (no symlinks)"
+else
+  fail "prune-auto-latest: pacman symlink present or regular copy content mismatch"
 fi
 if [ -f "$PRUNED_TREE/$EXPECTED_GPG_PUB_REL" ] && \
    [ -f "$PRUNED_TREE/$EXPECTED_APK_PUB_REL" ] && \
@@ -701,8 +713,15 @@ if (cd "$PRUNED_TREE" && sha256sum -c SHA256SUMS >/dev/null 2>&1) && \
    grep -Fq "  apt/dists/stable/InRelease" "$PRUNED_TREE/SHA256SUMS" && \
    grep -Fq "  rpm/repodata/repomd.xml.asc" "$PRUNED_TREE/SHA256SUMS" && \
    grep -Fq "  apk/x86_64/APKINDEX.tar.gz" "$PRUNED_TREE/SHA256SUMS" && \
-   grep -Fq "  pacman/nervature.db.tar.gz.sig" "$PRUNED_TREE/SHA256SUMS"; then
-  ok "prune-auto-latest: pushed SHA256SUMS verifies and covers keys/signed indices"
+   grep -Fq "  pacman/nervature.db" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.sig" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.tar.gz" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.tar.gz.sig" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files.sig" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files.tar.gz" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.files.tar.gz.sig" "$PRUNED_TREE/SHA256SUMS"; then
+  ok "prune-auto-latest: pushed SHA256SUMS verifies and covers keys/signed indices and aliases"
 else
   fail "prune-auto-latest: pushed SHA256SUMS invalid: $(cd "$PRUNED_TREE" && sha256sum -c SHA256SUMS 2>&1 | head -5)"
 fi

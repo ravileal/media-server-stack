@@ -85,7 +85,7 @@ Criar `hub-env.fragment` (0600) com as quatro linhas `VAR=valor`, usando base64 
   - `pkg_sign_apt_release <release_file>` (cria `InRelease`, `Release.gpg`)
   - `pkg_sign_rpm_repomd <repomd_xml>` (cria `<repomd_xml>.asc`)
   - `pkg_sign_apk_index <apkindex_gz>` (assina in-place com RSA/SHA1 e `.SIGN.RSA.<PKG_SIGN_APK_KEY_NAME>`)
-  - `pkg_sign_pacman_repo_db <repo_dir>` (assina `nervature.db.tar.gz`/`nervature.files.tar.gz`, cria `.db.sig`/`.files.sig` symlinks)
+  - `pkg_sign_pacman_repo_db <repo_dir>` (assina `nervature.db.tar.gz`/`nervature.files.tar.gz`, cria cópias regulares `.db`/`.files` e `.db.sig`/`.files.sig`, sem symlinks)
   - `pkg_sign_publish_keys <tree>` (escreve públicas ativas em `keys/`, preserva outras)
   - `pkg_sign_verify_tree <tree> <version> <channel>` (verifica APT/RPM/pacman/APK assinados)
 
@@ -174,7 +174,7 @@ Expected: build verde; publish antigo pode falhar até Task 3 (declarar); `bash 
 **Interfaces:**
 - Usa `pkg_sign_*` da Task 1 e `pkg_smoke_install_one <dir> <fmt> <file> <version> <keys_dir>` da Task 2.
 - `pkg_artifact_relpath` APK: `apk/x86_64/<name>` stable / `apk/prerelease/<version>/x86_64/<name>` prerelease; `pkg_apk_base` idem.
-- `pkg_required_index_paths <version> <channel>` passa a listar `InRelease`, `Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` em `x86_64`, `.db.tar.gz.sig`/`.files.tar.gz.sig` (e paths prerelease equivalentes).
+- `pkg_required_index_paths <version> <channel>` passa a listar `InRelease`, `Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` em `x86_64`, `.db`/`.db.sig`/`.files`/`.files.sig` e `.db.tar.gz`/`.db.tar.gz.sig`/`.files.tar.gz`/`.files.tar.gz.sig` (e paths prerelease equivalentes; aliases são cópias regulares, nunca symlink).
 - `pkg_primary_index_paths` atualiza APK para `<base>/x86_64/APKINDEX.tar.gz`.
 - `pkg_manifest_files` inclui todo arquivo regular em `apt/ rpm/ apk/ pacman/ keys/` + `index.html`.
 - `pkg_validate_tree` exige as chaves públicas (`keys/nervature-*.asc`, `keys/nervature-apk-*.rsa.pub`), os índices assinados e `SHA256SUMS`; `pkg_write_index_html <tree> <gpg_pub_rel> <gpg_fpr> <apk_pub_rel>` gera instruções assinadas; novo `pkg_smoke_signed_repo <format> <version> <channel> <url_base> <keys_dir>` instala pelo repositório publicado em container limpo.
