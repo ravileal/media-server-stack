@@ -830,19 +830,21 @@ else
   fail "prerelease-publish: signed repo smoke calls unexpected"
 fi
 if grep -Fq 'signed-by=' "$STATE/docker-argv.log" && \
+   grep -Fq 'apt-get update >/dev/null; apt-get install -y --no-install-recommends ca-certificates >/dev/null; mkdir -p /etc/apt/keyrings' "$STATE/docker-argv.log" && \
    grep -Fq 'gpgcheck=1' "$STATE/docker-argv.log" && \
    grep -Fq 'repo_gpgcheck=1' "$STATE/docker-argv.log" && \
    grep -Fq 'SigLevel = Required DatabaseOptional' "$STATE/docker-argv.log" && \
    grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
    ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log" && \
    grep -Fq "$(basename -- "$EXPECTED_APK_PUB_REL")" "$STATE/docker-argv.log" && \
+   ! grep -Fqi -- 'verify-peer' "$STATE/docker-argv.log" && \
    ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
    ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
    ! grep -Fq 'gpgcheck=0' "$STATE/docker-argv.log" && \
    ! grep -Fq 'SigLevel = Never' "$STATE/docker-argv.log"; then
-  ok "prerelease-publish: repo smoke instructions verify signatures without trust bypass"
+  ok "prerelease-publish: repo smoke installs ca-certificates before HTTPS APT and verifies signatures without trust bypass"
 else
-  fail "prerelease-publish: repo smoke instructions missing verification or use bypass"
+  fail "prerelease-publish: repo smoke instructions missing ca-certificates ordering/verification or use bypass"
 fi
 if grep -Fq "$RAW_PRE_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
    grep -Fq "$RAW_PRE_BASE/SHA256SUMS" "$STATE/curl-urls.log" && \
@@ -1044,12 +1046,14 @@ if grep -Fq "$RAW_STABLE_BASE/apt" "$STATE/docker-argv.log" && \
    grep -Fq "$RAW_STABLE_BASE/rpm" "$STATE/docker-argv.log" && \
    grep -Fq "$RAW_STABLE_BASE/apk" "$STATE/docker-argv.log" && \
    grep -Fq "$RAW_STABLE_BASE/pacman" "$STATE/docker-argv.log" && \
+   grep -Fq 'apt-get update >/dev/null; apt-get install -y --no-install-recommends ca-certificates >/dev/null; mkdir -p /etc/apt/keyrings' "$STATE/docker-argv.log" && \
    ! grep -Fq "$URL_BASE" "$STATE/docker-argv.log" && \
+   ! grep -Fqi -- 'verify-peer' "$STATE/docker-argv.log" && \
    ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
    ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
    ! grep -Fq 'gpgcheck=0' "$STATE/docker-argv.log" && \
    ! grep -Fq 'SigLevel = Never' "$STATE/docker-argv.log"; then
-  ok "stable-publish: repo smoke uses stable commit-pinned URLs and no trust bypass"
+  ok "stable-publish: repo smoke uses stable commit-pinned URLs, ca-certificates before HTTPS, and no trust bypass"
 else
   fail "stable-publish: stable repo smoke URLs/instructions unexpected"
 fi

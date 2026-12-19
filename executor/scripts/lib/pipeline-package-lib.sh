@@ -768,10 +768,11 @@ pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <ver
 }
 
 # Install the package from a published signed repository URL in a clean
-# container (APT signed-by, RPM gpgcheck+repo_gpgcheck, APK key in
-# /etc/apk/keys, pacman SigLevel Required DatabaseOptional + locally signed
-# key). Public keys are streamed as a keys/ tar on docker stdin and extracted
-# to /keys inside the container (no host bind mount).
+# container (APT signed-by with ca-certificates installed before the HTTPS
+# repo update, RPM gpgcheck+repo_gpgcheck, APK key in /etc/apk/keys, pacman
+# SigLevel Required DatabaseOptional + locally signed key). Public keys are
+# streamed as a keys/ tar on docker stdin and extracted to /keys inside the
+# container (no host bind mount).
 pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <url_base> <keys_dir>
   local format="${1:-}" version="${2:-}" channel="${3:-}" url_base="${4:-}" keys_dir="${5:-}"
   if [ -z "$format" ] || [ -z "$version" ] || [ -z "$channel" ] || [ -z "$url_base" ] || [ -z "$keys_dir" ]; then
@@ -835,7 +836,7 @@ pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <
   case "$format" in
     deb)
       image="${PIPELINE_PACKAGE_SMOKE_DEB_IMAGE:-debian:trixie-slim}"
-      script="set -eu; export DEBIAN_FRONTEND=noninteractive; mkdir -p /etc/apt/keyrings; cp /keys/\"\$2\" /etc/apt/keyrings/nervature.asc; printf 'deb [signed-by=/etc/apt/keyrings/nervature.asc] %s %s main\\n' '$apt_repo' '$apt_dist' >/etc/apt/sources.list.d/nervature.list; apt-get update >/dev/null; apt-get install -y --no-install-recommends nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
+      script="set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends ca-certificates >/dev/null; mkdir -p /etc/apt/keyrings; cp /keys/\"\$2\" /etc/apt/keyrings/nervature.asc; printf 'deb [signed-by=/etc/apt/keyrings/nervature.asc] %s %s main\\n' '$apt_repo' '$apt_dist' >/etc/apt/sources.list.d/nervature.list; apt-get update >/dev/null; apt-get install -y --no-install-recommends nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
       ;;
     rpm)
       image="${PIPELINE_PACKAGE_SMOKE_RPM_IMAGE:-fedora:41}"
