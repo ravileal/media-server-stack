@@ -26,6 +26,7 @@
 #   PIPELINE_PACKAGE_PAGES_URL   (default https://github.com/ravileal/nervature.git)
 #   PIPELINE_PACKAGE_PAGES_BRANCH(default gh-pages)
 #   PIPELINE_PACKAGE_URL_BASE    (default https://raw.githubusercontent.com/ravileal/nervature/gh-pages)
+#                                post-push smokes derive the same raw path pinned to the pushed commit
 #   PIPELINE_RELEASE_VERSION     (optional) must match packages.json when set
 #   PIPELINE_RELEASE_CHANNEL     (optional) must match packages.json when set
 #   PIPELINE_NAME                (default nervature-packages-release)
@@ -92,10 +93,18 @@ if [ -n "$missing" ]; then
   log "missing $missing (nothing published)"
   exit 64
 fi
-if [ -z "$URL_BASE" ] || [[ "$BRANCH" == *[[:space:]]* ]] || [ -z "$BRANCH" ]]; then
-  log "invalid pages URL/branch"
-  exit 1
-fi
+case "$URL_BASE" in
+  ''|*[[:space:]]*)
+    log "invalid pages URL/branch"
+    exit 1
+    ;;
+esac
+case "$BRANCH" in
+  ''|*[[:space:]]*)
+    log "invalid pages URL/branch"
+    exit 1
+    ;;
+esac
 
 WORK_SECRETS=""
 CHECKOUT=""
@@ -145,6 +154,10 @@ if ! pkg_validate_version_channel "$VERSION" "$CHANNEL"; then
 fi
 if ! pkg_is_commit_sha "$COMMIT"; then
   log "invalid release commit in manifest: $COMMIT"
+  exit 1
+fi
+if ! pkg_raw_base_at_commit "$URL_BASE" "$COMMIT" >/dev/null; then
+  log "invalid pages URL base"
   exit 1
 fi
 if [ -n "${PIPELINE_RELEASE_VERSION:-}" ] && [ "$PIPELINE_RELEASE_VERSION" != "$VERSION" ]; then
@@ -426,12 +439,13 @@ rollback_remote() { # rollback_remote <pushed_commit>
   return 1
 }
 
-fetch_verify() { # fetch_verify <stage_tree> <relpath>
-  local stage="$1"
-  local rel="$2"
+fetch_verify() { # fetch_verify <url_base> <stage_tree> <relpath>
+  local url_base="${1%/}"
+  local stage="$2"
+  local rel="$3"
   local out="$FETCH_DIR/$rel"
   mkdir -p "$(dirname "$out")" || return 1
-  if ! "$CURL_BIN" -fsSL "${URL_BASE%/}/$rel" -o "$out" >&2; then
+  if ! "$CURL_BIN" -fsSL "$url_base/$rel" -o "$out" >&2; then
     log "post-push URL smoke failed to fetch $rel"
     return 1
   fi
@@ -449,14 +463,14 @@ fetch_verify() { # fetch_verify <stage_tree> <relpath>
   return 0
 }
 
-smoke_published_artifacts() { # smoke_published_artifacts <stage_tree> <keys_dir>
-  local stage="$1" keys_dir="$2" fmt rel name dir
+smoke_published_artifacts() { # smoke_published_artifacts <url_base> <stage_tree> <keys_dir>
+  local url_base="$1" stage="$2" keys_dir="$3" fmt rel name dir
   for fmt in "${FORMATS[@]}"; do
     rel="${ART_REL[$fmt]}"
     name="${ART_NAME[$fmt]}"
-    fetch_verify "$stage" "$rel" || return 1
+    fetch_verify "$url_base" "$stage" "$rel" || return 1
     if [ "$fmt" = "pacman" ]; then
-      fetch_verify "$stage" "${rel}.sig" || return 1
+      fetch_verify "$url_base" "$stage" "${rel}.sig" || return 1
     fi
     dir="$FETCH_DIR/$(dirname "$rel")"
     if ! pkg_smoke_install_one "$dir" "$fmt" "$name" "$VERSION" "$keys_dir"; then
@@ -467,10 +481,10 @@ smoke_published_artifacts() { # smoke_published_artifacts <stage_tree> <keys_dir
   return 0
 }
 
-smoke_signed_repos() { # smoke_signed_repos <keys_dir>
-  local keys_dir="$1" fmt
+smoke_signed_repos() { # smoke_signed_repos <url_base> <keys_dir>
+  local url_base="$1" keys_dir="$2" fmt
   for fmt in "${FORMATS[@]}"; do
-    if ! pkg_smoke_signed_repo "$fmt" "$VERSION" "$CHANNEL" "$URL_BASE" "$keys_dir"; then
+    if ! pkg_smoke_signed_repo "$fmt" "$VERSION" "$CHANNEL" "$url_base" "$keys_dir"; then
       log "post-push signed repository smoke failed for $fmt"
       return 1
     fi
@@ -478,11 +492,11 @@ smoke_signed_repos() { # smoke_signed_repos <keys_dir>
   return 0
 }
 
-smoke_metadata() { # smoke_metadata <stage_tree> <rel...>
-  local stage="$1" rel
-  shift
+smoke_metadata() { # smoke_metadata <url_base> <stage_tree> <rel...>
+  local url_base="$1" stage="$2" rel
+  shift 2
   for rel in "$@"; do
-    fetch_verify "$stage" "$rel" || return 1
+    fetch_verify "$url_base" "$stage" "$rel" || return 1
   done
   return 0
 }
@@ -529,7 +543,13 @@ if [ "$CHANNEL" = "prerelease" ]; then
   log "pushed prerelease commit $PUBLISHED_COMMIT"
 
   progress 6 8 "smoke pos-push pela URL"
-  if ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}" || ! smoke_signed_repos "$STAGE/keys"; then
+  if ! RAW_BASE=$(pkg_raw_base_at_commit "$URL_BASE" "$UPDATED_COMMIT"); then
+    rollback_remote "$UPDATED_COMMIT" || true
+    log "prerelease publication failed after push; rolled back"
+    exit 1
+  fi
+  if ! smoke_metadata "$RAW_BASE" "$STAGE" "${METADATA_RELS[@]}" || \
+     ! smoke_signed_repos "$RAW_BASE" "$STAGE/keys"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "prerelease publication failed after push; rolled back"
     exit 1
@@ -592,8 +612,14 @@ else
   log "pushed artifacts commit $PUBLISHED_COMMIT"
 
   progress 6 8 "smoke pos-push dos artefatos pela URL"
-  if ! smoke_published_artifacts "$CHECKOUT" "$STAGE/keys" || \
-     ! smoke_metadata "$CHECKOUT" "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL" "SHA256SUMS"; then
+  if ! RAW_BASE=$(pkg_raw_base_at_commit "$URL_BASE" "$UPDATED_COMMIT"); then
+    rollback_remote "$UPDATED_COMMIT" || true
+    log "stable artifact publication failed after push; rolled back"
+    exit 1
+  fi
+  if ! smoke_published_artifacts "$RAW_BASE" "$CHECKOUT" "$STAGE/keys" || \
+     ! smoke_metadata "$RAW_BASE" "$CHECKOUT" \
+         "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL" "SHA256SUMS"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "stable artifact publication failed after push; rolled back"
     exit 1
@@ -628,7 +654,13 @@ else
     log "stable indices already match; no promotion commit needed"
   fi
   progress 8 8 "smoke pos-push dos indices"
-  if ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}" || ! smoke_signed_repos "$STAGE/keys"; then
+  if ! RAW_BASE=$(pkg_raw_base_at_commit "$URL_BASE" "$UPDATED_COMMIT"); then
+    rollback_remote "$UPDATED_COMMIT" || true
+    log "stable index promotion failed after push; rolled back"
+    exit 1
+  fi
+  if ! smoke_metadata "$RAW_BASE" "$STAGE" "${METADATA_RELS[@]}" || \
+     ! smoke_signed_repos "$RAW_BASE" "$STAGE/keys"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "stable index promotion failed after push; rolled back"
     exit 1

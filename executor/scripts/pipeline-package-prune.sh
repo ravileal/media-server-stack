@@ -14,6 +14,7 @@
 #   PIPELINE_PACKAGE_PAGES_URL   (default https://github.com/ravileal/nervature.git)
 #   PIPELINE_PACKAGE_PAGES_BRANCH(default gh-pages)
 #   PIPELINE_PACKAGE_URL_BASE    (default https://raw.githubusercontent.com/ravileal/nervature/gh-pages)
+#                                post-push smoke derives the same raw path pinned to the pushed/current commit
 #   PIPELINE_PACKAGE_CURL        (default curl) post-push key/smoke fetch
 #   PIPELINE_PACKAGE_GPG_KEY_B64 / PIPELINE_PACKAGE_GPG_PASSPHRASE (required)
 #   PIPELINE_PACKAGE_APK_KEY_B64 / PIPELINE_PACKAGE_APK_PASSPHRASE (required)
@@ -164,6 +165,10 @@ fi
 OLD_COMMIT=$(printf '%s' "$OLD_COMMIT" | tr -d '[:space:]')
 if ! pkg_is_commit_sha "$OLD_COMMIT"; then
   log "invalid previous $BRANCH commit: $OLD_COMMIT"
+  exit 1
+fi
+if ! pkg_raw_base_at_commit "$URL_BASE" "$OLD_COMMIT" >/dev/null; then
+  log "invalid pages URL base"
   exit 1
 fi
 log "recorded backup commit $OLD_COMMIT for $BRANCH"
@@ -621,6 +626,15 @@ else
   PUSHED=1
 fi
 
+if ! RAW_BASE=$(pkg_raw_base_at_commit "$URL_BASE" "$NEW_COMMIT"); then
+  if [ "$PUSHED" = "1" ]; then
+    rollback_remote "$NEW_COMMIT" || true
+    log "prune publication failed after push; rolled back"
+  fi
+  log "prune post-push smoke could not derive commit-pinned raw URL base"
+  exit 1
+fi
+
 if [ "$PUSHED" = "1" ]; then
   smoke_failed=0
   if ! mkdir -p "$KEYS_DL"; then
@@ -630,7 +644,7 @@ if [ "$PUSHED" = "1" ]; then
   if [ "$smoke_failed" = "0" ]; then
     for rel in "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL"; do
       key_out="$KEYS_DL/$(basename -- "$rel")"
-      if ! "$CURL_BIN" -fsSL "${URL_BASE%/}/$rel" -o "$key_out" >&2; then
+      if ! "$CURL_BIN" -fsSL "${RAW_BASE%/}/$rel" -o "$key_out" >&2; then
         log "post-push smoke failed to fetch public key $rel"
         smoke_failed=1
         break
@@ -646,7 +660,7 @@ if [ "$PUSHED" = "1" ]; then
   fi
   if [ "$smoke_failed" = "0" ]; then
     for fmt in deb rpm apk pacman; do
-      if ! pkg_smoke_signed_repo "$fmt" "$KEEP_VERSION" "$KEEP_CHANNEL" "$URL_BASE" "$KEYS_DL"; then
+      if ! pkg_smoke_signed_repo "$fmt" "$KEEP_VERSION" "$KEEP_CHANNEL" "$RAW_BASE" "$KEYS_DL"; then
         log "post-push signed repository smoke failed for $fmt"
         smoke_failed=1
         break

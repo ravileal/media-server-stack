@@ -903,7 +903,10 @@ repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
   com a pública em `/etc/apk/keys/` e pacman com `pacman-key --lsign-key` e
   `SigLevel = Required DatabaseOptional`; o smoke nunca relaxa a verificação de assinatura. O
   publish e o prune fazem smoke pós-push instalando os quatro formatos pela URL do repositório em
-  container limpo e fazem rollback `--force-with-lease` ao commit anterior em qualquer falha.
+  container limpo e fazem rollback `--force-with-lease` ao commit anterior em qualquer falha. A
+  URL do smoke é a raw pinada no commit empurrado (`raw.githubusercontent.com/<owner>/<repo>/<commit>`),
+  derivada de `PIPELINE_PACKAGE_URL_BASE` por `pkg_raw_base_at_commit`, nunca a branch mutável
+  `gh-pages` (que pode servir cache velho de CDN).
 - **Rotação de chaves:** gere o par novo, publique a pública nova ao lado da antiga em `keys/`,
   atualize `nfpm.yaml` (nome literal da chave APK)/fingerprints/clientes e só remova a antiga
   quando não houver mais artefato/índice assinado por ela.

@@ -548,15 +548,18 @@ apaga `keys/`.
   Alpine busca esse nome; sem `.PKGINFO` valido o build falha nomeado), e a promocao estavel
   remove o APK plano legado. O estavel publica em 2 fases (fase 1:
   artefatos + `.sig` pacman + `keys/` + `SHA256SUMS`; fase 2: indices assinados + `index.html`);
-  prerelease preserva a arvore estavel byte-identica. O smoke pos-push baixa as publicas de
-  `${PIPELINE_PACKAGE_URL_BASE}/keys/...` via `PIPELINE_PACKAGE_CURL`, confere SHA256 e instala os
-  4 formatos pelo repositorio publicado em container limpo (`pkg_smoke_signed_repo`); qualquer
-  falha pos-push faz rollback `--force-with-lease` ao commit anterior.
+  prerelease preserva a arvore estavel byte-identica. O smoke pos-push deriva a base raw pinada
+  no commit recem-empurrado (`https://raw.githubusercontent.com/<owner>/<repo>/<commit>/...`) a
+  partir de `PIPELINE_PACKAGE_URL_BASE`, baixa as publicas em `${base_pinada}/keys/...` via
+  `PIPELINE_PACKAGE_CURL`, confere SHA256 e instala os 4 formatos pelo repositorio publicado em
+  container limpo (`pkg_smoke_signed_repo`), nunca pela branch mutavel `gh-pages` (cache de CDN);
+  qualquer falha pos-push faz rollback `--force-with-lease` ao commit anterior.
 - **Prune:** mantem a versao mais recente (ou `PIPELINE_RELEASE_VERSION`), remove artefatos
   antigos e o `.sig` pacman correspondente, remove o APK plano legado e re-assina os indices
   regenerados com validacao (`pkg_validate_tree` + `pkg_sign_verify_tree` + `SHA256SUMS`); preserva
-  `keys/` e faz o smoke pos-push baixando as publicas por `PIPELINE_PACKAGE_CURL`/
-  `PIPELINE_PACKAGE_URL_BASE` e verificando `pkg_smoke_signed_repo`, com rollback em falha.
+  `keys/` e faz o smoke pos-push baixando as publicas por `PIPELINE_PACKAGE_CURL` na base raw
+  pinada no commit empurrado (ou no commit atual remoto quando nada mudou) e verificando
+  `pkg_smoke_signed_repo`, com rollback em falha.
 - **Instalacao dos clientes:** sempre com verificacao ligada — APT `[signed-by=...]`, RPM
   `gpgcheck=1` + `repo_gpgcheck=1` + `gpgkey=.../keys/nervature-<keyid>.asc`, APK com a publica em
   `/etc/apk/keys/` e pacman `pacman-key --add`/`--lsign-key` com

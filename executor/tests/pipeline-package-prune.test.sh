@@ -44,10 +44,11 @@ chmod 700 "$GEN_GNUPGHOME"
 BARE="$STATE/remote.git"
 SEED="$STATE/seed"
 TOKEN="s3cr3t-package-prune-token"
-URL_BASE="https://pages.test/ravileal/nervature"
+URL_BASE="https://raw.githubusercontent.com/ravileal/nervature/gh-pages"
+RAW_ROOT="https://raw.githubusercontent.com/ravileal/nervature"
 export FAKE_STATE="$STATE"
 export FAKE_BARE="$BARE"
-export FAKE_URL_BASE="$URL_BASE"
+export FAKE_RAW_ROOT="$RAW_ROOT"
 
 # Ephemeral signing keys (never read production secrets)
 GPG_PASS=$("$REAL_OPENSSL" rand -hex 16)
@@ -226,7 +227,15 @@ while [ "$#" -gt 0 ]; do
 done
 printf '%s\n' "$url" >>"$state/curl-urls.log"
 case "$url" in
-  "$FAKE_URL_BASE"/*) path="${url#"$FAKE_URL_BASE"/}" ;;
+  "$FAKE_RAW_ROOT"/*)
+    rest="${url#"$FAKE_RAW_ROOT"/}"
+    commit="${rest%%/*}"
+    path="${rest#*/}"
+    if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+      printf 'fake curl: URL not pinned to pushed commit: %s\n' "$url" >&2
+      exit 22
+    fi
+    ;;
   *)
     printf 'fake curl: unexpected URL %s\n' "$url" >&2
     exit 22
@@ -565,6 +574,23 @@ expect_empty_stdout "reference-cmd-block"
 expect_no_push "reference-cmd-block"
 [ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "reference-cmd-block: remote unchanged" || fail "reference-cmd-block: remote moved"
 
+# ---------- 2c. invalid raw URL base rejected before any change ----------
+reset_remote
+printf 'KEEP_REF=v1.14.2\n' >"$STATE/refs-badurl.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-badurl.txt" \
+  PIPELINE_PACKAGE_URL_BASE="https://example.invalid/ravileal/nervature/gh-pages"
+expect_rc "invalid-url-base" 1
+expect_empty_stdout "invalid-url-base"
+expect_no_push "invalid-url-base"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && \
+  ok "invalid-url-base: remote unchanged" || fail "invalid-url-base: remote moved"
+if grep -Fq "pkg_raw_base_at_commit" "$ERR" && grep -Fq "invalid pages URL base" "$ERR"; then
+  ok "invalid-url-base: stderr names helper/invalid URL base"
+else
+  fail "invalid-url-base: stderr missing named error: $(cat "$ERR")"
+fi
+
 # ---------- 3. auto-discover latest stable, remove old versions/prerelease ----------
 reset_remote
 printf 'KEEP_REF=v1.14.2\nUNRELATED=1.9.9\n' >"$STATE/refs-ok.txt"
@@ -573,6 +599,7 @@ run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
 expect_rc "prune-auto-latest" 0
 if [ "$(wc -l <"$OUT")" = "1" ]; then ok "prune-auto-latest: exactly one stdout line"; else fail "prune-auto-latest: stdout lines $(wc -l <"$OUT")"; fi
 NEW_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
+RAW_NEW_BASE="$RAW_ROOT/$NEW_HEAD"
 if [ "$NEW_HEAD" != "$OLD_HEAD" ] && \
    [ "$(git --git-dir="$BARE" rev-list --parents -n1 refs/heads/gh-pages | awk '{print $2}')" = "$OLD_HEAD" ]; then
   ok "prune-auto-latest: normal commit on top of previous head"
@@ -684,8 +711,9 @@ if [ "$(cat "$PRUNED_TREE/index.html")" = "stable index page" ]; then
 else
   fail "prune-auto-latest: index.html changed"
 fi
-if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/$EXPECTED_APK_PUB_REL" "$STATE/curl-urls.log" && \
+if grep -Fq "$RAW_NEW_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_NEW_BASE/$EXPECTED_APK_PUB_REL" "$STATE/curl-urls.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/curl-urls.log" && \
    [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
    [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "4" ] && \
    [ "$(grep -c ' run --rm -i ' "$STATE/docker-argv.log")" = "4" ] && \
@@ -697,15 +725,16 @@ if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
    grep -Fq 'pacman-key --init' "$STATE/docker-argv.log" && \
    grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
    ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/apk" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/pacman" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_NEW_BASE/apt" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_NEW_BASE/rpm" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_NEW_BASE/apk" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_NEW_BASE/pacman" "$STATE/docker-argv.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/docker-argv.log" && \
    ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
    ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
    ! grep -Fq 'gpgcheck=0' "$STATE/docker-argv.log" && \
    ! grep -Fq 'SigLevel = Never' "$STATE/docker-argv.log"; then
-  ok "prune-auto-latest: post-push signed repo smoke installed all 4 formats via URL"
+  ok "prune-auto-latest: post-push signed repo smoke installed all 4 formats via commit-pinned URL"
 else
   fail "prune-auto-latest: post-push signed repo smoke calls unexpected"
 fi

@@ -67,6 +67,46 @@ pkg_is_commit_sha() { # pkg_is_commit_sha <sha>
   [[ "${1:-}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]
 }
 
+# Derive the commit-pinned raw URL base from PIPELINE_PACKAGE_URL_BASE
+# (raw.githubusercontent.com/<owner>/<repo>/<branch> -> .../<commit>) so
+# post-push smokes bypass mutable branch/CDN caches.
+pkg_raw_base_at_commit() { # pkg_raw_base_at_commit <url_base> <commit>
+  local url_base="${1:-}" commit="${2:-}"
+  if ! pkg_is_commit_sha "$commit"; then
+    pkg_log "pkg_raw_base_at_commit: invalid commit '$commit'"
+    return 1
+  fi
+  case "$url_base" in
+    http://raw.githubusercontent.com/*|https://raw.githubusercontent.com/*) ;;
+    *)
+      pkg_log "pkg_raw_base_at_commit: invalid URL base (want raw.githubusercontent.com/<owner>/<repo>/<branch>): '$url_base'"
+      return 1
+      ;;
+  esac
+  case "$url_base" in
+    *[[:space:]]*|*\?*|*\#*)
+      pkg_log "pkg_raw_base_at_commit: invalid URL base characters"
+      return 1
+      ;;
+  esac
+  while [ "${url_base%/}" != "$url_base" ]; do
+    url_base="${url_base%/}"
+  done
+  local scheme="${url_base%%://*}"
+  local rest="${url_base#*://raw.githubusercontent.com/}"
+  local owner="${rest%%/*}"
+  rest="${rest#*/}"
+  local repo="${rest%%/*}"
+  local branch="${rest#*/}"
+  if [[ ! "$owner" =~ ^[A-Za-z0-9._-]+$ ]] || \
+     [[ ! "$repo" =~ ^[A-Za-z0-9._-]+$ ]] || \
+     [ -z "$branch" ] || [[ "$branch" == /* ]]; then
+    pkg_log "pkg_raw_base_at_commit: invalid URL base path (want <owner>/<repo>/<branch>): '$1'"
+    return 1
+  fi
+  printf '%s://raw.githubusercontent.com/%s/%s/%s\n' "$scheme" "$owner" "$repo" "$commit"
+}
+
 pkg_sha256_file() { # pkg_sha256_file <file>
   "$SHA256SUM_BIN" "$1" | awk '{print $1}'
 }

@@ -45,10 +45,11 @@ BARE="$STATE/remote.git"
 SEED="$STATE/seed"
 TOKEN="s3cr3t-package-publish-token"
 COMMIT="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-URL_BASE="https://pages.test/ravileal/nervature"
+URL_BASE="https://raw.githubusercontent.com/ravileal/nervature/gh-pages"
+RAW_ROOT="https://raw.githubusercontent.com/ravileal/nervature"
 export FAKE_STATE="$STATE"
 export FAKE_BARE="$BARE"
-export FAKE_URL_BASE="$URL_BASE"
+export FAKE_RAW_ROOT="$RAW_ROOT"
 
 # Ephemeral signing keys (never read production secrets)
 GPG_PASS=$("$REAL_OPENSSL" rand -hex 16)
@@ -222,7 +223,15 @@ done
 printf '%s\n' "$url" >>"$state/curl-urls.log"
 /usr/bin/git --git-dir="$FAKE_BARE" rev-parse refs/heads/gh-pages >>"$state/observed-heads.log" 2>/dev/null || true
 case "$url" in
-  "$FAKE_URL_BASE"/*) path="${url#"$FAKE_URL_BASE"/}" ;;
+  "$FAKE_RAW_ROOT"/*)
+    rest="${url#"$FAKE_RAW_ROOT"/}"
+    commit="${rest%%/*}"
+    path="${rest#*/}"
+    if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+      printf 'fake curl: URL not pinned to pushed commit: %s\n' "$url" >&2
+      exit 22
+    fi
+    ;;
   *)
     printf 'fake curl: unexpected URL %s\n' "$url" >&2
     exit 22
@@ -502,6 +511,40 @@ fi
 nonhttp_out=$(bash -c '. "$1"; pkg_setup_git_auth "/tmp/local.git" "$2"; printf "%s|%s" "${GIT_CONFIG_COUNT:-}" "${GIT_CONFIG_KEY_0:-}"' _ "$LIB" "$TOKEN")
 if [ "$nonhttp_out" = "|" ]; then ok "token-helper: non-HTTP URL gets no credential config"; else fail "token-helper: unexpected non-http config $nonhttp_out"; fi
 
+# ---------- 0a. raw URL base pinned to commit helper ----------
+RAW_OK=$(bash -c '. "$1"; pkg_raw_base_at_commit "https://raw.githubusercontent.com/ravileal/nervature/gh-pages" "$2"' _ "$LIB" "$COMMIT")
+if [ "$RAW_OK" = "$RAW_ROOT/$COMMIT" ]; then
+  ok "raw-base-helper: rewrites branch URL base to the pushed commit"
+else
+  fail "raw-base-helper: unexpected rewrite: $RAW_OK"
+fi
+RAW_TRAIL=$(bash -c '. "$1"; pkg_raw_base_at_commit "https://raw.githubusercontent.com/ravileal/nervature/gh-pages/" "$2"' _ "$LIB" "$COMMIT")
+if [ "$RAW_TRAIL" = "$RAW_ROOT/$COMMIT" ]; then
+  ok "raw-base-helper: accepts trailing slash on URL_BASE"
+else
+  fail "raw-base-helper: trailing slash rewrite unexpected: $RAW_TRAIL"
+fi
+if BAD_URL_OUT=$(bash -c '. "$1"; pkg_raw_base_at_commit "https://example.invalid/ravileal/nervature/gh-pages" "$2"' _ "$LIB" "$COMMIT" 2>&1); then
+  fail "raw-base-helper: invalid URL was accepted"
+else
+  BAD_URL_RC=$?
+  if [ "$BAD_URL_RC" != "0" ] && printf '%s' "$BAD_URL_OUT" | grep -Fq "pkg_raw_base_at_commit"; then
+    ok "raw-base-helper: invalid URL fails named"
+  else
+    fail "raw-base-helper: invalid URL error not named: $BAD_URL_OUT"
+  fi
+fi
+if BAD_COMMIT_OUT=$(bash -c '. "$1"; pkg_raw_base_at_commit "https://raw.githubusercontent.com/ravileal/nervature/gh-pages" "not-a-commit"' _ "$LIB" 2>&1); then
+  fail "raw-base-helper: invalid commit was accepted"
+else
+  BAD_COMMIT_RC=$?
+  if [ "$BAD_COMMIT_RC" != "0" ] && printf '%s' "$BAD_COMMIT_OUT" | grep -Fq "pkg_raw_base_at_commit"; then
+    ok "raw-base-helper: invalid commit fails named"
+  else
+    fail "raw-base-helper: invalid commit error not named: $BAD_COMMIT_OUT"
+  fi
+fi
+
 # ---------- 0b. signed repo smoke falls back to first public key without env ----------
 mkdir -p "$STATE/fallback-keys"
 printf 'fake gpg\n' >"$STATE/fallback-keys/nervature-aaaa.asc"
@@ -559,6 +602,23 @@ run_publish EVENT_HUB_EVENT_ID=evt-1 PIPELINE_PACKAGE_DIR="$STATE/pkgs-pack" \
 expect_rc "version-env-mismatch" 1
 expect_empty_stdout "version-env-mismatch"
 if [ ! -s "$STATE/git-argv.log" ]; then ok "version-env-mismatch: no git call"; else fail "version-env-mismatch: git called"; fi
+
+# ---------- 2b. invalid raw URL base rejected before clone ----------
+run_publish EVENT_HUB_EVENT_ID=evt-1 PIPELINE_PACKAGE_DIR="$STATE/pkgs-pack" \
+  GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_URL_BASE="https://example.invalid/ravileal/nervature/gh-pages"
+expect_rc "invalid-url-base" 1
+expect_empty_stdout "invalid-url-base"
+if [ ! -s "$STATE/git-argv.log" ]; then
+  ok "invalid-url-base: rejected before any git/remote call"
+else
+  fail "invalid-url-base: git called: $(cat "$STATE/git-argv.log")"
+fi
+if grep -Fq "pkg_raw_base_at_commit" "$ERR" && grep -Fq "invalid pages URL base" "$ERR"; then
+  ok "invalid-url-base: stderr names helper/invalid URL base"
+else
+  fail "invalid-url-base: stderr missing named error: $(cat "$ERR")"
+fi
 
 # ---------- 3. corrupted artifact/SHA256 mismatch ----------
 make_packages "$STATE/pkgs-badsha" "1.14.0" "stable"
@@ -682,6 +742,7 @@ run_publish EVENT_HUB_EVENT_ID=evt-pre PIPELINE_PACKAGE_DIR="$STATE/pkgs-pre" GI
 expect_rc "prerelease-publish" 0
 if [ "$(wc -l <"$OUT")" = "1" ]; then ok "prerelease-publish: exactly one stdout line"; else fail "prerelease-publish: stdout lines $(wc -l <"$OUT")"; fi
 PRE_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
+RAW_PRE_BASE="$RAW_ROOT/$PRE_HEAD"
 expect_json "prerelease-publish: artifact contract" \
   '.kind=="packages" and .status=="published" and .channel=="prerelease"
    and .version=="1.14.0-beta.1" and .published==true and .promoted==false
@@ -759,11 +820,12 @@ if [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
    ! grep -Fq -- ' -v ' "$STATE/docker-argv.log" && \
    [ "$(grep -c '^stdin_ok=1$' "$STATE/docker-stdin.log")" = "4" ] && \
    [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "4" ] && \
-   grep -Fq "$URL_BASE/apt/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/rpm/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/apk/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/pacman/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log"; then
-  ok "prerelease-publish: signed repo smoke installed all 4 formats from prerelease URLs"
+   grep -Fq "$RAW_PRE_BASE/apt/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_PRE_BASE/rpm/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_PRE_BASE/apk/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_PRE_BASE/pacman/prerelease/1.14.0-beta.1" "$STATE/docker-argv.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/docker-argv.log"; then
+  ok "prerelease-publish: signed repo smoke installed all 4 formats from commit-pinned prerelease URLs"
 else
   fail "prerelease-publish: signed repo smoke calls unexpected"
 fi
@@ -782,13 +844,14 @@ if grep -Fq 'signed-by=' "$STATE/docker-argv.log" && \
 else
   fail "prerelease-publish: repo smoke instructions missing verification or use bypass"
 fi
-if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/SHA256SUMS" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/apt/prerelease/1.14.0-beta.1/dists/1.14.0-beta.1/InRelease" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/rpm/prerelease/1.14.0-beta.1/repodata/repomd.xml.asc" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/apk/prerelease/1.14.0-beta.1/x86_64/APKINDEX.tar.gz" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/pacman/prerelease/1.14.0-beta.1/nervature.db.tar.gz.sig" "$STATE/curl-urls.log"; then
-  ok "prerelease-publish: post-push smoke fetched keys, SHA256SUMS and signed indices"
+if grep -Fq "$RAW_PRE_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PRE_BASE/SHA256SUMS" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PRE_BASE/apt/prerelease/1.14.0-beta.1/dists/1.14.0-beta.1/InRelease" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PRE_BASE/rpm/prerelease/1.14.0-beta.1/repodata/repomd.xml.asc" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PRE_BASE/apk/prerelease/1.14.0-beta.1/x86_64/APKINDEX.tar.gz" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PRE_BASE/pacman/prerelease/1.14.0-beta.1/nervature.db.tar.gz.sig" "$STATE/curl-urls.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/curl-urls.log"; then
+  ok "prerelease-publish: post-push smoke fetched keys, SHA256SUMS and signed indices from commit-pinned URLs"
 else
   fail "prerelease-publish: post-push smoke URL fetch list unexpected"
 fi
@@ -808,6 +871,11 @@ BASE_STABLE=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
 make_packages "$STATE/pkgs-stable" "1.14.0" "stable"
 run_publish EVENT_HUB_EVENT_ID=evt-stable PIPELINE_PACKAGE_DIR="$STATE/pkgs-stable" GITHUB_TOKEN="$TOKEN"
 expect_rc "stable-publish" 0
+if ! grep -Fq "missing ']'" "$ERR"; then
+  ok "stable-publish: no shell conditional warning on stderr"
+else
+  fail "stable-publish: stderr still has shell conditional warning: $(grep -F "missing ']'" "$ERR" | head -1)"
+fi
 STABLE_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
 expect_json "stable-publish: artifact contract" \
   '.kind=="packages" and .channel=="stable" and .version=="1.14.0"
@@ -822,6 +890,8 @@ else
   fail "stable-publish: expected 2 commits, got $(git --git-dir="$BARE" rev-list --count "$BASE_STABLE..$STABLE_HEAD")"
 fi
 PHASE1=$(git --git-dir="$BARE" rev-list --reverse "$BASE_STABLE..$STABLE_HEAD" | sed -n '1p')
+RAW_PHASE1_BASE="$RAW_ROOT/$PHASE1"
+RAW_STABLE_BASE="$RAW_ROOT/$STABLE_HEAD"
 if git --git-dir="$BARE" log --format=%s "$BASE_STABLE..$STABLE_HEAD" | grep -Fq "Promote stable package indices for nervature 1.14.0" && \
    git --git-dir="$BARE" log --format=%s "$BASE_STABLE..$STABLE_HEAD" | grep -Fq "Publish nervature 1.14.0 packages"; then
   ok "stable-publish: promotion is a separate audit commit after artifact smoke"
@@ -932,14 +1002,18 @@ if grep -Fq "  $EXPECTED_GPG_PUB_REL" "$STATE/stable-tree/SHA256SUMS" && \
 else
   fail "stable-publish: SHA256SUMS missing keys/signed indices"
 fi
-if grep -Fq "$URL_BASE/apt/dists/stable/Release" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/rpm/repodata/repomd.xml" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/apt/dists/stable/InRelease" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/rpm/repodata/repomd.xml.asc" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/pacman/nervature-1.14.0-1-x86_64.pkg.tar.zst.sig" "$STATE/curl-urls.log" && \
-   grep -Fq "$URL_BASE/index.html" "$STATE/curl-urls.log"; then
-  ok "stable-publish: post-push smoke fetched artifacts, keys and signed metadata via URL"
+if grep -Fq "$RAW_PHASE1_BASE/apt/pool/main/nervature_1.14.0_amd64.deb" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PHASE1_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_PHASE1_BASE/SHA256SUMS" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/apt/dists/stable/Release" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/rpm/repodata/repomd.xml" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/apt/dists/stable/InRelease" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/rpm/repodata/repomd.xml.asc" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/pacman/nervature-1.14.0-1-x86_64.pkg.tar.zst.sig" "$STATE/curl-urls.log" && \
+   grep -Fq "$RAW_STABLE_BASE/index.html" "$STATE/curl-urls.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/curl-urls.log"; then
+  ok "stable-publish: post-push smoke fetched artifacts, keys and signed metadata via commit-pinned URLs"
 else
   fail "stable-publish: stable smoke URL fetch list unexpected"
 fi
@@ -966,15 +1040,16 @@ if grep -Fq 'gpg --homedir "$verify_home" --batch --verify "/pkg/$1.sig" "/pkg/$
 else
   fail "stable-publish: local artifact pacman smoke script misses temp-homedir verify/lsign or exports GNUPGHOME"
 fi
-if grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/apk" "$STATE/docker-argv.log" && \
-   grep -Fq "$URL_BASE/pacman" "$STATE/docker-argv.log" && \
+if grep -Fq "$RAW_STABLE_BASE/apt" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_STABLE_BASE/rpm" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_STABLE_BASE/apk" "$STATE/docker-argv.log" && \
+   grep -Fq "$RAW_STABLE_BASE/pacman" "$STATE/docker-argv.log" && \
+   ! grep -Fq "$URL_BASE" "$STATE/docker-argv.log" && \
    ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
    ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
    ! grep -Fq 'gpgcheck=0' "$STATE/docker-argv.log" && \
    ! grep -Fq 'SigLevel = Never' "$STATE/docker-argv.log"; then
-  ok "stable-publish: repo smoke uses stable URLs and no trust bypass"
+  ok "stable-publish: repo smoke uses stable commit-pinned URLs and no trust bypass"
 else
   fail "stable-publish: stable repo smoke URLs/instructions unexpected"
 fi
