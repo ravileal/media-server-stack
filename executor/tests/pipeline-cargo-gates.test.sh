@@ -63,7 +63,9 @@ run_cargo() {
   set +e
   (
     unset EVENT_HUB_ARTIFACT GITHUB_TOKEN PIPELINE_DOCKER \
-      PIPELINE_CARGO_IMAGE PIPELINE_GATES_GIT_IMAGE PIPELINE_GATES_VOLUME
+      PIPELINE_CARGO_IMAGE PIPELINE_GATES_GIT_IMAGE PIPELINE_GATES_VOLUME \
+      PIPELINE_GATES_SKIP_TARGETS PIPELINE_GATES_SKIP_TESTS \
+      PIPELINE_GATES_APT_PACKAGES
     for a in "$@"; do
       case "$a" in
         fail-clone) touch "$STATE/fail-clone" ;;
@@ -129,6 +131,26 @@ case "$CARGO_ARGV" in
   *CARGO_HOME=*) ok "cargo-home: crate cache outside the wiped clone dir" ;;
   *) fail "cargo-home: no CARGO_HOME set (redownloads crates every attempt)" ;;
 esac
+
+# Env present but EMPTY (docker-compose passes ${VAR:-}) must behave like unset
+# and keep the skip defaults, same as TEST_PACKAGES already does.
+run_cargo EVENT_HUB_ARTIFACT="$ART_SRC" \
+  PIPELINE_GATES_SKIP_TARGETS="" PIPELINE_GATES_SKIP_TESTS="" \
+  PIPELINE_GATES_APT_PACKAGES=""
+if [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "$ART_SRC" ]; then
+  ok "empty-env: empty skip/package envs still use defaults and pass"
+else
+  fail "empty-env: exit $RC or artifact mismatch"
+fi
+EMPTY_ENV_ARGV=$(tr '\n' ' ' <"$STATE/cargo-argv.log")
+if printf '%s' "$EMPTY_ENV_ARGV" | grep -Fq -- "PIPELINE_GATES_SKIP_TARGETS=nrv_chat_e2e nrv_chat_wait" && \
+   printf '%s' "$EMPTY_ENV_ARGV" | grep -Fq -- "PIPELINE_GATES_SKIP_TESTS=host_plugin_refuses_bind_path_outside_roots selection_falls_back_to_noop_without_host_mode" && \
+   printf '%s' "$EMPTY_ENV_ARGV" | grep -Fq -- "interpreter_extensions_match_runner_py" && \
+   printf '%s' "$EMPTY_ENV_ARGV" | grep -Fq -- "ca-certificates curl git hostname procps util-linux python3 bash"; then
+  ok "empty-env: skip defaults and runtime packages preserved when envs are empty"
+else
+  fail "empty-env: skip/package defaults lost on empty env: $EMPTY_ENV_ARGV"
+fi
 
 run_cargo
 if [ "$RC" = 64 ]; then ok "no-artifact: exit 64"; else fail "no-artifact: exit $RC"; fi
