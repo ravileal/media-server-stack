@@ -290,7 +290,20 @@ deb_file=$(find_one '*.deb' deb) || exit 1
 rpm_file=$(find_one '*.rpm' rpm) || exit 1
 apk_file=$(find_one '*.apk' apk) || exit 1
 pacman_file=$(find_one '*.pkg.tar.zst' pacman) || exit 1
-for f in "$deb_file" "$rpm_file" "$apk_file" "$pacman_file"; do
+if ! apk_canonical_name=$(pkg_apk_canonical_name "$apk_file"); then
+  log "apk package has missing/invalid .PKGINFO; cannot derive canonical repository name"
+  exit 1
+fi
+apk_canonical_path="$NFPM_OUT/$apk_canonical_name"
+if [ "$apk_canonical_path" != "$apk_file" ]; then
+  rm -f -- "$apk_canonical_path"
+  if ! mv -f -- "$apk_file" "$apk_canonical_path"; then
+    log "failed to rename apk package to canonical name $apk_canonical_name"
+    exit 1
+  fi
+fi
+apk_file="$apk_canonical_path"
+for f in "$deb_file" "$rpm_file" "$pacman_file"; do
   base=$(basename "$f")
   case "$base" in
     *"$VERSION"*) ;;
@@ -300,9 +313,17 @@ for f in "$deb_file" "$rpm_file" "$apk_file" "$pacman_file"; do
       ;;
   esac
 done
+apk_base_name=$(basename "$apk_file")
+case "$apk_base_name" in
+  "nervature-${VERSION//-/_}"*.apk) ;;
+  *)
+    log "generated apk canonical name lacks release version $VERSION: $apk_base_name"
+    exit 1
+    ;;
+esac
 deb_name=$(basename "$deb_file")
 rpm_name=$(basename "$rpm_file")
-apk_name=$(basename "$apk_file")
+apk_name="$apk_canonical_name"
 pacman_name=$(basename "$pacman_file")
 pacman_sig_name="${pacman_name}.sig"
 

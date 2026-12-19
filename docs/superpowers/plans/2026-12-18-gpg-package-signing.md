@@ -147,7 +147,7 @@ Expected: FAIL pelos casos novos.
 
 - [ ] **Step 3: implementar build**
 
-No `pipeline-package-build.sh`: criar `WORK_SECRETS=$(mktemp -d ...)` com `chmod 700`, chamar `pkg_sign_init || exit $?` cedo (após validar inputs), incluir `$WORK_SECRETS` no cleanup; `pkg_sign_export_nfpm_env` no subshell do nfpm; chamar `pkg_sign_verify_deb` para o `.deb`; `pkg_sign_pacman_package` para o `.pkg.tar.zst`; antes do smoke copiar públicas para `PKG_SIGN_PUBLIC_DIR` (ou usar dir da lib) e chamar `pkg_smoke_install_one` com ele; adicionar `signature` do pacman nos JSONs; `pkg_sign_cleanup` no cleanup. Atualizar `pkg_smoke_install_one`:
+No `pipeline-package-build.sh`: criar `WORK_SECRETS=$(mktemp -d ...)` com `chmod 700`, chamar `pkg_sign_init || exit $?` cedo (após validar inputs), incluir `$WORK_SECRETS` no cleanup; `pkg_sign_export_nfpm_env` no subshell do nfpm; canonicalizar o `.apk` do nfpm via `pkg_apk_canonical_name` (lê `.PKGINFO`; renomeia dentro de `$NFPM_OUT` para `<pkgname>-<pkgver>.apk` antes de smoke/SHA/JSON, falhando nomeado sem `.PKGINFO` válido); chamar `pkg_sign_verify_deb` para o `.deb`; `pkg_sign_pacman_package` para o `.pkg.tar.zst`; antes do smoke copiar públicas para `PKG_SIGN_PUBLIC_DIR` (ou usar dir da lib) e chamar `pkg_smoke_install_one` com ele; adicionar `signature` do pacman nos JSONs; `pkg_sign_cleanup` no cleanup. Atualizar `pkg_smoke_install_one`:
   - deb: manter instalação + verificação de assinatura embutida no caller/`ar` (se não no caller, incluir no script do container? Manter no executor via `pkg_sign_verify_deb`);
   - rpm (fedora): montar `$keys_dir:/keys:ro`, `rpm --import /keys/nervature-*.asc`, `rpm --checksig "/pkg/$1"` exigindo `digests signatures OK`, instalar;
   - apk (alpine): montar `$keys_dir:/keys:ro`, `apk verify --keys-dir /keys "/pkg/$1"` exigindo OK/ausência de UNTRUSTED, copiar pública para `/etc/apk/keys/` e `apk add --no-cache "/pkg/$1"` sem `--allow-untrusted`;
@@ -225,7 +225,7 @@ Expected: todos os checks verdes.
 - [ ] **Step 1: atualizar teste primeiro (RED)**
 
 Em `pipeline-package-prune.test.sh`, cobrir:
-  - descoberta APK em `apk/x86_64/nervature_*.apk`; seed antigo plano + `1.14.2`; flat APK legado é removido/registrado e só versão mantida permanece nos 4 formatos;
+  - descoberta APK em `apk/x86_64/nervature-*.apk` (nome canônico `nervature-<pkgver>.apk`, incluindo `_` de prerelease do nfpm); seed antigo plano + `1.14.2`; flat APK legado é removido/registrado e só versão mantida permanece nos 4 formatos;
   - `.sig` pacman da versão removida some junto (`removed` registra path); `.sig` da versão mantida permanece;
   - `keys/` existentes são preservadas byte-idênticas; se ausentes, públicas ativas são publicadas;
   - índices regenerados são re-assinados (APT/RPM/APK/pacman); `pkg_validate_tree` + `pkg_sign_verify_tree` + `SHA256SUMS` verdes; falha de assinatura antes do push → exit 1 sem push;
@@ -372,7 +372,7 @@ Reviewer separado confere nfpm YAML/key_name/docs/fingerprints; `git add packagi
 
 - [ ] **Step 1: escrever o roteiro real**
 
-Script gera chaves efêmeras (GPG RSA 2048 e RSA APK 2048), exporta envs, cria pacotes reais via `nfpm` com assinatura (`deb`, `rpm`, `apk`), gera `.sig` pacman, monta árvore `apt/rpm/apk/pacman/keys` chamando as funções de índice e assinatura, sobe HTTP server local em porta livre, roda containers limpos `debian:trixie-slim`, `fedora:41`, `alpine:3.20`, `archlinux` com `pkg_smoke_signed_repo`; depois testa negativos: índice unsigned, assinatura adulterada, pacote trocado, chave ausente → instalação recusada. Limpa containers/temp/porta e imprime placar `CHECKS`/`FAILS`.
+Script gera chaves efêmeras (GPG RSA 2048 e RSA APK 2048), exporta envs, cria pacotes reais via `nfpm` com assinatura (`deb`, `rpm`, `apk`), deriva o nome canônico do APK com `pkg_apk_canonical_name` (sem renomear manualmente para outro nome fixo), gera `.sig` pacman, monta árvore `apt/rpm/apk/pacman/keys` chamando as funções de índice e assinatura, sobe HTTP server local em porta livre, roda containers limpos `debian:trixie-slim`, `fedora:41`, `alpine:3.20`, `archlinux` com `pkg_smoke_signed_repo`; depois testa negativos: índice unsigned, assinatura adulterada, pacote trocado, chave ausente e nome cru do nfpm não servido (canônico obrigatório) → instalação recusada. Limpa containers/temp/porta e imprime placar `CHECKS`/`FAILS`.
 
 - [ ] **Step 2: executar em imagem executora com ferramentas**
 

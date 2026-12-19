@@ -215,6 +215,17 @@ rpm_file=$(find_one '*.rpm' rpm) || { summary; exit 1; }
 apk_file=$(find_one '*.apk' apk) || { summary; exit 1; }
 pacman_file=$(find_one '*.pkg.tar.zst' pacman) || { summary; exit 1; }
 ok "nfpm emitted all four package files"
+raw_apk_basename=$(basename -- "$apk_file")
+if ! apk_canonical_name=$(pkg_apk_canonical_name "$apk_file"); then
+  fail "pkg_apk_canonical_name failed on real nfpm apk ($raw_apk_basename)"
+  summary
+  exit 1
+fi
+if [ -n "$apk_canonical_name" ] && [ "$apk_canonical_name" != "$raw_apk_basename" ]; then
+  ok "pkg_apk_canonical_name derived $apk_canonical_name from nfpm $raw_apk_basename"
+else
+  fail "pkg_apk_canonical_name did not distinguish canonical name from raw nfpm name"
+fi
 
 if pkg_sign_verify_deb "$deb_file"; then
   ok "deb package carries _gpgorigin signature"
@@ -234,9 +245,9 @@ REL[deb]=$(pkg_artifact_relpath deb "$VERSION" stable "$(basename -- "$deb_file"
   fail "could not derive deb path"; summary; exit 1; }
 REL[rpm]=$(pkg_artifact_relpath rpm "$VERSION" stable "$(basename -- "$rpm_file")") || {
   fail "could not derive rpm path"; summary; exit 1; }
-# Alpine repositories fetch packages as <name>-<version>.apk (nfpm names the
-# file name_version_arch.apk); the fixture follows the repository convention.
-REL[apk]="apk/x86_64/nervature-${VERSION}-r1.apk"
+# Alpine repositories fetch the canonical <pkgname>-<pkgver>.apk name derived
+# from .PKGINFO; the raw nfpm name is kept only for the negative proof.
+REL[apk]="apk/x86_64/${apk_canonical_name}"
 REL[pacman]=$(pkg_artifact_relpath pacman "$VERSION" stable "$(basename -- "$pacman_file")") || {
   fail "could not derive pacman path"; summary; exit 1; }
 for fmt in deb rpm apk pacman; do
@@ -401,5 +412,12 @@ else
   fail "could not generate wrong GPG key for negative test"
 fi
 gpgconf --homedir "$WRONG_GNUPG" --kill all >/dev/null 2>&1 || true
+
+# 5. raw nfpm APK filename (without canonical name) is not found by apk
+NEG_RAW_APK="$WWW/neg-raw-apk-name"
+cp -a "$TREE" "$NEG_RAW_APK"
+mv "$NEG_RAW_APK/${REL[apk]}" "$NEG_RAW_APK/apk/x86_64/$raw_apk_basename"
+expect_rejected "negative raw nfpm APK filename not served (canonical required)" apk \
+  "http://${HOST_IP}:${PORT}/neg-raw-apk-name" "$TREE/keys" "neg-raw-apk-name"
 
 summary

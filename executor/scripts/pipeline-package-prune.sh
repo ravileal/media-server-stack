@@ -168,13 +168,30 @@ if ! pkg_is_commit_sha "$OLD_COMMIT"; then
 fi
 log "recorded backup commit $OLD_COMMIT for $BRANCH"
 
+apk_version_from_base() { # apk_version_from_base <canonical-apk-basename>
+  local base="$1" pkgver ver
+  case "$base" in
+    nervature-*.apk) ;;
+    *) return 1 ;;
+  esac
+  pkgver="${base#nervature-}"
+  pkgver="${pkgver%.apk}"
+  ver="${pkgver%-r[0-9]*}"
+  printf '%s\n' "${ver//_/-}"
+}
+
 stable_versions_in_tree() {
   (
     cd "$CHECKOUT" || exit 1
     {
       if [ -d apt/pool/main ]; then find apt/pool/main -maxdepth 1 -type f -name 'nervature_*.deb' -printf '%f\n' | sed -n 's/^nervature_\(.*\)_amd64\.deb$/\1/p'; fi
       if [ -d rpm/packages ]; then find rpm/packages -maxdepth 1 -type f -name 'nervature-*.rpm' -printf '%f\n' | sed -n 's/^nervature-\(.*\)-1\.x86_64\.rpm$/\1/p'; fi
-      if [ -d apk/x86_64 ]; then find apk/x86_64 -maxdepth 1 -type f -name 'nervature_*.apk' -printf '%f\n' | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p'; fi
+      if [ -d apk/x86_64 ]; then
+        while IFS= read -r base; do
+          [ -n "$base" ] || continue
+          apk_version_from_base "$base" || true
+        done < <(find apk/x86_64 -maxdepth 1 -type f -name 'nervature-*.apk' -printf '%f\n' | LC_ALL=C sort)
+      fi
       if [ -d pacman ]; then find pacman -maxdepth 1 -type f -name 'nervature-*.pkg.tar.zst' -printf '%f\n' | sed -n 's/^nervature-\(.*\)-1-x86_64\.pkg\.tar\.zst$/\1/p'; fi
     } | while IFS= read -r ver; do
       [ -n "$ver" ] || continue
@@ -311,7 +328,7 @@ remove_old_stable_files() { # remove_old_stable_files <format> <dir> <glob> <kin
     case "$kind" in
       deb) ver=$(printf '%s' "$base" | sed -n 's/^nervature_\(.*\)_amd64\.deb$/\1/p') ;;
       rpm) ver=$(printf '%s' "$base" | sed -n 's/^nervature-\(.*\)-1\.x86_64\.rpm$/\1/p') ;;
-      apk) ver=$(printf '%s' "$base" | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p') ;;
+      apk) if ! ver=$(apk_version_from_base "$base"); then continue; fi ;;
       pacman) ver=$(printf '%s' "$base" | sed -n 's/^nervature-\(.*\)-1-x86_64\.pkg\.tar\.zst$/\1/p') ;;
     esac
     pkg_is_semver "$ver" || continue
@@ -348,7 +365,7 @@ remove_legacy_flat_apk() {
 
 remove_old_stable_files deb apt/pool/main 'nervature_*.deb' deb || exit 1
 remove_old_stable_files rpm rpm/packages 'nervature-*.rpm' rpm || exit 1
-remove_old_stable_files apk apk/x86_64 'nervature_*.apk' apk || exit 1
+remove_old_stable_files apk apk/x86_64 'nervature-*.apk' apk || exit 1
 remove_old_stable_files pacman pacman 'nervature-*.pkg.tar.zst' pacman || exit 1
 remove_legacy_flat_apk || exit 1
 
@@ -445,7 +462,21 @@ for fmt in deb rpm apk pacman; do
   case "$fmt" in
     deb) matches=$(find "$CHECKOUT/apt" -type f -name "nervature_${KEEP_VERSION}_amd64.deb" 2>/dev/null || true) ;;
     rpm) matches=$(find "$CHECKOUT/rpm" -type f -name "nervature-${KEEP_VERSION}-1.x86_64.rpm" 2>/dev/null || true) ;;
-    apk) matches=$(find "$CHECKOUT/apk/x86_64" -type f -name "nervature_${KEEP_VERSION}_x86_64.apk" 2>/dev/null || true) ;;
+    apk)
+      _apk_dir="$CHECKOUT/apk/x86_64"
+      [ "$KEEP_CHANNEL" = "prerelease" ] && _apk_dir="$CHECKOUT/apk/prerelease/$KEEP_VERSION/x86_64"
+      matches=""
+      if [ -d "$_apk_dir" ]; then
+        while IFS= read -r _apk_f; do
+          [ -n "$_apk_f" ] || continue
+          _apk_base=$(basename -- "$_apk_f")
+          _apk_ver=$(apk_version_from_base "$_apk_base" || true)
+          if [ "$_apk_ver" = "$KEEP_VERSION" ]; then
+            matches="${matches}${_apk_f}"$'\n'
+          fi
+        done < <(find "$_apk_dir" -maxdepth 1 -type f -name 'nervature-*.apk' | LC_ALL=C sort)
+      fi
+      ;;
     pacman) matches=$(find "$CHECKOUT/pacman" -type f -name "nervature-${KEEP_VERSION}-1-x86_64.pkg.tar.zst" 2>/dev/null || true) ;;
   esac
   if [ -z "$matches" ]; then
@@ -459,6 +490,21 @@ for fmt in deb rpm apk pacman; do
     if ! pkg_manifest_lists "$CHECKOUT" "$rel"; then
       log "kept artifact missing from SHA256SUMS: $rel"
       exit 1
+    fi
+    if [ "$fmt" = "pacman" ]; then
+      if [ ! -s "$CHECKOUT/$rel.sig" ]; then
+        log "kept pacman package signature missing: $rel.sig"
+        exit 1
+      fi
+      if ! pkg_sign_verify_detached "$CHECKOUT/$rel" "$CHECKOUT/$rel.sig"; then
+        log "kept pacman package signature invalid: $rel.sig"
+        exit 1
+      fi
+      KEPT_RELS+=("$rel.sig")
+      if ! pkg_manifest_lists "$CHECKOUT" "$rel.sig"; then
+        log "kept pacman package signature missing from SHA256SUMS: $rel.sig"
+        exit 1
+      fi
     fi
   done <<<"$matches"
 done

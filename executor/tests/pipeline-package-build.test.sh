@@ -182,7 +182,7 @@ fi
 case "$format" in
   deb) name="nervature_${VERSION}_amd64.deb" ;;
   rpm) name="nervature-${VERSION}-1.x86_64.rpm" ;;
-  apk) name="nervature_${VERSION}_x86_64.apk" ;;
+  apk) name="nervature_${VERSION//-/_}_x86_64.apk" ;;
   archlinux) name="nervature-${VERSION}-1-x86_64.pkg.tar.zst" ;;
   *) printf 'fake nfpm: unknown format %s\n' "$format" >&2; exit 1 ;;
 esac
@@ -202,6 +202,27 @@ if [ "$format" = "deb" ]; then
     exit 1
   fi
   rm -rf "$tmpdeb"
+elif [ "$format" = "apk" ]; then
+  tmpapk=$(mktemp -d "$state/nfpm-apk.XXXXXX")
+  case "${FAKE_APK_PKGINFO:-ok}" in
+    missing) ;;
+    invalid)
+      printf 'pkgname = bad/name\npkgver = \n' >"$tmpapk/.PKGINFO"
+      ;;
+    nover)
+      printf 'pkgname = nervature\n' >"$tmpapk/.PKGINFO"
+      ;;
+    *)
+      printf 'pkgname = nervature\npkgver = %s\narch = x86_64\n' "${VERSION//-/_}" >"$tmpapk/.PKGINFO"
+      ;;
+  esac
+  if [ -f "$tmpapk/.PKGINFO" ]; then
+    tar -czf "$target/$name" -C "$tmpapk" .PKGINFO
+  else
+    printf 'not a valid pkginfo apk\n' >"$tmpapk/data"
+    tar -czf "$target/$name" -C "$tmpapk" data
+  fi
+  rm -rf "$tmpapk"
 else
   printf 'fake package format=%s version=%s\n' "$format" "$VERSION" >"$target/$name"
 fi
@@ -287,7 +308,7 @@ run_build() { # run_build <VAR=value>... (special: fail-* markers)
       PIPELINE_PYTHON3 PIPELINE_SHA256SUM \
       NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE \
       GNUPGHOME PKG_SIGN_WORKDIR PKG_SIGN_GPG_KEY_FILE PKG_SIGN_APK_KEY_FILE \
-      FAKE_UNSIGNED_DEB \
+      FAKE_UNSIGNED_DEB FAKE_APK_PKGINFO \
       GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT
     export PIPELINE_GIT="$STATE/bin/git"
     export PIPELINE_CARGO="$STATE/bin/cargo"
@@ -474,6 +495,21 @@ expect_json "stable-success: artifact shape" \
   --arg sha "$SHA"
 expect_json "stable-success: all four formats present" \
   '([.artifacts[].format] | sort) == ["apk","deb","pacman","rpm"]'
+expect_json "stable-success: apk canonical repository name" \
+  '(.artifacts[] | select(.format=="apk") | .name) == "nervature-1.14.0.apk"'
+if [ -f "$OUTDIR/nervature-1.14.0.apk" ] && \
+   [ ! -e "$OUTDIR/nervature_1.14.0_x86_64.apk" ] && \
+   jq -e '(.artifacts[] | select(.format=="apk") | .name) == "nervature-1.14.0.apk"' \
+     "$OUTDIR/packages.json" >/dev/null 2>&1; then
+  ok "stable-success: canonical apk emitted (raw nfpm underscore name absent) in output dir/packages.json"
+else
+  fail "stable-success: canonical apk name missing or raw nfpm name leaked into output"
+fi
+if grep -Fq "nervature-1.14.0.apk" "$STATE/docker-argv.log"; then
+  ok "stable-success: local apk smoke received canonical package name"
+else
+  fail "stable-success: local apk smoke did not receive canonical package name"
+fi
 for fmt in deb rpm apk pacman; do
   name=$(jq -r --arg f "$fmt" '.artifacts[] | select(.format==$f) | .name' "$OUT")
   sha=$(jq -r --arg f "$fmt" '.artifacts[] | select(.format==$f) | .sha256' "$OUT")
@@ -586,6 +622,13 @@ if [ -f "$OUTDIR_PREREQ/nervature_1.15.0-beta.2_amd64.deb" ]; then
 else
   fail "prerelease-success: prerelease deb missing"
 fi
+if [ -f "$OUTDIR_PREREQ/nervature-1.15.0_beta.2.apk" ] && \
+   jq -e '(.artifacts[] | select(.format=="apk") | .name) == "nervature-1.15.0_beta.2.apk"' \
+     "$OUTDIR_PREREQ/packages.json" >/dev/null 2>&1; then
+  ok "prerelease-success: prerelease apk canonical name uses nfpm pkgver underscores"
+else
+  fail "prerelease-success: prerelease canonical apk missing/mismatch"
+fi
 expect_nfpm_signing_env "prerelease-success"
 expect_pacman_signature "prerelease-success" "$OUTDIR_PREREQ"
 expect_signed_smoke_logs "prerelease-success"
@@ -643,6 +686,29 @@ else
 fi
 expect_no_call "nfpm-unsigned-deb" docker-argv.log
 expect_no_temp_left "nfpm-unsigned-deb"
+
+# ---------- 8c. APK without/invalid .PKGINFO fails before smoke/JSON ----------
+for pkgcase in missing invalid nover; do
+  OUTDIR_BADAPK="$STATE/packages-apk-$pkgcase"
+  rm -rf "$OUTDIR_BADAPK"
+  run_build EVENT_HUB_EVENT_ID=evt-apk-bad PIPELINE_RELEASE_VERSION=1.14.0 \
+    PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_BADAPK" \
+    "${SIGN_ENVS[@]}" "FAKE_APK_PKGINFO=$pkgcase"
+  expect_rc "nfpm-apk-$pkgcase" 1
+  expect_empty_stdout "nfpm-apk-$pkgcase"
+  if grep -Fq "PKGINFO" "$ERR"; then
+    ok "nfpm-apk-$pkgcase: stderr names .PKGINFO failure"
+  else
+    fail "nfpm-apk-$pkgcase: stderr lacks .PKGINFO failure"
+  fi
+  if [ ! -e "$OUTDIR_BADAPK/packages.json" ]; then
+    ok "nfpm-apk-$pkgcase: no manifest written"
+  else
+    fail "nfpm-apk-$pkgcase: manifest written"
+  fi
+  expect_no_call "nfpm-apk-$pkgcase" docker-argv.log
+  expect_no_temp_left "nfpm-apk-$pkgcase"
+done
 
 # ---------- 9. local smoke failure ----------
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \

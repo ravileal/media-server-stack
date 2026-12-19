@@ -20,6 +20,7 @@
 #   PIPELINE_REPO_ADD           (default repo-add)
 #   PIPELINE_GZIP               (default gzip)
 #   PIPELINE_CURL               (default curl)
+#   PIPELINE_PYTHON3            (default python3; APK .PKGINFO parsing)
 #   PIPELINE_SHA256SUM          (default sha256sum)
 # ============================================================
 
@@ -35,6 +36,7 @@ APK_BIN="${PIPELINE_APK:-apk}"
 REPO_ADD_BIN="${PIPELINE_REPO_ADD:-repo-add}"
 GZIP_BIN="${PIPELINE_GZIP:-gzip}"
 CURL_BIN="${PIPELINE_CURL:-curl}"
+PYTHON3_BIN="${PIPELINE_PYTHON3:-python3}"
 SHA256SUM_BIN="${PIPELINE_SHA256SUM:-sha256sum}"
 
 pkg_is_semver() { # pkg_is_semver <version>
@@ -67,6 +69,79 @@ pkg_is_commit_sha() { # pkg_is_commit_sha <sha>
 
 pkg_sha256_file() { # pkg_sha256_file <file>
   "$SHA256SUM_BIN" "$1" | awk '{print $1}'
+}
+
+# Canonical Alpine repository package filename: <pkgname>-<pkgver>.apk derived
+# from the APK's .PKGINFO member (nfpm emits name_pkgver_arch.apk, but apk
+# clients fetch name-pkgver.apk from a repository). Fails closed (no stdout)
+# when the gzip/tar stream has no valid .PKGINFO with pkgname/pkgver.
+pkg_apk_canonical_name() { # pkg_apk_canonical_name <apk_file>
+  local apk="${1:-}"
+  if [ -z "$apk" ] || [ ! -f "$apk" ]; then
+    pkg_log "pkg_apk_canonical_name: missing apk file"
+    return 1
+  fi
+  local canonical=""
+  if ! canonical=$("$PYTHON3_BIN" - "$apk" 2>/dev/null <<'PY'
+import io, re, sys, tarfile, zlib
+path = sys.argv[1]
+try:
+    data = open(path, "rb").read()
+except Exception:
+    sys.exit(1)
+pos = 0
+pkginfo = None
+while pos < len(data):
+    dec = zlib.decompressobj(31)
+    try:
+        chunk = dec.decompress(data[pos:]) + dec.flush()
+    except Exception:
+        sys.exit(1)
+    consumed = len(data[pos:]) - len(dec.unused_data)
+    if consumed <= 0:
+        sys.exit(1)
+    pos += consumed
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(chunk), mode="r:")
+    except Exception:
+        continue
+    try:
+        for member in tf.getmembers():
+            if member.isfile() and member.name in (".PKGINFO", "./.PKGINFO"):
+                fh = tf.extractfile(member)
+                if fh is not None:
+                    pkginfo = fh.read().decode("utf-8")
+                    break
+    except Exception:
+        sys.exit(1)
+    if pkginfo is not None:
+        break
+if pkginfo is None:
+    sys.exit(1)
+fields = {}
+for line in pkginfo.splitlines():
+    line = line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, value = line.split("=", 1)
+    fields[key.strip()] = value.strip()
+pkgname = fields.get("pkgname", "")
+pkgver = fields.get("pkgver", "")
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", pkgname):
+    sys.exit(1)
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+:-]*", pkgver):
+    sys.exit(1)
+sys.stdout.write("%s-%s.apk\n" % (pkgname, pkgver))
+PY
+  ); then
+    pkg_log "pkg_apk_canonical_name: missing or invalid .PKGINFO in $(basename -- "$apk")"
+    return 1
+  fi
+  if [ -z "$canonical" ]; then
+    pkg_log "pkg_apk_canonical_name: could not derive canonical name for $(basename -- "$apk")"
+    return 1
+  fi
+  printf '%s\n' "$canonical"
 }
 
 # Canonical object path for one format inside the published tree.

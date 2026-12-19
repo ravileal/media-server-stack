@@ -178,7 +178,8 @@ mkdir -p "$(dirname "$out")"
     case "$f" in
       *.apk)
         base=$(basename "$f")
-        ver=$(printf '%s' "$base" | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p')
+        pkgver=$(printf '%s' "$base" | sed -n 's/^nervature-\(.*\)\.apk$/\1/p')
+        ver=$(printf '%s' "$pkgver" | sed 's/-r[0-9][0-9]*$//; s/_/-/g')
         printf 'P:nervature\nV:%s\nF:%s\n' "$ver" "$base"
         ;;
     esac
@@ -336,7 +337,7 @@ make_packages() { # make_packages <dir> <version> <channel>
   mkdir -p "$dir"
   local deb="nervature_${version}_amd64.deb"
   local rpm="nervature-${version}-1.x86_64.rpm"
-  local apk="nervature_${version}_x86_64.apk"
+  local apk="nervature-${version//-/_}.apk"
   local pacman="nervature-${version}-1-x86_64.pkg.tar.zst"
   local pacman_sig="${pacman}.sig"
   printf 'deb %s %s\n' "$version" "$channel" >"$dir/$deb"
@@ -703,7 +704,7 @@ PRE_APK="$STATE/pre-tree/apk/prerelease/1.14.0-beta.1/x86_64"
 PRE_PAC="$STATE/pre-tree/pacman/prerelease/1.14.0-beta.1"
 if [ -f "$STATE/pre-tree/apt/prerelease/1.14.0-beta.1/pool/main/nervature_1.14.0-beta.1_amd64.deb" ] && \
    [ -f "$STATE/pre-tree/rpm/prerelease/1.14.0-beta.1/packages/nervature-1.14.0-beta.1-1.x86_64.rpm" ] && \
-   [ -f "$PRE_APK/nervature_1.14.0-beta.1_x86_64.apk" ] && \
+   [ -f "$PRE_APK/nervature-1.14.0_beta.1.apk" ] && \
    [ -f "$STATE/pre-tree/pacman/prerelease/1.14.0-beta.1/nervature-1.14.0-beta.1-1-x86_64.pkg.tar.zst" ] && \
    [ -f "$STATE/pre-tree/pacman/prerelease/1.14.0-beta.1/nervature-1.14.0-beta.1-1-x86_64.pkg.tar.zst.sig" ] && \
    [ -f "$PRE_APT/Release" ] && [ -f "$PRE_APT/InRelease" ] && [ -f "$PRE_APT/Release.gpg" ] && \
@@ -821,7 +822,7 @@ else
 fi
 if git --git-dir="$BARE" cat-file -e "$PHASE1:apt/pool/main/nervature_1.14.0_amd64.deb" 2>/dev/null && \
    git --git-dir="$BARE" cat-file -e "$PHASE1:rpm/packages/nervature-1.14.0-1.x86_64.rpm" 2>/dev/null && \
-   git --git-dir="$BARE" cat-file -e "$PHASE1:apk/x86_64/nervature_1.14.0_x86_64.apk" 2>/dev/null && \
+   git --git-dir="$BARE" cat-file -e "$PHASE1:apk/x86_64/nervature-1.14.0.apk" 2>/dev/null && \
    git --git-dir="$BARE" cat-file -e "$PHASE1:pacman/nervature-1.14.0-1-x86_64.pkg.tar.zst" 2>/dev/null && \
    git --git-dir="$BARE" cat-file -e "$PHASE1:pacman/nervature-1.14.0-1-x86_64.pkg.tar.zst.sig" 2>/dev/null && \
    git --git-dir="$BARE" cat-file -e "$PHASE1:$EXPECTED_GPG_PUB_REL" 2>/dev/null && \

@@ -1,6 +1,6 @@
 # Desenho — Assinatura GPG/RSA dos pacotes e índices do nervature
 
-Status: aguardando aprovação do operador (2026-12-18)
+Status: aprovado — implementação local concluída (2026-12-19); push/merge/deploy aguardando ok explícito do operador
 Escopo: pipeline `nervature-packages-release` no `media-stack`, config de empacotamento no `nervature`, docs/index e chaves do operador. Fora de escopo: imagens OCI (seguem por digest), GitHub Actions, rotina automática e deploy de produção sem ok.
 
 ## Intenção
@@ -162,13 +162,25 @@ pacote e dos índices.
     `apk/x86_64/` (índice e `.apk`) e prerelease em
     `apk/prerelease/<versão>/x86_64/`; o `apk` cliente anexa `/x86_64/` à
     URL do repositório e o layout plano atual fazia a instalação por URL
-    falhar.
-  - **pacman:** roda `repo-add --include-sigs` (sem `--sign`), depois
+    falhar. O `nfpm` 2.43 emite `nervature_<pkgver>_x86_64.apk` com
+    `.PKGINFO` (`pkgname`/`pkgver`, ex.: `pkgver = 1.15.0_beta.1`), mas o
+    cliente Alpine busca `nervature-<pkgver>.apk`; o helper único
+    `pkg_apk_canonical_name` lê o `.PKGINFO` (gzip/tar), valida
+    `pkgname`/`pkgver` e o build publica apenas o nome canônico
+    `<pkgname>-<pkgver>.apk` (smoke local, `packages.json` e JSON de saída),
+    falhando nomeado se `.PKGINFO` faltar/for inválido. O prune descobre e
+    valida o padrão canônico `apk/x86_64/nervature-*.apk` (incluindo o `_`
+    do `pkgver` de prerelease do nfpm) e continua removendo o APK plano
+    legado.
+  - **pacman:** roda `repo-add` (sem `--sign`; o `repo-add` 7.0 instalado
+    não oferece opção de embutir assinaturas de pacote no índice), depois
     assina com gpg destacado `nervature.db.tar.gz` e
     `nervature.files.tar.gz`, cria os `.sig` e os symlinks `.db.sig` /
     `.files.sig`; verifica `gpg --verify` em cada um. Não usa
     `repo-add --sign` (rc=0 com falha de assinatura). Os `.sig` de pacote
-    vêm do build e são copiados para a árvore.
+    vêm do build e são copiados para a árvore; o prune valida com
+    `pkg_sign_verify_detached` o `.sig` do pacote pacman mantido antes de
+    publicar.
   - **Migração do APK:** ao publicar/podar stable, os arquivos planos
     legados (`apk/nervature_*.apk`, `apk/APKINDEX.tar.gz`) são removidos
     junto da promoção após o smoke verde (o rollback por commit anterior

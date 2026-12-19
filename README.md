@@ -892,8 +892,10 @@ viajam só por ambiente do hub/stages, nunca no repo/argv/log: `PIPELINE_PACKAGE
   `keys/nervature-apk-<16hex>.rsa.pub`, append-only); o `gh-pages` tem `apt/`, `rpm/`, `apk/` e
   `pacman/` assinados (`InRelease`/`Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` RSA/SHA1,
   `nervature.db.tar.gz.sig`/`.files.tar.gz.sig`) e `SHA256SUMS` cobrindo chaves e assinaturas. O
-  layout APK é `apk/x86_64/` no estável e `apk/prerelease/<versão>/x86_64/` no prerelease; o APK
-  plano legado é removido na promoção estável.
+  layout APK é `apk/x86_64/` no estável e `apk/prerelease/<versão>/x86_64/` no prerelease; o
+  pacote usa o nome canônico `<pkgname>-<pkgver>.apk` derivado do `.PKGINFO` do APK gerado pelo
+  nfpm (`nervature_<pkgver>_x86_64.apk`), que é o nome buscado pelo cliente Alpine, e o APK plano
+  legado é removido na promoção estável.
 - Instalação sempre assinada: APT com `signed-by=`, RPM com `gpgcheck=1`/`repo_gpgcheck=1`, APK
   com a pública em `/etc/apk/keys/` e pacman com `pacman-key --lsign-key` e
   `SigLevel = Required DatabaseOptional`; o smoke nunca relaxa a verificação de assinatura. O

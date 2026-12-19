@@ -543,7 +543,10 @@ apaga `keys/`.
   assinados (`signed-by=`, `gpgcheck=1`, `repo_gpgcheck=1`, `SigLevel = Required DatabaseOptional`)
   e `SHA256SUMS` cobrindo todos os arquivos regulares, incluindo chaves e assinaturas. O layout
   APK e' `apk/x86_64/<arquivo>` no estavel e `apk/prerelease/<versao>/x86_64/<arquivo>` no
-  prerelease; a promocao estavel remove o APK plano legado. O estavel publica em 2 fases (fase 1:
+  prerelease; o `<arquivo>` e' o nome canonico `<pkgname>-<pkgver>.apk` lido do `.PKGINFO` do APK
+  do nfpm (`nervature_<pkgver>_x86_64.apk`) por `pkg_apk_canonical_name` no build (o cliente
+  Alpine busca esse nome; sem `.PKGINFO` valido o build falha nomeado), e a promocao estavel
+  remove o APK plano legado. O estavel publica em 2 fases (fase 1:
   artefatos + `.sig` pacman + `keys/` + `SHA256SUMS`; fase 2: indices assinados + `index.html`);
   prerelease preserva a arvore estavel byte-identica. O smoke pos-push baixa as publicas de
   `${PIPELINE_PACKAGE_URL_BASE}/keys/...` via `PIPELINE_PACKAGE_CURL`, confere SHA256 e instala os
@@ -631,9 +634,9 @@ publicar de verdade:
 
 ```sh
 bash executor/tests/pipeline-package-signing.test.sh  # 157/157
-bash executor/tests/pipeline-package-build.test.sh    # 116/116
+bash executor/tests/pipeline-package-build.test.sh    # 138/138
 bash executor/tests/pipeline-package-publish.test.sh  # 133/133
-bash executor/tests/pipeline-package-prune.test.sh    # 98/98
+bash executor/tests/pipeline-package-prune.test.sh    # 104/104
 bash executor/tests/pipeline-hub-manifest-compat.test.sh # 20/20
 bash executor/tests/pipeline-release-runtime.test.sh  # 54/54
 ```

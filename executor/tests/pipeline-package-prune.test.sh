@@ -173,7 +173,8 @@ mkdir -p "$(dirname "$out")"
     case "$f" in
       *.apk)
         base=$(basename "$f")
-        ver=$(printf '%s' "$base" | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p')
+        pkgver=$(printf '%s' "$base" | sed -n 's/^nervature-\(.*\)\.apk$/\1/p')
+        ver=$(printf '%s' "$pkgver" | sed 's/-r[0-9][0-9]*$//; s/_/-/g')
         printf 'P:nervature\nV:%s\nF:%s\n' "$ver" "$base"
         ;;
     esac
@@ -285,22 +286,31 @@ exit 0
 EOF
 chmod +x "$STATE/bin/"*
 
+write_pacman_sig() { # write_pacman_sig <file>
+  local file="$1"
+  "$REAL_GPG" --batch --yes --no-tty --homedir "$GEN_GNUPGHOME" \
+    --pinentry-mode loopback --passphrase-file "$STATE/gpg-pass" \
+    --local-user "$FPR" --detach-sign --no-armor --output "${file}.sig" "$file" \
+    >/dev/null 2>&1
+}
+
 write_artifact() { # write_artifact <root> <format> <version>
   local root="$1" fmt="$2" ver="$3"
   case "$fmt" in
     deb) mkdir -p "$root/apt/pool/main"; printf 'deb %s\n' "$ver" >"$root/apt/pool/main/nervature_${ver}_amd64.deb" ;;
     rpm) mkdir -p "$root/rpm/packages"; printf 'rpm %s\n' "$ver" >"$root/rpm/packages/nervature-${ver}-1.x86_64.rpm" ;;
-    apk) mkdir -p "$root/apk/x86_64"; printf 'apk %s\n' "$ver" >"$root/apk/x86_64/nervature_${ver}_x86_64.apk" ;;
+    apk) mkdir -p "$root/apk/x86_64"; printf 'apk %s\n' "$ver" >"$root/apk/x86_64/nervature-${ver}-r1.apk" ;;
     pacman)
       mkdir -p "$root/pacman"
       printf 'pacman %s\n' "$ver" >"$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst"
-      printf 'pacman sig %s\n' "$ver" >"$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst.sig"
+      write_pacman_sig "$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst" || return 1
       ;;
   esac
 }
 
 write_prerelease() { # write_prerelease <root> <version>
-  local root="$1" ver="$2"
+  local root="$1" ver="$2" pkgver
+  pkgver="${ver//-/_}"
   mkdir -p "$root/apt/prerelease/$ver/pool/main" \
     "$root/apt/prerelease/$ver/dists/$ver/main/binary-amd64" \
     "$root/rpm/prerelease/$ver/packages" "$root/rpm/prerelease/$ver/repodata" \
@@ -310,10 +320,10 @@ write_prerelease() { # write_prerelease <root> <version>
   printf 'Archive: %s\n' "$ver" >"$root/apt/prerelease/$ver/dists/$ver/Release"
   printf 'pre rpm %s\n' "$ver" >"$root/rpm/prerelease/$ver/packages/nervature-${ver}-1.x86_64.rpm"
   printf '<repomd>%s</repomd>\n' "$ver" >"$root/rpm/prerelease/$ver/repodata/repomd.xml"
-  printf 'pre apk %s\n' "$ver" >"$root/apk/prerelease/$ver/x86_64/nervature_${ver}_x86_64.apk"
+  printf 'pre apk %s\n' "$ver" >"$root/apk/prerelease/$ver/x86_64/nervature-${pkgver}-r1.apk"
   printf 'APKINDEX %s\n' "$ver" >"$root/apk/prerelease/$ver/x86_64/APKINDEX.tar.gz"
   printf 'pre pacman %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature-${ver}-1-x86_64.pkg.tar.zst"
-  printf 'pre pacman sig %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature-${ver}-1-x86_64.pkg.tar.zst.sig"
+  write_pacman_sig "$root/pacman/prerelease/$ver/nervature-${ver}-1-x86_64.pkg.tar.zst" || return 1
   printf 'db %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature.db.tar.gz"
 }
 
@@ -531,7 +541,7 @@ fi
 checkout_remote "$STATE/blocked-tree"
 if [ -f "$STATE/blocked-tree/apt/pool/main/nervature_1.14.1_amd64.deb" ] && \
    [ -f "$STATE/blocked-tree/rpm/packages/nervature-1.14.1-1.x86_64.rpm" ] && \
-   [ -f "$STATE/blocked-tree/apk/x86_64/nervature_1.14.1_x86_64.apk" ] && \
+   [ -f "$STATE/blocked-tree/apk/x86_64/nervature-1.14.1-r1.apk" ] && \
    [ -f "$STATE/blocked-tree/pacman/nervature-1.14.1-1-x86_64.pkg.tar.zst" ]; then
   ok "reference-block: old version artifacts still present (nothing removed)"
 else
@@ -603,7 +613,7 @@ fi
 PRUNED_TREE="$STATE/pruned-tree"
 if [ -f "$PRUNED_TREE/apt/pool/main/nervature_1.14.2_amd64.deb" ] && \
    [ -f "$PRUNED_TREE/rpm/packages/nervature-1.14.2-1.x86_64.rpm" ] && \
-   [ -f "$PRUNED_TREE/apk/x86_64/nervature_1.14.2_x86_64.apk" ] && \
+   [ -f "$PRUNED_TREE/apk/x86_64/nervature-1.14.2-r1.apk" ] && \
    [ -f "$PRUNED_TREE/pacman/nervature-1.14.2-1-x86_64.pkg.tar.zst" ] && \
    [ -f "$PRUNED_TREE/pacman/nervature-1.14.2-1-x86_64.pkg.tar.zst.sig" ]; then
   ok "prune-auto-latest: latest 1.14.2 files (and pacman .sig) preserved in all 4 formats"
@@ -612,8 +622,8 @@ else
 fi
 if [ ! -e "$PRUNED_TREE/apk/nervature_1.14.2_x86_64.apk" ] && \
    [ ! -e "$PRUNED_TREE/apk/APKINDEX.tar.gz" ] && \
-   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature_1.14.0_x86_64.apk" ] && \
-   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature_1.14.1_x86_64.apk" ]; then
+   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature-1.14.0-r1.apk" ] && \
+   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature-1.14.1-r1.apk" ]; then
   ok "prune-auto-latest: legacy flat APK removed and only kept 1.14.2 remains in apk/x86_64"
 else
   fail "prune-auto-latest: legacy/old APK files remain"
@@ -818,6 +828,31 @@ else
 fi
 expect_no_temp_left "prune-keep-previous"
 expect_no_token "prune-keep-previous"
+
+# ---------- 4b. tampered kept pacman package .sig blocks prune before push ----------
+reset_remote
+git clone -q --branch gh-pages "$BARE" "$STATE/tamper-sig-seed"
+TAMPER_SIG_REL="pacman/nervature-1.14.2-1-x86_64.pkg.tar.zst.sig"
+printf 'tampered signature bytes\n' >>"$STATE/tamper-sig-seed/$TAMPER_SIG_REL"
+git -C "$STATE/tamper-sig-seed" add -- "$TAMPER_SIG_REL"
+git -C "$STATE/tamper-sig-seed" -c user.name="test" -c user.email="test@example.invalid" \
+  -c commit.gpgsign=false commit -q -m "tamper kept pacman package signature"
+git -C "$STATE/tamper-sig-seed" push -q origin gh-pages:gh-pages
+TAMPER_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
+  GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-prev-ok.txt"
+expect_rc "prune-kept-pacman-sig-tampered" 1
+expect_empty_stdout "prune-kept-pacman-sig-tampered"
+expect_no_push "prune-kept-pacman-sig-tampered"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$TAMPER_HEAD" ] && \
+  ok "prune-kept-pacman-sig-tampered: remote unchanged" || \
+  fail "prune-kept-pacman-sig-tampered: remote moved"
+if grep -Fq "kept pacman package signature invalid" "$ERR"; then
+  ok "prune-kept-pacman-sig-tampered: stderr names invalid kept package signature"
+else
+  fail "prune-kept-pacman-sig-tampered: stderr missing signature failure"
+fi
+expect_no_temp_left "prune-kept-pacman-sig-tampered"
 
 # ---------- 5. nonexistent target version rejected before push ----------
 reset_remote
