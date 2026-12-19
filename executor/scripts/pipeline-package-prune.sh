@@ -13,6 +13,12 @@
 #   GITHUB_TOKEN                 (required) push token; env/header only
 #   PIPELINE_PACKAGE_PAGES_URL   (default https://github.com/ravileal/nervature.git)
 #   PIPELINE_PACKAGE_PAGES_BRANCH(default gh-pages)
+#   PIPELINE_PACKAGE_URL_BASE    (default https://raw.githubusercontent.com/ravileal/nervature/gh-pages)
+#   PIPELINE_PACKAGE_CURL        (default curl) post-push key/smoke fetch
+#   PIPELINE_PACKAGE_GPG_KEY_B64 / PIPELINE_PACKAGE_GPG_PASSPHRASE (required)
+#   PIPELINE_PACKAGE_APK_KEY_B64 / PIPELINE_PACKAGE_APK_PASSPHRASE (required)
+#                                signing secrets; materialized only in a 0700
+#                                temp workdir (0600 files) and never logged
 #   PIPELINE_RELEASE_VERSION     (optional) version to keep; default = latest
 #                                published version found in the tree
 #   PIPELINE_PACKAGE_KEEP_PREVIOUS (default 0; 1 keeps immediate previous too,
@@ -58,6 +64,11 @@ if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/release-inputs.sh"
+if [ ! -f "$SCRIPT_DIR/lib/pipeline-package-signing.sh" ]; then
+  echo "pipeline-package-prune: missing package signing helper $SCRIPT_DIR/lib/pipeline-package-signing.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/pipeline-package-signing.sh"
 release_load_inputs
 
 PKG_LOG_NAME="package-prune"
@@ -67,6 +78,8 @@ RUN_ID="${EVENT_HUB_EVENT_ID:-${EVENT_HUB_RUN_ID:-}}"
 TOKEN="${GITHUB_TOKEN:-}"
 URL="${PIPELINE_PACKAGE_PAGES_URL:-https://github.com/ravileal/nervature.git}"
 BRANCH="${PIPELINE_PACKAGE_PAGES_BRANCH:-gh-pages}"
+URL_BASE="${PIPELINE_PACKAGE_URL_BASE:-https://raw.githubusercontent.com/ravileal/nervature/gh-pages}"
+CURL_BIN="${PIPELINE_PACKAGE_CURL:-curl}"
 PIPELINE="${PIPELINE_NAME:-nervature-packages-release}"
 KEEP_VERSION="${PIPELINE_RELEASE_VERSION:-}"
 KEEP_PREVIOUS="${PIPELINE_PACKAGE_KEEP_PREVIOUS:-0}"
@@ -94,6 +107,33 @@ if [ -z "$BRANCH" ] || [[ "$BRANCH" == *[[:space:]]* ]]; then
   log "invalid pages branch: '$BRANCH'"
   exit 1
 fi
+if [ -z "$URL_BASE" ] || [[ "$URL_BASE" == *[[:space:]]* ]]; then
+  log "invalid pages URL base"
+  exit 1
+fi
+
+WORK=""
+WORK_SECRETS=""
+CHECKOUT=""
+cleanup() {
+  local rc=$?
+  pkg_sign_cleanup >/dev/null 2>&1 || true
+  if [ -n "${WORK_SECRETS:-}" ]; then rm -rf -- "$WORK_SECRETS"; fi
+  if [ -n "${WORK:-}" ]; then rm -rf -- "$WORK"; fi
+  return "$rc"
+}
+trap cleanup EXIT
+
+WORK_SECRETS=$(mktemp -d "$TMP_ROOT/pipeline-package-secrets.XXXXXX") || {
+  log "could not create temp secrets dir under $TMP_ROOT"
+  exit 1
+}
+chmod 700 "$WORK_SECRETS" || {
+  rm -rf -- "$WORK_SECRETS"
+  log "could not secure temp secrets dir"
+  exit 1
+}
+pkg_sign_init "$WORK_SECRETS"
 
 WORK=$(mktemp -d "$TMP_ROOT/pipeline-package-prune.XXXXXX") || {
   log "could not create temp work dir under $TMP_ROOT"
@@ -103,13 +143,10 @@ CHECKOUT="$WORK/checkout"
 REMOVED_TSV="$WORK/removed.tsv"
 REFS_CONTENT="$WORK/references.txt"
 REFS_LIST="$WORK/references.list"
+KEYS_DL="$WORK/keys"
 : >"$REMOVED_TSV"
 : >"$REFS_CONTENT"
 : >"$REFS_LIST"
-cleanup() {
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
 
 progress 2 6 "clonando gh-pages"
 pkg_setup_git_auth "$URL" "$TOKEN" || {
@@ -137,7 +174,7 @@ stable_versions_in_tree() {
     {
       if [ -d apt/pool/main ]; then find apt/pool/main -maxdepth 1 -type f -name 'nervature_*.deb' -printf '%f\n' | sed -n 's/^nervature_\(.*\)_amd64\.deb$/\1/p'; fi
       if [ -d rpm/packages ]; then find rpm/packages -maxdepth 1 -type f -name 'nervature-*.rpm' -printf '%f\n' | sed -n 's/^nervature-\(.*\)-1\.x86_64\.rpm$/\1/p'; fi
-      if [ -d apk ]; then find apk -maxdepth 1 -type f -name 'nervature_*.apk' -printf '%f\n' | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p'; fi
+      if [ -d apk/x86_64 ]; then find apk/x86_64 -maxdepth 1 -type f -name 'nervature_*.apk' -printf '%f\n' | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p'; fi
       if [ -d pacman ]; then find pacman -maxdepth 1 -type f -name 'nervature-*.pkg.tar.zst' -printf '%f\n' | sed -n 's/^nervature-\(.*\)-1-x86_64\.pkg\.tar\.zst$/\1/p'; fi
     } | while IFS= read -r ver; do
       [ -n "$ver" ] || continue
@@ -282,15 +319,38 @@ remove_old_stable_files() { # remove_old_stable_files <format> <dir> <glob> <kin
       rel="$dir/$base"
       record_removed "$fmt" "$ver" "$rel"
       rm -f "$CHECKOUT/$rel" || return 1
+      if [ "$fmt" = "pacman" ] && [ -f "$CHECKOUT/$rel.sig" ]; then
+        record_removed pacman "$ver" "$rel.sig"
+        rm -f "$CHECKOUT/$rel.sig" || return 1
+      fi
     fi
   done < <(find "$CHECKOUT/$dir" -maxdepth 1 -type f -name "$pattern" -printf '%f\n' | LC_ALL=C sort)
   return 0
 }
 
+remove_legacy_flat_apk() {
+  local base ver rel
+  [ -d "$CHECKOUT/apk" ] || return 0
+  while IFS= read -r base; do
+    [ -n "$base" ] || continue
+    ver=$(printf '%s' "$base" | sed -n 's/^nervature_\(.*\)_x86_64\.apk$/\1/p')
+    [ -n "$ver" ] || ver="legacy"
+    rel="apk/$base"
+    record_removed apk "$ver" "$rel"
+    rm -f "$CHECKOUT/$rel" || return 1
+  done < <(find "$CHECKOUT/apk" -maxdepth 1 -type f -name 'nervature_*.apk' -printf '%f\n' | LC_ALL=C sort)
+  if [ -f "$CHECKOUT/apk/APKINDEX.tar.gz" ]; then
+    record_removed apk "legacy" "apk/APKINDEX.tar.gz"
+    rm -f "$CHECKOUT/apk/APKINDEX.tar.gz" || return 1
+  fi
+  return 0
+}
+
 remove_old_stable_files deb apt/pool/main 'nervature_*.deb' deb || exit 1
 remove_old_stable_files rpm rpm/packages 'nervature-*.rpm' rpm || exit 1
-remove_old_stable_files apk apk 'nervature_*.apk' apk || exit 1
+remove_old_stable_files apk apk/x86_64 'nervature_*.apk' apk || exit 1
 remove_old_stable_files pacman pacman 'nervature-*.pkg.tar.zst' pacman || exit 1
+remove_legacy_flat_apk || exit 1
 
 remove_old_prerelease_dirs() { # remove_old_prerelease_dirs
   local fmt base dir ver rel f
@@ -321,6 +381,54 @@ if ! pkg_gen_apt_repo "$CHECKOUT" "$KEEP_VERSION" stable; then exit 1; fi
 if ! pkg_gen_rpm_repo "$CHECKOUT" "$KEEP_VERSION" stable; then exit 1; fi
 if ! pkg_gen_apk_repo "$CHECKOUT" "$KEEP_VERSION" stable; then exit 1; fi
 if ! pkg_gen_pacman_repo "$CHECKOUT" "$KEEP_VERSION" stable; then exit 1; fi
+
+for release in "$CHECKOUT/apt/dists/stable/Release" \
+               "$CHECKOUT/apt/dists/stable/main/binary-amd64/Release"; do
+  if [ -f "$release" ]; then
+    if ! pkg_sign_apt_release "$release"; then
+      log "APT Release signing failed: $release"
+      exit 1
+    fi
+  elif [ "$KEEP_CHANNEL" = "stable" ]; then
+    log "missing APT Release after prune: $release"
+    exit 1
+  fi
+done
+RPM_REPOMD="$CHECKOUT/rpm/repodata/repomd.xml"
+if [ -f "$RPM_REPOMD" ]; then
+  if ! pkg_sign_rpm_repomd "$RPM_REPOMD"; then
+    log "RPM repomd.xml signing failed"
+    exit 1
+  fi
+elif [ "$KEEP_CHANNEL" = "stable" ]; then
+  log "missing RPM repomd.xml after prune"
+  exit 1
+fi
+APK_INDEX="$CHECKOUT/apk/x86_64/APKINDEX.tar.gz"
+if [ -f "$APK_INDEX" ]; then
+  if ! pkg_sign_apk_index "$APK_INDEX"; then
+    log "APKINDEX signing failed"
+    exit 1
+  fi
+elif [ "$KEEP_CHANNEL" = "stable" ]; then
+  log "missing APKINDEX.tar.gz after prune"
+  exit 1
+fi
+if [ -f "$CHECKOUT/pacman/nervature.db.tar.gz" ] && \
+   [ -f "$CHECKOUT/pacman/nervature.files.tar.gz" ]; then
+  if ! pkg_sign_pacman_repo_db "$CHECKOUT/pacman"; then
+    log "pacman repository signing failed"
+    exit 1
+  fi
+elif [ "$KEEP_CHANNEL" = "stable" ]; then
+  log "missing pacman db/files after prune"
+  exit 1
+fi
+if ! pkg_sign_publish_keys "$CHECKOUT"; then
+  log "failed to publish active public keys into keys/"
+  exit 1
+fi
+
 if ! pkg_write_sha256sums "$CHECKOUT"; then
   log "failed to rebuild SHA256SUMS"
   exit 1
@@ -332,11 +440,12 @@ fi
 
 progress 5 6 "validando arvore podada"
 # Kept version must still be present in all four formats and covered by SHA256SUMS.
+KEPT_RELS=()
 for fmt in deb rpm apk pacman; do
   case "$fmt" in
     deb) matches=$(find "$CHECKOUT/apt" -type f -name "nervature_${KEEP_VERSION}_amd64.deb" 2>/dev/null || true) ;;
     rpm) matches=$(find "$CHECKOUT/rpm" -type f -name "nervature-${KEEP_VERSION}-1.x86_64.rpm" 2>/dev/null || true) ;;
-    apk) matches=$(find "$CHECKOUT/apk" -type f -name "nervature_${KEEP_VERSION}_x86_64.apk" 2>/dev/null || true) ;;
+    apk) matches=$(find "$CHECKOUT/apk/x86_64" -type f -name "nervature_${KEEP_VERSION}_x86_64.apk" 2>/dev/null || true) ;;
     pacman) matches=$(find "$CHECKOUT/pacman" -type f -name "nervature-${KEEP_VERSION}-1-x86_64.pkg.tar.zst" 2>/dev/null || true) ;;
   esac
   if [ -z "$matches" ]; then
@@ -346,6 +455,7 @@ for fmt in deb rpm apk pacman; do
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     rel="${f#"$CHECKOUT"/}"
+    KEPT_RELS+=("$rel")
     if ! pkg_manifest_lists "$CHECKOUT" "$rel"; then
       log "kept artifact missing from SHA256SUMS: $rel"
       exit 1
@@ -385,10 +495,19 @@ while IFS=$'\t' read -r _fmt _ver rel; do
   fi
 done <"$REMOVED_TSV"
 
+if ! pkg_validate_tree "$CHECKOUT" "$KEEP_VERSION" "$KEEP_CHANNEL" "${KEPT_RELS[@]}"; then
+  log "pruned tree validation failed; nothing pushed"
+  exit 1
+fi
+if ! pkg_sign_verify_tree "$CHECKOUT" "$KEEP_VERSION" "$KEEP_CHANNEL"; then
+  log "pruned tree signature verification failed; nothing pushed"
+  exit 1
+fi
+
 stage_paths() {
   "$GIT_BIN" -C "$CHECKOUT" add -u || return 1
   local paths=() p
-  for p in apt rpm apk pacman index.html SHA256SUMS; do
+  for p in apt rpm apk pacman keys index.html SHA256SUMS; do
     [ -e "$CHECKOUT/$p" ] && paths+=("$p")
   done
   if [ "${#paths[@]}" -gt 0 ]; then
@@ -396,11 +515,40 @@ stage_paths() {
   fi
   return 0
 }
+
+rollback_remote() { # rollback_remote <pushed_commit>
+  local pushed="$1"
+  log "post-push failure; rolling back $BRANCH to $OLD_COMMIT (was $pushed)"
+  if [ -z "$OLD_COMMIT" ]; then
+    log "rollback impossible: no previous commit recorded"
+    return 1
+  fi
+  if ! "$GIT_BIN" -C "$CHECKOUT" push \
+    --force-with-lease="refs/heads/$BRANCH:$pushed" \
+    origin "$OLD_COMMIT:refs/heads/$BRANCH" >&2; then
+    log "rollback push failed"
+    return 1
+  fi
+  local remote
+  if ! remote=$("$GIT_BIN" -C "$CHECKOUT" ls-remote origin "refs/heads/$BRANCH" 2>/dev/null | awk 'NR==1{print $1}'); then
+    log "rollback verification failed: ls-remote failed"
+    return 1
+  fi
+  remote=$(printf '%s' "$remote" | tr -d '[:space:]')
+  if [ "$remote" = "$OLD_COMMIT" ]; then
+    log "rollback verified: $BRANCH restored to $OLD_COMMIT"
+    return 0
+  fi
+  log "rollback verification failed: remote $BRANCH is $remote (wanted $OLD_COMMIT)"
+  return 1
+}
+
 if ! stage_paths; then
   log "git add failed"
   exit 1
 fi
 NEW_COMMIT="$OLD_COMMIT"
+PUSHED=0
 if "$GIT_BIN" -C "$CHECKOUT" diff --cached --quiet; then
   log "nothing to prune (tree already clean)"
 else
@@ -424,6 +572,46 @@ else
     exit 1
   fi
   log "pruned and pushed commit $NEW_COMMIT (backup $OLD_COMMIT)"
+  PUSHED=1
+fi
+
+if [ "$PUSHED" = "1" ]; then
+  smoke_failed=0
+  if ! mkdir -p "$KEYS_DL"; then
+    log "could not create key download dir"
+    smoke_failed=1
+  fi
+  if [ "$smoke_failed" = "0" ]; then
+    for rel in "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL"; do
+      key_out="$KEYS_DL/$(basename -- "$rel")"
+      if ! "$CURL_BIN" -fsSL "${URL_BASE%/}/$rel" -o "$key_out" >&2; then
+        log "post-push smoke failed to fetch public key $rel"
+        smoke_failed=1
+        break
+      fi
+      expected_sha=$(pkg_sha256_file "$CHECKOUT/$rel") || { smoke_failed=1; break; }
+      actual_sha=$(pkg_sha256_file "$key_out") || { smoke_failed=1; break; }
+      if [ "$expected_sha" != "$actual_sha" ]; then
+        log "post-push public key SHA256 mismatch for $rel"
+        smoke_failed=1
+        break
+      fi
+    done
+  fi
+  if [ "$smoke_failed" = "0" ]; then
+    for fmt in deb rpm apk pacman; do
+      if ! pkg_smoke_signed_repo "$fmt" "$KEEP_VERSION" "$KEEP_CHANNEL" "$URL_BASE" "$KEYS_DL"; then
+        log "post-push signed repository smoke failed for $fmt"
+        smoke_failed=1
+        break
+      fi
+    done
+  fi
+  if [ "$smoke_failed" != "0" ]; then
+    rollback_remote "$NEW_COMMIT" || true
+    log "prune publication failed after push; rolled back"
+    exit 1
+  fi
 fi
 
 removed_json=$(jq -R -s '

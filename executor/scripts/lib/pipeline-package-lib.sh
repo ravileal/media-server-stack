@@ -624,15 +624,37 @@ pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <
     pkg_log "signed repo smoke keys_dir not found: $keys_dir"
     return 1
   fi
-  local gpg_key apk_key gpg_name apk_name
-  gpg_key=$(compgen -G "$keys_dir/nervature-*.asc" | LC_ALL=C sort | sed -n '1p') || true
-  apk_key=$(compgen -G "$keys_dir/nervature-apk-*.rsa.pub" | LC_ALL=C sort | sed -n '1p') || true
-  if [ -z "$gpg_key" ] || [ -z "$apk_key" ]; then
-    pkg_log "signed repo smoke keys_dir lacks nervature GPG/APK public keys"
-    return 1
+  local gpg_key apk_key gpg_name="" apk_name="" candidate
+  if [ -n "${PKG_SIGN_GPG_PUBLIC_REL:-}" ]; then
+    candidate="${PKG_SIGN_GPG_PUBLIC_REL##*/}"
+    if [ -z "$candidate" ] || [ ! -f "$keys_dir/$candidate" ]; then
+      pkg_log "signed repo smoke active GPG public key missing in keys_dir"
+      return 1
+    fi
+    gpg_name="$candidate"
+  else
+    gpg_key=$(compgen -G "$keys_dir/nervature-*.asc" | LC_ALL=C sort | sed -n '1p') || true
+    if [ -z "$gpg_key" ]; then
+      pkg_log "signed repo smoke keys_dir lacks nervature GPG public key"
+      return 1
+    fi
+    gpg_name=$(basename -- "$gpg_key")
   fi
-  gpg_name=$(basename -- "$gpg_key")
-  apk_name=$(basename -- "$apk_key")
+  if [ -n "${PKG_SIGN_APK_PUBLIC_REL:-}" ]; then
+    candidate="${PKG_SIGN_APK_PUBLIC_REL##*/}"
+    if [ -z "$candidate" ] || [ ! -f "$keys_dir/$candidate" ]; then
+      pkg_log "signed repo smoke active APK public key missing in keys_dir"
+      return 1
+    fi
+    apk_name="$candidate"
+  else
+    apk_key=$(compgen -G "$keys_dir/nervature-apk-*.rsa.pub" | LC_ALL=C sort | sed -n '1p') || true
+    if [ -z "$apk_key" ]; then
+      pkg_log "signed repo smoke keys_dir lacks nervature APK public key"
+      return 1
+    fi
+    apk_name=$(basename -- "$apk_key")
+  fi
   local base="${url_base%/}"
   local apt_repo="$base/apt" apt_dist="stable" rpm_repo="$base/rpm"
   local apk_repo="$base/apk" pacman_repo="$base/pacman"

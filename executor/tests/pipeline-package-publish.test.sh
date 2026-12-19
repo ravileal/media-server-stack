@@ -499,6 +499,27 @@ fi
 nonhttp_out=$(bash -c '. "$1"; pkg_setup_git_auth "/tmp/local.git" "$2"; printf "%s|%s" "${GIT_CONFIG_COUNT:-}" "${GIT_CONFIG_KEY_0:-}"' _ "$LIB" "$TOKEN")
 if [ "$nonhttp_out" = "|" ]; then ok "token-helper: non-HTTP URL gets no credential config"; else fail "token-helper: unexpected non-http config $nonhttp_out"; fi
 
+# ---------- 0b. signed repo smoke falls back to first public key without env ----------
+mkdir -p "$STATE/fallback-keys"
+printf 'fake gpg\n' >"$STATE/fallback-keys/nervature-aaaa.asc"
+printf 'fake apk\n' >"$STATE/fallback-keys/nervature-apk-bbbb.rsa.pub"
+: >"$STATE/docker-argv.log"
+if (
+  unset PKG_SIGN_GPG_PUBLIC_REL PKG_SIGN_APK_PUBLIC_REL
+  export PIPELINE_PACKAGE_DOCKER="$STATE/bin/docker"
+  . "$LIB"
+  pkg_smoke_signed_repo deb 1.14.0 stable "$URL_BASE" "$STATE/fallback-keys"
+); then
+  if grep -Fq "nervature-aaaa.asc" "$STATE/docker-argv.log" && \
+     grep -Fq "nervature-apk-bbbb.rsa.pub" "$STATE/docker-argv.log"; then
+    ok "signed-repo-smoke: fallback selects first public keys without active env"
+  else
+    fail "signed-repo-smoke: fallback keys not passed to docker"
+  fi
+else
+  fail "signed-repo-smoke: fallback call failed"
+fi
+
 # ---------- 1. missing env ----------
 run_publish PIPELINE_PACKAGE_DIR="$STATE/pkgs-pack"
 expect_rc "missing-env" 64
@@ -769,8 +790,8 @@ expect_no_token "prerelease-publish"
 # add a legacy key on the remote first to prove keys/ stays append-only
 git clone -q --branch gh-pages "$BARE" "$STATE/keyseed"
 mkdir -p "$STATE/keyseed/keys"
-printf 'legacy old key\n' >"$STATE/keyseed/keys/nervature-legacy.asc"
-git -C "$STATE/keyseed" add -- keys/nervature-legacy.asc
+printf 'legacy old key\n' >"$STATE/keyseed/keys/nervature--legacy.asc"
+git -C "$STATE/keyseed" add -- keys/nervature--legacy.asc
 git -C "$STATE/keyseed" -c user.name="test" -c user.email="test@example.invalid" \
   -c commit.gpgsign=false commit -q -m "seed legacy key"
 git -C "$STATE/keyseed" push -q origin gh-pages:gh-pages
@@ -867,9 +888,9 @@ if [ -f "$STATE/stable-tree/apt/dists/stable/InRelease" ] && \
 else
   fail "stable-publish: promoted signed metadata missing"
 fi
-if [ -f "$STATE/stable-tree/keys/nervature-legacy.asc" ] && \
-   grep -Fq "  keys/nervature-legacy.asc" "$STATE/stable-tree/SHA256SUMS" && \
-   [ "$(cat "$STATE/stable-tree/keys/nervature-legacy.asc")" = "legacy old key" ]; then
+if [ -f "$STATE/stable-tree/keys/nervature--legacy.asc" ] && \
+   grep -Fq "  keys/nervature--legacy.asc" "$STATE/stable-tree/SHA256SUMS" && \
+   [ "$(cat "$STATE/stable-tree/keys/nervature--legacy.asc")" = "legacy old key" ]; then
   ok "stable-publish: keys/ append-only preserves legacy public key"
 else
   fail "stable-publish: legacy key not preserved in keys/"
@@ -933,6 +954,12 @@ if grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
   ok "stable-publish: repo smoke uses stable URLs and no trust bypass"
 else
   fail "stable-publish: stable repo smoke URLs/instructions unexpected"
+fi
+if [ "$(grep -c -- " $(basename -- "$EXPECTED_GPG_PUB_REL") " "$STATE/docker-argv.log")" = "4" ] && \
+   ! grep -Fq "nervature--legacy.asc" "$STATE/docker-argv.log"; then
+  ok "stable-publish: repo smoke prefers active public key over lexicographic legacy key"
+else
+  fail "stable-publish: repo smoke picked legacy key instead of active key"
 fi
 if grep -Fq "push origin HEAD:refs/heads/gh-pages" "$STATE/git-argv.log" && \
    ! grep -Fq -- "--force" "$STATE/git-argv.log" && ! grep -Fq "force_orphan" "$STATE/git-argv.log"; then

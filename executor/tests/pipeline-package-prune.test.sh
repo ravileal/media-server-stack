@@ -26,15 +26,102 @@ fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"
 [ -x "$SCRIPT" ] || { printf 'FAIL - %s missing or not executable\n' "$SCRIPT"; exit 1; }
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-package-prune-test.XXXXXX")
-cleanup() { rm -rf "$STATE"; }
+REAL_GPG=$(command -v gpg)
+REAL_OPENSSL=$(command -v openssl)
+REAL_GPGCONF=$(command -v gpgconf)
+REAL_SHA256SUM=$(command -v sha256sum)
+GEN_GNUPGHOME="$STATE/gen-gnupg"
+cleanup() {
+  if [ -n "${GEN_GNUPGHOME:-}" ] && [ -d "$GEN_GNUPGHOME" ]; then
+    "$REAL_GPGCONF" --homedir "$GEN_GNUPGHOME" --kill all >/dev/null 2>&1 || true
+  fi
+  rm -rf "$STATE"
+}
 trap cleanup EXIT
 
-mkdir -p "$STATE/bin" "$STATE/tmp" "$STATE/seed"
+mkdir -p "$STATE/bin" "$STATE/tmp" "$STATE/seed" "$GEN_GNUPGHOME"
+chmod 700 "$GEN_GNUPGHOME"
 BARE="$STATE/remote.git"
 SEED="$STATE/seed"
 TOKEN="s3cr3t-package-prune-token"
+URL_BASE="https://pages.test/ravileal/nervature"
 export FAKE_STATE="$STATE"
 export FAKE_BARE="$BARE"
+export FAKE_URL_BASE="$URL_BASE"
+
+# Ephemeral signing keys (never read production secrets)
+GPG_PASS=$("$REAL_OPENSSL" rand -hex 16)
+APK_PASS=$("$REAL_OPENSSL" rand -hex 16)
+(umask 077; printf '%s' "$GPG_PASS" >"$STATE/gpg-pass")
+(umask 077; printf '%s' "$APK_PASS" >"$STATE/apk-pass")
+"$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --pinentry-mode loopback --passphrase-file "$STATE/gpg-pass" \
+  --quick-generate-key 'Test Release Signing <test@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+FPR=$("$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')
+if [ -z "$FPR" ]; then
+  printf 'FAIL - could not generate ephemeral GPG key for prune test\n'
+  exit 1
+fi
+"$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --pinentry-mode loopback --passphrase-file "$STATE/gpg-pass" \
+  --export-secret-keys --armor "$FPR" >"$STATE/gpg-private.asc" 2>/dev/null
+"$REAL_GPGCONF" --homedir "$GEN_GNUPGHOME" --kill all >/dev/null 2>&1 || true
+"$REAL_OPENSSL" genrsa -traditional -aes256 -passout "file:$STATE/apk-pass" \
+  -out "$STATE/apk-private.rsa" 2048 >/dev/null 2>&1
+"$REAL_OPENSSL" rsa -in "$STATE/apk-private.rsa" -passin "file:$STATE/apk-pass" \
+  -pubout -out "$STATE/apk-public.rsa.pub" >/dev/null 2>&1
+chmod 600 "$STATE/gpg-private.asc" "$STATE/apk-private.rsa"
+GPG_B64=$(base64 <"$STATE/gpg-private.asc" | tr -d '\n')
+APK_B64=$(base64 <"$STATE/apk-private.rsa" | tr -d '\n')
+EXPECTED_KEYID=$(printf '%s' "$FPR" | tr 'A-F' 'a-f' | cut -c25-40)
+EXPECTED_APK_ID=$("$REAL_OPENSSL" pkey -pubin -in "$STATE/apk-public.rsa.pub" -outform DER 2>/dev/null \
+  | "$REAL_SHA256SUM" | awk '{print $1}' | cut -c1-16)
+EXPECTED_GPG_PUB_REL="keys/nervature-${EXPECTED_KEYID}.asc"
+EXPECTED_APK_PUB_REL="keys/nervature-apk-${EXPECTED_APK_ID}.rsa.pub"
+SECRET_VARS=(PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+  PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE)
+: >"$STATE/secret-leak.log"
+
+cat >"$STATE/bin/gpg-wrap" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'tool=gpg'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/sign-tool-argv.log"
+if [ "${FAKE_GPG_FAIL_CLEARSIGN:-0}" = "1" ]; then
+  for arg in "$@"; do
+    if [ "$arg" = "--clearsign" ]; then
+      printf 'fake gpg: clearsign forced failure\n' >&2
+      exit 1
+    fi
+  done
+fi
+exec /usr/bin/gpg "$@"
+EOF
+cat >"$STATE/bin/openssl-wrap" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'tool=openssl'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/sign-tool-argv.log"
+if [ "${FAKE_OPENSSL_FAIL_SIGN:-0}" = "1" ]; then
+  saw_dgst=0; saw_sign=0
+  for arg in "$@"; do
+    if [ "$arg" = "dgst" ]; then saw_dgst=1; fi
+    if [ "$arg" = "-sign" ]; then saw_sign=1; fi
+  done
+  if [ "$saw_dgst" = "1" ] && [ "$saw_sign" = "1" ]; then
+    printf 'fake openssl: dgst sign forced failure\n' >&2
+    exit 1
+  fi
+fi
+exec /usr/bin/openssl "$@"
+EOF
 
 cat >"$STATE/bin/dpkg-scanpackages" <<'EOF'
 #!/bin/bash
@@ -122,6 +209,80 @@ state="${FAKE_STATE:?}"
 } >>"$state/git-argv.log"
 exec /usr/bin/git "$@"
 EOF
+
+cat >"$STATE/bin/curl" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) shift; out="$1" ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+printf '%s\n' "$url" >>"$state/curl-urls.log"
+case "$url" in
+  "$FAKE_URL_BASE"/*) path="${url#"$FAKE_URL_BASE"/}" ;;
+  *)
+    printf 'fake curl: unexpected URL %s\n' "$url" >&2
+    exit 22
+    ;;
+esac
+if [ -n "${FAKE_CURL_FAIL_PATH:-}" ] && [[ "$path" == *"$FAKE_CURL_FAIL_PATH"* ]]; then
+  printf 'fake curl: forced failure for %s\n' "$path" >&2
+  exit 22
+fi
+if [ -z "$out" ]; then
+  printf 'fake curl: missing -o\n' >&2
+  exit 2
+fi
+if ! /usr/bin/git --git-dir="$FAKE_BARE" show "refs/heads/gh-pages:$path" >"$out" 2>/dev/null; then
+  printf 'fake curl: 404 for %s\n' "$path" >&2
+  exit 22
+fi
+if [ -n "${FAKE_CURL_CORRUPT_PATH:-}" ] && [[ "$path" == *"$FAKE_CURL_CORRUPT_PATH"* ]]; then
+  printf 'corrupted\n' >>"$out"
+fi
+exit 0
+EOF
+
+cat >"$STATE/bin/docker" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+{
+  printf 'argv'
+  printf ' %s' "$@"
+  printf '\n'
+} >>"$state/docker-argv.log"
+mode="repo"
+keys_src=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-v" ]; then
+    case "$arg" in
+      *:/pkg:ro) mode="artifact" ;;
+      *:/keys:ro) keys_src="${arg%:/keys:ro}" ;;
+    esac
+  fi
+  prev="$arg"
+done
+printf '%s\n' "$mode" >>"$state/docker-mode.log"
+if [ -n "$keys_src" ] && [ -d "$keys_src" ] && \
+   compgen -G "$keys_src/nervature-*.asc" >/dev/null && \
+   compgen -G "$keys_src/nervature-apk-*.rsa.pub" >/dev/null; then
+  printf 'keys_dir_ok=1\n' >>"$state/docker-keys.log"
+else
+  printf 'keys_dir_ok=0\n' >>"$state/docker-keys.log"
+fi
+if [ "${FAKE_DOCKER_FAIL:-0}" = "1" ]; then
+  printf 'fake docker: smoke failed\n' >&2
+  exit 1
+fi
+exit 0
+EOF
 chmod +x "$STATE/bin/"*
 
 write_artifact() { # write_artifact <root> <format> <version>
@@ -129,8 +290,12 @@ write_artifact() { # write_artifact <root> <format> <version>
   case "$fmt" in
     deb) mkdir -p "$root/apt/pool/main"; printf 'deb %s\n' "$ver" >"$root/apt/pool/main/nervature_${ver}_amd64.deb" ;;
     rpm) mkdir -p "$root/rpm/packages"; printf 'rpm %s\n' "$ver" >"$root/rpm/packages/nervature-${ver}-1.x86_64.rpm" ;;
-    apk) mkdir -p "$root/apk"; printf 'apk %s\n' "$ver" >"$root/apk/nervature_${ver}_x86_64.apk" ;;
-    pacman) mkdir -p "$root/pacman"; printf 'pacman %s\n' "$ver" >"$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst" ;;
+    apk) mkdir -p "$root/apk/x86_64"; printf 'apk %s\n' "$ver" >"$root/apk/x86_64/nervature_${ver}_x86_64.apk" ;;
+    pacman)
+      mkdir -p "$root/pacman"
+      printf 'pacman %s\n' "$ver" >"$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst"
+      printf 'pacman sig %s\n' "$ver" >"$root/pacman/nervature-${ver}-1-x86_64.pkg.tar.zst.sig"
+      ;;
   esac
 }
 
@@ -139,15 +304,16 @@ write_prerelease() { # write_prerelease <root> <version>
   mkdir -p "$root/apt/prerelease/$ver/pool/main" \
     "$root/apt/prerelease/$ver/dists/$ver/main/binary-amd64" \
     "$root/rpm/prerelease/$ver/packages" "$root/rpm/prerelease/$ver/repodata" \
-    "$root/apk/prerelease/$ver" "$root/pacman/prerelease/$ver"
+    "$root/apk/prerelease/$ver/x86_64" "$root/pacman/prerelease/$ver"
   printf 'pre deb %s\n' "$ver" >"$root/apt/prerelease/$ver/pool/main/nervature_${ver}_amd64.deb"
   printf 'Packages %s\n' "$ver" >"$root/apt/prerelease/$ver/dists/$ver/main/binary-amd64/Packages"
   printf 'Archive: %s\n' "$ver" >"$root/apt/prerelease/$ver/dists/$ver/Release"
   printf 'pre rpm %s\n' "$ver" >"$root/rpm/prerelease/$ver/packages/nervature-${ver}-1.x86_64.rpm"
   printf '<repomd>%s</repomd>\n' "$ver" >"$root/rpm/prerelease/$ver/repodata/repomd.xml"
-  printf 'pre apk %s\n' "$ver" >"$root/apk/prerelease/$ver/nervature_${ver}_x86_64.apk"
-  printf 'APKINDEX %s\n' "$ver" >"$root/apk/prerelease/$ver/APKINDEX.tar.gz"
+  printf 'pre apk %s\n' "$ver" >"$root/apk/prerelease/$ver/x86_64/nervature_${ver}_x86_64.apk"
+  printf 'APKINDEX %s\n' "$ver" >"$root/apk/prerelease/$ver/x86_64/APKINDEX.tar.gz"
   printf 'pre pacman %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature-${ver}-1-x86_64.pkg.tar.zst"
+  printf 'pre pacman sig %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature-${ver}-1-x86_64.pkg.tar.zst.sig"
   printf 'db %s\n' "$ver" >"$root/pacman/prerelease/$ver/nervature.db.tar.gz"
 }
 
@@ -157,10 +323,11 @@ git init -q -b gh-pages "$SEED"
 git -C "$SEED" config user.name "test"
 git -C "$SEED" config user.email "test@example.invalid"
 printf 'stable index page\n' >"$SEED/index.html"
-for v in 1.0.0 1.1.0 1.2.0; do
+for v in 1.14.0 1.14.1 1.14.2; do
   for fmt in deb rpm apk pacman; do write_artifact "$SEED" "$fmt" "$v"; done
 done
-write_prerelease "$SEED" "1.2.0-beta.1"
+write_prerelease "$SEED" "1.15.0-beta.1"
+printf 'legacy flat apk 1.14.2\n' >"$SEED/apk/nervature_1.14.2_x86_64.apk"
 mkdir -p "$SEED/apt/dists/stable/main/binary-amd64" "$SEED/rpm/repodata"
 printf 'old Packages all versions\n' >"$SEED/apt/dists/stable/main/binary-amd64/Packages"
 gzip -n -k -f "$SEED/apt/dists/stable/main/binary-amd64/Packages"
@@ -171,7 +338,7 @@ printf 'old APKINDEX\n' >"$SEED/apk/APKINDEX.tar.gz"
 printf 'old pacman db\n' >"$SEED/pacman/nervature.db.tar.gz"
 printf 'old pacman files\n' >"$SEED/pacman/nervature.files.tar.gz"
 git -C "$SEED" add index.html apt rpm apk pacman
-git -C "$SEED" -c commit.gpgsign=false commit -q -m "seed packages 1.0.0 1.1.0 1.2.0 + prerelease"
+git -C "$SEED" -c commit.gpgsign=false commit -q -m "seed packages 1.14.0 1.14.1 1.14.2 + prerelease"
 git -C "$SEED" remote add origin "$BARE"
 git -C "$SEED" push -q origin gh-pages:gh-pages
 OLD_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
@@ -188,33 +355,72 @@ checkout_remote() {
 OUT="$STATE/out"
 ERR="$STATE/err"
 RC=0
+check_log_secret_leaks() {
+  local f value marker
+  for f in "$STATE/all-output.log" "$STATE/git-argv.log" \
+           "$STATE/curl-urls.log" "$STATE/docker-argv.log" "$STATE/docker-mode.log" \
+           "$STATE/docker-keys.log" "$STATE/sign-tool-argv.log"; do
+    [ -f "$f" ] || continue
+    for value in "$GPG_PASS" "$APK_PASS" "$GPG_B64" "$APK_B64"; do
+      if grep -Fq -- "$value" "$f" 2>/dev/null; then
+        printf 'secret value leaked in %s\n' "$(basename -- "$f")" >>"$STATE/secret-leak.log"
+      fi
+    done
+    for marker in 'BEGIN PGP PRIVATE KEY BLOCK' 'BEGIN RSA PRIVATE KEY'; do
+      if grep -Fq -- "$marker" "$f" 2>/dev/null; then
+        printf 'private key material leaked in %s\n' "$(basename -- "$f")" >>"$STATE/secret-leak.log"
+      fi
+    done
+  done
+}
 run_prune() { # run_prune <VAR=value>...
   : >"$STATE/git-argv.log"
+  : >"$STATE/curl-urls.log"; : >"$STATE/docker-argv.log"
+  : >"$STATE/docker-mode.log"; : >"$STATE/docker-keys.log"
+  : >"$STATE/sign-tool-argv.log"
   : >"$STATE/all-output.log"
   set +e
   (
     unset EVENT_HUB_EVENT_ID EVENT_HUB_RUN_ID GITHUB_TOKEN \
       PIPELINE_PACKAGE_PAGES_URL PIPELINE_PACKAGE_PAGES_BRANCH \
+      PIPELINE_PACKAGE_URL_BASE PIPELINE_PACKAGE_CURL \
       PIPELINE_RELEASE_VERSION PIPELINE_RELEASE_COMMIT \
       PIPELINE_PACKAGE_KEEP_PREVIOUS PIPELINE_PACKAGE_REFERENCES_FILE \
       PIPELINE_PACKAGE_REFERENCE_FILES PIPELINE_PACKAGE_REFERENCES_CMD \
       PIPELINE_NAME PIPELINE_GIT PIPELINE_PACKAGE_TMP PIPELINE_SOURCE_TMP \
       PIPELINE_DPKG_SCANPACKAGES PIPELINE_CREATEREPO PIPELINE_APK \
       PIPELINE_REPO_ADD PIPELINE_GZIP PIPELINE_SHA256SUM \
+      PIPELINE_GPG PIPELINE_OPENSSL PIPELINE_AR PIPELINE_TAR PIPELINE_PYTHON3 \
+      PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+      PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE \
+      NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE \
+      PKG_SIGN_WORKDIR PKG_SIGN_GPG_KEY_FILE PKG_SIGN_APK_KEY_FILE GNUPGHOME \
+      FAKE_CURL_FAIL_PATH FAKE_CURL_CORRUPT_PATH FAKE_DOCKER_FAIL \
+      FAKE_GPG_FAIL_CLEARSIGN FAKE_OPENSSL_FAIL_SIGN \
       GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT
     export PIPELINE_GIT="$STATE/bin/git-wrap"
     export PIPELINE_PACKAGE_TMP="$STATE/tmp"
     export PIPELINE_PACKAGE_PAGES_URL="$BARE"
+    export PIPELINE_PACKAGE_URL_BASE="$URL_BASE"
+    export PIPELINE_PACKAGE_CURL="$STATE/bin/curl"
+    export PIPELINE_PACKAGE_DOCKER="$STATE/bin/docker"
     export PIPELINE_DPKG_SCANPACKAGES="$STATE/bin/dpkg-scanpackages"
     export PIPELINE_CREATEREPO="$STATE/bin/createrepo_c"
     export PIPELINE_APK="$STATE/bin/apk"
     export PIPELINE_REPO_ADD="$STATE/bin/repo-add"
+    export PIPELINE_GPG="$STATE/bin/gpg-wrap"
+    export PIPELINE_OPENSSL="$STATE/bin/openssl-wrap"
+    export PIPELINE_PACKAGE_GPG_KEY_B64="$GPG_B64"
+    export PIPELINE_PACKAGE_GPG_PASSPHRASE="$GPG_PASS"
+    export PIPELINE_PACKAGE_APK_KEY_B64="$APK_B64"
+    export PIPELINE_PACKAGE_APK_PASSPHRASE="$APK_PASS"
     for assignment in "$@"; do export "$assignment"; done
     bash "$SCRIPT"
   ) >"$OUT" 2>"$ERR"
   RC=$?
   set -e
   cat "$OUT" "$ERR" >>"$STATE/all-output.log"
+  check_log_secret_leaks
 }
 expect_rc() { [ "$RC" = "$2" ] && ok "$1: exit $2" || fail "$1: exit $RC (wanted $2)"; }
 expect_empty_stdout() { [ -s "$OUT" ] && fail "$1: stdout not empty: $(head -c 200 "$OUT")" || ok "$1: stdout empty"; }
@@ -223,10 +429,18 @@ expect_json() {
   if jq -e "$@" "$filter" "$OUT" >/dev/null 2>&1; then ok "$desc"; else fail "$desc: $(cat "$OUT")"; fi
 }
 expect_no_token() {
-  if grep -Fq -- "$TOKEN" "$STATE/all-output.log" "$STATE/git-argv.log"; then
+  if grep -Fq -- "$TOKEN" "$STATE/all-output.log" "$STATE/git-argv.log" \
+    "$STATE/curl-urls.log" "$STATE/docker-argv.log" "$STATE/sign-tool-argv.log"; then
     fail "$1: token leaked into argv/output"
   else
     ok "$1: token absent from argv/stdout/stderr"
+  fi
+}
+expect_no_temp_left() { # expect_no_temp_left <desc>
+  if [ -z "$(find "$STATE/tmp" -mindepth 1 -maxdepth 1 -name 'pipeline-package-*' -print -quit 2>/dev/null)" ]; then
+    ok "$1: no leftover temp/secret dirs"
+  else
+    fail "$1: leftover temp/secret dirs"
   fi
 }
 expect_no_push() {
@@ -243,9 +457,21 @@ expect_rc "missing-env" 64
 expect_empty_stdout "missing-env"
 if [ ! -s "$STATE/git-argv.log" ]; then ok "missing-env: no git call"; else fail "missing-env: git called"; fi
 
+for skip in 0 1 2 3; do
+  run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" "${SECRET_VARS[$skip]}="
+  expect_rc "missing-secret ${SECRET_VARS[$skip]}" 64
+  expect_empty_stdout "missing-secret ${SECRET_VARS[$skip]}"
+  if [ ! -s "$STATE/git-argv.log" ]; then
+    ok "missing-secret ${SECRET_VARS[$skip]}: no git call"
+  else
+    fail "missing-secret ${SECRET_VARS[$skip]}: git called"
+  fi
+  expect_no_temp_left "missing-secret ${SECRET_VARS[$skip]}"
+done
+
 # ---------- 1b. empty reference sources fail closed (no push) ----------
 reset_remote
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   GITHUB_TOKEN="$TOKEN"
 expect_rc "no-reference-source" 1
 expect_empty_stdout "no-reference-source"
@@ -259,7 +485,7 @@ fi
 
 reset_remote
 : >"$STATE/refs-empty.txt"
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-empty.txt"
 expect_rc "empty-reference-file" 1
 expect_empty_stdout "empty-reference-file"
@@ -277,7 +503,7 @@ cat >"$STATE/bin/refs-empty-cmd" <<'EOF'
 printf '   \n\t\n'
 EOF
 chmod +x "$STATE/bin/refs-empty-cmd"
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_CMD="$STATE/bin/refs-empty-cmd"
 expect_rc "whitespace-reference-cmd" 1
 expect_empty_stdout "whitespace-reference-cmd"
@@ -286,8 +512,8 @@ expect_no_push "whitespace-reference-cmd"
 
 # ---------- 2. referenced removed version blocks prune ----------
 reset_remote
-printf 'PLAYER_VERSION=v1.1.0\nOTHER=1.2.0\n' >"$STATE/refs-block.txt"
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+printf 'PLAYER_VERSION=v1.14.1\nOTHER=1.14.2\n' >"$STATE/refs-block.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-block.txt"
 expect_rc "reference-block" 1
 expect_empty_stdout "reference-block"
@@ -297,16 +523,16 @@ else
   fail "reference-block: remote moved"
 fi
 expect_no_push "reference-block"
-if grep -Fq "1.1.0 is referenced in use" "$ERR" && grep -Fq "blocked" "$ERR"; then
+if grep -Fq "1.14.1 is referenced in use" "$ERR" && grep -Fq "blocked" "$ERR"; then
   ok "reference-block: stderr names blocked version"
 else
   fail "reference-block: stderr missing block reason: $(cat "$ERR")"
 fi
 checkout_remote "$STATE/blocked-tree"
-if [ -f "$STATE/blocked-tree/apt/pool/main/nervature_1.1.0_amd64.deb" ] && \
-   [ -f "$STATE/blocked-tree/rpm/packages/nervature-1.1.0-1.x86_64.rpm" ] && \
-   [ -f "$STATE/blocked-tree/apk/nervature_1.1.0_x86_64.apk" ] && \
-   [ -f "$STATE/blocked-tree/pacman/nervature-1.1.0-1-x86_64.pkg.tar.zst" ]; then
+if [ -f "$STATE/blocked-tree/apt/pool/main/nervature_1.14.1_amd64.deb" ] && \
+   [ -f "$STATE/blocked-tree/rpm/packages/nervature-1.14.1-1.x86_64.rpm" ] && \
+   [ -f "$STATE/blocked-tree/apk/x86_64/nervature_1.14.1_x86_64.apk" ] && \
+   [ -f "$STATE/blocked-tree/pacman/nervature-1.14.1-1-x86_64.pkg.tar.zst" ]; then
   ok "reference-block: old version artifacts still present (nothing removed)"
 else
   fail "reference-block: old artifacts disappeared despite block"
@@ -317,10 +543,10 @@ expect_no_token "reference-block"
 reset_remote
 cat >"$STATE/bin/refs-cmd" <<'EOF'
 #!/bin/bash
-printf 'deployed=1.0.0\n'
+printf 'deployed=1.14.0\n'
 EOF
 chmod +x "$STATE/bin/refs-cmd"
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   GITHUB_TOKEN="$TOKEN" PIPELINE_PACKAGE_REFERENCES_CMD="$STATE/bin/refs-cmd"
 expect_rc "reference-cmd-block" 1
 expect_empty_stdout "reference-cmd-block"
@@ -329,7 +555,7 @@ expect_no_push "reference-cmd-block"
 
 # ---------- 3. auto-discover latest stable, remove old versions/prerelease ----------
 reset_remote
-printf 'KEEP_REF=v1.2.0\nUNRELATED=1.9.9\n' >"$STATE/refs-ok.txt"
+printf 'KEEP_REF=v1.14.2\nUNRELATED=1.9.9\n' >"$STATE/refs-ok.txt"
 run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
   PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-ok.txt"
 expect_rc "prune-auto-latest" 0
@@ -343,105 +569,259 @@ else
 fi
 expect_json "prune-auto-latest: result shape and commits" \
   '.kind=="packages" and .status=="pruned" and .action=="prune"
-   and .version=="1.2.0" and .channel=="stable" and .published==true
+   and .version=="1.14.2" and .channel=="stable" and .published==true
    and .backup_commit==$old and .published_commit==$new
-   and .kept_versions==["1.2.0"]
+   and .kept_versions==["1.14.2"]
    and (.removed | length) > 0
    and (.references_checked | index($refs)) != null' \
   --arg old "$OLD_HEAD" --arg new "$NEW_HEAD" --arg refs "$STATE/refs-ok.txt"
 expect_json "prune-auto-latest: removed versions list" \
-  '(.removed_versions | sort) == ["1.0.0","1.1.0","1.2.0-beta.1"]'
+  '(.removed_versions | sort) == ["1.14.0","1.14.1","1.15.0-beta.1"]'
 expect_json "prune-auto-latest: removed entries name format/version/path" \
-  '(.removed | map(select(.format=="deb" and .version=="1.1.0")) | length) == 1
-   and (.removed | map(select(.path == "apt/pool/main/nervature_1.0.0_amd64.deb")) | length) == 1'
+  '(.removed | map(select(.format=="deb" and .version=="1.14.1")) | length) == 1
+   and (.removed | map(select(.path == "apt/pool/main/nervature_1.14.0_amd64.deb")) | length) == 1
+   and (.removed | map(select(.format=="pacman" and .path == "pacman/nervature-1.14.1-1-x86_64.pkg.tar.zst.sig")) | length) == 1
+   and (.removed | map(select(.format=="apk" and .path == "apk/nervature_1.14.2_x86_64.apk")) | length) == 1
+   and (.removed | map(select(.format=="apk" and .path == "apk/APKINDEX.tar.gz")) | length) == 1'
 if ! grep -Fq -- "--force" "$STATE/git-argv.log" && grep -Fq 'push origin HEAD:refs/heads/gh-pages' "$STATE/git-argv.log"; then
   ok "prune-auto-latest: normal fast-forward push (no force)"
 else
   fail "prune-auto-latest: push argv unexpected: $(cat "$STATE/git-argv.log")"
 fi
 checkout_remote "$STATE/pruned-tree"
-old_left=$(find "$STATE/pruned-tree" -type f \( -name '*1.0.0*' -o -name '*1.1.0*' -o -name '*1.2.0-beta.1*' \) | wc -l)
+old_left=$(find "$STATE/pruned-tree" -type f \( -name '*1.14.0*' -o -name '*1.14.1*' -o -name '*1.15.0-beta.1*' \) | wc -l)
 if [ "$old_left" = "0" ]; then
   ok "prune-auto-latest: old artifacts and prerelease files removed (zero left)"
 else
-  fail "prune-auto-latest: old files remain: $(find "$STATE/pruned-tree" -type f \( -name '*1.0.0*' -o -name '*1.1.0*' -o -name '*1.2.0-beta.1*' \))"
+  fail "prune-auto-latest: old files remain: $(find "$STATE/pruned-tree" -type f \( -name '*1.14.0*' -o -name '*1.14.1*' -o -name '*1.15.0-beta.1*' \))"
 fi
 if [ -z "$(find "$STATE/pruned-tree" -type d -path '*prerelease*' -print -quit)" ]; then
   ok "prune-auto-latest: old prerelease directories removed"
 else
   fail "prune-auto-latest: prerelease directories remain"
 fi
-if [ -f "$STATE/pruned-tree/apt/pool/main/nervature_1.2.0_amd64.deb" ] && \
-   [ -f "$STATE/pruned-tree/rpm/packages/nervature-1.2.0-1.x86_64.rpm" ] && \
-   [ -f "$STATE/pruned-tree/apk/nervature_1.2.0_x86_64.apk" ] && \
-   [ -f "$STATE/pruned-tree/pacman/nervature-1.2.0-1-x86_64.pkg.tar.zst" ]; then
-  ok "prune-auto-latest: latest 1.2.0 files preserved in all 4 formats"
+PRUNED_TREE="$STATE/pruned-tree"
+if [ -f "$PRUNED_TREE/apt/pool/main/nervature_1.14.2_amd64.deb" ] && \
+   [ -f "$PRUNED_TREE/rpm/packages/nervature-1.14.2-1.x86_64.rpm" ] && \
+   [ -f "$PRUNED_TREE/apk/x86_64/nervature_1.14.2_x86_64.apk" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature-1.14.2-1-x86_64.pkg.tar.zst" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature-1.14.2-1-x86_64.pkg.tar.zst.sig" ]; then
+  ok "prune-auto-latest: latest 1.14.2 files (and pacman .sig) preserved in all 4 formats"
 else
   fail "prune-auto-latest: latest files missing"
 fi
-if grep -Fq "1.2.0" "$STATE/pruned-tree/apt/dists/stable/main/binary-amd64/Packages" && \
-   ! grep -Fq "1.1.0" "$STATE/pruned-tree/apt/dists/stable/main/binary-amd64/Packages" && \
-   ! grep -Fq "1.0.0" "$STATE/pruned-tree/apt/dists/stable/main/binary-amd64/Packages"; then
+if [ ! -e "$PRUNED_TREE/apk/nervature_1.14.2_x86_64.apk" ] && \
+   [ ! -e "$PRUNED_TREE/apk/APKINDEX.tar.gz" ] && \
+   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature_1.14.0_x86_64.apk" ] && \
+   [ ! -e "$PRUNED_TREE/apk/x86_64/nervature_1.14.1_x86_64.apk" ]; then
+  ok "prune-auto-latest: legacy flat APK removed and only kept 1.14.2 remains in apk/x86_64"
+else
+  fail "prune-auto-latest: legacy/old APK files remain"
+fi
+if grep -Fq "1.14.2" "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/Packages" && \
+   ! grep -Fq "1.14.1" "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/Packages" && \
+   ! grep -Fq "1.14.0" "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/Packages"; then
   ok "prune-auto-latest: APT index regenerated with only kept version"
 else
-  fail "prune-auto-latest: APT index unexpected: $(cat "$STATE/pruned-tree/apt/dists/stable/main/binary-amd64/Packages")"
+  fail "prune-auto-latest: APT index unexpected: $(cat "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/Packages")"
 fi
-if grep -Fq "1.2.0" "$STATE/pruned-tree/rpm/repodata/repomd.xml" && \
-   ! grep -Fq "1.1.0" "$STATE/pruned-tree/rpm/repodata/repomd.xml" && \
-   grep -Fq "1.2.0" "$STATE/pruned-tree/apk/APKINDEX.tar.gz" && \
-   grep -Fq "1.2.0" "$STATE/pruned-tree/pacman/nervature.db.tar.gz"; then
+if grep -Fq "1.14.2" "$PRUNED_TREE/rpm/repodata/repomd.xml" && \
+   ! grep -Fq "1.14.1" "$PRUNED_TREE/rpm/repodata/repomd.xml" && \
+   grep -Fq "1.14.2" "$PRUNED_TREE/apk/x86_64/APKINDEX.tar.gz" && \
+   grep -Fq "1.14.2" "$PRUNED_TREE/pacman/nervature.db.tar.gz"; then
   ok "prune-auto-latest: RPM/APK/pacman indices regenerated with only kept version"
 else
   fail "prune-auto-latest: one of rpm/apk/pacman indices lacked kept version"
 fi
-if (cd "$STATE/pruned-tree" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
-  ok "prune-auto-latest: pushed SHA256SUMS verifies"
+if [ -f "$PRUNED_TREE/apt/dists/stable/InRelease" ] && \
+   [ -f "$PRUNED_TREE/apt/dists/stable/Release.gpg" ] && \
+   [ -f "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/InRelease" ] && \
+   [ -f "$PRUNED_TREE/apt/dists/stable/main/binary-amd64/Release.gpg" ] && \
+   [ -f "$PRUNED_TREE/rpm/repodata/repomd.xml.asc" ] && \
+   [ -f "$PRUNED_TREE/apk/x86_64/APKINDEX.tar.gz" ] && \
+   [ "$(head -c 2 "$PRUNED_TREE/apk/x86_64/APKINDEX.tar.gz" | od -An -tx1 | tr -d ' \n')" = "1f8b" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature.db.tar.gz.sig" ] && \
+   [ -f "$PRUNED_TREE/pacman/nervature.files.tar.gz.sig" ] && \
+   [ -L "$PRUNED_TREE/pacman/nervature.db.sig" ] && \
+   [ -L "$PRUNED_TREE/pacman/nervature.files.sig" ]; then
+  ok "prune-auto-latest: APT/RPM/APK/pacman indices re-signed"
 else
-  fail "prune-auto-latest: pushed SHA256SUMS invalid: $(cd "$STATE/pruned-tree" && sha256sum -c SHA256SUMS 2>&1 | head -5)"
+  fail "prune-auto-latest: regenerated indices are not all signed"
 fi
-if [ "$(cat "$STATE/pruned-tree/index.html")" = "stable index page" ]; then
+if [ -f "$PRUNED_TREE/$EXPECTED_GPG_PUB_REL" ] && \
+   [ -f "$PRUNED_TREE/$EXPECTED_APK_PUB_REL" ] && \
+   grep -Fq -- "-----BEGIN PGP PUBLIC KEY BLOCK-----" "$PRUNED_TREE/$EXPECTED_GPG_PUB_REL" && \
+   grep -Fq -- "-----BEGIN PUBLIC KEY-----" "$PRUNED_TREE/$EXPECTED_APK_PUB_REL"; then
+  ok "prune-auto-latest: active public keys published when keys/ was absent"
+else
+  fail "prune-auto-latest: active public keys missing"
+fi
+if (cd "$PRUNED_TREE" && sha256sum -c SHA256SUMS >/dev/null 2>&1) && \
+   grep -Fq "  $EXPECTED_GPG_PUB_REL" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  $EXPECTED_APK_PUB_REL" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  apt/dists/stable/InRelease" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  rpm/repodata/repomd.xml.asc" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  apk/x86_64/APKINDEX.tar.gz" "$PRUNED_TREE/SHA256SUMS" && \
+   grep -Fq "  pacman/nervature.db.tar.gz.sig" "$PRUNED_TREE/SHA256SUMS"; then
+  ok "prune-auto-latest: pushed SHA256SUMS verifies and covers keys/signed indices"
+else
+  fail "prune-auto-latest: pushed SHA256SUMS invalid: $(cd "$PRUNED_TREE" && sha256sum -c SHA256SUMS 2>&1 | head -5)"
+fi
+if [ "$(cat "$PRUNED_TREE/index.html")" = "stable index page" ]; then
   ok "prune-auto-latest: index.html untouched"
 else
   fail "prune-auto-latest: index.html changed"
 fi
+if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
+   grep -Fq "$URL_BASE/$EXPECTED_APK_PUB_REL" "$STATE/curl-urls.log" && \
+   [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
+   [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "4" ] && \
+   [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "4" ] && \
+   grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
+   grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \
+   grep -Fq "$URL_BASE/apk" "$STATE/docker-argv.log" && \
+   grep -Fq "$URL_BASE/pacman" "$STATE/docker-argv.log" && \
+   ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'gpgcheck=0' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'SigLevel = Never' "$STATE/docker-argv.log"; then
+  ok "prune-auto-latest: post-push signed repo smoke installed all 4 formats via URL"
+else
+  fail "prune-auto-latest: post-push signed repo smoke calls unexpected"
+fi
+expect_no_temp_left "prune-auto-latest"
 expect_no_token "prune-auto-latest"
 
-# ---------- 4. explicit keep_previous keeps immediate predecessor ----------
+# ---------- 3b. signing failure before push leaves remote unchanged ----------
 reset_remote
-printf 'KEEP_REF=v1.2.0\n' >"$STATE/refs-prev-ok.txt"
-run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.2.0 \
+printf 'KEEP_REF=v1.14.2\n' >"$STATE/refs-signfail.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-signfail.txt" \
+  FAKE_GPG_FAIL_CLEARSIGN=1
+expect_rc "prune-sign-fail" 1
+expect_empty_stdout "prune-sign-fail"
+expect_no_push "prune-sign-fail"
+[ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "prune-sign-fail: remote unchanged" || fail "prune-sign-fail: remote moved"
+if grep -Fq "clearsign" "$ERR" || grep -Fq "signing" "$ERR"; then
+  ok "prune-sign-fail: stderr names signing failure"
+else
+  fail "prune-sign-fail: stderr missing signing failure"
+fi
+expect_no_temp_left "prune-sign-fail"
+
+# ---------- 3c. smoke post-push failure rolls back with force-with-lease ----------
+reset_remote
+printf 'KEEP_REF=v1.14.2\n' >"$STATE/refs-rollback.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-rollback.txt" \
+  FAKE_DOCKER_FAIL=1
+expect_rc "prune-smoke-rollback" 1
+expect_empty_stdout "prune-smoke-rollback"
+if [ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ]; then
+  ok "prune-smoke-rollback: remote restored to OLD_COMMIT"
+else
+  fail "prune-smoke-rollback: remote not restored"
+fi
+if grep -Fq "rollback verified" "$ERR"; then
+  ok "prune-smoke-rollback: rollback verified via ls-remote"
+else
+  fail "prune-smoke-rollback: rollback not confirmed: $(tail -8 "$ERR")"
+fi
+if grep -Fq -- "--force-with-lease=refs/heads/gh-pages:" "$STATE/git-argv.log"; then
+  ok "prune-smoke-rollback: rollback used force-with-lease"
+else
+  fail "prune-smoke-rollback: force-with-lease missing"
+fi
+if [ "$(grep -c '^repo$' "$STATE/docker-mode.log")" = "1" ]; then
+  ok "prune-smoke-rollback: signed repo smoke ran before rollback"
+else
+  fail "prune-smoke-rollback: docker smoke sequence unexpected"
+fi
+if ! git --git-dir="$BARE" ls-tree -r --name-only refs/heads/gh-pages | grep -Fq "$EXPECTED_GPG_PUB_REL" && \
+   ! git --git-dir="$BARE" ls-tree -r --name-only refs/heads/gh-pages | grep -Fq "apk/x86_64/APKINDEX.tar.gz"; then
+  ok "prune-smoke-rollback: new keys/artifacts removed by rollback"
+else
+  fail "prune-smoke-rollback: new tree left on remote"
+fi
+expect_no_temp_left "prune-smoke-rollback"
+
+# ---------- 3d. corrupted key fetch fails smoke and rolls back before docker ----------
+reset_remote
+run_prune EVENT_HUB_EVENT_ID=evt-prune GITHUB_TOKEN="$TOKEN" \
+  PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-rollback.txt" \
+  FAKE_CURL_CORRUPT_PATH="keys/"
+expect_rc "prune-key-sha-rollback" 1
+expect_empty_stdout "prune-key-sha-rollback"
+if [ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ]; then
+  ok "prune-key-sha-rollback: remote restored to OLD_COMMIT"
+else
+  fail "prune-key-sha-rollback: remote not restored"
+fi
+if grep -Fq "rollback verified" "$ERR" && grep -Fq "SHA256 mismatch" "$ERR"; then
+  ok "prune-key-sha-rollback: stderr names key SHA mismatch and rollback"
+else
+  fail "prune-key-sha-rollback: stderr missing key mismatch/rollback"
+fi
+if [ ! -s "$STATE/docker-argv.log" ]; then
+  ok "prune-key-sha-rollback: docker smoke not reached after key mismatch"
+else
+  fail "prune-key-sha-rollback: docker called despite bad key"
+fi
+expect_no_temp_left "prune-key-sha-rollback"
+
+# ---------- 4. explicit keep_previous keeps immediate predecessor and old keys ----------
+reset_remote
+git clone -q --branch gh-pages "$BARE" "$STATE/keyseed-prune"
+mkdir -p "$STATE/keyseed-prune/keys"
+printf 'legacy old key\n' >"$STATE/keyseed-prune/keys/nervature-legacy.asc"
+git -C "$STATE/keyseed-prune" add -- keys/nervature-legacy.asc
+git -C "$STATE/keyseed-prune" -c user.name="test" -c user.email="test@example.invalid" \
+  -c commit.gpgsign=false commit -q -m "seed legacy key"
+git -C "$STATE/keyseed-prune" push -q origin gh-pages:gh-pages
+printf 'KEEP_REF=v1.14.2\n' >"$STATE/refs-prev-ok.txt"
+run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION=1.14.2 \
   PIPELINE_PACKAGE_KEEP_PREVIOUS=1 GITHUB_TOKEN="$TOKEN" \
   PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-prev-ok.txt"
 expect_rc "prune-keep-previous" 0
 NEW_HEAD=$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)
-expect_json "prune-keep-previous: kept 1.2.0 and 1.1.0" \
-  '.version=="1.2.0" and (.kept_versions | sort) == ["1.1.0","1.2.0"]
-   and (.removed_versions | sort) == ["1.0.0","1.2.0-beta.1"]' 
+expect_json "prune-keep-previous: kept 1.14.2 and 1.14.1" \
+  '.version=="1.14.2" and (.kept_versions | sort) == ["1.14.1","1.14.2"]
+   and (.removed_versions | sort) == ["1.14.0","1.15.0-beta.1"]'
 checkout_remote "$STATE/pruned-prev-tree"
-if [ -f "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.1.0_amd64.deb" ] && \
-   [ -f "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.2.0_amd64.deb" ] && \
-   [ ! -e "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.0.0_amd64.deb" ]; then
-  ok "prune-keep-previous: predecessor artifacts kept, 1.0.0 removed"
+if [ -f "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.14.1_amd64.deb" ] && \
+   [ -f "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.14.2_amd64.deb" ] && \
+   [ ! -e "$STATE/pruned-prev-tree/apt/pool/main/nervature_1.14.0_amd64.deb" ]; then
+  ok "prune-keep-previous: predecessor artifacts kept, 1.14.0 removed"
 else
   fail "prune-keep-previous: artifact retention unexpected"
 fi
-if grep -Fq "1.1.0" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages" && \
-   grep -Fq "1.2.0" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages" && \
-   ! grep -Fq "1.0.0" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages"; then
+if grep -Fq "1.14.1" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages" && \
+   grep -Fq "1.14.2" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages" && \
+   ! grep -Fq "1.14.0" "$STATE/pruned-prev-tree/apt/dists/stable/main/binary-amd64/Packages"; then
   ok "prune-keep-previous: APT index lists both kept versions only"
 else
   fail "prune-keep-previous: APT index unexpected"
+fi
+if [ -f "$STATE/pruned-prev-tree/keys/nervature-legacy.asc" ] && \
+   [ "$(cat "$STATE/pruned-prev-tree/keys/nervature-legacy.asc")" = "legacy old key" ] && \
+   [ -f "$STATE/pruned-prev-tree/$EXPECTED_GPG_PUB_REL" ] && \
+   [ -f "$STATE/pruned-prev-tree/$EXPECTED_APK_PUB_REL" ] && \
+   grep -Fq "  keys/nervature-legacy.asc" "$STATE/pruned-prev-tree/SHA256SUMS"; then
+  ok "prune-keep-previous: existing keys preserved byte-identically, active keys added"
+else
+  fail "prune-keep-previous: existing keys not preserved"
 fi
 if (cd "$STATE/pruned-prev-tree" && sha256sum -c SHA256SUMS >/dev/null 2>&1); then
   ok "prune-keep-previous: SHA256SUMS verifies"
 else
   fail "prune-keep-previous: SHA256SUMS invalid"
 fi
+expect_no_temp_left "prune-keep-previous"
 expect_no_token "prune-keep-previous"
 
 # ---------- 5. nonexistent target version rejected before push ----------
 reset_remote
-printf 'KEEP_REF=v1.2.0\n' >"$STATE/refs-target-ok.txt"
+printf 'KEEP_REF=v1.14.2\n' >"$STATE/refs-target-ok.txt"
 run_prune EVENT_HUB_EVENT_ID=evt-prune PIPELINE_RELEASE_VERSION="9.9.9" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_PACKAGE_REFERENCES_FILE="$STATE/refs-target-ok.txt"
 expect_rc "unknown-keep-version" 1
@@ -449,11 +829,16 @@ expect_empty_stdout "unknown-keep-version"
 expect_no_push "unknown-keep-version"
 [ "$(git --git-dir="$BARE" rev-parse refs/heads/gh-pages)" = "$OLD_HEAD" ] && ok "unknown-keep-version: remote unchanged" || fail "unknown-keep-version: remote moved"
 
-# ---------- 6. temp cleanup ----------
+# ---------- 6. temp cleanup and secret leak check ----------
 if find "$STATE/tmp" -mindepth 1 -maxdepth 1 -name 'pipeline-package-*' | grep -q .; then
   fail "cleanup: leftover temp dirs"
 else
   ok "cleanup: temp dirs removed"
+fi
+if [ ! -s "$STATE/secret-leak.log" ]; then
+  ok "all runs: no secret/base64/private key material in stdout/stderr/argv logs"
+else
+  fail "all runs: secret or private key material leaked into logs"
 fi
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
