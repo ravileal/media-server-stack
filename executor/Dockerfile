@@ -51,13 +51,14 @@ COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 # `docker-compose` installs the v2 plugin at /usr/libexec/docker/cli-plugins.
 # Static ffmpeg/ffprobe come from the ffmpeg multi-stage above (liveplay smoke).
 # Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
-# (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts),
-# cargo for the pinned nervature binary build, plus gzip/tar used by the index
-# manifests.
+# (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts + bsdtar from
+# libarchive-tools), ar (binutils), cargo for the pinned nervature binary build, plus
+# gzip/tar used by the index manifests and gnupg/openssl to sign packages/indices.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash curl jq git ca-certificates \
       docker-cli docker-compose \
       cargo dpkg-dev createrepo-c gzip pacman-package-manager makepkg \
+      libarchive-tools binutils gnupg openssl \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py

@@ -135,6 +135,40 @@ else
   fail "legacy publish env present or release/self-deploy env missing in hub"
 fi
 
+# Package signing secrets: pass-through to the hub process environment only,
+# never to --executor-env (global for every command container).
+OUT_PKG=$(DEPLOY_AUTO=1 \
+  PIPELINE_PACKAGE_GPG_KEY_B64=test-gpg-b64 \
+  PIPELINE_PACKAGE_GPG_PASSPHRASE=test-gpg-pass \
+  PIPELINE_PACKAGE_APK_KEY_B64=test-apk-b64 \
+  PIPELINE_PACKAGE_APK_PASSPHRASE=test-apk-pass \
+  docker compose --env-file "$ROOT/.env.example" \
+  -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.hub.yml" config 2>/dev/null)
+if printf '%s\n' "$OUT_PKG" | python3 -c '
+import sys, yaml
+text = sys.stdin.read()
+d = yaml.safe_load(text)
+env = d["services"]["hub"].get("environment") or {}
+if isinstance(env, list):
+    env = dict(str(x).split("=", 1) for x in env if "=" in str(x))
+want = {
+    "PIPELINE_PACKAGE_GPG_KEY_B64": "test-gpg-b64",
+    "PIPELINE_PACKAGE_GPG_PASSPHRASE": "test-gpg-pass",
+    "PIPELINE_PACKAGE_APK_KEY_B64": "test-apk-b64",
+    "PIPELINE_PACKAGE_APK_PASSPHRASE": "test-apk-pass",
+}
+ok = all(str(env.get(k)) == v for k, v in want.items())
+lines = text.splitlines()
+bad = any(l.strip() == "--executor-env" and i + 1 < len(lines)
+          and lines[i + 1].strip() in want
+          for i, l in enumerate(lines))
+raise SystemExit(0 if ok and not bad else 1)
+'; then
+  ok "package signing secrets reach hub environment only (absent from --executor-env)"
+else
+  fail "package signing secrets missing from hub environment or leaked into --executor-env"
+fi
+
 # OTel opt-in do hub: flags presentes no command renderizado, com sampler default 0.01.
 if printf '%s\n' "$OUT" | grep -Fq -- '--otel-enabled'; then
   ok "--otel-enabled present in hub command"

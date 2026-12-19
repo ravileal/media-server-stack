@@ -209,6 +209,40 @@ run_setup() { # run_setup <case-dir> <args...> — stdout+rc; stdin from <case>/
   printf 'rc=%s\n%s\n' "$rc" "$out"
 }
 
+run_setup_as() { # run_setup_as <case-dir> <extra-env...> -- <args...>
+  local dir="$1"
+  shift
+  local extra=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    extra+=("$1")
+    shift
+  done
+  [ "${1:-}" = "--" ] && shift
+  local root="$dir/stack" out rc=0
+  copy_repo "$root"
+  if out="$(
+    cd "$root"
+    env -u PIPELINE_PACKAGE_GPG_KEY_B64 -u PIPELINE_PACKAGE_GPG_PASSPHRASE \
+      -u PIPELINE_PACKAGE_APK_KEY_B64 -u PIPELINE_PACKAGE_APK_PASSPHRASE \
+      PATH="$dir/bin:$SYSBIN" \
+      SETUP_OS_RELEASE="$dir/os-release" \
+      FLOW_EVENT_LOG="$dir/events.log" \
+      FLOW_SUDO_LOG="$dir/sudo.log" \
+      FLOW_COMPOSE_MARK="$dir/compose-ok" \
+      MEDIA_DIR="$root/animes" \
+      DOWNLOAD_DIR="$root/downloads" \
+      STACK=plex HUB=0 ANIME=0 PTBR_SUBS=0 PLAYER=0 DNS=0 PROXY=0 \
+      VPN=none DEPLOY_REGISTRY_USER= DEPLOY_REGISTRY_TOKEN= \
+      "${extra[@]}" \
+      bash ./setup.sh "$@" 2>&1 <"$dir/stdin"
+  )"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  printf 'rc=%s\n%s\n' "$rc" "$out"
+}
+
 field() { # field <output> <name>
   printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1
 }
@@ -324,6 +358,41 @@ fi
 expect_contains "recheck-missing-docker: recheck names Docker" "$out" "falta Docker"
 expect_contains "recheck-missing-docker: fails closed" "$out" "AUTOYES=1 nao instala"
 expect_absent "recheck-missing-docker: never proceeds to the up" "$out" "event=after-recheck"
+
+# --- package signing secrets: written, masked, and preserved on rerun -----
+D=$(new_case pkg-signing-env)
+out=$(run_setup_as "$D" \
+  PIPELINE_PACKAGE_GPG_KEY_B64=s3cr3t-gpg-b64-a \
+  PIPELINE_PACKAGE_GPG_PASSPHRASE=s3cr3t-gpg-pass-b \
+  PIPELINE_PACKAGE_APK_KEY_B64=s3cr3t-apk-b64-c \
+  PIPELINE_PACKAGE_APK_PASSPHRASE=s3cr3t-apk-pass-d \
+  -- --yes)
+expect_rc "pkg-signing-env: aborts at stubbed up" "$out" 1
+ENV_FILE="$D/stack/.env"
+expect_file "pkg-signing-env: .env written" "$ENV_FILE"
+ENV_PAIRS=(
+  "PIPELINE_PACKAGE_GPG_KEY_B64=s3cr3t-gpg-b64-a"
+  "PIPELINE_PACKAGE_GPG_PASSPHRASE=s3cr3t-gpg-pass-b"
+  "PIPELINE_PACKAGE_APK_KEY_B64=s3cr3t-apk-b64-c"
+  "PIPELINE_PACKAGE_APK_PASSPHRASE=s3cr3t-apk-pass-d"
+)
+for pair in "${ENV_PAIRS[@]}"; do
+  var="${pair%%=*}"
+  val="${pair#*=}"
+  expect_contains "pkg-signing-env: .env stores $var" "$(cat "$ENV_FILE")" "$pair"
+  expect_contains "pkg-signing-env: dump masks $var" "$out" "$var=<oculto>"
+  expect_absent "pkg-signing-env: dump hides $var value" "$out" "$val"
+done
+
+out=$(run_setup_as "$D" -- --yes)
+expect_rc "pkg-signing-env-rerun: aborts at stubbed up" "$out" 1
+for pair in "${ENV_PAIRS[@]}"; do
+  var="${pair%%=*}"
+  val="${pair#*=}"
+  expect_contains "pkg-signing-env-rerun: preserves $var from previous .env" "$(cat "$ENV_FILE")" "$pair"
+  expect_contains "pkg-signing-env-rerun: dump masks $var" "$out" "$var=<oculto>"
+  expect_absent "pkg-signing-env-rerun: dump hides $var value" "$out" "$val"
+done
 
 printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILS"
 [ "$FAILS" = "0" ]

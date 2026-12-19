@@ -515,6 +515,59 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   `up --build`; sem `translator:latest`/registry). `wg-mock`, `liveplay:source` e
   `anideck-api:local` ficam fora do provision de producao (so overlays/opt-in dev).
 
+## Pacotes das distros assinados (GPG/RSA)
+
+A pipeline `nervature-packages-release` gera e publica pacotes e indices **assinados** para APT,
+RPM, APK e pacman no `gh-pages` (layout `apt/`, `rpm/`, `apk/`, `pacman/`, `keys/`, `index.html`,
+`SHA256SUMS`). As chaves publicas versionadas ficam em `keys/`:
+`keys/nervature-<keyid>.asc` (GPG) e `keys/nervature-apk-<16hex>.rsa.pub` (RSA do APK). Este
+diretorio e' **append-only**: rotacao adiciona a chave nova ao lado das antigas e `prune` nunca
+apaga `keys/`.
+
+- **Segredos (somente env do hub/stages, nunca repo/argv/log/artefato):**
+  `PIPELINE_PACKAGE_GPG_KEY_B64` (chave privada GPG em base64 ASCII armor),
+  `PIPELINE_PACKAGE_GPG_PASSPHRASE`, `PIPELINE_PACKAGE_APK_KEY_B64` (PEM RSA PKCS#1 cifrado) e
+  `PIPELINE_PACKAGE_APK_PASSPHRASE`. O `docker-compose.hub.yml` repassa as quatro ao ambiente do
+  hub (nao ao `--executor-env` global); `scripts/events.json` as declara apenas em `build`,
+  `publish` e `prune`. O `setup.sh` preserva/grava no `.env` e o dump mascara como `<oculto>`.
+  A biblioteca unica `pipeline-package-signing.sh` materializa em arquivo 600 / GNUPGHOME 700 e
+  limpa em `trap EXIT`.
+- **Build:** o `nfpm` assina `.deb`/`.rpm`/`.apk` via `NFPM_SIGN_KEY_FILE`/`NFPM_APK_KEY_FILE`
+  (passados so no env do `nfpm`), o build gera `.pkg.tar.zst.sig` do pacman, verifica as
+  assinaturas e faz o smoke local em container limpo com as publicas (`keys_dir` obrigatorio).
+  `packages.json` registra `signature` do artefato pacman.
+- **Publish:** assina os indices APT (`InRelease` clearsign + `Release.gpg` armored, topo e
+  arch), RPM (`repomd.xml.asc`), APK (`APKINDEX.tar.gz` com prefixo RSA/SHA1 `.SIGN.RSA.<key>`)
+  e pacman (`nervature.db.tar.gz.sig`, `nervature.files.tar.gz.sig` + symlinks
+  `.db.sig`/`.files.sig`); publica as chaves ativas em `keys/`; gera `index.html` com comandos
+  assinados (`signed-by=`, `gpgcheck=1`, `repo_gpgcheck=1`, `SigLevel = Required DatabaseOptional`)
+  e `SHA256SUMS` cobrindo todos os arquivos regulares, incluindo chaves e assinaturas. O layout
+  APK e' `apk/x86_64/<arquivo>` no estavel e `apk/prerelease/<versao>/x86_64/<arquivo>` no
+  prerelease; a promocao estavel remove o APK plano legado. O estavel publica em 2 fases (fase 1:
+  artefatos + `.sig` pacman + `keys/` + `SHA256SUMS`; fase 2: indices assinados + `index.html`);
+  prerelease preserva a arvore estavel byte-identica. O smoke pos-push baixa as publicas de
+  `${PIPELINE_PACKAGE_URL_BASE}/keys/...` via `PIPELINE_PACKAGE_CURL`, confere SHA256 e instala os
+  4 formatos pelo repositorio publicado em container limpo (`pkg_smoke_signed_repo`); qualquer
+  falha pos-push faz rollback `--force-with-lease` ao commit anterior.
+- **Prune:** mantem a versao mais recente (ou `PIPELINE_RELEASE_VERSION`), remove artefatos
+  antigos e o `.sig` pacman correspondente, remove o APK plano legado e re-assina os indices
+  regenerados com validacao (`pkg_validate_tree` + `pkg_sign_verify_tree` + `SHA256SUMS`); preserva
+  `keys/` e faz o smoke pos-push baixando as publicas por `PIPELINE_PACKAGE_CURL`/
+  `PIPELINE_PACKAGE_URL_BASE` e verificando `pkg_smoke_signed_repo`, com rollback em falha.
+- **Instalacao dos clientes:** sempre com verificacao ligada — APT `[signed-by=...]`, RPM
+  `gpgcheck=1` + `repo_gpgcheck=1` + `gpgkey=.../keys/nervature-<keyid>.asc`, APK com a publica em
+  `/etc/apk/keys/` e pacman `pacman-key --add`/`--lsign-key` com
+  `SigLevel = Required DatabaseOptional`; o smoke nao relaxa a confianca.
+- **Rotação de chaves:** gere o par novo, atualize `packaging/nfpm.yaml` (literal
+  `apk.signature.key_name`), fingerprints e docs no release do `nervature`, publique a publica
+  nova ao lado da antiga via release estavel em `keys/`, atualize os clientes e so remova a chave
+  antiga quando nenhum artefato/indice assinado por ela existir mais.
+- **Ferramentas e rebuild do executor:** a imagem precisa de `libarchive-tools` (`bsdtar` para o
+  `repo-add`), `binutils` (`ar`), `gnupg` e `openssl` (mesma camada apt; ver `executor/Dockerfile`).
+  Depois de mudar o Dockerfile, faca o rebuild do `hub-executor:local` (pipeline de sync/local
+  build) antes do deploy do hub; nunca reconstrua/retague `hub-executor:trace-95538a3`. A carga
+  dos quatro segredos no `.env` do hub de producao e o deploy real so com ok explicito do operador.
+
 ## Adicionar um script
 
 1. Crie `executor/scripts/<name>.py` (roda com `python3`), `<name>.sh` (roda com `bash`)
@@ -577,9 +630,10 @@ contrato com `git` real em repo bare local (sem rede) e ferramentas de indice fa
 publicar de verdade:
 
 ```sh
-bash executor/tests/pipeline-package-build.test.sh    # 61/61
-bash executor/tests/pipeline-package-publish.test.sh  # 58/58
-bash executor/tests/pipeline-package-prune.test.sh    # 54/54
+bash executor/tests/pipeline-package-signing.test.sh  # 157/157
+bash executor/tests/pipeline-package-build.test.sh    # 116/116
+bash executor/tests/pipeline-package-publish.test.sh  # 133/133
+bash executor/tests/pipeline-package-prune.test.sh    # 98/98
 bash executor/tests/pipeline-hub-manifest-compat.test.sh # 20/20
 bash executor/tests/pipeline-release-runtime.test.sh  # 54/54
 ```

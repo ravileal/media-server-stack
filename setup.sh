@@ -1367,6 +1367,26 @@ fi
 if [ -z "${DEPLOY_REGISTRY_TOKEN:-}" ] && [ -f .env ]; then
   DEPLOY_REGISTRY_TOKEN="$(sed -n 's/^DEPLOY_REGISTRY_TOKEN=//p' .env | head -1)"
 fi
+# Package signing secrets: empty defaults, preserved from previous .env, exported
+# for compose interpolation and masked in the generated .env dump below.
+PIPELINE_PACKAGE_GPG_KEY_B64="${PIPELINE_PACKAGE_GPG_KEY_B64:-}"
+PIPELINE_PACKAGE_GPG_PASSPHRASE="${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}"
+PIPELINE_PACKAGE_APK_KEY_B64="${PIPELINE_PACKAGE_APK_KEY_B64:-}"
+PIPELINE_PACKAGE_APK_PASSPHRASE="${PIPELINE_PACKAGE_APK_PASSPHRASE:-}"
+if [ -z "${PIPELINE_PACKAGE_GPG_KEY_B64:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_GPG_KEY_B64="$(sed -n 's/^PIPELINE_PACKAGE_GPG_KEY_B64=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_GPG_PASSPHRASE="$(sed -n 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_APK_KEY_B64:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_APK_KEY_B64="$(sed -n 's/^PIPELINE_PACKAGE_APK_KEY_B64=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_APK_PASSPHRASE:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_APK_PASSPHRASE="$(sed -n 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=//p' .env | head -1)"
+fi
+export PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+  PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE
 # O guard olha a IMAGEM, nao o registry: um DEPLOY_REGISTRY exportado/antigo nao pode mascarar
 # uma tag local, senao a captura passaria e falharia so' na hora de resolver o digest.
 case "$PIPELINE_IMAGE" in
@@ -1722,6 +1742,11 @@ DEPLOY_KEEP_PREVIOUS_IMAGES=$DEPLOY_KEEP_PREVIOUS_IMAGES
 DEPLOY_USE_ARTIFACT=$DEPLOY_USE_ARTIFACT
 REPO_URL=$REPO_URL
 GITHUB_TOKEN=$GITHUB_TOKEN
+# assinatura dos pacotes/indices (segredos do hub; o dump abaixo mascara os valores)
+PIPELINE_PACKAGE_GPG_KEY_B64=$PIPELINE_PACKAGE_GPG_KEY_B64
+PIPELINE_PACKAGE_GPG_PASSPHRASE=$PIPELINE_PACKAGE_GPG_PASSPHRASE
+PIPELINE_PACKAGE_APK_KEY_B64=$PIPELINE_PACKAGE_APK_KEY_B64
+PIPELINE_PACKAGE_APK_PASSPHRASE=$PIPELINE_PACKAGE_APK_PASSPHRASE
 DEPLOY_FILES=$DEPLOY_FILES
 # pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
 # usa no login. Imagem e registry sao re-derivados a cada run (PIPELINE_IMAGE = ANIME_IMAGE quando
@@ -1760,7 +1785,7 @@ EOF
 mv .env.tmp .env
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_KEY_B64=.*/PIPELINE_PACKAGE_GPG_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=.*/PIPELINE_PACKAGE_GPG_PASSPHRASE=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_KEY_B64=.*/PIPELINE_PACKAGE_APK_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=.*/PIPELINE_PACKAGE_APK_PASSPHRASE=<oculto>/' .env | sed 's/^/  /'
 
 # Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
 # --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o

@@ -38,6 +38,19 @@ has "pacman-package-manager"
 has "makepkg"
 has "cargo"
 has "gzip"
+has "libarchive-tools"
+has "binutils"
+has "gnupg"
+has "openssl"
+RUN_APT_BLOCK=$(awk '/^RUN apt-get update/{f=1} f{print} f && !/\\$/{exit}' "$DOCKERFILE")
+if printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "libarchive-tools" && \
+   printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "binutils" && \
+   printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "gnupg" && \
+   printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "openssl"; then
+  ok "package signing tools are in the same apt layer"
+else
+  fail "package signing tools are not in the same apt layer"
+fi
 has "FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg"
 has "COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg"
 has "COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe"

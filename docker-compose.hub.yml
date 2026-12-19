@@ -228,6 +228,12 @@ services:
       - SOURCE_CHECKOUT=${SOURCE_CHECKOUT:-}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
       - GHCR_TOKEN=${GHCR_TOKEN:-}
+      # package signing secrets: stay in the hub environment and reach only the
+      # build/publish/prune stage environments declared in scripts/events.json.
+      - PIPELINE_PACKAGE_GPG_KEY_B64=${PIPELINE_PACKAGE_GPG_KEY_B64:-}
+      - PIPELINE_PACKAGE_GPG_PASSPHRASE=${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}
+      - PIPELINE_PACKAGE_APK_KEY_B64=${PIPELINE_PACKAGE_APK_KEY_B64:-}
+      - PIPELINE_PACKAGE_APK_PASSPHRASE=${PIPELINE_PACKAGE_APK_PASSPHRASE:-}
       - BUILD_CONTEXT=${BUILD_CONTEXT:-}
       - BUILD_DOCKERFILE=${BUILD_DOCKERFILE:-}
       - BUILD_TAG=${BUILD_TAG:-}

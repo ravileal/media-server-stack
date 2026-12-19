@@ -878,6 +878,35 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   `/health` responde 200 mesmo com o hub fora (`{"status":"ok","db":"ok","hub":"down"}`), então o
   check atesta "a api atende"; quem reporta o hub é o próprio JSON.
 
+### Pacotes das distros assinados (`gh-pages`)
+
+A pipeline `nervature-packages-release` (`scripts/events.json`: checkout → gates → build →
+publish → prune) publica pacotes e índices assinados para APT, RPM, APK e pacman. Os segredos
+viajam só por ambiente do hub/stages, nunca no repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
+`PIPELINE_PACKAGE_GPG_PASSPHRASE`, `PIPELINE_PACKAGE_APK_KEY_B64` e
+`PIPELINE_PACKAGE_APK_PASSPHRASE`; o `docker-compose.hub.yml` repassa as quatro ao ambiente do hub
+(sem `--executor-env`), o `setup.sh` preserva/grava no `.env` e mascara `<oculto>` no dump, e só
+`build`/`publish`/`prune` de `nervature-packages-release` as declaram.
+
+- As chaves públicas versionadas ficam em `keys/` (`keys/nervature-<keyid>.asc` e
+  `keys/nervature-apk-<16hex>.rsa.pub`, append-only); o `gh-pages` tem `apt/`, `rpm/`, `apk/` e
+  `pacman/` assinados (`InRelease`/`Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` RSA/SHA1,
+  `nervature.db.tar.gz.sig`/`.files.tar.gz.sig`) e `SHA256SUMS` cobrindo chaves e assinaturas. O
+  layout APK é `apk/x86_64/` no estável e `apk/prerelease/<versão>/x86_64/` no prerelease; o APK
+  plano legado é removido na promoção estável.
+- Instalação sempre assinada: APT com `signed-by=`, RPM com `gpgcheck=1`/`repo_gpgcheck=1`, APK
+  com a pública em `/etc/apk/keys/` e pacman com `pacman-key --lsign-key` e
+  `SigLevel = Required DatabaseOptional`; o smoke nunca relaxa a verificação de assinatura. O
+  publish e o prune fazem smoke pós-push instalando os quatro formatos pela URL do repositório em
+  container limpo e fazem rollback `--force-with-lease` ao commit anterior em qualquer falha.
+- **Rotação de chaves:** gere o par novo, publique a pública nova ao lado da antiga em `keys/`,
+  atualize `nfpm.yaml` (nome literal da chave APK)/fingerprints/clientes e só remova a antiga
+  quando não houver mais artefato/índice assinado por ela.
+- O executor precisa de `libarchive-tools` (`bsdtar`), `binutils` (`ar`), `gnupg` e `openssl` além
+  do `nfpm`/índices; após mudar `executor/Dockerfile`, faça o rebuild do `hub-executor:local` antes
+  do deploy (nunca reconstrua/retague `hub-executor:trace-95538a3`). A carga das chaves no `.env`
+  do hub de produção e o deploy real só com ok explícito do operador.
+
 ### Como ligar/desligar (opt-in idempotente)
 
     ANIME=1 HUB=1 ./setup.sh    # liga: override + service + tópicos/subscriber no events.json + slot no settings.json

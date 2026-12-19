@@ -193,6 +193,23 @@ check("nervature-packages-release uses checkout+gates before package scripts",
       [s.get("command") for s in pkgs.get("stages") or []] == [
           "pipeline-source-github", "pipeline-cargo-gates",
           "pipeline-package-build", "pipeline-package-publish", "pipeline-package-prune"])
+PKG_SIGN_ENVS = (
+    "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_GPG_PASSPHRASE",
+    "PIPELINE_PACKAGE_APK_KEY_B64", "PIPELINE_PACKAGE_APK_PASSPHRASE",
+)
+_pkg_by_name = {s.get("name"): s for s in pkgs.get("stages") or []}
+for _stage_name in ("build", "publish", "prune"):
+    _env = _pkg_by_name.get(_stage_name, {}).get("env") or []
+    check(f"nervature-packages-release {_stage_name} stage declares all signing secret envs",
+          all(v in _env for v in PKG_SIGN_ENVS),
+          f"env={_env!r}")
+for _stage_name in ("checkout", "gates"):
+    _env = _pkg_by_name.get(_stage_name, {}).get("env") or []
+    check(f"nervature-packages-release {_stage_name} stage does not declare signing secrets",
+          not any(v in _env for v in PKG_SIGN_ENVS),
+          f"env={_env!r}")
+check("provision.yaml and nerv.json do not declare package signing secret envs",
+      all(v not in prov_text and v not in read("nerv.json") for v in PKG_SIGN_ENVS))
 for slug in ("anideck-release", "liveplay-release"):
     rel = pipes.get(slug, {})
     by_name = {s.get("name"): s for s in rel.get("stages") or []}
@@ -242,11 +259,16 @@ for needle in (
     "PIPELINE_RELEASE_REF", "hub-deploy", "HUB_DEPLOY_PHASE", "HUB_DEPLOY_INSTANCE",
     "ffmpeg-tools:local", "hub-executor:local", "hub-executor:trace-95538a3",
     "translator:local",
+    "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_GPG_PASSPHRASE",
+    "PIPELINE_PACKAGE_APK_KEY_B64", "PIPELINE_PACKAGE_APK_PASSPHRASE",
+    "keys/", "apk/x86_64/", "signed-by=", "Rotação", "rebuild",
 ):
     check(f"executor/README.md documents {needle}", needle in exec_doc)
 readme = read("README.md")
 for needle in ("Pins de produção", "digest", "hub-deploy.sh", "translator:local",
-               "ffmpeg-tools:local", "hub-executor:local"):
+               "ffmpeg-tools:local", "hub-executor:local",
+               "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_APK_KEY_B64",
+               "keys/", "apk/x86_64/", "assinad", "Rotação", "rebuild"):
     check(f"README.md documents {needle}", needle in readme)
 
 # ---------- integracao F1.6 / smoke / sync / prune (spec 44) ----------
