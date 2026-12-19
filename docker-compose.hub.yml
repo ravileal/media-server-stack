@@ -339,6 +339,9 @@ services:
       # nome do ambiente (derivado do projeto compose) usado pelo template mDNS do hub
       # ({env} em {service}.{env}.{hostname}.local)
       - NERVATURE_ENV=${COMPOSE_PROJECT_NAME:-}
+      # Tokens de servico da API de logs (JSON {"servico":"token"}), lidos no boot do hub.
+      # O valor vive no .env do stack, nunca no repo; vazio mantem a API de logs sem tokens de servico.
+      - NERVATURE_LOG_TOKENS=${NERVATURE_LOG_TOKENS:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
       # cache do clone do bootstrap: RW e com identidade host==container (a mesma

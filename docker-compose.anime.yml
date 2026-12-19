@@ -116,6 +116,9 @@ services:
       # declara `secret` no events.json, e o subscriber do anime aqui nao declara (mesmo contrato do
       # webhook do translator) — preencher isto sem por o secret no events.json so' gera 401.
       HUB_SUBSCRIBER_SECRET: ${HUB_SUBSCRIBER_SECRET:-}
+      # Token escopado (service=anideck) do proxy de logs do hub; vazio desliga /api/v1/logs*
+      # (503 logs_unavailable). O valor vive no .env do stack, nunca no repo.
+      HUB_LOGS_TOKEN: ${HUB_LOGS_TOKEN:-}
       # Vigia de torrent (T28.3): a api sonda a saude de peers de cada download em andamento pelo
       # `POST /run` sincrono do hub e troca o torrent que ninguem semeia. A CADENCIA nao esta aqui
       # (T28.5): quem tem o relogio e' a atividade `torrent-watchdog-tick` do hub (scripts/events.json)
