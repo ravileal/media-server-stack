@@ -2,8 +2,10 @@
 # Static contract of executor/Dockerfile:
 #   - distro package tooling available: nfpm, dpkg-scanpackages (dpkg-dev),
 #     createrepo_c, apk (apk-tools-static), repo-add (pacman-package-manager),
-#     modern Rust toolchain copied from rust:1-slim + gzip/tar helpers; static
-#     ffmpeg/ffprobe for the liveplay smoke;
+#     modern Rust toolchain copied from rust:1-slim with the static musl
+#     target/linker (x86_64-unknown-linux-musl + musl-tools/musl-dev) so
+#     binaries run on Alpine musl as well as glibc distros + gzip/tar helpers;
+#     static ffmpeg/ffprobe for the liveplay smoke;
 #   - base executor contract preserved: python3.12-slim, node binary,
 #     docker-cli + compose, runner.py entrypoint, /scripts mount point;
 #   - no pinned executor tag literal is built/targeted.
@@ -57,9 +59,27 @@ else
   ok "Dockerfile does not install the old apt cargo"
 fi
 has "FROM rust:1-slim AS rust"
+RUST_STAGE_BLOCK=$(awk '/^FROM rust:1-slim AS rust/{f=1;next} f && /^FROM /{exit} f{print}' "$DOCKERFILE")
+if printf '%s\n' "$RUST_STAGE_BLOCK" | grep -Fq "rustup target add x86_64-unknown-linux-musl"; then
+  ok "rust stage adds x86_64-unknown-linux-musl target"
+else
+  fail "rust stage missing rustup target add x86_64-unknown-linux-musl"
+fi
+if printf '%s\n' "$RUST_STAGE_BLOCK" | grep -Fq "x86_64-unknown-linux-musl"; then
+  ok "rust stage configures static musl target"
+else
+  fail "rust stage lacks static musl target config"
+fi
 has "COPY --from=rust /usr/local/cargo /usr/local/cargo"
 has "COPY --from=rust /usr/local/rustup /usr/local/rustup"
 has 'ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH'
+if printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "musl-tools" && \
+   printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "musl-dev" && \
+   printf '%s\n' "$RUN_APT_BLOCK" | grep -Fq "gcc"; then
+  ok "musl-tools/musl-dev/gcc are in the executor apt layer for static musl builds"
+else
+  fail "executor apt layer lacks musl-tools/musl-dev/gcc"
+fi
 has "FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg"
 has "COPY --from=ffmpeg /ffmpeg /usr/local/bin/ffmpeg"
 has "COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe"

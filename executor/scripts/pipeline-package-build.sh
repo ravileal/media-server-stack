@@ -4,10 +4,11 @@
 #
 # Checks out a pinned release of nervature into a temporary directory, applies
 # the release version to the temporary Cargo.toml/Cargo.lock (the source tree is
-# never modified), builds the three release binaries with `cargo build --release
-# --locked`, produces the tarball + SHA256SUMS-linux-x86_64.txt, generates the
-# four distro packages through nfpm (VERSION=<version>) and runs a local install
-# smoke for each format in a clean container.
+# never modified), builds the three static musl release binaries with `cargo
+# build --release --locked --target x86_64-unknown-linux-musl` and copies them
+# into target/release/ for the tarball and the four distro packages through nfpm
+# (VERSION=<version>), then runs a local install smoke for each format in a
+# clean container (including Alpine musl).
 #
 # Env (never hardcoded):
 #   EVENT_HUB_EVENT_ID / EVENT_HUB_RUN_ID  (required) run id
@@ -227,16 +228,25 @@ if ! grep -Fq "version = \"$VERSION\"" "$CHECKOUT/Cargo.toml"; then
 fi
 
 progress 4 6 "buildando binarios"
-if ! (cd "$CHECKOUT" && "$CARGO_BIN" build --release --locked) >&2; then
-  log "cargo build --release --locked failed"
+if ! (cd "$CHECKOUT" && "$CARGO_BIN" build --release --locked --target x86_64-unknown-linux-musl) >&2; then
+  log "cargo build --release --locked --target x86_64-unknown-linux-musl failed"
   exit 1
 fi
+MUSL_TARGET_DIR="$CHECKOUT/target/x86_64-unknown-linux-musl/release"
 for binname in nervature nrv nerv_mcp; do
-  if [ ! -f "$CHECKOUT/target/release/$binname" ]; then
-    log "missing built binary target/release/$binname"
+  if [ ! -f "$MUSL_TARGET_DIR/$binname" ]; then
+    log "missing built binary target/x86_64-unknown-linux-musl/release/$binname"
     exit 1
   fi
 done
+mkdir -p "$CHECKOUT/target/release" || {
+  log "could not create target/release dir for static binaries"
+  exit 1
+}
+cp "$MUSL_TARGET_DIR/nervature" "$MUSL_TARGET_DIR/nrv" "$MUSL_TARGET_DIR/nerv_mcp" "$CHECKOUT/target/release/" || {
+  log "failed to copy static musl binaries to target/release"
+  exit 1
+}
 
 progress 5 6 "gerando tarball e pacotes"
 STAGE_DIR="$WORK_OUT/nerv-linux-x86_64"

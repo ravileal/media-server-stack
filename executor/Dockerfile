@@ -25,6 +25,8 @@
 # Alpine) and repo-add (pacman-package-manager) generate the APT/RPM/APK/pacman
 # indexes. The modern Rust toolchain comes from rust:1-slim (same Debian 13 base)
 # so cargo/rustc satisfy current Cargo.lock MSRV instead of Debian's old apt cargo.
+# The static musl target is fetched in the rust stage and linked in the final
+# image with musl-tools/musl-gcc so release binaries also run on Alpine musl.
 # The pinned executor tag used by the gated capture is never built/retagged by this image.
 FROM alpine:3.20 AS apk-tools
 RUN apk add --no-cache apk-tools-static
@@ -38,6 +40,7 @@ FROM goreleaser/nfpm:v2.43.0 AS nfpm
 FROM mwader/static-ffmpeg:7.0.2 AS ffmpeg
 
 FROM rust:1-slim AS rust
+RUN rustup target add x86_64-unknown-linux-musl
 
 FROM python:3.12-slim
 
@@ -49,6 +52,7 @@ COPY --from=ffmpeg /ffprobe /usr/local/bin/ffprobe
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=rust /usr/local/rustup /usr/local/rustup
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+ENV CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
 
 # docker CLI + compose plugin: the `deploy` command drives the host daemon through the
 # socket the hub mounts for subscribers that declare `docker: true`. They have to be in the
@@ -58,13 +62,14 @@ ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/ca
 # Static ffmpeg/ffprobe come from the ffmpeg multi-stage above (liveplay smoke).
 # Package repo tools are in the same layer: dpkg-scanpackages (dpkg-dev), createrepo_c
 # (createrepo-c), repo-add (pacman-package-manager + makepkg helper scripts + bsdtar from
-# libarchive-tools), ar (binutils), gcc/libc6-dev as linker for the copied Rust toolchain,
+# libarchive-tools), ar (binutils), gcc/libc6-dev + musl-tools/musl-dev as linkers for the
+# copied Rust toolchain and static musl C deps (sqlite/ring),
 # plus gzip/tar used by the index manifests and gnupg/openssl to sign packages/indices.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash curl jq git ca-certificates \
       docker-cli docker-compose \
       dpkg-dev createrepo-c gzip pacman-package-manager makepkg \
-      libarchive-tools binutils gnupg openssl gcc libc6-dev \
+      libarchive-tools binutils gnupg openssl gcc libc6-dev musl-tools musl-dev \
  && rm -rf /var/lib/apt/lists/*
 
 COPY runner.py /runner.py

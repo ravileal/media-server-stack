@@ -881,8 +881,11 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 ### Pacotes das distros assinados (`gh-pages`)
 
 A pipeline `nervature-packages-release` (`scripts/events.json`: checkout → gates → build →
-publish → prune) publica pacotes e índices assinados para APT, RPM, APK e pacman. Os segredos
-viajam só por ambiente do hub/stages, nunca no repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
+publish → prune) publica pacotes e índices assinados para APT, RPM, APK e pacman. O build
+compila os binários estáticos musl (`x86_64-unknown-linux-musl`) e usa os mesmos 3 no tarball e
+nos 4 pacotes (rodam em Alpine musl e em Debian/Fedora/Arch; glibc dinâmico falhou no smoke
+`alpine:3.20` do 1.15.0). Os segredos viajam só por ambiente do hub/stages, nunca no
+repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
 `PIPELINE_PACKAGE_GPG_PASSPHRASE`, `PIPELINE_PACKAGE_APK_KEY_B64` e
 `PIPELINE_PACKAGE_APK_PASSPHRASE`; o `docker-compose.hub.yml` repassa as quatro ao ambiente do hub
 (sem `--executor-env`), o `setup.sh` preserva/grava no `.env` e mascara `<oculto>` no dump, e só

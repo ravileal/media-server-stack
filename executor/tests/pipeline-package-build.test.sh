@@ -143,11 +143,14 @@ if [ -e "$state/fail-cargo" ]; then
   printf 'fake cargo: build failed\n' >&2
   exit 1
 fi
-mkdir -p target/release
+mkdir -p target/x86_64-unknown-linux-musl/release
 for bin in nervature nrv nerv_mcp; do
-  printf '#!/bin/sh\necho %s fake\n' "$bin" >"target/release/$bin"
-  chmod +x "target/release/$bin"
+  printf '#!/bin/sh\necho %s musl-fake\n' "$bin" >"target/x86_64-unknown-linux-musl/release/$bin"
+  chmod +x "target/x86_64-unknown-linux-musl/release/$bin"
 done
+if [ -e "$state/fail-cargo-missing-nrv" ]; then
+  rm -f target/x86_64-unknown-linux-musl/release/nrv
+fi
 EOF
 
 cat >"$STATE/bin/nfpm" <<'EOF'
@@ -179,6 +182,13 @@ if [ -e "$state/fail-nfpm-$format" ] || [ -e "$state/fail-nfpm" ]; then
   printf 'fake nfpm: failed for %s\n' "$format" >&2
   exit 1
 fi
+for bin in nervature nrv nerv_mcp; do
+  if [ -f "target/release/$bin" ]; then
+    printf '%s=%s\n' "$bin" "$(sed -n '2p' "target/release/$bin")" >>"$state/nfpm-binary.log"
+  else
+    printf '%s=missing\n' "$bin" >>"$state/nfpm-binary.log"
+  fi
+done
 case "$format" in
   deb) name="nervature_${VERSION}_amd64.deb" ;;
   rpm) name="nervature-${VERSION}-1.x86_64.rpm" ;;
@@ -296,6 +306,7 @@ run_build() { # run_build <VAR=value>... (special: fail-* markers)
   : >"$STATE/git-argv.log"; : >"$STATE/git-env.log"
   : >"$STATE/cargo-argv.log"; : >"$STATE/cargo-cwd.log"
   : >"$STATE/nfpm-argv.log"; : >"$STATE/nfpm-env.log"
+  : >"$STATE/nfpm-binary.log"
   : >"$STATE/docker-argv.log"; : >"$STATE/docker-mode.log"
   : >"$STATE/docker-keys.log"; : >"$STATE/docker-stdin.log"
   : >"$STATE/docker-members.log"
@@ -556,10 +567,17 @@ if [ -f "$OUTDIR/packages.json" ] && jq -e '.kind=="packages" and .version=="1.1
 else
   fail "stable-success: packages.json missing/invalid"
 fi
-if grep -Fq -- "--release --locked" "$STATE/cargo-argv.log"; then
-  ok "stable-success: cargo invoked with --release --locked"
+if grep -Fq -- "argv build --release --locked --target x86_64-unknown-linux-musl" "$STATE/cargo-argv.log"; then
+  ok "stable-success: cargo invoked with --release --locked --target x86_64-unknown-linux-musl"
 else
   fail "stable-success: cargo argv $(cat "$STATE/cargo-argv.log")"
+fi
+if tar -xOf "$OUTDIR/nerv-linux-x86_64.tar.gz" nervature | grep -Fq 'echo nervature musl-fake' && \
+   tar -xOf "$OUTDIR/nerv-linux-x86_64.tar.gz" nrv | grep -Fq 'echo nrv musl-fake' && \
+   tar -xOf "$OUTDIR/nerv-linux-x86_64.tar.gz" nerv_mcp | grep -Fq 'echo nerv_mcp musl-fake'; then
+  ok "stable-success: tarball carries binaries copied from target/x86_64-unknown-linux-musl/release"
+else
+  fail "stable-success: tarball binaries are not the static musl target output"
 fi
 if grep -Fq 'version = "1.14.0"' "$STATE/cargo-toml-seen" && \
    grep -Fq 'version = "1.14.0"' "$STATE/cargo-lock-seen"; then
@@ -579,6 +597,14 @@ if [ "$(grep -c '^argv' "$STATE/nfpm-argv.log")" = "4" ] && \
   ok "stable-success: four nfpm invocations with VERSION=1.14.0"
 else
   fail "stable-success: nfpm logs unexpected: $(cat "$STATE/nfpm-argv.log")"
+fi
+if [ "$(grep -c '^nervature=echo nervature musl-fake$' "$STATE/nfpm-binary.log")" = "4" ] && \
+   [ "$(grep -c '^nrv=echo nrv musl-fake$' "$STATE/nfpm-binary.log")" = "4" ] && \
+   [ "$(grep -c '^nerv_mcp=echo nerv_mcp musl-fake$' "$STATE/nfpm-binary.log")" = "4" ] && \
+   ! grep -Fq '=missing' "$STATE/nfpm-binary.log"; then
+  ok "stable-success: nfpm packaged all three binaries copied from the musl target dir"
+else
+  fail "stable-success: nfpm binary inputs unexpected: $(cat "$STATE/nfpm-binary.log")"
 fi
 if [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "4" ] && \
    grep -Fq "debian:trixie-slim" "$STATE/docker-argv.log" && \
@@ -669,6 +695,27 @@ expect_empty_stdout "cargo-fail"
 if [ ! -e "$OUTDIR_FAIL/packages.json" ]; then ok "cargo-fail: no manifest written"; else fail "cargo-fail: manifest written"; fi
 expect_no_call "cargo-fail" nfpm-argv.log
 expect_no_call "cargo-fail" docker-argv.log
+
+# ---------- 7b. missing musl binary fails before nfpm/smoke/JSON ----------
+OUTDIR_MUSL_MISSING="$STATE/packages-musl-missing"
+run_build EVENT_HUB_EVENT_ID=evt-musl-missing PIPELINE_RELEASE_VERSION=1.14.0 \
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_MUSL_MISSING" \
+  "${SIGN_ENVS[@]}" fail-cargo-missing-nrv
+expect_rc "musl-missing-nrv" 1
+expect_empty_stdout "musl-missing-nrv"
+if grep -Fq "target/x86_64-unknown-linux-musl/release/nrv" "$ERR"; then
+  ok "musl-missing-nrv: stderr names missing musl target binary"
+else
+  fail "musl-missing-nrv: stderr lacks musl target binary name: $ERR"
+fi
+if [ ! -e "$OUTDIR_MUSL_MISSING/packages.json" ]; then
+  ok "musl-missing-nrv: no manifest written"
+else
+  fail "musl-missing-nrv: manifest written"
+fi
+expect_no_call "musl-missing-nrv" nfpm-argv.log
+expect_no_call "musl-missing-nrv" docker-argv.log
+expect_no_temp_left "musl-missing-nrv"
 
 # ---------- 8. nfpm failure ----------
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \
