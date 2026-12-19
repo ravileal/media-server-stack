@@ -694,6 +694,9 @@ if grep -Fq "$URL_BASE/$EXPECTED_GPG_PUB_REL" "$STATE/curl-urls.log" && \
    [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log")" = "4" ] && \
    grep -Eq '^keys/nervature-[^/]+\.asc$' "$STATE/docker-members.log" && \
    grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$' "$STATE/docker-members.log" && \
+   grep -Fq 'pacman-key --init' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/apk" "$STATE/docker-argv.log" && \

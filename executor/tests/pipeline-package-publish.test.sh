@@ -771,6 +771,8 @@ if grep -Fq 'signed-by=' "$STATE/docker-argv.log" && \
    grep -Fq 'gpgcheck=1' "$STATE/docker-argv.log" && \
    grep -Fq 'repo_gpgcheck=1' "$STATE/docker-argv.log" && \
    grep -Fq 'SigLevel = Required DatabaseOptional' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log" && \
    grep -Fq "$(basename -- "$EXPECTED_APK_PUB_REL")" "$STATE/docker-argv.log" && \
    ! grep -Fq -- '--allow-untrusted' "$STATE/docker-argv.log" && \
    ! grep -Fq 'trusted=yes' "$STATE/docker-argv.log" && \
@@ -953,6 +955,16 @@ if [ "$(grep -c '^argv' "$STATE/docker-argv.log")" = "8" ] && \
   ok "stable-publish: 4 signed artifact smokes then 4 signed repo smokes with public keys"
 else
   fail "stable-publish: stable smoke docker calls unexpected"
+fi
+if grep -Fq 'gpg --homedir "$verify_home" --batch --verify "/pkg/$1.sig" "/pkg/$1"' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman-key --init' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman-key --add "/keys/$3"' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
+   grep -Fq 'pacman -U --noconfirm "/pkg/$1"' "$STATE/docker-argv.log" && \
+   ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log"; then
+  ok "stable-publish: local artifact pacman smoke verifies .sig in temp homedir and lsigns key in pacman keyring"
+else
+  fail "stable-publish: local artifact pacman smoke script misses temp-homedir verify/lsign or exports GNUPGHOME"
 fi
 if grep -Fq "$URL_BASE/apt" "$STATE/docker-argv.log" && \
    grep -Fq "$URL_BASE/rpm" "$STATE/docker-argv.log" && \

@@ -649,6 +649,26 @@ pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <ver
     pkg_log "smoke keys_dir lacks nervature GPG/APK public keys"
     return 1
   fi
+  local gpg_name=""
+  if [ "$format" = "pacman" ]; then
+    local candidate
+    if [ -n "${PKG_SIGN_GPG_PUBLIC_REL:-}" ]; then
+      candidate="${PKG_SIGN_GPG_PUBLIC_REL##*/}"
+      if [ -z "$candidate" ] || [ ! -f "$keys_dir/$candidate" ]; then
+        pkg_log "smoke active GPG public key missing in keys_dir"
+        return 1
+      fi
+      gpg_name="$candidate"
+    else
+      local gpg_key
+      gpg_key=$(compgen -G "$keys_dir/nervature-*.asc" | LC_ALL=C sort | sed -n '1p') || true
+      if [ -z "$gpg_key" ]; then
+        pkg_log "smoke keys_dir lacks nervature GPG public key"
+        return 1
+      fi
+      gpg_name=$(basename -- "$gpg_key")
+    fi
+  fi
   case "$format" in
     deb)
       image="${PIPELINE_PACKAGE_SMOKE_DEB_IMAGE:-debian:trixie-slim}"
@@ -664,7 +684,7 @@ pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <ver
       ;;
     pacman)
       image="${PIPELINE_PACKAGE_SMOKE_PACMAN_IMAGE:-archlinux}"
-      script='set -eu; export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"; for k in /keys/nervature-*.asc; do gpg --batch --quiet --import "$k"; done; gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      script='set -eu; verify_home=/tmp/gnupg-verify; mkdir -p "$verify_home"; chmod 700 "$verify_home"; gpg --homedir "$verify_home" --batch --quiet --import "/keys/$3"; gpg --homedir "$verify_home" --batch --verify "/pkg/$1.sig" "/pkg/$1"; pacman-key --init >/dev/null 2>&1 || true; pacman-key --add "/keys/$3" >/dev/null 2>&1; fpr=$(gpg --homedir "$verify_home" --batch --show-keys --with-colons "/keys/$3" | awk -F: '\''$1=="fpr"{print $10; exit}'\''); test -n "$fpr"; pacman-key --lsign-key "$fpr" >/dev/null 2>&1; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
       ;;
     *)
       pkg_log "unsupported smoke format: $format"
@@ -698,7 +718,7 @@ pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <ver
   fi
   run_script="set -eu; tar -xf - -C /; ${script#set -eu; }"
   if ! "$DOCKER_BIN" run --rm -i "$image" sh -c "$run_script" \
-       sh "$file" "$version" <"$stage/bundle.tar" >&2; then
+       sh "$file" "$version" "$gpg_name" <"$stage/bundle.tar" >&2; then
     rm -rf "$stage"
     pkg_log "smoke failed for format $format ($file)"
     return 1

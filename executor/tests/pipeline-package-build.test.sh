@@ -417,7 +417,13 @@ expect_signed_smoke_logs() { # expect_signed_smoke_logs <desc>
      grep -Eq '^keys/nervature-apk-[^/]+\.rsa\.pub$' "$STATE/docker-members.log" && \
      grep -Fq 'rpm --checksig' "$STATE/docker-argv.log" && \
      grep -Fq 'apk verify --keys-dir /keys' "$STATE/docker-argv.log" && \
-     grep -Fq 'gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"' "$STATE/docker-argv.log"; then
+     grep -Fq 'gpg --homedir "$verify_home" --batch --verify "/pkg/$1.sig" "/pkg/$1"' "$STATE/docker-argv.log" && \
+     grep -Fq 'pacman-key --init' "$STATE/docker-argv.log" && \
+     grep -Fq 'pacman-key --add "/keys/$3"' "$STATE/docker-argv.log" && \
+     grep -Fq 'pacman-key --lsign-key "$fpr"' "$STATE/docker-argv.log" && \
+     grep -Fq 'pacman -Sy --noconfirm' "$STATE/docker-argv.log" && \
+     grep -Fq 'pacman -U --noconfirm "/pkg/$1"' "$STATE/docker-argv.log" && \
+     ! grep -Fq 'GNUPGHOME' "$STATE/docker-argv.log"; then
     ok "$desc: 4 signed smokes streamed pkg/keys via stdin tar (no bind mounts)"
   else
     fail "$desc: signed smoke docker calls unexpected"
