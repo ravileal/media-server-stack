@@ -79,7 +79,7 @@ pkg_artifact_relpath() { # pkg_artifact_relpath <format> <version> <channel> <na
       case "$format" in
         deb) printf 'apt/pool/main/%s\n' "$name" ;;
         rpm) printf 'rpm/packages/%s\n' "$name" ;;
-        apk) printf 'apk/%s\n' "$name" ;;
+        apk) printf 'apk/x86_64/%s\n' "$name" ;;
         pacman) printf 'pacman/%s\n' "$name" ;;
         *) return 1 ;;
       esac
@@ -88,7 +88,7 @@ pkg_artifact_relpath() { # pkg_artifact_relpath <format> <version> <channel> <na
       case "$format" in
         deb) printf 'apt/prerelease/%s/pool/main/%s\n' "$version" "$name" ;;
         rpm) printf 'rpm/prerelease/%s/packages/%s\n' "$version" "$name" ;;
-        apk) printf 'apk/prerelease/%s/%s\n' "$version" "$name" ;;
+        apk) printf 'apk/prerelease/%s/x86_64/%s\n' "$version" "$name" ;;
         pacman) printf 'pacman/prerelease/%s/%s\n' "$version" "$name" ;;
         *) return 1 ;;
       esac
@@ -118,9 +118,9 @@ pkg_rpm_base() { # pkg_rpm_base <tree> <version> <channel>
 pkg_apk_base() { # pkg_apk_base <tree> <version> <channel>
   local tree="$1" version="$2" channel="$3"
   if [ "$channel" = "stable" ]; then
-    printf '%s/apk\n' "$tree"
+    printf '%s/apk/x86_64\n' "$tree"
   else
-    printf '%s/apk/prerelease/%s\n' "$tree" "$version"
+    printf '%s/apk/prerelease/%s/x86_64\n' "$tree" "$version"
   fi
 }
 
@@ -142,20 +142,36 @@ pkg_required_index_paths() { # pkg_required_index_paths <version> <channel>
 apt/dists/stable/main/binary-amd64/Packages
 apt/dists/stable/main/binary-amd64/Packages.gz
 apt/dists/stable/main/binary-amd64/Release
+apt/dists/stable/main/binary-amd64/InRelease
+apt/dists/stable/main/binary-amd64/Release.gpg
 apt/dists/stable/Release
+apt/dists/stable/InRelease
+apt/dists/stable/Release.gpg
 rpm/repodata/repomd.xml
-apk/APKINDEX.tar.gz
+rpm/repodata/repomd.xml.asc
+apk/x86_64/APKINDEX.tar.gz
 pacman/nervature.db.tar.gz
+pacman/nervature.db.tar.gz.sig
+pacman/nervature.files.tar.gz
+pacman/nervature.files.tar.gz.sig
 EOF
   else
     cat <<EOF
 apt/prerelease/$version/dists/$version/main/binary-amd64/Packages
 apt/prerelease/$version/dists/$version/main/binary-amd64/Packages.gz
 apt/prerelease/$version/dists/$version/main/binary-amd64/Release
+apt/prerelease/$version/dists/$version/main/binary-amd64/InRelease
+apt/prerelease/$version/dists/$version/main/binary-amd64/Release.gpg
 apt/prerelease/$version/dists/$version/Release
+apt/prerelease/$version/dists/$version/InRelease
+apt/prerelease/$version/dists/$version/Release.gpg
 rpm/prerelease/$version/repodata/repomd.xml
-apk/prerelease/$version/APKINDEX.tar.gz
+rpm/prerelease/$version/repodata/repomd.xml.asc
+apk/prerelease/$version/x86_64/APKINDEX.tar.gz
 pacman/prerelease/$version/nervature.db.tar.gz
+pacman/prerelease/$version/nervature.db.tar.gz.sig
+pacman/prerelease/$version/nervature.files.tar.gz
+pacman/prerelease/$version/nervature.files.tar.gz.sig
 EOF
   fi
 }
@@ -166,14 +182,14 @@ pkg_primary_index_paths() { # pkg_primary_index_paths <version> <channel>
     cat <<'EOF'
 apt/dists/stable/Release
 rpm/repodata/repomd.xml
-apk/APKINDEX.tar.gz
+apk/x86_64/APKINDEX.tar.gz
 pacman/nervature.db.tar.gz
 EOF
   else
     cat <<EOF
 apt/prerelease/$version/dists/$version/Release
 rpm/prerelease/$version/repodata/repomd.xml
-apk/prerelease/$version/APKINDEX.tar.gz
+apk/prerelease/$version/x86_64/APKINDEX.tar.gz
 pacman/prerelease/$version/nervature.db.tar.gz
 EOF
   fi
@@ -281,7 +297,12 @@ pkg_gen_apk_repo() { # pkg_gen_apk_repo <tree> <version> <channel>
   local packages=("$base"/*.apk)
   [ "$shopt_was" -eq 1 ] || shopt -u nullglob
   [ "${#packages[@]}" -gt 0 ] || return 0
-  if ! "$APK_BIN" index --allow-untrusted -o "$base/APKINDEX.tar.gz" "${packages[@]}" >/dev/null 2>&1; then
+  local -a apk_args=(index)
+  if [ -n "${PKG_SIGN_PUBLIC_DIR:-}" ]; then
+    apk_args+=(--keys-dir "$PKG_SIGN_PUBLIC_DIR")
+  fi
+  apk_args+=(-o "$base/APKINDEX.tar.gz")
+  if ! "$APK_BIN" "${apk_args[@]}" "${packages[@]}" >/dev/null 2>&1; then
     pkg_log "apk index failed for $base"
     return 1
   fi
@@ -313,9 +334,15 @@ pkg_gen_pacman_repo() { # pkg_gen_pacman_repo <tree> <version> <channel>
   }
 }
 
-pkg_write_index_html() { # pkg_write_index_html <tree>
-  local tree="$1"
-  cat >"$tree/index.html" <<'HTML'
+pkg_write_index_html() { # pkg_write_index_html <tree> <gpg_pub_rel> <gpg_fpr> <apk_pub_rel>
+  local tree="$1" gpg_pub_rel="${2:-}" gpg_fpr="${3:-}" apk_pub_rel="${4:-}"
+  if [ -z "$gpg_pub_rel" ] || [ -z "$gpg_fpr" ] || [ -z "$apk_pub_rel" ]; then
+    pkg_log "pkg_write_index_html requires gpg_pub_rel, gpg_fpr and apk_pub_rel"
+    return 1
+  fi
+  local apk_key_name="${apk_pub_rel##*/}"
+  local base_url="https://ravileal.github.io/nervature"
+  cat >"$tree/index.html" <<EOF
 <!doctype html>
 <html lang="en">
 <head>
@@ -330,40 +357,46 @@ pkg_write_index_html() { # pkg_write_index_html <tree>
 </head>
 <body>
   <h1>nervature package repository</h1>
-  <p>Prebuilt <code>.deb</code>, <code>.rpm</code>, <code>.apk</code> and <code>.pkg.tar.zst</code> packages published by the nervature release pipeline.</p>
-  <p><strong>Note:</strong> packages are currently unsigned. Use the trusted options below until signing is added.</p>
+  <p>Prebuilt <code>.deb</code>, <code>.rpm</code>, <code>.apk</code> and <code>.pkg.tar.zst</code> packages published by the nervature release pipeline. Every repository index and package is signed; clients verify the published public keys below.</p>
+  <p>GPG key fingerprint: <code>${gpg_fpr}</code> (<a href="${base_url}/${gpg_pub_rel}">${gpg_pub_rel}</a>)<br>
+     APK RSA key: <code>${apk_key_name}</code> (<a href="${base_url}/${apk_pub_rel}">${apk_pub_rel}</a>)</p>
 
   <h2>APT (Debian/Ubuntu)</h2>
-  <pre><code>echo "deb [trusted=yes] https://ravileal.github.io/nervature/apt stable main" | sudo tee /etc/apt/sources.list.d/nervature.list
-sudo apt-get update && sudo apt-get install nervature</code></pre>
+  <pre><code>sudo install -d /etc/apt/keyrings
+sudo curl -fsSL ${base_url}/${gpg_pub_rel} -o /etc/apt/keyrings/nervature.asc
+echo "deb [signed-by=/etc/apt/keyrings/nervature.asc] ${base_url}/apt stable main" | sudo tee /etc/apt/sources.list.d/nervature.list
+sudo apt-get update &amp;&amp; sudo apt-get install nervature</code></pre>
 
   <h2>RPM (Fedora/RHEL/openSUSE)</h2>
   <pre><code>sudo tee /etc/yum.repos.d/nervature.repo &lt;&lt;'REPO'
 [nervature]
 name=nervature
-baseurl=https://ravileal.github.io/nervature/rpm
+baseurl=${base_url}/rpm
 enabled=1
-gpgcheck=0
-repo_gpgcheck=0
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=${base_url}/${gpg_pub_rel}
 REPO
 
 sudo dnf install nervature</code></pre>
 
   <h2>APK (Alpine)</h2>
-  <pre><code>echo "https://ravileal.github.io/nervature/apk" | sudo tee -a /etc/apk/repositories
-sudo apk update --allow-untrusted
-sudo apk add --allow-untrusted nervature</code></pre>
-  <p><strong>Note:</strong> APK repo/index is currently unsigned.</p>
+  <pre><code>sudo mkdir -p /etc/apk/keys
+sudo curl -fsSL ${base_url}/${apk_pub_rel} -o /etc/apk/keys/${apk_key_name}
+echo "${base_url}/apk" | sudo tee -a /etc/apk/repositories
+sudo apk update &amp;&amp; sudo apk add nervature</code></pre>
 
   <h2>pacman (Arch Linux)</h2>
-  <pre><code>sudo tee -a /etc/pacman.conf &lt;&lt;'EOF'
+  <pre><code>curl -fsSL ${base_url}/${gpg_pub_rel} -o /tmp/nervature-release-signing.asc
+sudo pacman-key --add /tmp/nervature-release-signing.asc
+sudo pacman-key --lsign-key ${gpg_fpr}
+sudo tee -a /etc/pacman.conf &lt;&lt;'PACMAN_EOF'
 [nervature]
-SigLevel = Never
-Server = https://ravileal.github.io/nervature/pacman
-EOF
+SigLevel = Required DatabaseOptional
+Server = ${base_url}/pacman
+PACMAN_EOF
 
 sudo pacman -Sy nervature</code></pre>
-  <p><strong>Note:</strong> pacman repo is currently unsigned (<code>SigLevel = Never</code>).</p>
 
   <h2>Run as a user service (systemd)</h2>
   <p>The distro packages ship a systemd <em>user</em> unit (<code>/usr/lib/systemd/user/nervature.service</code>, port 8097, database under <code>~/.local/state/nervature/</code>). Enable it once, then drive the hub with plain <code>nrv</code>:</p>
@@ -372,7 +405,7 @@ nrv pipeline run ...</code></pre>
   <p>Source and releases: <a href="https://github.com/ravileal/nervature">github.com/ravileal/nervature</a></p>
 </body>
 </html>
-HTML
+EOF
 }
 
 # Files covered by SHA256SUMS: every package artifact plus every generated
@@ -382,14 +415,15 @@ pkg_manifest_files() { # pkg_manifest_files <tree>
   (
     cd "$tree" || exit 1
     {
-      find apt rpm apk pacman -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.apk' -o -name '*.pkg.tar.zst' \) 2>/dev/null || true
-      find apt -type f -path 'apt/dists/*' 2>/dev/null || true
-      find apt -type f -path 'apt/prerelease/*/dists/*' 2>/dev/null || true
-      find rpm -type f -path 'rpm/repodata/*' 2>/dev/null || true
-      find rpm -type f -path 'rpm/prerelease/*/repodata/*' 2>/dev/null || true
-      find apk -type f -name 'APKINDEX.tar.gz' 2>/dev/null || true
-      find pacman -type f \( -name '*.db.tar.gz' -o -name '*.files.tar.gz' \) 2>/dev/null || true
-      [ -f index.html ] && printf 'index.html\n'
+      local dir
+      for dir in apt rpm apk pacman keys; do
+        if [ -d "$dir" ]; then
+          find "$dir" -type f 2>/dev/null || true
+        fi
+      done
+      if [ -f index.html ]; then
+        printf 'index.html\n'
+      fi
     } | LC_ALL=C sort -u
   )
 }
@@ -452,6 +486,11 @@ pkg_validate_tree() { # pkg_validate_tree <tree> <version> <channel> <artifact r
     pkg_log "missing index.html in tree"
     return 1
   fi
+  if [ -z "$(find "$tree/keys" -maxdepth 1 -type f -name 'nervature-*.asc' -print -quit 2>/dev/null)" ] || \
+     [ -z "$(find "$tree/keys" -maxdepth 1 -type f -name 'nervature-apk-*.rsa.pub' -print -quit 2>/dev/null)" ]; then
+    pkg_log "missing public signing keys in tree"
+    return 1
+  fi
   local rel
   for rel in "$@"; do
     if [ ! -f "$tree/$rel" ]; then
@@ -475,6 +514,14 @@ pkg_validate_tree() { # pkg_validate_tree <tree> <version> <channel> <artifact r
       return 1
     fi
   done <<<"$(pkg_required_index_paths "$version" "$channel")"
+  local mf
+  while IFS= read -r mf; do
+    [ -n "$mf" ] || continue
+    if ! pkg_manifest_lists "$tree" "$mf"; then
+      pkg_log "published file missing from SHA256SUMS: $mf"
+      return 1
+    fi
+  done <<<"$(pkg_manifest_files "$tree")"
   pkg_verify_sha256sums "$tree" || return 1
   return 0
 }
@@ -506,66 +553,122 @@ pkg_setup_git_auth() { # pkg_setup_git_auth <url> [token]
 }
 
 # Install one package in a clean container and verify the installed binaries.
-# The artifact directory is mounted read-only at /pkg; stdout/stderr of the
-# container is sent to stderr so the stage stdout stays reserved for JSON.
-pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <version> [keys_dir]
-  local dir="$1" format="$2" file="$3" version="$4" keys_dir="${5:-}"
+# The artifact directory is mounted read-only at /pkg and the public keys at
+# /keys; stdout/stderr of the container goes to stderr so the stage stdout
+# stays reserved for JSON.
+pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <version> <keys_dir>
+  local dir="${1:-}" format="${2:-}" file="${3:-}" version="${4:-}" keys_dir="${5:-}"
   local image script
-  if [ -n "$keys_dir" ]; then
-    if [ ! -d "$keys_dir" ]; then
-      pkg_log "smoke keys_dir not found: $keys_dir"
-      return 1
-    fi
-    if ! compgen -G "$keys_dir/nervature-*.asc" >/dev/null || \
-       ! compgen -G "$keys_dir/nervature-apk-*.rsa.pub" >/dev/null; then
-      pkg_log "smoke keys_dir lacks nervature GPG/APK public keys"
-      return 1
-    fi
+  if [ -z "$keys_dir" ]; then
+    pkg_log "smoke requires keys_dir (5th argument)"
+    return 1
+  fi
+  if [ ! -d "$keys_dir" ]; then
+    pkg_log "smoke keys_dir not found: $keys_dir"
+    return 1
+  fi
+  if ! compgen -G "$keys_dir/nervature-*.asc" >/dev/null || \
+     ! compgen -G "$keys_dir/nervature-apk-*.rsa.pub" >/dev/null; then
+    pkg_log "smoke keys_dir lacks nervature GPG/APK public keys"
+    return 1
   fi
   case "$format" in
     deb)
       image="${PIPELINE_PACKAGE_SMOKE_DEB_IMAGE:-debian:trixie-slim}"
-      if [ -n "$keys_dir" ]; then
-        script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      else
-        script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      fi
+      script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
       ;;
     rpm)
       image="${PIPELINE_PACKAGE_SMOKE_RPM_IMAGE:-fedora:41}"
-      if [ -n "$keys_dir" ]; then
-        script='set -eu; for k in /keys/nervature-*.asc; do rpm --import "$k"; done; out=$(rpm --checksig "/pkg/$1" 2>&1); printf "%s\n" "$out" | grep -Fq "digests signatures OK"; if printf "%s\n" "$out" | grep -Fq "NOT OK"; then exit 1; fi; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      else
-        script='set -eu; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      fi
+      script='set -eu; for k in /keys/nervature-*.asc; do rpm --import "$k"; done; out=$(rpm --checksig "/pkg/$1" 2>&1); printf "%s\n" "$out" | grep -Fq "digests signatures OK"; if printf "%s\n" "$out" | grep -Fq "NOT OK"; then exit 1; fi; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
       ;;
     apk)
       image="${PIPELINE_PACKAGE_SMOKE_APK_IMAGE:-alpine:3.20}"
-      if [ -n "$keys_dir" ]; then
-        script='set -eu; if ! apk verify --keys-dir /keys "/pkg/$1" >/tmp/apk-verify.out 2>&1; then cat /tmp/apk-verify.out >&2; exit 1; fi; if grep -Fq UNTRUSTED /tmp/apk-verify.out; then cat /tmp/apk-verify.out >&2; exit 1; fi; mkdir -p /etc/apk/keys; cp /keys/nervature-apk-*.rsa.pub /etc/apk/keys/; apk add --no-cache "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      else
-        script='set -eu; apk add --no-cache --allow-untrusted "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      fi
+      script='set -eu; if ! apk verify --keys-dir /keys "/pkg/$1" >/tmp/apk-verify.out 2>&1; then cat /tmp/apk-verify.out >&2; exit 1; fi; if grep -Fq UNTRUSTED /tmp/apk-verify.out; then cat /tmp/apk-verify.out >&2; exit 1; fi; mkdir -p /etc/apk/keys; cp /keys/nervature-apk-*.rsa.pub /etc/apk/keys/; apk add --no-cache "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
       ;;
     pacman)
       image="${PIPELINE_PACKAGE_SMOKE_PACMAN_IMAGE:-archlinux}"
-      if [ -n "$keys_dir" ]; then
-        script='set -eu; export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"; for k in /keys/nervature-*.asc; do gpg --batch --quiet --import "$k"; done; gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      else
-        script='set -eu; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
-      fi
+      script='set -eu; export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"; for k in /keys/nervature-*.asc; do gpg --batch --quiet --import "$k"; done; gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
       ;;
     *)
       pkg_log "unsupported smoke format: $format"
       return 1
       ;;
   esac
-  local -a mounts=(-v "$dir:/pkg:ro")
-  if [ -n "$keys_dir" ]; then
-    mounts+=(-v "$keys_dir:/keys:ro")
-  fi
-  if ! "$DOCKER_BIN" run --rm "${mounts[@]}" "$image" sh -c "$script" sh "$file" "$version" >&2; then
+  if ! "$DOCKER_BIN" run --rm -v "$dir:/pkg:ro" -v "$keys_dir:/keys:ro" "$image" \
+       sh -c "$script" sh "$file" "$version" >&2; then
     pkg_log "smoke failed for format $format ($file)"
+    return 1
+  fi
+  return 0
+}
+
+# Install the package from a published signed repository URL in a clean
+# container (APT signed-by, RPM gpgcheck+repo_gpgcheck, APK key in
+# /etc/apk/keys, pacman SigLevel Required DatabaseOptional + locally signed
+# key). Public keys are mounted read-only at /keys.
+pkg_smoke_signed_repo() { # pkg_smoke_signed_repo <format> <version> <channel> <url_base> <keys_dir>
+  local format="${1:-}" version="${2:-}" channel="${3:-}" url_base="${4:-}" keys_dir="${5:-}"
+  if [ -z "$format" ] || [ -z "$version" ] || [ -z "$channel" ] || [ -z "$url_base" ] || [ -z "$keys_dir" ]; then
+    pkg_log "pkg_smoke_signed_repo requires format version channel url_base keys_dir"
+    return 1
+  fi
+  if ! pkg_validate_version_channel "$version" "$channel"; then
+    pkg_log "invalid version/channel for signed repo smoke: version=$version channel=$channel"
+    return 1
+  fi
+  if [[ "$url_base" == *[[:space:]]* ]] || [[ "$url_base" == *"'"* ]]; then
+    pkg_log "invalid URL base for signed repo smoke"
+    return 1
+  fi
+  if [ ! -d "$keys_dir" ]; then
+    pkg_log "signed repo smoke keys_dir not found: $keys_dir"
+    return 1
+  fi
+  local gpg_key apk_key gpg_name apk_name
+  gpg_key=$(compgen -G "$keys_dir/nervature-*.asc" | LC_ALL=C sort | sed -n '1p') || true
+  apk_key=$(compgen -G "$keys_dir/nervature-apk-*.rsa.pub" | LC_ALL=C sort | sed -n '1p') || true
+  if [ -z "$gpg_key" ] || [ -z "$apk_key" ]; then
+    pkg_log "signed repo smoke keys_dir lacks nervature GPG/APK public keys"
+    return 1
+  fi
+  gpg_name=$(basename -- "$gpg_key")
+  apk_name=$(basename -- "$apk_key")
+  local base="${url_base%/}"
+  local apt_repo="$base/apt" apt_dist="stable" rpm_repo="$base/rpm"
+  local apk_repo="$base/apk" pacman_repo="$base/pacman"
+  if [ "$channel" = "prerelease" ]; then
+    apt_repo="$base/apt/prerelease/$version"
+    apt_dist="$version"
+    rpm_repo="$base/rpm/prerelease/$version"
+    apk_repo="$base/apk/prerelease/$version"
+    pacman_repo="$base/pacman/prerelease/$version"
+  fi
+  local image script
+  case "$format" in
+    deb)
+      image="${PIPELINE_PACKAGE_SMOKE_DEB_IMAGE:-debian:trixie-slim}"
+      script="set -eu; export DEBIAN_FRONTEND=noninteractive; mkdir -p /etc/apt/keyrings; cp /keys/\"\$2\" /etc/apt/keyrings/nervature.asc; printf 'deb [signed-by=/etc/apt/keyrings/nervature.asc] %s %s main\\n' '$apt_repo' '$apt_dist' >/etc/apt/sources.list.d/nervature.list; apt-get update >/dev/null; apt-get install -y --no-install-recommends nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
+      ;;
+    rpm)
+      image="${PIPELINE_PACKAGE_SMOKE_RPM_IMAGE:-fedora:41}"
+      script="set -eu; printf '[nervature]\\nname=nervature\\nbaseurl=%s\\nenabled=1\\ngpgcheck=1\\nrepo_gpgcheck=1\\ngpgkey=file:///keys/%s\\n' '$rpm_repo' \"\$2\" >/etc/yum.repos.d/nervature.repo; dnf install -y nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
+      ;;
+    apk)
+      image="${PIPELINE_PACKAGE_SMOKE_APK_IMAGE:-alpine:3.20}"
+      script="set -eu; cp /keys/\"\$3\" /etc/apk/keys/; printf '%s\\n' '$apk_repo' >>/etc/apk/repositories; apk update >/dev/null; apk add --no-cache nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
+      ;;
+    pacman)
+      image="${PIPELINE_PACKAGE_SMOKE_PACMAN_IMAGE:-archlinux}"
+      script="set -eu; pacman-key --init >/dev/null 2>&1 || true; pacman-key --add /keys/\"\$2\" >/dev/null 2>&1; fpr=\$(gpg --show-keys --with-colons /keys/\"\$2\" | awk -F: '\$1==\"fpr\"{print \$10; exit}'); pacman-key --lsign-key \"\$fpr\" >/dev/null 2>&1; printf '[nervature]\\nSigLevel = Required DatabaseOptional\\nServer = %s\\n' '$pacman_repo' >>/etc/pacman.conf; pacman -Sy --noconfirm >/dev/null; pacman -S --noconfirm nervature >/dev/null; nrv --version | grep -F \"\$1\" >/dev/null"
+      ;;
+    *)
+      pkg_log "unsupported signed repo smoke format: $format"
+      return 1
+      ;;
+  esac
+  if ! "$DOCKER_BIN" run --rm -v "$keys_dir:/keys:ro" "$image" \
+       sh -c "$script" sh "$version" "$gpg_name" "$apk_name" >&2; then
+    pkg_log "signed repo smoke failed for format $format ($channel $version)"
     return 1
   fi
   return 0

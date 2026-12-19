@@ -19,6 +19,10 @@
 #   EVENT_HUB_EVENT_ID / EVENT_HUB_RUN_ID  (required) run id
 #   PIPELINE_PACKAGE_DIR         (required) dir with packages.json + 4 artifacts
 #   GITHUB_TOKEN                 (required) push token; env/header only
+#   PIPELINE_PACKAGE_GPG_KEY_B64 / PIPELINE_PACKAGE_GPG_PASSPHRASE (required)
+#   PIPELINE_PACKAGE_APK_KEY_B64 / PIPELINE_PACKAGE_APK_PASSPHRASE (required)
+#                                signing secrets; materialized only in a 0700
+#                                temp workdir (0600 files) and never logged
 #   PIPELINE_PACKAGE_PAGES_URL   (default https://github.com/ravileal/nervature.git)
 #   PIPELINE_PACKAGE_PAGES_BRANCH(default gh-pages)
 #   PIPELINE_PACKAGE_URL_BASE    (default https://raw.githubusercontent.com/ravileal/nervature/gh-pages)
@@ -61,6 +65,11 @@ if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/release-inputs.sh"
+if [ ! -f "$SCRIPT_DIR/lib/pipeline-package-signing.sh" ]; then
+  echo "pipeline-package-publish: missing package signing helper $SCRIPT_DIR/lib/pipeline-package-signing.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/pipeline-package-signing.sh"
 release_load_inputs
 
 PKG_LOG_NAME="package-publish"
@@ -83,10 +92,36 @@ if [ -n "$missing" ]; then
   log "missing $missing (nothing published)"
   exit 64
 fi
-if [ -z "$URL_BASE" ] || [[ "$BRANCH" == *[[:space:]]* ]] || [ -z "$BRANCH" ]; then
+if [ -z "$URL_BASE" ] || [[ "$BRANCH" == *[[:space:]]* ]] || [ -z "$BRANCH" ]]; then
   log "invalid pages URL/branch"
   exit 1
 fi
+
+WORK_SECRETS=""
+CHECKOUT=""
+STAGE=""
+FETCH_DIR=""
+cleanup() {
+  local rc=$?
+  pkg_sign_cleanup >/dev/null 2>&1 || true
+  if [ -n "${WORK_SECRETS:-}" ]; then rm -rf -- "$WORK_SECRETS"; fi
+  if [ -n "${CHECKOUT:-}" ]; then rm -rf -- "$CHECKOUT"; fi
+  if [ -n "${STAGE:-}" ]; then rm -rf -- "$STAGE"; fi
+  if [ -n "${FETCH_DIR:-}" ]; then rm -rf -- "$FETCH_DIR"; fi
+  return "$rc"
+}
+trap cleanup EXIT
+
+WORK_SECRETS=$(mktemp -d "$TMP_ROOT/pipeline-package-secrets.XXXXXX") || {
+  log "could not create temp secrets dir under $TMP_ROOT"
+  exit 1
+}
+chmod 700 "$WORK_SECRETS" || {
+  rm -rf -- "$WORK_SECRETS"
+  log "could not secure temp secrets dir"
+  exit 1
+}
+pkg_sign_init "$WORK_SECRETS"
 
 MANIFEST_FILE="$PKG_DIR/packages.json"
 if [ ! -d "$PKG_DIR" ] || [ ! -f "$MANIFEST_FILE" ]; then
@@ -122,7 +157,7 @@ if [ -n "${PIPELINE_RELEASE_CHANNEL:-}" ] && [ "$PIPELINE_RELEASE_CHANNEL" != "$
 fi
 
 FORMATS=(deb rpm apk pacman)
-declare -A ART_NAME=() ART_SHA=() ART_REL=()
+declare -A ART_NAME=() ART_SHA=() ART_REL=() ART_SIG_NAME=() ART_SIG_SHA=()
 if [ "$(jq '.artifacts | length' "$MANIFEST_FILE")" != "4" ]; then
   log "manifest must list exactly 4 package artifacts"
   exit 1
@@ -152,6 +187,34 @@ for fmt in "${FORMATS[@]}"; do
     log "SHA256 mismatch for $fmt artifact $name (manifest=$sha actual=$actual_sha)"
     exit 1
   fi
+  if [ "$fmt" = "pacman" ]; then
+    sig_name=$(jq -r --arg f "$fmt" '.artifacts[] | select(.format == $f) | .signature.name // empty' "$MANIFEST_FILE")
+    sig_sha=$(jq -r --arg f "$fmt" '.artifacts[] | select(.format == $f) | .signature.sha256 // empty' "$MANIFEST_FILE")
+    if [ -z "$sig_name" ]; then
+      log "manifest missing pacman signature"
+      exit 1
+    fi
+    if [ "$sig_name" != "${name}.sig" ] || [[ "$sig_name" == */* ]] || \
+       [[ ! "$sig_name" =~ ^[A-Za-z0-9._+-]+$ ]]; then
+      log "invalid pacman signature name in manifest: '$sig_name'"
+      exit 1
+    fi
+    if [[ ! "$sig_sha" =~ ^[0-9a-f]{64}$ ]]; then
+      log "invalid SHA256 in manifest for pacman signature"
+      exit 1
+    fi
+    if [ ! -f "$PKG_DIR/$sig_name" ]; then
+      log "missing pacman signature file: $sig_name"
+      exit 1
+    fi
+    sig_actual=$(pkg_sha256_file "$PKG_DIR/$sig_name") || exit 1
+    if [ "$sig_actual" != "$sig_sha" ]; then
+      log "SHA256 mismatch for pacman signature $sig_name (manifest=$sig_sha actual=$sig_actual)"
+      exit 1
+    fi
+    ART_SIG_NAME["$fmt"]="$sig_name"
+    ART_SIG_SHA["$fmt"]="$sig_sha"
+  fi
   ART_NAME["$fmt"]="$name"
   ART_SHA["$fmt"]="$sha"
   ART_REL["$fmt"]=$(pkg_artifact_relpath "$fmt" "$VERSION" "$CHANNEL" "$name") || {
@@ -165,19 +228,13 @@ CHECKOUT=$(mktemp -d "$TMP_ROOT/pipeline-package-publish.XXXXXX") || {
   exit 1
 }
 STAGE=$(mktemp -d "$TMP_ROOT/pipeline-package-stage.XXXXXX") || {
-  rm -rf "$CHECKOUT"
   log "could not create temp stage under $TMP_ROOT"
   exit 1
 }
 FETCH_DIR=$(mktemp -d "$TMP_ROOT/pipeline-package-fetch.XXXXXX") || {
-  rm -rf "$CHECKOUT" "$STAGE"
   log "could not create temp fetch dir under $TMP_ROOT"
   exit 1
 }
-cleanup() {
-  rm -rf "$CHECKOUT" "$STAGE" "$FETCH_DIR"
-}
-trap cleanup EXIT
 
 progress 2 8 "clonando gh-pages"
 pkg_setup_git_auth "$URL" "$TOKEN" || {
@@ -216,20 +273,76 @@ for fmt in "${FORMATS[@]}"; do
     exit 1
   }
 done
-if ! pkg_gen_apt_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
-if ! pkg_gen_rpm_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
-if ! pkg_gen_apk_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
-if ! pkg_gen_pacman_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
+PACMAN_SIG_REL="${ART_REL[pacman]}.sig"
+mkdir -p "$STAGE/$(dirname "$PACMAN_SIG_REL")" || exit 1
+cp "$PKG_DIR/${ART_SIG_NAME[pacman]}" "$STAGE/$PACMAN_SIG_REL" || {
+  log "failed to stage pacman signature at $PACMAN_SIG_REL"
+  exit 1
+}
 if [ "$CHANNEL" = "stable" ]; then
-  pkg_write_index_html "$STAGE" || {
-    log "failed to write index.html"
+  # Migrate the legacy flat APK tree on the next stable promotion.
+  rm -f -- "$STAGE"/apk/nervature_*.apk "$STAGE/apk/APKINDEX.tar.gz"
+fi
+
+if ! pkg_gen_apt_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
+APT_BASE=$(pkg_apt_base "$STAGE" "$VERSION" "$CHANNEL") || exit 1
+APT_DIST="stable"
+[ "$CHANNEL" = "prerelease" ] && APT_DIST="$VERSION"
+APT_DIST_DIR="$APT_BASE/dists/$APT_DIST"
+for release in "$APT_DIST_DIR/Release" "$APT_DIST_DIR/main/binary-amd64/Release"; do
+  if [ ! -f "$release" ]; then
+    log "missing APT Release for signing: $release"
     exit 1
-  }
+  fi
+  if ! pkg_sign_apt_release "$release"; then
+    log "APT Release signing failed: $release"
+    exit 1
+  fi
+done
+
+if ! pkg_gen_rpm_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
+RPM_BASE=$(pkg_rpm_base "$STAGE" "$VERSION" "$CHANNEL") || exit 1
+if [ ! -f "$RPM_BASE/repodata/repomd.xml" ]; then
+  log "missing RPM repomd.xml for signing: $RPM_BASE/repodata/repomd.xml"
+  exit 1
+fi
+if ! pkg_sign_rpm_repomd "$RPM_BASE/repodata/repomd.xml"; then
+  log "RPM repomd.xml signing failed"
+  exit 1
+fi
+
+if ! pkg_gen_apk_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
+APK_BASE=$(pkg_apk_base "$STAGE" "$VERSION" "$CHANNEL") || exit 1
+if [ ! -f "$APK_BASE/APKINDEX.tar.gz" ]; then
+  log "missing APKINDEX.tar.gz for signing: $APK_BASE/APKINDEX.tar.gz"
+  exit 1
+fi
+if ! pkg_sign_apk_index "$APK_BASE/APKINDEX.tar.gz"; then
+  log "APKINDEX signing failed"
+  exit 1
+fi
+
+if ! pkg_gen_pacman_repo "$STAGE" "$VERSION" "$CHANNEL"; then exit 1; fi
+PACMAN_BASE=$(pkg_pacman_base "$STAGE" "$VERSION" "$CHANNEL") || exit 1
+if ! pkg_sign_pacman_repo_db "$PACMAN_BASE"; then
+  log "pacman repository signing failed"
+  exit 1
+fi
+
+if [ "$CHANNEL" = "stable" ]; then
+  if ! pkg_write_index_html "$STAGE" "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_GPG_FPR" "$PKG_SIGN_APK_PUBLIC_REL"; then
+    log "failed to write signed index.html"
+    exit 1
+  fi
 elif [ ! -f "$STAGE/index.html" ]; then
-  pkg_write_index_html "$STAGE" || {
-    log "failed to create index.html for prerelease"
+  if ! pkg_write_index_html "$STAGE" "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_GPG_FPR" "$PKG_SIGN_APK_PUBLIC_REL"; then
+    log "failed to create signed index.html for prerelease"
     exit 1
-  }
+  fi
+fi
+if ! pkg_sign_publish_keys "$STAGE"; then
+  log "failed to publish active public keys into keys/"
+  exit 1
 fi
 if ! pkg_write_sha256sums "$STAGE"; then
   log "failed to build SHA256SUMS"
@@ -241,8 +354,13 @@ RELS=()
 for fmt in "${FORMATS[@]}"; do
   RELS+=("${ART_REL[$fmt]}")
 done
+RELS+=("$PACMAN_SIG_REL")
 if ! pkg_validate_tree "$STAGE" "$VERSION" "$CHANNEL" "${RELS[@]}"; then
   log "local tree validation failed; nothing pushed"
+  exit 1
+fi
+if ! pkg_sign_verify_tree "$STAGE" "$VERSION" "$CHANNEL"; then
+  log "local signature verification failed; nothing pushed"
   exit 1
 fi
 
@@ -255,7 +373,7 @@ sync_tree() {
 stage_paths() {
   "$GIT_BIN" -C "$CHECKOUT" add -u || return 1
   local paths=() p
-  for p in apt rpm apk pacman index.html SHA256SUMS; do
+  for p in apt rpm apk pacman keys index.html SHA256SUMS; do
     [ -e "$CHECKOUT/$p" ] && paths+=("$p")
   done
   if [ "${#paths[@]}" -gt 0 ]; then
@@ -329,15 +447,29 @@ fetch_verify() { # fetch_verify <stage_tree> <relpath>
   return 0
 }
 
-smoke_published_artifacts() { # smoke_published_artifacts <stage_tree>
-  local stage="$1" fmt rel name dir
+smoke_published_artifacts() { # smoke_published_artifacts <stage_tree> <keys_dir>
+  local stage="$1" keys_dir="$2" fmt rel name dir
   for fmt in "${FORMATS[@]}"; do
     rel="${ART_REL[$fmt]}"
     name="${ART_NAME[$fmt]}"
     fetch_verify "$stage" "$rel" || return 1
+    if [ "$fmt" = "pacman" ]; then
+      fetch_verify "$stage" "${rel}.sig" || return 1
+    fi
     dir="$FETCH_DIR/$(dirname "$rel")"
-    if ! pkg_smoke_install_one "$dir" "$fmt" "$name" "$VERSION"; then
+    if ! pkg_smoke_install_one "$dir" "$fmt" "$name" "$VERSION" "$keys_dir"; then
       log "post-push install smoke failed for $fmt"
+      return 1
+    fi
+  done
+  return 0
+}
+
+smoke_signed_repos() { # smoke_signed_repos <keys_dir>
+  local keys_dir="$1" fmt
+  for fmt in "${FORMATS[@]}"; do
+    if ! pkg_smoke_signed_repo "$fmt" "$VERSION" "$CHANNEL" "$URL_BASE" "$keys_dir"; then
+      log "post-push signed repository smoke failed for $fmt"
       return 1
     fi
   done
@@ -358,6 +490,7 @@ while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   METADATA_RELS+=("$rel")
 done <<<"$(pkg_required_index_paths "$VERSION" "$CHANNEL")"
+METADATA_RELS+=("$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL" "$PACMAN_SIG_REL")
 if [ "$CHANNEL" = "stable" ]; then
   METADATA_RELS+=("index.html" "SHA256SUMS")
 else
@@ -394,19 +527,31 @@ if [ "$CHANNEL" = "prerelease" ]; then
   log "pushed prerelease commit $PUBLISHED_COMMIT"
 
   progress 6 8 "smoke pos-push pela URL"
-  if ! smoke_published_artifacts "$STAGE" || ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}"; then
+  if ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}" || ! smoke_signed_repos "$STAGE/keys"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "prerelease publication failed after push; rolled back"
     exit 1
   fi
 else
-  # Stable phase 1: publish the artifacts only; stable indices stay as they were.
+  # Stable phase 1: publish artifacts + pacman .sig + keys; stable indices stay as they were.
   progress 4 8 "commitando artefatos estaveis"
   for fmt in "${FORMATS[@]}"; do
     rel="${ART_REL[$fmt]}"
     mkdir -p "$CHECKOUT/$(dirname "$rel")" || exit 1
     cp "$STAGE/$rel" "$CHECKOUT/$rel" || {
       log "failed to copy artifact $rel into checkout"
+      exit 1
+    }
+  done
+  mkdir -p "$CHECKOUT/$(dirname "$PACMAN_SIG_REL")" || exit 1
+  cp "$STAGE/$PACMAN_SIG_REL" "$CHECKOUT/$PACMAN_SIG_REL" || {
+    log "failed to copy pacman signature $PACMAN_SIG_REL into checkout"
+    exit 1
+  }
+  mkdir -p "$CHECKOUT/keys" || exit 1
+  for rel in "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL"; do
+    cp "$STAGE/$rel" "$CHECKOUT/$rel" || {
+      log "failed to copy public key $rel into checkout"
       exit 1
     }
   done
@@ -418,9 +563,9 @@ else
     log "phase-1 SHA256SUMS verification failed"
     exit 1
   fi
-  for rel in "${RELS[@]}"; do
+  for rel in "${RELS[@]}" "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL"; do
     if ! pkg_manifest_lists "$CHECKOUT" "$rel"; then
-      log "phase-1 SHA256SUMS missing artifact $rel"
+      log "phase-1 SHA256SUMS missing $rel"
       exit 1
     fi
   done
@@ -445,7 +590,8 @@ else
   log "pushed artifacts commit $PUBLISHED_COMMIT"
 
   progress 6 8 "smoke pos-push dos artefatos pela URL"
-  if ! smoke_published_artifacts "$STAGE" || ! smoke_metadata "$CHECKOUT" "SHA256SUMS"; then
+  if ! smoke_published_artifacts "$CHECKOUT" "$STAGE/keys" || \
+     ! smoke_metadata "$CHECKOUT" "$PKG_SIGN_GPG_PUBLIC_REL" "$PKG_SIGN_APK_PUBLIC_REL" "SHA256SUMS"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "stable artifact publication failed after push; rolled back"
     exit 1
@@ -480,7 +626,7 @@ else
     log "stable indices already match; no promotion commit needed"
   fi
   progress 8 8 "smoke pos-push dos indices"
-  if ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}"; then
+  if ! smoke_metadata "$STAGE" "${METADATA_RELS[@]}" || ! smoke_signed_repos "$STAGE/keys"; then
     rollback_remote "$UPDATED_COMMIT" || true
     log "stable index promotion failed after push; rolled back"
     exit 1
@@ -499,6 +645,8 @@ artifact_json=$(jq -nc \
   --arg rpm_name "${ART_NAME[rpm]}" --arg rpm_sha "${ART_SHA[rpm]}" --arg rpm_rel "${ART_REL[rpm]}" \
   --arg apk_name "${ART_NAME[apk]}" --arg apk_sha "${ART_SHA[apk]}" --arg apk_rel "${ART_REL[apk]}" \
   --arg pacman_name "${ART_NAME[pacman]}" --arg pacman_sha "${ART_SHA[pacman]}" --arg pacman_rel "${ART_REL[pacman]}" \
+  --arg pacman_sig_name "${ART_SIG_NAME[pacman]}" --arg pacman_sig_sha "${ART_SIG_SHA[pacman]}" --arg pacman_sig_rel "$PACMAN_SIG_REL" \
+  --arg gpg_pub_rel "$PKG_SIGN_GPG_PUBLIC_REL" --arg apk_pub_rel "$PKG_SIGN_APK_PUBLIC_REL" --arg gpg_fpr "$PKG_SIGN_GPG_FPR" \
   --arg apt_index "$(pkg_primary_index_paths "$VERSION" "$CHANNEL" | sed -n '1p')" \
   --arg rpm_index "$(pkg_primary_index_paths "$VERSION" "$CHANNEL" | sed -n '2p')" \
   --arg apk_index "$(pkg_primary_index_paths "$VERSION" "$CHANNEL" | sed -n '3p')" \
@@ -524,9 +672,11 @@ artifact_json=$(jq -nc \
       {format: "deb", name: $deb_name, sha256: $deb_sha, path: $deb_rel},
       {format: "rpm", name: $rpm_name, sha256: $rpm_sha, path: $rpm_rel},
       {format: "apk", name: $apk_name, sha256: $apk_sha, path: $apk_rel},
-      {format: "pacman", name: $pacman_name, sha256: $pacman_sha, path: $pacman_rel}
+      {format: "pacman", name: $pacman_name, sha256: $pacman_sha, path: $pacman_rel,
+       signature: {name: $pacman_sig_name, sha256: $pacman_sig_sha, path: $pacman_sig_rel}}
     ],
     indices: {apt: $apt_index, rpm: $rpm_index, apk: $apk_index, pacman: $pacman_index},
+    keys: {gpg: $gpg_pub_rel, apk: $apk_pub_rel, gpg_fingerprint: $gpg_fpr},
     sha256_manifest: "SHA256SUMS",
     smoke: {passed: true, post_push: true, mode: "url"}
   }') || {
