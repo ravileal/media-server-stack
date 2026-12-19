@@ -508,32 +508,63 @@ pkg_setup_git_auth() { # pkg_setup_git_auth <url> [token]
 # Install one package in a clean container and verify the installed binaries.
 # The artifact directory is mounted read-only at /pkg; stdout/stderr of the
 # container is sent to stderr so the stage stdout stays reserved for JSON.
-pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <version>
-  local dir="$1" format="$2" file="$3" version="$4"
+pkg_smoke_install_one() { # pkg_smoke_install_one <dir> <format> <filename> <version> [keys_dir]
+  local dir="$1" format="$2" file="$3" version="$4" keys_dir="${5:-}"
   local image script
+  if [ -n "$keys_dir" ]; then
+    if [ ! -d "$keys_dir" ]; then
+      pkg_log "smoke keys_dir not found: $keys_dir"
+      return 1
+    fi
+    if ! compgen -G "$keys_dir/nervature-*.asc" >/dev/null || \
+       ! compgen -G "$keys_dir/nervature-apk-*.rsa.pub" >/dev/null; then
+      pkg_log "smoke keys_dir lacks nervature GPG/APK public keys"
+      return 1
+    fi
+  fi
   case "$format" in
     deb)
       image="${PIPELINE_PACKAGE_SMOKE_DEB_IMAGE:-debian:trixie-slim}"
-      script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      if [ -n "$keys_dir" ]; then
+        script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      else
+        script='set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update >/dev/null; apt-get install -y --no-install-recommends "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      fi
       ;;
     rpm)
       image="${PIPELINE_PACKAGE_SMOKE_RPM_IMAGE:-fedora:41}"
-      script='set -eu; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      if [ -n "$keys_dir" ]; then
+        script='set -eu; for k in /keys/nervature-*.asc; do rpm --import "$k"; done; out=$(rpm --checksig "/pkg/$1" 2>&1); printf "%s\n" "$out" | grep -Fq "digests signatures OK"; if printf "%s\n" "$out" | grep -Fq "NOT OK"; then exit 1; fi; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      else
+        script='set -eu; dnf install -y "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      fi
       ;;
     apk)
       image="${PIPELINE_PACKAGE_SMOKE_APK_IMAGE:-alpine:3.20}"
-      script='set -eu; apk add --no-cache --allow-untrusted "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      if [ -n "$keys_dir" ]; then
+        script='set -eu; if ! apk verify --keys-dir /keys "/pkg/$1" >/tmp/apk-verify.out 2>&1; then cat /tmp/apk-verify.out >&2; exit 1; fi; if grep -Fq UNTRUSTED /tmp/apk-verify.out; then cat /tmp/apk-verify.out >&2; exit 1; fi; mkdir -p /etc/apk/keys; cp /keys/nervature-apk-*.rsa.pub /etc/apk/keys/; apk add --no-cache "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      else
+        script='set -eu; apk add --no-cache --allow-untrusted "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      fi
       ;;
     pacman)
       image="${PIPELINE_PACKAGE_SMOKE_PACMAN_IMAGE:-archlinux}"
-      script='set -eu; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      if [ -n "$keys_dir" ]; then
+        script='set -eu; export GNUPGHOME=/tmp/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"; for k in /keys/nervature-*.asc; do gpg --batch --quiet --import "$k"; done; gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      else
+        script='set -eu; pacman -Sy --noconfirm >/dev/null; pacman -U --noconfirm "/pkg/$1" >/dev/null; nrv --version | grep -F "$2" >/dev/null; nervature --help >/dev/null 2>&1'
+      fi
       ;;
     *)
       pkg_log "unsupported smoke format: $format"
       return 1
       ;;
   esac
-  if ! "$DOCKER_BIN" run --rm -v "$dir:/pkg:ro" "$image" sh -c "$script" sh "$file" "$version" >&2; then
+  local -a mounts=(-v "$dir:/pkg:ro")
+  if [ -n "$keys_dir" ]; then
+    mounts+=(-v "$keys_dir:/keys:ro")
+  fi
+  if ! "$DOCKER_BIN" run --rm "${mounts[@]}" "$image" sh -c "$script" sh "$file" "$version" >&2; then
     pkg_log "smoke failed for format $format ($file)"
     return 1
   fi

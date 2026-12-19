@@ -22,12 +22,57 @@ fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"
 [ -x "$SCRIPT" ] || { printf 'FAIL - %s missing or not executable\n' "$SCRIPT"; exit 1; }
 
 STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-package-build-test.XXXXXX")
-cleanup() { rm -rf "$STATE"; }
+REAL_GPG=$(command -v gpg)
+REAL_OPENSSL=$(command -v openssl)
+REAL_GPGCONF=$(command -v gpgconf)
+REAL_SHA256SUM=$(command -v sha256sum)
+GEN_GNUPGHOME="$STATE/gen-gnupg"
+cleanup() {
+  if [ -n "${GEN_GNUPGHOME:-}" ] && [ -d "$GEN_GNUPGHOME" ]; then
+    "$REAL_GPGCONF" --homedir "$GEN_GNUPGHOME" --kill all >/dev/null 2>&1 || true
+  fi
+  rm -rf "$STATE"
+}
 trap cleanup EXIT
 
-mkdir -p "$STATE/bin" "$STATE/source/packaging" "$STATE/tmp"
+mkdir -p "$STATE/bin" "$STATE/source/packaging" "$STATE/tmp" "$GEN_GNUPGHOME"
+chmod 700 "$GEN_GNUPGHOME"
 export FAKE_STATE="$STATE"
 export FAKE_SOURCE="$STATE/source"
+
+# Ephemeral signing keys (never read production secrets)
+GPG_PASS=$("$REAL_OPENSSL" rand -hex 16)
+APK_PASS=$("$REAL_OPENSSL" rand -hex 16)
+(umask 077; printf '%s' "$GPG_PASS" >"$STATE/gpg-pass")
+(umask 077; printf '%s' "$APK_PASS" >"$STATE/apk-pass")
+"$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --pinentry-mode loopback --passphrase-file "$STATE/gpg-pass" \
+  --quick-generate-key 'Test Release Signing <test@example.invalid>' rsa2048 sign 0 >/dev/null 2>&1
+FPR=$("$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')
+if [ -z "$FPR" ]; then
+  printf 'FAIL - could not generate ephemeral GPG key for build test\n'
+  exit 1
+fi
+"$REAL_GPG" --batch --no-tty --homedir "$GEN_GNUPGHOME" \
+  --pinentry-mode loopback --passphrase-file "$STATE/gpg-pass" \
+  --export-secret-keys --armor "$FPR" >"$STATE/gpg-private.asc" 2>/dev/null
+"$REAL_GPGCONF" --homedir "$GEN_GNUPGHOME" --kill all >/dev/null 2>&1 || true
+"$REAL_OPENSSL" genrsa -traditional -aes256 -passout "file:$STATE/apk-pass" \
+  -out "$STATE/apk-private.rsa" 2048 >/dev/null 2>&1
+chmod 600 "$STATE/gpg-private.asc" "$STATE/apk-private.rsa"
+GPG_B64=$(base64 <"$STATE/gpg-private.asc" | tr -d '\n')
+APK_B64=$(base64 <"$STATE/apk-private.rsa" | tr -d '\n')
+GPG_PASS_SHA=$(printf '%s' "$GPG_PASS" | "$REAL_SHA256SUM" | awk '{print $1}')
+APK_PASS_SHA=$(printf '%s' "$APK_PASS" | "$REAL_SHA256SUM" | awk '{print $1}')
+SECRET_VARS=(PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+  PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE)
+SECRET_VALS=("$GPG_B64" "$GPG_PASS" "$APK_B64" "$APK_PASS")
+SIGN_ENVS=(PIPELINE_PACKAGE_GPG_KEY_B64="$GPG_B64" \
+  PIPELINE_PACKAGE_GPG_PASSPHRASE="$GPG_PASS" \
+  PIPELINE_PACKAGE_APK_KEY_B64="$APK_B64" \
+  PIPELINE_PACKAGE_APK_PASSPHRASE="$APK_PASS")
+: >"$STATE/secret-leak.log"
 
 SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 printf '%s\n' "$SHA" >"$STATE/head-sha"
@@ -50,6 +95,9 @@ state="${FAKE_STATE:?}"
   printf 'GIT_CONFIG_VALUE_0=%s\n' "${GIT_CONFIG_VALUE_0:-}"
   printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}"
 } >>"$state/git-env.log"
+for v in NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE; do
+  if [ -n "${!v:-}" ]; then printf 'git:%s set\n' "$v" >>"$state/other-nfpm-env.log"; fi
+done
 dir=""
 cmd="${1:-}"
 if [ "$cmd" = "-C" ]; then
@@ -86,6 +134,9 @@ state="${FAKE_STATE:?}"
   printf '\n'
 } >>"$state/cargo-argv.log"
 pwd >>"$state/cargo-cwd.log"
+for v in NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE; do
+  if [ -n "${!v:-}" ]; then printf 'cargo:%s set\n' "$v" >>"$state/other-nfpm-env.log"; fi
+done
 if [ -f Cargo.toml ]; then cp Cargo.toml "$state/cargo-toml-seen"; fi
 if [ -f Cargo.lock ]; then cp Cargo.lock "$state/cargo-lock-seen"; fi
 if [ -e "$state/fail-cargo" ]; then
@@ -109,6 +160,12 @@ state="${FAKE_STATE:?}"
 } >>"$state/nfpm-argv.log"
 {
   printf 'VERSION=%s\n' "${VERSION:-}"
+  printf 'NFPM_SIGN_KEY_FILE=%s\n' "${NFPM_SIGN_KEY_FILE:-}"
+  printf 'NFPM_APK_KEY_FILE=%s\n' "${NFPM_APK_KEY_FILE:-}"
+  printf 'NFPM_SIGN_KEY_FILE_MODE=%s\n' "$([ -n "${NFPM_SIGN_KEY_FILE:-}" ] && [ -f "$NFPM_SIGN_KEY_FILE" ] && stat -c %a "$NFPM_SIGN_KEY_FILE" || echo missing)"
+  printf 'NFPM_APK_KEY_FILE_MODE=%s\n' "$([ -n "${NFPM_APK_KEY_FILE:-}" ] && [ -f "$NFPM_APK_KEY_FILE" ] && stat -c %a "$NFPM_APK_KEY_FILE" || echo missing)"
+  printf 'NFPM_PASSPHRASE_SHA=%s\n' "$(printf '%s' "${NFPM_PASSPHRASE:-}" | sha256sum | awk '{print $1}')"
+  printf 'NFPM_APK_PASSPHRASE_SHA=%s\n' "$(printf '%s' "${NFPM_APK_PASSPHRASE:-}" | sha256sum | awk '{print $1}')"
 } >>"$state/nfpm-env.log"
 format=""
 target=""
@@ -130,7 +187,24 @@ case "$format" in
   *) printf 'fake nfpm: unknown format %s\n' "$format" >&2; exit 1 ;;
 esac
 mkdir -p "$target"
-printf 'fake package format=%s version=%s\n' "$format" "$VERSION" >"$target/$name"
+if [ "$format" = "deb" ]; then
+  tmpdeb=$(mktemp -d "$state/nfpm-deb.XXXXXX")
+  printf '2.0\n' >"$tmpdeb/debian-binary"
+  printf 'data\n' >"$tmpdeb/data.tar.gz"
+  members=(debian-binary data.tar.gz)
+  if [ "${FAKE_UNSIGNED_DEB:-0}" != "1" ]; then
+    printf 'origin signature\n' >"$tmpdeb/_gpgorigin"
+    members=(debian-binary _gpgorigin data.tar.gz)
+  fi
+  if ! (cd "$tmpdeb" && ar rcs "$target/$name" "${members[@]}"); then
+    rm -rf "$tmpdeb"
+    printf 'fake nfpm: ar failed\n' >&2
+    exit 1
+  fi
+  rm -rf "$tmpdeb"
+else
+  printf 'fake package format=%s version=%s\n' "$format" "$VERSION" >"$target/$name"
+fi
 EOF
 
 cat >"$STATE/bin/docker" <<'EOF'
@@ -141,6 +215,26 @@ state="${FAKE_STATE:?}"
   printf ' %s' "$@"
   printf '\n'
 } >>"$state/docker-argv.log"
+for v in NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE; do
+  if [ -n "${!v:-}" ]; then printf 'docker:%s set\n' "$v" >>"$state/other-nfpm-env.log"; fi
+done
+keys_src=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-v" ]; then
+    case "$arg" in
+      *:/keys:ro) keys_src="${arg%:/keys:ro}" ;;
+    esac
+  fi
+  prev="$arg"
+done
+if [ -n "$keys_src" ] && [ -d "$keys_src" ] && \
+   compgen -G "$keys_src/nervature-*.asc" >/dev/null && \
+   compgen -G "$keys_src/nervature-apk-*.rsa.pub" >/dev/null; then
+  printf 'keys_dir_ok=1\n' >>"$state/docker-keys.log"
+else
+  printf 'keys_dir_ok=0\n' >>"$state/docker-keys.log"
+fi
 if [ -e "$state/fail-smoke" ]; then
   printf 'fake docker: smoke failed\n' >&2
   exit 1
@@ -152,12 +246,33 @@ chmod +x "$STATE/bin/git" "$STATE/bin/cargo" "$STATE/bin/nfpm" "$STATE/bin/docke
 OUT="$STATE/out"
 ERR="$STATE/err"
 RC=0
+check_log_secret_leaks() {
+  local f value marker
+  for f in "$STATE/all-output.log" "$STATE/git-argv.log" "$STATE/git-env.log" \
+           "$STATE/cargo-argv.log" "$STATE/cargo-cwd.log" \
+           "$STATE/nfpm-argv.log" "$STATE/nfpm-env.log" \
+           "$STATE/docker-argv.log" "$STATE/docker-keys.log" \
+           "$STATE/other-nfpm-env.log"; do
+    [ -f "$f" ] || continue
+    for value in "$GPG_PASS" "$APK_PASS" "$GPG_B64" "$APK_B64"; do
+      if grep -Fq -- "$value" "$f" 2>/dev/null; then
+        printf 'secret value leaked in %s\n' "$(basename -- "$f")" >>"$STATE/secret-leak.log"
+      fi
+    done
+    for marker in 'BEGIN PGP PRIVATE KEY BLOCK' 'BEGIN RSA PRIVATE KEY'; do
+      if grep -Fq -- "$marker" "$f" 2>/dev/null; then
+        printf 'private key material leaked in %s\n' "$(basename -- "$f")" >>"$STATE/secret-leak.log"
+      fi
+    done
+  done
+}
 run_build() { # run_build <VAR=value>... (special: fail-* markers)
   : >"$STATE/all-output.log"
   : >"$STATE/git-argv.log"; : >"$STATE/git-env.log"
   : >"$STATE/cargo-argv.log"; : >"$STATE/cargo-cwd.log"
   : >"$STATE/nfpm-argv.log"; : >"$STATE/nfpm-env.log"
-  : >"$STATE/docker-argv.log"
+  : >"$STATE/docker-argv.log"; : >"$STATE/docker-keys.log"
+  : >"$STATE/other-nfpm-env.log"
   rm -f "$STATE"/fail-* "$STATE"/cargo-toml-seen "$STATE"/cargo-lock-seen
   set +e
   (
@@ -166,6 +281,13 @@ run_build() { # run_build <VAR=value>... (special: fail-* markers)
       PIPELINE_RELEASE_COMMIT PIPELINE_PACKAGE_REPO_URL GITHUB_TOKEN \
       PIPELINE_NAME PIPELINE_GIT PIPELINE_CARGO PIPELINE_NFPM \
       PIPELINE_PACKAGE_DOCKER PIPELINE_PACKAGE_TMP PIPELINE_SOURCE_TMP \
+      PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+      PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE \
+      PIPELINE_GPG PIPELINE_OPENSSL PIPELINE_AR PIPELINE_TAR PIPELINE_GZIP \
+      PIPELINE_PYTHON3 PIPELINE_SHA256SUM \
+      NFPM_SIGN_KEY_FILE NFPM_APK_KEY_FILE NFPM_PASSPHRASE NFPM_APK_PASSPHRASE \
+      GNUPGHOME PKG_SIGN_WORKDIR PKG_SIGN_GPG_KEY_FILE PKG_SIGN_APK_KEY_FILE \
+      FAKE_UNSIGNED_DEB \
       GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT
     export PIPELINE_GIT="$STATE/bin/git"
     export PIPELINE_CARGO="$STATE/bin/cargo"
@@ -183,6 +305,7 @@ run_build() { # run_build <VAR=value>... (special: fail-* markers)
   RC=$?
   set -e
   cat "$OUT" "$ERR" >>"$STATE/all-output.log"
+  check_log_secret_leaks
 }
 expect_rc() { [ "$RC" = "$2" ] && ok "$1: exit $2" || fail "$1: exit $RC (wanted $2)"; }
 expect_empty_stdout() { [ -s "$OUT" ] && fail "$1: stdout not empty" || ok "$1: stdout empty"; }
@@ -192,6 +315,73 @@ expect_no_call() { # expect_no_call <desc> <logfile>
 expect_json() { # expect_json <desc> <jq filter> [args...]
   local desc="$1" filter="$2"; shift 2
   if jq -e "$@" "$filter" "$OUT" >/dev/null 2>&1; then ok "$desc"; else fail "$desc: $(cat "$OUT")"; fi
+}
+expect_no_temp_left() { # expect_no_temp_left <desc>
+  if [ -z "$(find "$STATE/tmp" -mindepth 1 -maxdepth 1 -name 'pipeline-package-*' -print -quit 2>/dev/null)" ]; then
+    ok "$1: no leftover temp/secret dirs"
+  else
+    fail "$1: leftover temp/secret dirs"
+  fi
+}
+expect_nfpm_signing_env() { # expect_nfpm_signing_env <desc>
+  local desc="$1" log="$STATE/nfpm-env.log"
+  if [ "$(grep -c '^NFPM_SIGN_KEY_FILE=/.*/gpg-private\.asc$' "$log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c '^NFPM_APK_KEY_FILE=/.*/apk-private\.rsa$' "$log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c '^NFPM_SIGN_KEY_FILE_MODE=600$' "$log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c '^NFPM_APK_KEY_FILE_MODE=600$' "$log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c "^NFPM_PASSPHRASE_SHA=${GPG_PASS_SHA}$" "$log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c "^NFPM_APK_PASSPHRASE_SHA=${APK_PASS_SHA}$" "$log" 2>/dev/null || true)" = "4" ]; then
+    ok "$desc: nfpm got key files (600) and passphrases via env only"
+  else
+    fail "$desc: nfpm signing env missing/unexpected"
+  fi
+  if [ ! -s "$STATE/other-nfpm-env.log" ]; then
+    ok "$desc: NFPM_* absent from git/cargo/docker env"
+  else
+    fail "$desc: NFPM_* leaked to non-nfpm process env"
+  fi
+}
+expect_pacman_signature() { # expect_pacman_signature <desc> <outdir>
+  local desc="$1" outdir="$2"
+  local pname psig_name psig_sha jname jsha
+  pname=$(jq -r '.artifacts[] | select(.format=="pacman") | .name // empty' "$OUT" 2>/dev/null || true)
+  psig_name=$(jq -r '.artifacts[] | select(.format=="pacman") | .signature.name // empty' "$OUT" 2>/dev/null || true)
+  psig_sha=$(jq -r '.artifacts[] | select(.format=="pacman") | .signature.sha256 // empty' "$OUT" 2>/dev/null || true)
+  if [ -z "$pname" ] || [ "$psig_name" != "$pname.sig" ] || [ -z "$psig_sha" ]; then
+    fail "$desc: pacman signature missing from output JSON"
+    return
+  fi
+  if [ -s "$outdir/$psig_name" ] && \
+     [ "$(sha256sum "$outdir/$psig_name" | awk '{print $1}')" = "$psig_sha" ]; then
+    ok "$desc: pacman .sig present in output dir with matching sha256"
+  else
+    fail "$desc: pacman .sig missing or sha mismatch in output dir"
+  fi
+  jname=$(jq -r '.artifacts[] | select(.format=="pacman") | .signature.name // empty' "$outdir/packages.json" 2>/dev/null || true)
+  jsha=$(jq -r '.artifacts[] | select(.format=="pacman") | .signature.sha256 // empty' "$outdir/packages.json" 2>/dev/null || true)
+  if [ "$jname" = "$psig_name" ] && [ "$jsha" = "$psig_sha" ]; then
+    ok "$desc: packages.json carries pacman signature name/sha256"
+  else
+    fail "$desc: packages.json pacman signature mismatch"
+  fi
+}
+expect_signed_smoke_logs() { # expect_signed_smoke_logs <desc>
+  local desc="$1"
+  if [ "$(grep -c '^argv' "$STATE/docker-argv.log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c ':/keys:ro' "$STATE/docker-argv.log" 2>/dev/null || true)" = "4" ] && \
+     [ "$(grep -c '^keys_dir_ok=1$' "$STATE/docker-keys.log" 2>/dev/null || true)" = "4" ] && \
+     grep -Fq 'rpm --checksig' "$STATE/docker-argv.log" && \
+     grep -Fq 'apk verify --keys-dir /keys' "$STATE/docker-argv.log" && \
+     grep -Fq 'gpg --batch --verify "/pkg/$1.sig" "/pkg/$1"' "$STATE/docker-argv.log"; then
+    ok "$desc: 4 signed smokes mounted real public keys dir"
+  else
+    fail "$desc: signed smoke docker calls unexpected"
+  fi
+  if grep -Fq -e '--allow-untrusted' -e 'trusted=yes' -e 'gpgcheck=0' -e 'SigLevel = Never' "$STATE/docker-argv.log"; then
+    fail "$desc: smoke uses forbidden trust-bypass flag"
+  else
+    ok "$desc: smoke has no trust-bypass flags"
+  fi
 }
 
 # ---------- 1. missing env ----------
@@ -204,6 +394,38 @@ run_build EVENT_HUB_EVENT_ID=evt-1 PIPELINE_RELEASE_VERSION=1.14.0 PIPELINE_RELE
 expect_rc "missing-package-dir" 64
 expect_empty_stdout "missing-package-dir"
 expect_no_call "missing-package-dir" git-argv.log
+
+# missing each signing secret -> 64 before any build/sign call
+for skip in 0 1 2 3; do
+  args=(EVENT_HUB_EVENT_ID=evt-missing PIPELINE_RELEASE_VERSION=1.14.0 \
+    PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$STATE/out-missing-secret")
+  for i in 0 1 2 3; do
+    [ "$i" = "$skip" ] && continue
+    args+=("${SECRET_VARS[$i]}=${SECRET_VALS[$i]}")
+  done
+  run_build "${args[@]}"
+  expect_rc "missing-secret ${SECRET_VARS[$skip]}" 64
+  expect_empty_stdout "missing-secret ${SECRET_VARS[$skip]}"
+  expect_no_call "missing-secret ${SECRET_VARS[$skip]}" git-argv.log
+  expect_no_call "missing-secret ${SECRET_VARS[$skip]}" cargo-argv.log
+  expect_no_call "missing-secret ${SECRET_VARS[$skip]}" nfpm-argv.log
+  expect_no_call "missing-secret ${SECRET_VARS[$skip]}" docker-argv.log
+  expect_no_temp_left "missing-secret ${SECRET_VARS[$skip]}"
+done
+
+run_build EVENT_HUB_EVENT_ID=evt-missing PIPELINE_RELEASE_VERSION=1.14.0 \
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$STATE/out-missing-secret" \
+  "PIPELINE_PACKAGE_GPG_KEY_B64=$GPG_B64" \
+  "PIPELINE_PACKAGE_GPG_PASSPHRASE=   " \
+  "PIPELINE_PACKAGE_APK_KEY_B64=$APK_B64" \
+  "PIPELINE_PACKAGE_APK_PASSPHRASE=$APK_PASS"
+expect_rc "whitespace-secret" 64
+expect_empty_stdout "whitespace-secret"
+expect_no_call "whitespace-secret" git-argv.log
+expect_no_call "whitespace-secret" cargo-argv.log
+expect_no_call "whitespace-secret" nfpm-argv.log
+expect_no_call "whitespace-secret" docker-argv.log
+expect_no_temp_left "whitespace-secret"
 
 # ---------- 2. invalid version/channel ----------
 run_build EVENT_HUB_EVENT_ID=evt-1 PIPELINE_RELEASE_VERSION="1.14.0-beta.1" \
@@ -221,7 +443,8 @@ expect_no_call "leading-v-version" git-argv.log
 # ---------- 3. pinned commit mismatch ----------
 run_build EVENT_HUB_EVENT_ID=evt-1 PIPELINE_RELEASE_VERSION=1.14.0 \
   PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$STATE/out-mismatch" \
-  PIPELINE_RELEASE_COMMIT="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  PIPELINE_RELEASE_COMMIT="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" \
+  "${SIGN_ENVS[@]}"
 expect_rc "commit-mismatch" 1
 expect_empty_stdout "commit-mismatch"
 expect_no_call "commit-mismatch" cargo-argv.log
@@ -230,7 +453,8 @@ expect_no_call "commit-mismatch" docker-argv.log
 
 # ---------- 4. clone failure ----------
 run_build EVENT_HUB_EVENT_ID=evt-1 PIPELINE_RELEASE_VERSION=1.14.0 \
-  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$STATE/out-clone" fail-clone
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$STATE/out-clone" \
+  "${SIGN_ENVS[@]}" fail-clone
 expect_rc "clone-fail" 1
 expect_empty_stdout "clone-fail"
 expect_no_call "clone-fail" cargo-argv.log
@@ -240,7 +464,7 @@ OUTDIR="$STATE/packages-stable"
 rm -rf "$OUTDIR"
 run_build EVENT_HUB_EVENT_ID=evt-build-1 PIPELINE_RELEASE_VERSION=1.14.0 \
   PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR" \
-  GITHUB_TOKEN="$TOKEN"
+  GITHUB_TOKEN="$TOKEN" "${SIGN_ENVS[@]}"
 expect_rc "stable-success" 0
 if [ "$(wc -l <"$OUT")" = "1" ]; then ok "stable-success: exactly one stdout line"; else fail "stable-success: stdout lines $(wc -l <"$OUT")"; fi
 expect_json "stable-success: artifact shape" \
@@ -339,12 +563,16 @@ if find "$STATE/tmp" -mindepth 1 -maxdepth 1 -name 'pipeline-package-*' | grep -
 else
   ok "stable-success: temp checkouts cleaned up"
 fi
+expect_nfpm_signing_env "stable-success"
+expect_pacman_signature "stable-success" "$OUTDIR"
+expect_signed_smoke_logs "stable-success"
 
 # ---------- 6. custom ref/commit + prerelease alias ----------
 OUTDIR_PREREQ="$STATE/packages-prerelease"
 run_build EVENT_HUB_RUN_ID=run-prerelease PIPELINE_RELEASE_VERSION="1.15.0-beta.2" \
   PIPELINE_RELEASE_CHANNEL=prerelease PIPELINE_PACKAGE_DIR="$OUTDIR_PREREQ" \
-  PIPELINE_RELEASE_REF="release-1.15" PIPELINE_RELEASE_COMMIT="$SHA"
+  PIPELINE_RELEASE_REF="release-1.15" PIPELINE_RELEASE_COMMIT="$SHA" \
+  "${SIGN_ENVS[@]}"
 expect_rc "prerelease-success" 0
 expect_json "prerelease-success: artifact channel/version/run_id" \
   '.channel=="prerelease" and .version=="1.15.0-beta.2" and .run_id=="run-prerelease" and .ref=="release-1.15"'
@@ -358,6 +586,9 @@ if [ -f "$OUTDIR_PREREQ/nervature_1.15.0-beta.2_amd64.deb" ]; then
 else
   fail "prerelease-success: prerelease deb missing"
 fi
+expect_nfpm_signing_env "prerelease-success"
+expect_pacman_signature "prerelease-success" "$OUTDIR_PREREQ"
+expect_signed_smoke_logs "prerelease-success"
 
 # ---------- 6b. release inputs arrive as EVENT_HUB_INPUT_<NAME> ----------
 OUTDIR_INPUT="$STATE/packages-input-env"
@@ -365,7 +596,8 @@ run_build EVENT_HUB_RUN_ID=run-input-env PIPELINE_PACKAGE_DIR="$OUTDIR_INPUT" \
   EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION="1.16.0" \
   EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL="stable" \
   EVENT_HUB_INPUT_PIPELINE_RELEASE_REF="v1.16.0" \
-  EVENT_HUB_INPUT_PIPELINE_RELEASE_COMMIT="$SHA"
+  EVENT_HUB_INPUT_PIPELINE_RELEASE_COMMIT="$SHA" \
+  "${SIGN_ENVS[@]}"
 expect_rc "input-env-success" 0
 expect_json "input-env-success: version/channel/ref/commit resolved from EVENT_HUB_INPUT_*" \
   '.version=="1.16.0" and .channel=="stable" and .ref=="v1.16.0" and .commit==$sha and .run_id=="run-input-env"' \
@@ -374,7 +606,8 @@ expect_json "input-env-success: version/channel/ref/commit resolved from EVENT_H
 # ---------- 7. cargo failure ----------
 OUTDIR_FAIL="$STATE/packages-fail"
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \
-  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" fail-cargo
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" \
+  "${SIGN_ENVS[@]}" fail-cargo
 expect_rc "cargo-fail" 1
 expect_empty_stdout "cargo-fail"
 if [ ! -e "$OUTDIR_FAIL/packages.json" ]; then ok "cargo-fail: no manifest written"; else fail "cargo-fail: manifest written"; fi
@@ -383,15 +616,38 @@ expect_no_call "cargo-fail" docker-argv.log
 
 # ---------- 8. nfpm failure ----------
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \
-  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" fail-nfpm-rpm
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" \
+  "${SIGN_ENVS[@]}" fail-nfpm-rpm
 expect_rc "nfpm-fail" 1
 expect_empty_stdout "nfpm-fail"
 expect_no_call "nfpm-fail" docker-argv.log
 if [ ! -e "$OUTDIR_FAIL/packages.json" ]; then ok "nfpm-fail: no manifest written"; else fail "nfpm-fail: manifest written"; fi
 
+# ---------- 8b. unsigned package artifact fails before smoke/JSON ----------
+OUTDIR_UNSIGNED="$STATE/packages-unsigned"
+rm -rf "$OUTDIR_UNSIGNED"
+run_build EVENT_HUB_EVENT_ID=evt-unsigned PIPELINE_RELEASE_VERSION=1.14.0 \
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_UNSIGNED" \
+  "${SIGN_ENVS[@]}" FAKE_UNSIGNED_DEB=1
+expect_rc "nfpm-unsigned-deb" 1
+expect_empty_stdout "nfpm-unsigned-deb"
+if grep -Fq '_gpgorigin' "$ERR"; then
+  ok "nfpm-unsigned-deb: stderr names missing _gpgorigin signature"
+else
+  fail "nfpm-unsigned-deb: stderr lacks signature failure"
+fi
+if [ ! -e "$OUTDIR_UNSIGNED/packages.json" ]; then
+  ok "nfpm-unsigned-deb: no manifest written"
+else
+  fail "nfpm-unsigned-deb: manifest written"
+fi
+expect_no_call "nfpm-unsigned-deb" docker-argv.log
+expect_no_temp_left "nfpm-unsigned-deb"
+
 # ---------- 9. local smoke failure ----------
 run_build EVENT_HUB_EVENT_ID=evt-fail PIPELINE_RELEASE_VERSION=1.14.0 \
-  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" fail-smoke
+  PIPELINE_RELEASE_CHANNEL=stable PIPELINE_PACKAGE_DIR="$OUTDIR_FAIL" \
+  "${SIGN_ENVS[@]}" fail-smoke
 expect_rc "smoke-fail" 1
 expect_empty_stdout "smoke-fail"
 if [ ! -e "$OUTDIR_FAIL/packages.json" ]; then ok "smoke-fail: no manifest written"; else fail "smoke-fail: manifest written"; fi
@@ -401,6 +657,14 @@ else
   fail "smoke-fail: smoke was never invoked"
 fi
 if grep -Fq "smoke" "$ERR"; then ok "smoke-fail: stderr names smoke failure"; else fail "smoke-fail: stderr lacks smoke failure"; fi
+
+# ---------- 10. global secret/temp leak checks ----------
+if [ ! -s "$STATE/secret-leak.log" ]; then
+  ok "all runs: no secret/base64/private key material in stdout/stderr/argv logs"
+else
+  fail "all runs: secret or private key material leaked into logs"
+fi
+expect_no_temp_left "final"
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

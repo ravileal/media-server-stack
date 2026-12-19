@@ -20,6 +20,10 @@
 #   PIPELINE_PACKAGE_REPO_URL    (default https://github.com/ravileal/nervature.git)
 #   GITHUB_TOKEN                 (optional) clone token; injected only via
 #                                host-scoped GIT_CONFIG_* env, never argv/log
+#   PIPELINE_PACKAGE_GPG_KEY_B64 / PIPELINE_PACKAGE_GPG_PASSPHRASE (required)
+#   PIPELINE_PACKAGE_APK_KEY_B64 / PIPELINE_PACKAGE_APK_PASSPHRASE (required)
+#                                signing secrets; materialized only in a 0700
+#                                temp workdir (0600 files) and never logged
 #   PIPELINE_NAME                (default nervature-packages-release)
 #   PIPELINE_GIT                 (default git)
 #   PIPELINE_CARGO               (default cargo)
@@ -59,6 +63,11 @@ if [ ! -f "$SCRIPT_DIR/lib/release-inputs.sh" ]; then
   exit 1
 fi
 . "$SCRIPT_DIR/lib/release-inputs.sh"
+if [ ! -f "$SCRIPT_DIR/lib/pipeline-package-signing.sh" ]; then
+  echo "pipeline-package-build: missing package signing helper $SCRIPT_DIR/lib/pipeline-package-signing.sh" >&2
+  exit 1
+fi
+. "$SCRIPT_DIR/lib/pipeline-package-signing.sh"
 release_load_inputs
 
 PKG_LOG_NAME="package-build"
@@ -106,19 +115,38 @@ if [ -e "$OUT_DIR" ] && [ ! -d "$OUT_DIR" ]; then
   exit 1
 fi
 
+WORK_SECRETS=""
+CHECKOUT=""
+WORK_OUT=""
+cleanup() {
+  local rc=$?
+  pkg_sign_cleanup >/dev/null 2>&1 || true
+  if [ -n "${WORK_SECRETS:-}" ]; then rm -rf -- "$WORK_SECRETS"; fi
+  if [ -n "${CHECKOUT:-}" ]; then rm -rf -- "$CHECKOUT"; fi
+  if [ -n "${WORK_OUT:-}" ]; then rm -rf -- "$WORK_OUT"; fi
+  return "$rc"
+}
+trap cleanup EXIT
+
+WORK_SECRETS=$(mktemp -d "$TMP_ROOT/pipeline-package-secrets.XXXXXX") || {
+  log "could not create temp secrets dir under $TMP_ROOT"
+  exit 1
+}
+chmod 700 "$WORK_SECRETS" || {
+  rm -rf -- "$WORK_SECRETS"
+  log "could not secure temp secrets dir"
+  exit 1
+}
+pkg_sign_init "$WORK_SECRETS"
+
 CHECKOUT=$(mktemp -d "$TMP_ROOT/pipeline-package-build.XXXXXX") || {
   log "could not create temp checkout under $TMP_ROOT"
   exit 1
 }
 WORK_OUT=$(mktemp -d "$TMP_ROOT/pipeline-package-out.XXXXXX") || {
-  rm -rf "$CHECKOUT"
   log "could not create temp output under $TMP_ROOT"
   exit 1
 }
-cleanup() {
-  rm -rf "$CHECKOUT" "$WORK_OUT"
-}
-trap cleanup EXIT
 
 progress 2 6 "clonando release"
 pkg_setup_git_auth "$URL" "${GITHUB_TOKEN:-}" || {
@@ -235,7 +263,11 @@ mkdir -p "$NFPM_OUT" || {
   exit 1
 }
 for pkgfmt in deb rpm apk archlinux; do
-  if ! (cd "$CHECKOUT" && VERSION="$VERSION" "$NFPM_BIN" package -f packaging/nfpm.yaml -p "$pkgfmt" -t "$NFPM_OUT") >&2; then
+  if ! (
+    cd "$CHECKOUT" || exit 1
+    pkg_sign_export_nfpm_env || exit 1
+    VERSION="$VERSION" "$NFPM_BIN" package -f packaging/nfpm.yaml -p "$pkgfmt" -t "$NFPM_OUT"
+  ) >&2; then
     log "nfpm package $pkgfmt failed"
     exit 1
   fi
@@ -272,21 +304,35 @@ deb_name=$(basename "$deb_file")
 rpm_name=$(basename "$rpm_file")
 apk_name=$(basename "$apk_file")
 pacman_name=$(basename "$pacman_file")
+pacman_sig_name="${pacman_name}.sig"
+
+if ! pkg_sign_verify_deb "$deb_file"; then
+  log "deb package signature verification failed for $deb_name"
+  exit 1
+fi
+if ! pkg_sign_pacman_package "$pacman_file"; then
+  log "pacman package signing failed for $pacman_name"
+  exit 1
+fi
+if ! pkg_sign_verify_detached "$pacman_file" "$pacman_file.sig"; then
+  log "pacman package signature verification failed for $pacman_name"
+  exit 1
+fi
 
 progress 6 6 "smoke local e publicacao do artefato"
-pkg_smoke_install_one "$NFPM_OUT" deb "$deb_name" "$VERSION" || {
+pkg_smoke_install_one "$NFPM_OUT" deb "$deb_name" "$VERSION" "$PKG_SIGN_PUBLIC_DIR" || {
   log "local install smoke failed for deb"
   exit 1
 }
-pkg_smoke_install_one "$NFPM_OUT" rpm "$rpm_name" "$VERSION" || {
+pkg_smoke_install_one "$NFPM_OUT" rpm "$rpm_name" "$VERSION" "$PKG_SIGN_PUBLIC_DIR" || {
   log "local install smoke failed for rpm"
   exit 1
 }
-pkg_smoke_install_one "$NFPM_OUT" apk "$apk_name" "$VERSION" || {
+pkg_smoke_install_one "$NFPM_OUT" apk "$apk_name" "$VERSION" "$PKG_SIGN_PUBLIC_DIR" || {
   log "local install smoke failed for apk"
   exit 1
 }
-pkg_smoke_install_one "$NFPM_OUT" pacman "$pacman_name" "$VERSION" || {
+pkg_smoke_install_one "$NFPM_OUT" pacman "$pacman_name" "$VERSION" "$PKG_SIGN_PUBLIC_DIR" || {
   log "local install smoke failed for pacman"
   exit 1
 }
@@ -295,6 +341,7 @@ deb_sha=$(pkg_sha256_file "$NFPM_OUT/$deb_name") || exit 1
 rpm_sha=$(pkg_sha256_file "$NFPM_OUT/$rpm_name") || exit 1
 apk_sha=$(pkg_sha256_file "$NFPM_OUT/$apk_name") || exit 1
 pacman_sha=$(pkg_sha256_file "$NFPM_OUT/$pacman_name") || exit 1
+pacman_sig_sha=$(pkg_sha256_file "$NFPM_OUT/$pacman_sig_name") || exit 1
 tar_sha=$(pkg_sha256_file "$WORK_OUT/nerv-linux-x86_64.tar.gz") || exit 1
 sums_sha=$(pkg_sha256_file "$WORK_OUT/SHA256SUMS-linux-x86_64.txt") || exit 1
 
@@ -309,6 +356,7 @@ artifact_json=$(jq -nc \
   --arg rpm_name "$rpm_name" --arg rpm_sha "$rpm_sha" \
   --arg apk_name "$apk_name" --arg apk_sha "$apk_sha" \
   --arg pacman_name "$pacman_name" --arg pacman_sha "$pacman_sha" \
+  --arg pacman_sig_name "$pacman_sig_name" --arg pacman_sig_sha "$pacman_sig_sha" \
   --arg tar_sha "$tar_sha" \
   --arg sums_sha "$sums_sha" \
   '{
@@ -328,7 +376,8 @@ artifact_json=$(jq -nc \
       {format: "deb", name: $deb_name, sha256: $deb_sha},
       {format: "rpm", name: $rpm_name, sha256: $rpm_sha},
       {format: "apk", name: $apk_name, sha256: $apk_sha},
-      {format: "pacman", name: $pacman_name, sha256: $pacman_sha}
+      {format: "pacman", name: $pacman_name, sha256: $pacman_sha,
+       signature: {name: $pacman_sig_name, sha256: $pacman_sig_sha}}
     ],
     tarball: {name: "nerv-linux-x86_64.tar.gz", sha256: $tar_sha},
     checksums: {name: "SHA256SUMS-linux-x86_64.txt", sha256: $sums_sha},
@@ -345,6 +394,7 @@ mkdir -p "$OUT_DIR" || {
 # Output dir belongs to this pipeline: clear only known prior outputs.
 find "$OUT_DIR" -maxdepth 1 -type f \( \
   -name '*.deb' -o -name '*.rpm' -o -name '*.apk' -o -name '*.pkg.tar.zst' \
+  -o -name '*.sig' \
   -o -name 'nerv-linux-x86_64.tar.gz' \
   -o -name 'SHA256SUMS-linux-x86_64.txt' \
   -o -name 'packages.json' -o -name 'packages.json.tmp' \
@@ -353,6 +403,7 @@ find "$OUT_DIR" -maxdepth 1 -type f \( \
   exit 1
 }
 cp "$NFPM_OUT/$deb_name" "$NFPM_OUT/$rpm_name" "$NFPM_OUT/$apk_name" "$NFPM_OUT/$pacman_name" \
+  "$NFPM_OUT/$pacman_sig_name" \
   "$WORK_OUT/nerv-linux-x86_64.tar.gz" "$WORK_OUT/SHA256SUMS-linux-x86_64.txt" "$OUT_DIR/" || {
   log "failed to copy outputs to $OUT_DIR"
   exit 1
