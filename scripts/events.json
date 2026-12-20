@@ -962,13 +962,37 @@
             ]
           },
           {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "deploy",
             "command": "deploy",
             "timeout_ms": 900000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "promote"
+              "tag"
             ],
             "env": [
               "DEPLOY_PROJECT",
@@ -1271,13 +1295,37 @@
             ]
           },
           {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "deploy",
             "command": "deploy",
             "timeout_ms": 900000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "promote"
+              "tag"
             ],
             "env": [
               "DEPLOY_PROJECT",
@@ -1595,13 +1643,37 @@
             ]
           },
           {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "hub-gate",
             "command": "hub-deploy",
             "timeout_ms": 900000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "promote"
+              "tag"
             ],
             "env": [
               "HUB_DEPLOY_PHASE",
@@ -1889,13 +1961,37 @@
             "data_dir": "/var/lib/nervature/release-packages"
           },
           {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "publish"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
             "name": "prune",
             "command": "pipeline-package-prune",
             "timeout_ms": 900000,
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "publish"
+              "tag"
             ],
             "env": [
               "PIPELINE_PACKAGE_PAGES_URL",
