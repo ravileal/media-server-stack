@@ -3,7 +3,7 @@
 # pipeline-git-tag.sh — hub-executor command (release git tag stage)
 #
 # Ensures the version tag v<PIPELINE_RELEASE_VERSION> exists on the pinned
-# release commit, and (stable channel only) moves the floating `stable` tag to
+# release commit, and (stable channel only) moves the floating `latest` tag to
 # that same commit. Runs after promote/publish so tags reflect a
 # promoted/published release. No checkout dependency; uses a temp git repo.
 #
@@ -22,10 +22,10 @@
 # Behavior:
 #   prerelease: ensure v<version> -> commit (create if missing; same-commit
 #               existing = noop; different-commit existing = named conflict).
-#               NEVER touches `stable`.
+#               NEVER touches `latest`.
 #   stable:     ensure v<version> -> commit (same conflict rule) AND create/move
-#               `stable` -> commit (force update allowed for `stable` only).
-#   If v<version> already points at commit and (stable) stable already points
+#               `latest` -> commit (force update allowed for `latest` only).
+#   If v<version> already points at commit and (stable) latest already points
 #   at commit => result noop, exit 0.
 #
 # Auth: GITHUB_TOKEN injected via host-scoped GIT_CONFIG_* http extraheader
@@ -34,7 +34,7 @@
 # Output (stdout, exactly one object):
 #   {"kind":"git-tag","stage":"tag","passed":true,
 #    "result":"tagged"|"moved"|"noop","channel":...,"version":...,
-#    "commit":...,"version_tag":...,"stable_tag":...|null,
+#    "commit":...,"version_tag":...,"latest_tag":...|null,
 #    "pipeline":...,"run_id":...}
 #
 # Exit codes:
@@ -110,7 +110,7 @@ if [[ ! "$VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || [[ "$VERSION" == *..* ]
 fi
 
 VERSION_TAG="v${VERSION}"
-STABLE_TAG="stable"
+LATEST_TAG="latest"
 
 # Reject non-HTTPS URL for authenticated push (token must not leak / wrong transport).
 case "$URL" in
@@ -149,13 +149,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-emit_result() { # emit_result <result> <stable_tag_value_or_empty>
-  local result="$1" stable_value="$2"
-  local stable_json
-  if [ -n "$stable_value" ]; then
-    stable_json=$(jq -nc --arg v "$stable_value" '$v')
+emit_result() { # emit_result <result> <latest_tag_value_or_empty>
+  local result="$1" latest_value="$2"
+  local latest_json
+  if [ -n "$latest_value" ]; then
+    latest_json=$(jq -nc --arg v "$latest_value" '$v')
   else
-    stable_json='null'
+    latest_json='null'
   fi
   jq -nc \
     --arg run_id "$RUN_ID" \
@@ -164,11 +164,11 @@ emit_result() { # emit_result <result> <stable_tag_value_or_empty>
     --arg version "$VERSION" \
     --arg commit "$COMMIT" \
     --arg version_tag "$VERSION_TAG" \
-    --argjson stable_tag "$stable_json" \
+    --argjson latest_tag "$latest_json" \
     --arg result "$result" \
     '{kind:"git-tag", stage:"tag", passed:true, result:$result,
       channel:$channel, version:$version, commit:$commit,
-      version_tag:$version_tag, stable_tag:$stable_tag,
+      version_tag:$version_tag, latest_tag:$latest_tag,
       pipeline:$pipeline, run_id:$run_id}'
 }
 
@@ -204,17 +204,17 @@ if ! VERSION_REMOTE=$(resolve_remote_tag "$VERSION_TAG"); then
   exit 1
 fi
 
-STABLE_REMOTE=""
+LATEST_REMOTE=""
 if [ "$CHANNEL" = "stable" ]; then
-  if ! STABLE_REMOTE=$(resolve_remote_tag "$STABLE_TAG"); then
-    log "git ls-remote failed while resolving $STABLE_TAG"
+  if ! LATEST_REMOTE=$(resolve_remote_tag "$LATEST_TAG"); then
+    log "git ls-remote failed while resolving $LATEST_TAG"
     exit 1
   fi
 fi
 
 # --- decide actions ---
 NEED_VERSION=0
-NEED_STABLE=0
+NEED_LATEST=0
 
 if [ -n "$VERSION_REMOTE" ]; then
   if [[ ! "$VERSION_REMOTE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
@@ -231,27 +231,27 @@ else
 fi
 
 if [ "$CHANNEL" = "stable" ]; then
-  if [ -n "$STABLE_REMOTE" ]; then
-    if [[ ! "$STABLE_REMOTE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
-      log "remote $STABLE_TAG resolved to malformed sha"
+  if [ -n "$LATEST_REMOTE" ]; then
+    if [[ ! "$LATEST_REMOTE" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+      log "remote $LATEST_TAG resolved to malformed sha"
       exit 1
     fi
-    if [ "$STABLE_REMOTE" = "$COMMIT" ]; then
-      log "stable tag already points to $COMMIT (noop)"
+    if [ "$LATEST_REMOTE" = "$COMMIT" ]; then
+      log "latest tag already points to $COMMIT (noop)"
     else
-      NEED_STABLE=1
-      log "stable tag currently points to $STABLE_REMOTE (will move to $COMMIT)"
+      NEED_LATEST=1
+      log "latest tag currently points to $LATEST_REMOTE (will move to $COMMIT)"
     fi
   else
-    NEED_STABLE=1
-    log "stable tag is missing (will create at $COMMIT)"
+    NEED_LATEST=1
+    log "latest tag is missing (will create at $COMMIT)"
   fi
 fi
 
-if [ "$NEED_VERSION" -eq 0 ] && [ "$NEED_STABLE" -eq 0 ]; then
+if [ "$NEED_VERSION" -eq 0 ] && [ "$NEED_LATEST" -eq 0 ]; then
   progress 6 6 "publicando"
   if [ "$CHANNEL" = "stable" ]; then
-    emit_result "noop" "$STABLE_TAG"
+    emit_result "noop" "$LATEST_TAG"
   else
     emit_result "noop" ""
   fi
@@ -289,7 +289,7 @@ fi
 progress 5 6 "aplicando tags"
 RESULT="noop"
 PUSHED_VERSION=0
-PUSHED_STABLE=0
+PUSHED_LATEST=0
 
 if [ "$NEED_VERSION" -eq 1 ]; then
   if ! "$GIT" -C "$TMP" tag "$VERSION_TAG" "$COMMIT" >/dev/null 2>&1; then
@@ -304,29 +304,29 @@ if [ "$NEED_VERSION" -eq 1 ]; then
   log "pushed version tag $VERSION_TAG -> $COMMIT"
 fi
 
-if [ "$NEED_STABLE" -eq 1 ]; then
+if [ "$NEED_LATEST" -eq 1 ]; then
   # Local tag (force not needed on fresh repo, but be explicit).
-  if ! "$GIT" -C "$TMP" tag -f "$STABLE_TAG" "$COMMIT" >/dev/null 2>&1; then
-    log "failed to create local tag $STABLE_TAG"
+  if ! "$GIT" -C "$TMP" tag -f "$LATEST_TAG" "$COMMIT" >/dev/null 2>&1; then
+    log "failed to create local tag $LATEST_TAG"
     exit 1
   fi
-  # Force push is allowed ONLY for the movable stable tag.
-  if ! "$GIT" -C "$TMP" push --force origin "refs/tags/$STABLE_TAG:refs/tags/$STABLE_TAG" >/dev/null 2>&1; then
-    log "failed to push $STABLE_TAG to origin"
+  # Force push is allowed ONLY for the movable latest tag.
+  if ! "$GIT" -C "$TMP" push --force origin "refs/tags/$LATEST_TAG:refs/tags/$LATEST_TAG" >/dev/null 2>&1; then
+    log "failed to push $LATEST_TAG to origin"
     exit 1
   fi
-  PUSHED_STABLE=1
-  log "pushed stable tag $STABLE_TAG -> $COMMIT"
+  PUSHED_LATEST=1
+  log "pushed latest tag $LATEST_TAG -> $COMMIT"
 fi
 
-if [ "$PUSHED_VERSION" -eq 1 ] && [ "$PUSHED_STABLE" -eq 1 ]; then
-  if [ -n "$STABLE_REMOTE" ]; then
+if [ "$PUSHED_VERSION" -eq 1 ] && [ "$PUSHED_LATEST" -eq 1 ]; then
+  if [ -n "$LATEST_REMOTE" ]; then
     RESULT="moved"
   else
     RESULT="tagged"
   fi
-elif [ "$PUSHED_STABLE" -eq 1 ]; then
-  if [ -n "$STABLE_REMOTE" ]; then
+elif [ "$PUSHED_LATEST" -eq 1 ]; then
+  if [ -n "$LATEST_REMOTE" ]; then
     RESULT="moved"
   else
     RESULT="tagged"
@@ -339,7 +339,7 @@ fi
 
 progress 6 6 "publicando"
 if [ "$CHANNEL" = "stable" ]; then
-  emit_result "$RESULT" "$STABLE_TAG"
+  emit_result "$RESULT" "$LATEST_TAG"
 else
   emit_result "$RESULT" ""
 fi

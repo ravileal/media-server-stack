@@ -4,17 +4,17 @@
 #
 # Real script + fake git (no network). The fake git records argv, auth env,
 # and push/tag operations so the test proves: correct tags are created/moved,
-# stable is never force-moved on prerelease, version-tag conflicts are refused,
+# latest is never force-moved on prerelease, version-tag conflicts are refused,
 # noop is idempotent, and the token stays in host-scoped GIT_CONFIG_* env only
 # (never argv/stdout/stderr).
 #
 # Cases:
-#   stable-tags      stable: creates vVERSION and moves stable => passed true,
-#                    result tagged/moved, correct tags pushed (stable forced)
-#   prerelease       prerelease: creates only vVERSION, stable untouched/null
-#   noop             vVERSION and stable already point at commit => noop, no push
+#   latest-tags      stable channel: creates vVERSION and moves latest => passed true,
+#                    result tagged/moved, correct tags pushed (latest forced)
+#   prerelease       prerelease: creates only vVERSION, latest untouched/null
+#   noop             vVERSION and latest already point at commit => noop, no push
 #   conflict         vVERSION exists at OTHER commit => exit !=0, named error,
-#                    no push, stable not moved
+#                    no push, latest not moved
 #   invalid-input    missing version/commit/bad commit/bad channel => exit 64
 #   missing-token    missing GITHUB_TOKEN => exit 64
 #   token-hygiene    token never appears in argv/stdout/stderr; auth via
@@ -255,49 +255,49 @@ estic() {
 
 export PATH="$STATE:$PATH"
 
-# ---------- 1. stable: cria vVERSION e move stable ----------
+# ---------- 1. stable channel: cria vVERSION e move latest ----------
 clear_remote_tags
-set_remote_tag "stable" "$OTHER"
+set_remote_tag "latest" "$OTHER"
 run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="1.2.3" PIPELINE_RELEASE_CHANNEL="stable" \
   PIPELINE_RELEASE_COMMIT="$COMMIT" PIPELINE_RELEASE_REF="main" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="anideck-release" EVENT_HUB_RUN_ID="$RUN_ID"
-expect_rc "stable-tags" 0
-if [ "$(wc -l <"$OUT" | tr -d ' ')" = "1" ]; then ok "stable-tags: one stdout line"; else fail "stable-tags: stdout lines $(wc -l <"$OUT")"; fi
-estic "stable-tags: passed artifact with stable tags" \
+expect_rc "latest-tags" 0
+if [ "$(wc -l <"$OUT" | tr -d ' ')" = "1" ]; then ok "latest-tags: one stdout line"; else fail "latest-tags: stdout lines $(wc -l <"$OUT")"; fi
+estic "latest-tags: passed artifact with latest tags" \
   '.kind=="git-tag" and .stage=="tag" and .passed==true and (.result=="tagged" or .result=="moved")
    and .channel=="stable" and .version=="1.2.3" and .commit==$commit
-   and .version_tag=="v1.2.3" and .stable_tag=="stable" and .pipeline=="anideck-release" and .run_id==$run' \
+   and .version_tag=="v1.2.3" and .latest_tag=="latest" and .pipeline=="anideck-release" and .run_id==$run' \
   --arg commit "$COMMIT" --arg run "$RUN_ID"
 if grep -Fq -- "push origin refs/tags/v1.2.3:refs/tags/v1.2.3" "$PUSH_LOG"; then
-  ok "stable-tags: pushed version tag"
+  ok "latest-tags: pushed version tag"
 else
-  fail "stable-tags: missing version tag push: $(cat "$PUSH_LOG")"
+  fail "latest-tags: missing version tag push: $(cat "$PUSH_LOG")"
 fi
-if grep -Fq -- "push --force origin refs/tags/stable:refs/tags/stable" "$PUSH_LOG"; then
-  ok "stable-tags: force-pushed stable tag"
+if grep -Fq -- "push --force origin refs/tags/latest:refs/tags/latest" "$PUSH_LOG"; then
+  ok "latest-tags: force-pushed latest tag"
 else
-  fail "stable-tags: missing forced stable push: $(cat "$PUSH_LOG")"
+  fail "latest-tags: missing forced latest push: $(cat "$PUSH_LOG")"
 fi
 if grep -Fq -- "tag name=v1.2.3 commit=$COMMIT" "$TAG_LOG"; then
-  ok "stable-tags: local version tag created at commit"
+  ok "latest-tags: local version tag created at commit"
 else
-  fail "stable-tags: local version tag missing: $(cat "$TAG_LOG")"
+  fail "latest-tags: local version tag missing: $(cat "$TAG_LOG")"
 fi
-if grep -Fq -- "tag name=stable commit=$COMMIT force=1" "$TAG_LOG"; then
-  ok "stable-tags: local stable tag forced at commit"
+if grep -Fq -- "tag name=latest commit=$COMMIT force=1" "$TAG_LOG"; then
+  ok "latest-tags: local latest tag forced at commit"
 else
-  fail "stable-tags: local stable tag missing: $(cat "$TAG_LOG")"
+  fail "latest-tags: local latest tag missing: $(cat "$TAG_LOG")"
 fi
 # version tag must NOT be force-pushed
 if grep -Fq -- "push --force origin refs/tags/v1.2.3:refs/tags/v1.2.3" "$PUSH_LOG"; then
-  fail "stable-tags: version tag must not be force-pushed"
+  fail "latest-tags: version tag must not be force-pushed"
 else
-  ok "stable-tags: version tag not force-pushed"
+  ok "latest-tags: version tag not force-pushed"
 fi
 
-# ---------- 2. prerelease: cria só vVERSION, NÃO toca stable ----------
+# ---------- 2. prerelease: cria só vVERSION, NÃO toca latest ----------
 clear_remote_tags
-set_remote_tag "stable" "$OTHER"
+set_remote_tag "latest" "$OTHER"
 run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="1.3.0-rc.1" PIPELINE_RELEASE_CHANNEL="prerelease" \
   PIPELINE_RELEASE_COMMIT="$COMMIT" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="liveplay-release" EVENT_HUB_RUN_ID="$RUN_ID"
@@ -305,41 +305,41 @@ expect_rc "prerelease" 0
 estic "prerelease: passed, no stable touch" \
   '.kind=="git-tag" and .passed==true and (.result=="tagged" or .result=="noop")
    and .channel=="prerelease" and .version=="1.3.0-rc.1" and .commit==$commit
-   and .version_tag=="v1.3.0-rc.1" and .stable_tag==null' \
+   and .version_tag=="v1.3.0-rc.1" and .latest_tag==null' \
   --arg commit "$COMMIT"
 if grep -Fq -- "refs/tags/v1.3.0-rc.1" "$PUSH_LOG"; then
   ok "prerelease: pushed version tag"
 else
   fail "prerelease: missing version tag push: $(cat "$PUSH_LOG")"
 fi
-if grep -Fq -- "stable" "$PUSH_LOG"; then
-  fail "prerelease: must not touch stable: $(cat "$PUSH_LOG")"
+if grep -Fq -- "latest" "$PUSH_LOG"; then
+  fail "prerelease: must not touch latest: $(cat "$PUSH_LOG")"
 else
-  ok "prerelease: stable not pushed"
+  ok "prerelease: latest not pushed"
 fi
-if grep -Fq -- "stable" "$TAG_LOG"; then
-  fail "prerelease: must not tag stable locally: $(cat "$TAG_LOG")"
+if grep -Fq -- "latest" "$TAG_LOG"; then
+  fail "prerelease: must not tag latest locally: $(cat "$TAG_LOG")"
 else
-  ok "prerelease: stable not tagged locally"
+  ok "prerelease: latest not tagged locally"
 fi
 
 # ---------- 3. idempotente: tudo já no commit certo => noop ----------
 clear_remote_tags
 set_remote_tag "v1.2.3" "$COMMIT"
-set_remote_tag "stable" "$COMMIT"
+set_remote_tag "latest" "$COMMIT"
 run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="1.2.3" PIPELINE_RELEASE_CHANNEL="stable" \
   PIPELINE_RELEASE_COMMIT="$COMMIT" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="nervature-release" EVENT_HUB_RUN_ID="$RUN_ID"
 expect_rc "noop" 0
 estic "noop: result noop" \
-  '.passed==true and .result=="noop" and .channel=="stable" and .version_tag=="v1.2.3" and .stable_tag=="stable" and .commit==$commit' \
+  '.passed==true and .result=="noop" and .channel=="stable" and .version_tag=="v1.2.3" and .latest_tag=="latest" and .commit==$commit' \
   --arg commit "$COMMIT"
 no_push "noop"
 
 # ---------- 4. conflito: vVERSION existe em OUTRO commit => falha nomeada ----------
 clear_remote_tags
 set_remote_tag "v1.2.3" "$OTHER"
-set_remote_tag "stable" "$OTHER"
+set_remote_tag "latest" "$OTHER"
 run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="1.2.3" PIPELINE_RELEASE_CHANNEL="stable" \
   PIPELINE_RELEASE_COMMIT="$COMMIT" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="anideck-release" EVENT_HUB_RUN_ID="$RUN_ID"
@@ -347,11 +347,11 @@ if [ "$RC" -ne 0 ]; then ok "conflict: exit non-zero ($RC)"; else fail "conflict
 expect_empty_stdout "conflict"
 expect_stderr_names "conflict" "conflict|immutable|already points"
 no_push "conflict"
-# also confirm stable was not touched (script should fail before moving stable)
-if grep -Fq -- "stable" "$TAG_LOG"; then
-  fail "conflict: stable must not be touched: $(cat "$TAG_LOG")"
+# also confirm latest was not touched (script should fail before moving latest)
+if grep -Fq -- "latest" "$TAG_LOG"; then
+  fail "conflict: latest must not be touched: $(cat "$TAG_LOG")"
 else
-  ok "conflict: stable not touched"
+  ok "conflict: latest not touched"
 fi
 
 # ---------- 5. input inválido => exit 64 ----------
@@ -391,7 +391,7 @@ expect_stderr_names "missing-token" "token|GITHUB_TOKEN|missing"
 
 # ---------- 7. token hygiene: never in argv/stdout/stderr; host-scoped config ----------
 clear_remote_tags
-set_remote_tag "stable" "$OTHER"
+set_remote_tag "latest" "$OTHER"
 run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="9.9.9" PIPELINE_RELEASE_CHANNEL="stable" \
   PIPELINE_RELEASE_COMMIT="$COMMIT" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="nervature-release" EVENT_HUB_RUN_ID="$RUN_ID"
@@ -424,7 +424,7 @@ run_tag REPO_URL="$URL" PIPELINE_RELEASE_VERSION="2.0.0-rc.1" PIPELINE_RELEASE_C
   PIPELINE_RELEASE_COMMIT="$COMMIT" GITHUB_TOKEN="$TOKEN" \
   PIPELINE_GIT="$STATE/git" PIPELINE_NAME="nervature-packages-release" EVENT_HUB_RUN_ID="$RUN_ID"
 expect_rc "prerelease-noop" 0
-estic "prerelease-noop: noop, stable null" '.result=="noop" and .passed==true and .stable_tag==null and .channel=="prerelease"'
+estic "prerelease-noop: noop, latest null" '.result=="noop" and .passed==true and .latest_tag==null and .channel=="prerelease"'
 no_push "prerelease-noop"
 
 # ---------- summary ----------
