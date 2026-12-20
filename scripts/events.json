@@ -737,7 +737,7 @@
       {
         "slug": "anideck-release",
         "name": "AniDeck release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/AniDeck.git",
@@ -753,7 +753,8 @@
             "DEPLOY_SERVICE": "anideck",
             "DEPLOY_HEALTH_REQUIRE": "status=ok,db=ok,hub=ok",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
-            "DEPLOY_HEALTH_URL": "http://anideck:8481/health"
+            "DEPLOY_HEALTH_URL": "http://anideck:8481/health",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
           }
         },
         "default_environment": "release",
@@ -1032,7 +1033,7 @@
       {
         "slug": "liveplay-release",
         "name": "Liveplay release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/liveplay.git",
@@ -1048,7 +1049,8 @@
             "DEPLOY_SERVICE": "player",
             "DEPLOY_HEALTH_REQUIRE": "ok=true",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
-            "DEPLOY_HEALTH_URL": "http://player:8080/api/health"
+            "DEPLOY_HEALTH_URL": "http://player:8080/api/health",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
           }
         },
         "default_environment": "release",
@@ -1340,7 +1342,7 @@
       {
         "slug": "nervature-release",
         "name": "Nervature hub release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/nervature.git",
@@ -1353,7 +1355,8 @@
             "SOURCE_CHECKOUT": "1",
             "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
             "HUB_DEPLOY_SKIP_PRERELEASE": "1",
-            "PIPELINE_REQUIRE_COMPAT": "1"
+            "PIPELINE_REQUIRE_COMPAT": "1",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
           }
         },
         "default_environment": "release",
