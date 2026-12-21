@@ -500,8 +500,19 @@ gate_instance() { # gate_instance <instance> — 0 idle, 10 deferred, 11 drift, 
       return 1
       ;;
   esac
-  log "gate: pipelines_running=$pipe_run activities_running=$act_run deliveries_delivering=${delivering:-0}"
-  if [ "${pipe_run:-0}" -gt 0 ] || [ "${act_run:-0}" -gt 0 ]; then
+  # A pipeline stage always runs inside its own pipeline run, and /status counts
+  # that run as `running`. When invoked from a pipeline stage (EVENT_HUB_RUN_ID /
+  # EVENT_HUB_EVENT_ID present), discount exactly that self run; any other
+  # running pipeline still blocks the gate. Standalone invocations discount nothing.
+  local self_run=0 effective_pipe="${pipe_run:-0}"
+  if [ -n "${EVENT_HUB_RUN_ID:-${EVENT_HUB_EVENT_ID:-}}" ]; then
+    self_run=1
+    if [ "$effective_pipe" -gt 0 ]; then
+      effective_pipe=$((effective_pipe - 1))
+    fi
+  fi
+  log "gate: pipelines_running=$pipe_run (self=$self_run) activities_running=$act_run deliveries_delivering=${delivering:-0}"
+  if [ "$effective_pipe" -gt 0 ] || [ "${act_run:-0}" -gt 0 ]; then
     log "gate: deferred, running work on $INST; nothing touched"
     return 10
   fi

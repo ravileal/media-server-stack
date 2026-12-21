@@ -209,7 +209,7 @@ run_hub() {
       EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL PIPELINE_RELEASE_CHANNEL \
       EVENT_HUB_ARTIFACT HUB_DEPLOY_EXPECT_VERSION HUB_DEPLOY_EXPECTED_VERSION \
       EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION PIPELINE_RELEASE_VERSION \
-      HUB_DEPLOY_PRECONDITIONED
+      HUB_DEPLOY_PRECONDITIONED EVENT_HUB_RUN_ID EVENT_HUB_EVENT_ID EVENT_HUB_PIPELINE
     export FAKE_STATE="$STATE"
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -302,6 +302,23 @@ JSON
 run_hub -- gate anime2
 check_rc 10 "defer-activity"
 log_empty "$STATE/docker.log" "defer-activity: no docker call before the defer decision"
+
+# ---- pipeline self-run: the caller's own running run does not defer the gate ----
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"deliveries":{"delivering":1},"pipelines":{"running":1},"activity_runs":{"running":0}}
+JSON
+run_hub EVENT_HUB_RUN_ID=4242 EVENT_HUB_PIPELINE=nervature-release -- gate plex
+check_rc 0 "gate-self-pipeline"
+contains "$STATE/docker.log" "inspect" "gate-self-pipeline: container fingerprinted via inspect"
+
+reset_fake
+cat >"$STATE/status.json" <<'JSON'
+{"deliveries":{"delivering":0},"pipelines":{"running":2},"activity_runs":{"running":0}}
+JSON
+run_hub EVENT_HUB_RUN_ID=4242 EVENT_HUB_PIPELINE=nervature-release -- gate plex
+check_rc 10 "defer-other-pipeline"
+log_empty "$STATE/docker.log" "defer-other-pipeline: other running pipeline still defers before docker"
 
 # ---- happy gate: idle /status, no expected fingerprint ----
 reset_fake
