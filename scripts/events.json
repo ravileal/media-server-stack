@@ -967,7 +967,7 @@
             "timeout_ms": 120000,
             "docker": false,
             "depends_on": [
-              "promote"
+              "prune"
             ],
             "env": [
               "REPO_URL",
@@ -1300,7 +1300,7 @@
             "timeout_ms": 120000,
             "docker": false,
             "depends_on": [
-              "promote"
+              "prune"
             ],
             "env": [
               "REPO_URL",
@@ -1648,7 +1648,7 @@
             "timeout_ms": 120000,
             "docker": false,
             "depends_on": [
-              "promote"
+              "prune"
             ],
             "env": [
               "REPO_URL",
@@ -1966,7 +1966,7 @@
             "timeout_ms": 120000,
             "docker": false,
             "depends_on": [
-              "publish"
+              "prune"
             ],
             "env": [
               "REPO_URL",
