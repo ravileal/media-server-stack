@@ -152,6 +152,7 @@ if ! ip_parse_repo "$REPO"; then
   log "invalid candidate image repo '$REPO' (want registry/owner/package)"
   exit 64
 fi
+USER_NAME="${USER_NAME:-$IP_OWNER}"
 CANDIDATE_REF="${REPO}@${DIGEST}"
 
 # Registry login for private hub digests (password via stdin only).
