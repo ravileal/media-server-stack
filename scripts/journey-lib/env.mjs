@@ -54,7 +54,7 @@ export const PROD_STACK_DIR = '/opt/stacks/plex';
  * part in click → cue and would drag multi-GB pulls into every run; `transmission` stays because the
  * player depends on it and the hub's anime commands talk to it.
  */
-export const JOURNEY_SERVICES = ['nginx', 'hub', 'anime-tracker', 'player', 'translator', 'transmission'];
+export const JOURNEY_SERVICES = ['nginx', 'hub', 'anideck', 'player', 'translator', 'transmission'];
 
 /**
  * Which services this run boots. `JOURNEY_ALL_SERVICES=1` boots the whole flavor (the cut plus
@@ -73,12 +73,13 @@ export const COMPOSE_FILES = [
   'docker-compose.anime.yml',
   'docker-compose.translator.yml',
   'docker-compose.player.yml',
+  'docker-compose.ffmpeg.yml',
   'docker-compose.nginx-conf.yml',
   'docker-compose.journey.yml',
 ];
 
 /** Directories copied whole: they are the compose's relative bind sources and the build contexts. */
-const STACK_DIRS = ['nginx', 'translator', 'transmission'];
+const STACK_DIRS = ['nginx', 'translator', 'transmission', 'scripts'];
 
 /** Tool caches inside the bind sources: unreadable to another uid and never used by the stack. */
 const CACHE_SEGMENTS = ['.ruff_cache', '__pycache__', '.pytest_cache', '.mypy_cache', 'node_modules'];
@@ -182,7 +183,7 @@ async function copyStack(sourceDir, stackDir) {
     path.join(stackDir, 'events.json'),
     '--stack', 'plex',
     '--with', 'translator',
-    '--with', 'anime-tracker',
+    '--with', 'anideck',
     '--anime',
     // No media server and no Sonarr in this run: their subscribers would be delivery that can
     // never work, which the hub would retry four times per event.
@@ -362,11 +363,11 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     // JOURNEY_API_IMAGE is the journey's own name for the tracker api: the image is not built here
     // (the tracker source is another repo), so a run against a published tag names it without
     // borrowing the e2e-anime variable, which gates a different job.
-    ANIME_IMAGE: process.env.JOURNEY_API_IMAGE || process.env.ANIME_IMAGE || 'anime-tracker-api:local',
-    ANIME_DIR: path.resolve(sourceDir, '..', 'anime-tracker'),
+    ANIME_IMAGE: process.env.JOURNEY_API_IMAGE || process.env.ANIME_IMAGE || 'anideck-api:local',
+    ANIME_DIR: path.resolve(sourceDir, '..', 'AniDeck'),
     // The local player build, so a run never pulls a release just to prove the click.
     PLAYER_IMAGE: process.env.JOURNEY_PLAYER_IMAGE || 'ghcr.io/ravileal/liveplay',
-    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'v0.6.3',
+    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'v0.6.17',
     PLAYER_TOKEN: '',
   });
   const compose = new DockerComposeEnvironment(stackDir, COMPOSE_FILES)
@@ -407,7 +408,7 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     runDir,
     stackDir,
     mediaDir,
-    dbPath: path.join(animeData, 'anime-tracker.db'),
+    dbPath: path.join(animeData, 'anideck.db'),
     port: httpPort,
     baseUrl: `http://127.0.0.1:${httpPort}`,
     ingressUrl: 'http://anime.localhost',

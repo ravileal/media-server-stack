@@ -8,9 +8,11 @@
 # can prove the token never reaches the command line.
 #
 # Contract under test:
-#   stdout  exactly ONE JSON object
+#   stdout  exactly ONE JSON object (canonical image artifact, published:false)
 #           {"run_id","pipeline","stage","image","registry","digest","status",
-#            "kind":"image","ref":<image>}
+#            "kind":"image","ref":<image>,"local_image_id":"","version":"",
+#            "commit":"","source_ref":"","channel":"","tags":[],
+#            "remote_digest":<digest>,"published":false}
 #   stderr  human logs only
 #   exit    0 found, 64 invalid env (no image / no run id / local tag), 1
 #           auth or registry failure
@@ -197,12 +199,14 @@ else
 fi
 check_json "success: one JSON object with the exact capture contract" "$success_json" \
   '. as $o
-   | (keys | sort) == ["digest","image","kind","pipeline","ref","registry","run_id","stage","status"]
+   | (keys | sort) == ["channel","commit","digest","image","kind","local_image_id","pipeline","published","ref","registry","remote_digest","run_id","source_ref","stage","status","tags","version"]
      and $o.run_id == $run_id and $o.pipeline == "anime-tracker"
      and $o.stage == "capture" and $o.image == $image
      and $o.kind == "image" and $o.ref == $image
      and $o.registry == $registry and $o.digest == $digest
-     and $o.status == "found"' \
+     and $o.status == "found" and $o.published == false
+     and $o.local_image_id == "" and $o.remote_digest == $digest
+     and $o.tags == []' \
   --arg run_id "$RUN_ID" --arg image "$IMAGE" \
   --arg registry "$REGISTRY" --arg digest "$DIGEST"
 
@@ -396,8 +400,9 @@ check_json "request-shape: manifest HEAD targets /v2/<repo>/manifests/<tag>" "$m
   '.path == $path' --arg path "/v2/$REPO/manifests/$TAG"
 check_json "request-shape: manifest HEAD carries Bearer auth" "$manifest_req" \
   '.headers.authorization == $want' --arg want "Bearer $BEARER"
-check_json "request-shape: manifest HEAD accepts index AND manifest list/v2" "$manifest_req" \
+check_json "request-shape: manifest HEAD accepts index, OCI manifest and manifest list/v2" "$manifest_req" \
   '.headers.accept | contains("application/vnd.oci.image.index.v1+json")
+     and contains("application/vnd.oci.image.manifest.v1+json")
      and contains("application/vnd.docker.distribution.manifest.list.v2+json")
      and contains("application/vnd.docker.distribution.manifest.v2+json")'
 

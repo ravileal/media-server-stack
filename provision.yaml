@@ -1,0 +1,108 @@
+# Declarative provision manifest of the media-stack (consumed by the hub
+# provision engine). Declarations only: no shell, no secret values, no
+# user-chosen ports/project/destination -- those are derived per run.
+schema: provision/v1
+
+inputs:
+  media_dir:
+    type: text
+    required: true
+    default: $cwd
+  product:
+    type: select
+    required: true
+    default: anideck
+    options:
+      - anideck
+      - plex
+      - jellyfin
+  lan_domain:
+    type: text
+    required: false
+  plex_claim:
+    type: secret
+    required: false
+    when: product=plex
+
+# Per-profile data consumed by the generic engine. `compose_files` is the
+# ordered BASE list only: the engine prepends nothing and appends the vpn
+# overlays when vpn is enabled plus docker-compose.nginx-conf.yml last.
+# `stack_flavor` is the value of `--stack` in the events render.
+# `nginx_base` is the conf the nginx render chain starts from.
+profiles:
+  anideck:
+    media_server: anideck
+    anime: true
+    # Imagem publicada da api do anideck: o provision sobe o app por imagem de
+    # registro, sem clonar nem buildar fonte. Unico perfil com app buildavel a
+    # partir de fonte hoje (plex/jellyfin ja' usam as imagens dos compose files);
+    # o engine generico do hub consome exatamente este campo.
+    # PIN DE PRODUCAO: digest imutavel (nunca :latest/:local mutavel). Trocar a
+    # imagem de producao exige atualizar este digest (ou uma tag exata de release).
+    image: ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140
+    compose_files:
+      - docker-compose.yml
+      - docker-compose.headless.yml
+      - docker-compose.hub.yml
+      - docker-compose.anime.yml
+    conditional_compose_files:
+      - file: docker-compose.ffmpeg.yml
+        input: PLAYER
+        equals: "1"
+      - file: docker-compose.translator.yml
+        input: PLAYER
+        equals: "1"
+      - file: docker-compose.player.yml
+        input: PLAYER
+        equals: "1"
+    stack_flavor: headless
+    nginx_base: nginx/nginx.conf
+  plex:
+    media_server: plex
+    anime: false
+    requires_secret: plex_claim
+    compose_files:
+      - docker-compose.yml
+      - docker-compose.hub.yml
+    stack_flavor: plex
+    nginx_base: nginx/nginx.conf
+  jellyfin:
+    media_server: jellyfin
+    anime: false
+    # compose_files replaces the base for this profile: docker-compose.jellyfin.yml
+    # is a standalone flavor file (it swaps Plex for Jellyfin), so it must not be
+    # combined with docker-compose.yml -- otherwise both media servers come up.
+    compose_files:
+      - docker-compose.jellyfin.yml
+      - docker-compose.hub.yml
+    stack_flavor: jellyfin
+    nginx_base: nginx/nginx.conf.jellyfin
+
+execution:
+  isolation: per-run
+  project_name: media-stack-{uuid8}
+  # destino criado por run dentro do Directory informado: <Directory>/media-stack-<uuid8>
+  stack_dir: "{media_dir}/media-stack-{uuid8}"
+  ports:
+    http:
+      preferred: 80
+      fallback: next-free
+    alt:
+      preferred: 32560
+      fallback: next-free
+  # Persistente por padrão: o stack provisionado fica de pé após o verify
+  # (sucesso inclusive); teardown só religando explicitamente por run/política.
+  teardown:
+    enabled: false
+    scope: per-run
+
+stages:
+  - name: provision
+    action: provision_stack
+    timeout_ms: 1800000
+  - name: sync-stack
+    action: sync_stack
+    timeout_ms: 900000
+  - name: verify
+    action: verify_stack
+    timeout_ms: 300000

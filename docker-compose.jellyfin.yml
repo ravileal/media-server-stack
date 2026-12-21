@@ -11,6 +11,7 @@ services:
   # biblioteca apontando pra /animes (dentro do container).
   jellyfin:
     image: lscr.io/linuxserver/jellyfin:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}jellyfin
     environment:
       - PUID=${PUID:-1000}
@@ -29,6 +30,7 @@ services:
 
   transmission:
     image: lscr.io/linuxserver/transmission:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}transmission
     environment:
       - PUID=${PUID:-1000}
@@ -48,6 +50,7 @@ services:
 
   nginx:
     image: nginx:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}nginx
     ports:
       - "${NGINX_HTTP_PORT:-80}:80"     # host: NGINX_HTTP_PORT (e2e usa 8080)
@@ -70,6 +73,7 @@ services:
 
   sonarr:
     image: lscr.io/linuxserver/sonarr:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}sonarr
     environment:
       - PUID=${PUID:-1000}
@@ -93,6 +97,7 @@ services:
   # do host) — o acesso direto e http://SEU_IP:5055.
   seerr:
     image: seerr/seerr:v3.4.1
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}seerr
     depends_on:
       - jellyfin
@@ -159,6 +164,13 @@ volumes:
 networks:
   media_net:
     driver: bridge
+    # Mesma subnet parametrizavel da base Plex (MEDIA_NET_SUBNET): este arquivo e'
+    # o fileset de BASE do flavor jellyfin, entao a decisao mora aqui tambem. Sem
+    # IPAM o Docker sorteia um /20 e o whitelist `172.*` do transmission barra o
+    # RPC com 403 (run 32).
+    ipam:
+      config:
+        - subnet: ${MEDIA_NET_SUBNET:-}
   ingress:
     external: true
     name: ingress

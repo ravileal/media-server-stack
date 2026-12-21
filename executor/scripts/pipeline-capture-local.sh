@@ -25,8 +25,12 @@
 #
 # Output (stdout, exactly one object):
 #   {"run_id","pipeline","stage":"capture","image","registry","digest","status":"found",
-#    "kind":"image","ref":<chosen image>}
+#    "kind":"image","ref":<chosen image>,"local_image_id":<local image id>,
+#    "version":"","commit":"","source_ref":"","channel":"","tags":[],
+#    "remote_digest":"","published":false}
 #   `registry` is the first ref segment when the ref has one, else "local".
+#   The local image id is carried in both `digest` (legacy) and `local_image_id`
+#   (canonical) so deploy.sh can verify the running image by id.
 #
 # Exit codes:
 #   0  image found and the artifact printed
@@ -116,4 +120,6 @@ jq -nc \
   --arg status found \
   '{run_id: $run_id, pipeline: $pipeline, stage: $stage, image: $image,
     registry: $registry, digest: $digest, status: $status,
-    kind: "image", ref: $image}'
+    kind: "image", ref: $image, local_image_id: $digest, version: "",
+    commit: "", source_ref: "", channel: "", tags: [],
+    remote_digest: "", published: false}'

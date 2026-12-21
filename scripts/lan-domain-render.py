@@ -9,9 +9,18 @@ certo tanto pelo avahi/DNS da LAN quanto pelo DNS do NetBird (ex.: `internal`).
 Sem isto o pedido do cliente chega no nginx e nao casa com nenhum `server_name`: cai no
 servidor DEFAULT (no flavor jellyfin, o Jellyfin) e a UI errada abre.
 
+Com dois ou mais dominios (LAN + VPN) o render tambem gera o composto
+`<rotulo>.<dominio1>.<dominio2>` dos pares consecutivos — o nome que o
+operador usa para o stack de teste (ex.: anideck.test.ravipc-cachy.local).
+
 Sufixo por stack: quando `LAN_DOMAIN_SUFFIX` esta' no ambiente (ex.: 2), o par gerado
 vira `sonarr2.<dominio>` em vez de `sonarr.<dominio>` — um segundo stack no mesmo
 host/dominio nao briga pelo mesmo nome mDNS. O `X.localhost` continua intacto.
+
+Nome explicito vence: se `<nome><sufixo>.<dominio>` ja' esta' declarado literalmente
+em algum `server_name` do arquivo, o render nao gera esse nome de novo. Sem isso
+`plex.localhost` derivaria `plex2.<dominio>` e roubaria o alias publicado do bloco
+explicito `plex2.localhost` (e o mesmo nome apareceria em dois blocos).
 
 uso:
   LAN_DOMAIN_SUFFIX=2 scripts/lan-domain-render.py <conf-in> <conf-out> <dominio> [dominio...]
@@ -39,8 +48,16 @@ def main(argv):
     # sufixo por stack (`2`, `3`, ...): vazio = nomes base de sempre
     sufixo = os.environ.get("LAN_DOMAIN_SUFFIX", "").strip()
 
+    linhas = pathlib.Path(src).read_text().splitlines()
+    # nomes que o autor declarou a mao: o render nunca gera um deles de novo
+    explicitos = set()
+    for line in linhas:
+        m = re.match(r"(\s*server_name\s+)([^;]+)(;.*)$", line)
+        if m:
+            explicitos.update(m.group(2).split())
+
     out = []
-    for line in pathlib.Path(src).read_text().splitlines():
+    for line in linhas:
         m = re.match(r"(\s*server_name\s+)([^;]+)(;.*)$", line)
         if m:
             nomes = m.group(2).split()
@@ -51,7 +68,19 @@ def main(argv):
                 for n in nomes
                 if n.endswith(".localhost")
             ]
-            todos = nomes + [e for e in extra if e not in nomes]
+            # Compostos consecutivos (Frente K): com LAN+VPN o nome que o
+            # operador usa e' <rotulo>.<LAN>.<VPN> (ex.:
+            # anideck.test.ravipc-cachy.local) — sem ele o pedido cai no
+            # default_server por acidente, nao pelo nome do stack de teste.
+            extra += [
+                f"{n.split('.')[0]}{sufixo}.{dominios[i]}.{dominios[i + 1]}"
+                for i in range(len(dominios) - 1)
+                for n in nomes
+                if n.endswith(".localhost")
+            ]
+            todos = nomes + [
+                e for e in extra if e not in nomes and e not in explicitos
+            ]
             line = m.group(1) + " ".join(todos) + m.group(3)
         out.append(line)
 

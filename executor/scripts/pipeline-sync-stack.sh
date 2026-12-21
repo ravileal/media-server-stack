@@ -11,16 +11,37 @@
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT   (required) source artifact {"kind":"source",...}
-#   STACK_DIR            (default /opt/stacks/anime2)
+#   STACK_DIR            destination stack dir on the host. Resolution (never a
+#                        silent /opt/stacks/anime2 default): the declared input
+#                        EVENT_HUB_INPUT_STACK_DIR wins ("writable-host" =
+#                        EXECUTOR_WRITABLE_ROOT_HOST, the local test clone);
+#                        else the environment-provided STACK_DIR (anime2
+#                        context); else FAIL CLOSED. /opt/stacks/anime2 is
+#                        refused outside EVENT_HUB_ENVIRONMENT=anime2.
 #   PIPELINE_STACK_RENDER_ARGS (default the anime2 render flags, space-split)
 #   PIPELINE_RESTART_SCRIPT    (default /scripts/pipeline-restart-hub.sh)
+#   EXPECT_IMAGE         (optional) immutable hub image ref expected after the
+#                        restart (digest or exact version tag). When unset it is
+#                        derived from HUB_IMAGE in <STACK_DIR>/.env and validated
+#                        by lib/ref-guard.sh; missing/mutable fails closed before
+#                        the restart (never launches restart without EXPECT_IMAGE).
+#   HUB_EXPECT_VERSION   (optional) hub version reported by /ready+/health; when
+#                        unset derived from an exact version tag (v1.2.3 -> 1.2.3)
 #   GITHUB_TOKEN         (optional) clone credential (Basic extraheader)
 #   PIPELINE_DOCKER      (default docker)
 #   PIPELINE_GIT         (default git)
+#   PIPELINE_EXECUTOR_IMAGE (default hub-executor:local) image tag rebuilt
+#                        from the synced executor tree; the pinned
+#                        hub-executor:trace-95538a3 tag is never targeted
+#   EXECUTOR_WRITABLE_ROOT       (optional) writable work copy root in this
+#                               container (provision's STACK_ROOT); its generated
+#                               files are promoted to the host stack below
+#   EXECUTOR_WRITABLE_ROOT_HOST  (optional) same copy's path on the HOST, used as
+#                               the sibling bind source for the promotion
 #
 # Exit codes:
 #   0  synced, executor image rebuilt, hub healthy after recreate
-#   64 missing EVENT_HUB_ARTIFACT
+#   64 missing EVENT_HUB_ARTIFACT or refused executor image target
 #   1  malformed artifact, clone/render/build/restart failure
 # ============================================================
 set -euo pipefail
@@ -30,17 +51,66 @@ export PATH
 
 log() { echo "sync-stack: $*" >&2; }
 
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT="${PIPELINE_GIT:-git}"
-STACK_DIR="${STACK_DIR:-/opt/stacks/anime2}"
 RESTART_SCRIPT="${PIPELINE_RESTART_SCRIPT:-/scripts/pipeline-restart-hub.sh}"
+EXECUTOR_IMAGE="${PIPELINE_EXECUTOR_IMAGE:-hub-executor:local}"
+if [ ! -f "$SCRIPT_DIR/lib/ref-guard.sh" ]; then
+  log "missing helper $SCRIPT_DIR/lib/ref-guard.sh"
+  exit 1
+fi
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/lib/ref-guard.sh"
+
+# --- destino do sync: contexto explicito, nunca default silencioso ----------
+# O default /opt/stacks/anime2 fez o run LOCAL do hub do host promover os
+# arquivos do stack de teste para o anime2 e derrubar o hub dele (run 11).
+# Agora: input explicito vence; o environment (anime2) fornece o seu; sem
+# nenhum dos dois, falha fechado ANTES de clone/copia/restart.
+SYNC_MODE=""
+if [ -n "${EVENT_HUB_INPUT_STACK_DIR:-}" ]; then
+  SYNC_MODE="explicit"
+  if [ "$EVENT_HUB_INPUT_STACK_DIR" = "writable-host" ]; then
+    if [ -z "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+      log "STACK_DIR=writable-host mas EXECUTOR_WRITABLE_ROOT_HOST esta ausente; recusando"
+      exit 1
+    fi
+    STACK_DIR="$EXECUTOR_WRITABLE_ROOT_HOST"
+  else
+    STACK_DIR="$EVENT_HUB_INPUT_STACK_DIR"
+  fi
+elif [ -n "${STACK_DIR:-}" ]; then
+  SYNC_MODE="environment"
+elif [ -n "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+  # Zero-config (Frente H): sem input nem environment, o destino e' o clone
+  # gravavel do proprio run no host — o stack de teste ja vive la (o provision
+  # o gerou e o subiu dali). Ordem: input > environment > writable-host.
+  SYNC_MODE="writable-host"
+  STACK_DIR="$EXECUTOR_WRITABLE_ROOT_HOST"
+else
+  log "STACK_DIR nao resolvido: declare o input STACK_DIR (absoluto ou writable-host), rode sob um environment que o forneca ou injete EXECUTOR_WRITABLE_ROOT_HOST; recusando o default /opt/stacks/anime2 fora de contexto"
+  exit 1
+fi
+if [ "$STACK_DIR" = "/opt/stacks/anime2" ] && [ "${EVENT_HUB_ENVIRONMENT:-}" != "anime2" ]; then
+  log "recusando destino /opt/stacks/anime2 fora do environment anime2 (o contexto atual miraria o stack de producao)"
+  exit 1
+fi
+export STACK_DIR
+log "sync destino: $STACK_DIR (modo $SYNC_MODE)"
 TMP_ROOT="${PIPELINE_SYNC_TMP:-${TMPDIR:-/tmp}}"
 
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to sync)"
   exit 64
 fi
+case "$EXECUTOR_IMAGE" in
+  hub-executor:trace-95538a3|*:trace-95538a3)
+    log "refusing to build pinned executor tag '$EXECUTOR_IMAGE' (hub-executor:trace-95538a3 is preserved; nothing touched)"
+    exit 64
+    ;;
+esac
 if ! printf '%s' "$ARTIFACT" | jq -e . >/dev/null 2>&1; then
   log "invalid EVENT_HUB_ARTIFACT (not JSON)"
   exit 1
@@ -94,19 +164,147 @@ fi
 
 mkdir -p "$STACK_DIR/executor/scripts"
 cp -a "$src_root/repo/executor/scripts/." "$STACK_DIR/executor/scripts/"
+for _meta in Dockerfile runner.py; do
+  if [ -f "$src_root/repo/executor/$_meta" ]; then
+    cp "$src_root/repo/executor/$_meta" "$STACK_DIR/executor/$_meta"
+  fi
+done
 cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR/docker-compose.hub.yml"
-log "synced executor scripts + hub compose to $STACK_DIR"
+log "synced executor scripts/package + hub compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
 
-render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub}"
-# shellcheck disable=SC2086
-python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
-  "$STACK_DIR/events.json" $render_args 2>&1 | tail -1 >&2
-log "rendered events.json"
+# Promotion (Frente C): files the provision generated in its writable work copy
+# (.env, rendered events.json, nginx confs, transmission settings) return to the
+# real host stack through a sibling container with identity bind of STACK_DIR —
+# the same pattern pipeline-restart-hub.sh uses to recreate the hub. Only when
+# the hub wired the writable-root interface; otherwise legacy behavior below.
+PROMOTED_EVENTS=0
+WRITABLE_ROOT="${EXECUTOR_WRITABLE_ROOT:-}"
+if [ -n "$WRITABLE_ROOT" ]; then
+  if [ -z "${EXECUTOR_WRITABLE_ROOT_HOST:-}" ]; then
+    log "EXECUTOR_WRITABLE_ROOT set but EXECUTOR_WRITABLE_ROOT_HOST missing; skipping promotion"
+  else
+    promo_files=()
+    for _f in .env events.json nginx/nginx.generated.conf nginx/nginx.player.conf \
+      nginx/nginx.lan.conf nginx/nginx.headless.conf \
+      transmission/config/settings.json; do
+      if [ -f "$WRITABLE_ROOT/$_f" ]; then
+        promo_files+=("$_f")
+      fi
+    done
+    if [ "$STACK_DIR" = "$EXECUTOR_WRITABLE_ROOT_HOST" ]; then
+      # Destino E a propria copia gravavel no host (modo local writable-host):
+      # os arquivos gerados ja estao la — promocao identitaria, sem sibling
+      # (copiar um arquivo sobre ele mesmo so falha).
+      log "destino == clone gravavel no host: promocao identitaria (arquivos ja no destino)"
+      case " ${promo_files[*]} " in
+        *" events.json "*) PROMOTED_EVENTS=1 ;;
+      esac
+    elif [ "${#promo_files[@]}" -gt 0 ]; then
+      if ! "$DOCKER" run --rm -v "$STACK_DIR:$STACK_DIR" \
+        -v "$EXECUTOR_WRITABLE_ROOT_HOST:/writable:ro" docker:27-cli sh -c \
+        'stack="$0"; for f in "$@"; do mkdir -p "$stack/$(dirname "$f")"; cp "/writable/$f" "$stack/$f"; done' \
+        "$STACK_DIR" "${promo_files[@]}"; then
+        log "promotion of generated files from writable copy failed"
+        exit 1
+      fi
+      log "promoted generated files from writable copy: ${promo_files[*]}"
+      case " ${promo_files[*]} " in
+        *" events.json "*) PROMOTED_EVENTS=1 ;;
+      esac
+    fi
+  fi
+fi
 
-if ! "$DOCKER" build -t hub-executor:local "$src_root/repo/executor" >/dev/null 2>&1; then
-  log "hub-executor image build failed"
+if [ "$PROMOTED_EVENTS" = 1 ]; then
+  log "events.json promoted from writable copy (skipping own render)"
+elif [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
+  log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
+  exit 1
+else
+  render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub}"
+  # shellcheck disable=SC2086
+  python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
+    "$STACK_DIR/events.json" $render_args 2>&1 | tail -1 >&2
+  log "rendered events.json"
+fi
+
+if ! "$DOCKER" build -t "$EXECUTOR_IMAGE" "$src_root/repo/executor" >/dev/null 2>&1; then
+  log "$EXECUTOR_IMAGE image build failed"
   exit 1
 fi
-log "hub-executor:local rebuilt"
+log "$EXECUTOR_IMAGE rebuilt (pinned hub-executor:trace-95538a3 untouched)"
 
+if [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
+  # Contexto local/de teste: o provision ja subiu ESTE stack a partir dos
+  # mesmos arquivos do destino — nao ha o que recriar, e o restart-hub padrao
+  # miraria o anime2-hub (projeto/poll DNS dele). So conferir a saude do hub
+  # DESTE stack via daemon (inspect alcancavel de qualquer rede). O nome vem
+  # primeiro do .env gerado na raiz gravavel (zero-config: prefixo/projeto
+  # automaticos nao sao inputs), depois dos inputs declarados.
+  _hub_ctr=""
+  _env_prefix=""
+  _env_project=""
+  if [ -n "$WRITABLE_ROOT" ] && [ -f "$WRITABLE_ROOT/.env" ]; then
+    _env_prefix="$(sed -n 's/^NAME_PREFIX=//p' "$WRITABLE_ROOT/.env" | head -1)"
+    _env_project="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$WRITABLE_ROOT/.env" | head -1)"
+  fi
+  _cands=()
+  [ -n "$_env_prefix" ] && _cands+=("${_env_prefix}hub")
+  [ -n "${EVENT_HUB_INPUT_NAME_PREFIX:-}" ] && _cands+=("${EVENT_HUB_INPUT_NAME_PREFIX}hub")
+  [ -n "$_env_project" ] && _cands+=("${_env_project}-hub-1" "${_env_project}-hub")
+  [ -n "${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME:-}" ] && _cands+=("${EVENT_HUB_INPUT_COMPOSE_PROJECT_NAME}-hub-1")
+  for _cand in "${_cands[@]}"; do
+    if "$DOCKER" inspect "$_cand" >/dev/null 2>&1; then _hub_ctr="$_cand"; break; fi
+  done
+  if [ -z "$_hub_ctr" ]; then
+    log "modo explicito: container do hub de teste nao encontrado (prefixo/projeto dos inputs)"
+    exit 1
+  fi
+  _hub_ok=0
+  for _try in $(seq 1 30); do
+    _st="$("$DOCKER" inspect -f '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$_hub_ctr" 2>/dev/null || true)"
+    case "$_st" in
+      "true healthy" | "true ") _hub_ok=1; break ;;
+    esac
+    sleep 2
+  done
+  if [ "$_hub_ok" != 1 ]; then
+    log "hub de teste $_hub_ctr nao saudavel (ultimo estado: ${_st:-desconhecido})"
+    exit 1
+  fi
+  log "hub de teste $_hub_ctr saudavel (modo explicito/local, sem restart do anime2)"
+  exit 0
+fi
+
+# Production/environment sync: restart goes through pipeline-restart-hub.sh,
+# which requires an immutable EXPECT_IMAGE. Derive it from the stack's HUB_IMAGE
+# when the caller did not pass it, and refuse mutable/missing refs before the
+# restart (never call the restart script without EXPECT_IMAGE).
+EXPECT_IMAGE="${EXPECT_IMAGE:-${HUB_DEPLOY_EXPECT_IMAGE:-${HUB_IMAGE:-}}}"
+if [ -z "$EXPECT_IMAGE" ] && [ -f "$STACK_DIR/.env" ]; then
+  EXPECT_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' "$STACK_DIR/.env" | head -1 | tr -d '\"'"'"''"'"'')"
+fi
+if [ -z "$EXPECT_IMAGE" ]; then
+  log "EXPECT_IMAGE/HUB_IMAGE ausente: nao reinicio sem ref imutavel esperada (nada tocado)"
+  exit 64
+fi
+if ! ref_guard_is_release_ref "$EXPECT_IMAGE"; then
+  log "release-ref-refused: EXPECT_IMAGE='$EXPECT_IMAGE' nao e' imutavel (digest ou tag exata; :local/:latest recusados); nada tocado"
+  exit 64
+fi
+export EXPECT_IMAGE
+if [ -z "${HUB_EXPECT_VERSION:-}" ]; then
+  case "$EXPECT_IMAGE" in
+    *@sha256:*) ;;
+    *)
+      _tag="$(ref_guard_tag_of "$EXPECT_IMAGE" 2>/dev/null || true)"
+      if ref_guard_immutable_tag "$_tag"; then
+        HUB_EXPECT_VERSION="${_tag#v}"
+      fi
+      ;;
+  esac
+fi
+if [ -n "${HUB_EXPECT_VERSION:-}" ]; then
+  export HUB_EXPECT_VERSION
+fi
 exec bash "$RESTART_SCRIPT"

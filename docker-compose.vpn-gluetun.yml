@@ -11,6 +11,7 @@
 services:
   vpn:
     image: qmcgaw/gluetun:latest
+    pull_policy: always
     container_name: ${NAME_PREFIX:-}vpn
     restart: unless-stopped
     cap_add:

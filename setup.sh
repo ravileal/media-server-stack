@@ -16,6 +16,39 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# --- resumo de falha persistido (Frente J) ---
+# Mesmo mecanismo do pipeline-provision-stack.sh: arquivo na raiz do stack
+# com secao atual (pelos headers # --- N. abaixo), rc e ultimo comando,
+# mais uma linha PROVISION-FAILURE ao final. Sucesso nao deixa artefato.
+PROVISION_FAILURE_FILE="$PWD/.provision-failure.txt"
+PROGRESS_CUR="init"
+_provision_last_cmd=""
+_provision_note_cmd() {
+  case "$BASH_COMMAND" in
+    exit* | _provision_* | trap\ *) return 0 ;;
+  esac
+  _provision_last_cmd="$BASH_COMMAND"
+}
+_provision_fail_summary() {
+  local _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    {
+      printf 'provision-failure\n'
+      printf 'generated_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '?')"
+      printf 'exit_code=%s\n' "$_rc"
+      printf 'section=%s\n' "${PROGRESS_CUR:-init}"
+      printf 'last_command=%s\n' "${_provision_last_cmd:-?}"
+      printf 'stack_root=%s\n' "$PWD"
+    } >"$PROVISION_FAILURE_FILE" 2>/dev/null || true
+    printf 'PROVISION-FAILURE rc=%s section=%s last="%s" (resumo persistido em %s)\n' "$_rc" "${PROGRESS_CUR:-init}" "${_provision_last_cmd:-?}" "$PROVISION_FAILURE_FILE" >&2 || true
+  fi
+  return 0
+}
+rm -f "$PROVISION_FAILURE_FILE"
+set -E
+trap _provision_note_cmd DEBUG
+trap _provision_fail_summary EXIT
+
 AUTOYES=0
 DO_UP=ask
 for a in "$@"; do
@@ -28,9 +61,14 @@ for a in "$@"; do
   esac
 done
 
+# >>> setup-deps >>>
 ask() { # ask <varname> <prompt> <default> [--secret]
   local var="$1" prompt="$2" def="${3:-}" val=""
-  if [ "$AUTOYES" = "1" ]; then
+  # Em modo pipeline sem TTY nunca lemos stdin: pipe aberto do hub travava no
+  # prompt ate o EOF de quem produz — default direto, como no AUTOYES.
+  # Fora do pipeline, TTY interativo e respostas via pipe (setup-deps-flow)
+  # seguem lendo normalmente; o dep_wait_manual mantem sua leitura propria.
+  if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then
     printf -v "$var" '%s' "$def"
     echo "  $prompt [$def]"
     return
@@ -43,6 +81,140 @@ ask() { # ask <varname> <prompt> <default> [--secret]
   read -rp "  $prompt [$def]: " val || true
   printf -v "$var" '%s' "${val:-$def}"
 }
+
+# Dependencias do host que rodam o stack. Formato: bin|rotulo|pacote-base|check
+# check=command -> `command -v <bin>`; check=compose -> `docker compose version`.
+# O pacote-base e' o nome canonico; dep_package_for traduz a diferenca por
+# gerenciador (ex.: docker.io no apt, docker-compose no pacman).
+DEPS=(
+  "docker|Docker|docker|command"
+  "docker compose|Docker Compose plugin|docker-compose-plugin|compose"
+  "jq|jq|jq|command"
+  "curl|curl|curl|command"
+)
+
+dep_present() { # dep_present <bin> <check>
+  case "$2" in
+    compose) docker compose version >/dev/null 2>&1 ;;
+    *) command -v "$1" >/dev/null 2>&1 ;;
+  esac
+}
+
+dep_detect_manager() { # echo pacman|apt|dnf|brew, ou vazio quando nao mapeado
+  local f="${SETUP_OS_RELEASE:-/etc/os-release}" id="" like=""
+  if [ -r "$f" ]; then
+    id="$(sed -n 's/^ID=//p' "$f" | tr -d '"' | head -1)"
+    like="$(sed -n 's/^ID_LIKE=//p' "$f" | tr -d '"' | head -1)"
+  fi
+  case " $id $like " in
+    *" arch "* | *" manjaro "* | *" cachyos "*) echo pacman ;;
+    *" debian "* | *" ubuntu "*) echo apt ;;
+    *" fedora "*) echo dnf ;;
+    *)
+      if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then echo brew; fi
+      ;;
+  esac
+}
+
+dep_package_for() { # dep_package_for <bin> <pacote-base> <manager>
+  local bin="$1" pkg="$2" mgr="$3"
+  case "$bin" in
+    docker)
+      [ "$mgr" = apt ] && pkg="docker.io"
+      ;;
+    "docker compose")
+      case "$mgr" in
+        pacman | brew) pkg="docker-compose" ;;
+        *) pkg="docker-compose-plugin" ;;
+      esac
+      ;;
+  esac
+  printf '%s' "$pkg"
+}
+
+dep_install_cmd() { # dep_install_cmd <manager> <pacote> — comando para exibir
+  case "$1" in
+    pacman) printf 'sudo pacman -S --noconfirm %s' "$2" ;;
+    apt) printf 'sudo apt-get update && sudo apt-get install -y %s' "$2" ;;
+    dnf) printf 'sudo dnf install -y %s' "$2" ;;
+    brew) printf 'brew install %s' "$2" ;;
+  esac
+}
+
+dep_install() { # dep_install <manager> <pacote>
+  case "$1" in
+    pacman) sudo -n pacman -S --noconfirm "$2" ;;
+    apt) sudo -n apt-get update && sudo -n apt-get install -y "$2" ;;
+    dnf) sudo -n dnf install -y "$2" ;;
+    brew) brew install "$2" ;;
+  esac
+}
+
+dep_answer_yes() { # dep_answer_yes <resposta>
+  case "$1" in
+    s | S | y | Y | sim | SIM) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+dep_wait_manual() { # dep_wait_manual <rotulo> <comando> — true se a pessoa confirmar
+  local label="$1" cmd="$2" ans=""
+  echo "  instale manualmente: $cmd"
+  if [ "$AUTOYES" = "1" ]; then
+    echo "  AUTOYES=1 nao instala sem aceite explicito e nao pode esperar confirmacao." >&2
+    return 1
+  fi
+  read -rp "  $label instalado? (s/n) [s]: " ans || true
+  dep_answer_yes "${ans:-s}"
+}
+
+ensure_dependencies() { # [bin] preflight das DEPS; arg opcional limita a uma entrada
+  local only="${1:-}" entry bin label pkg check manager answer cmd
+  manager="$(dep_detect_manager)"
+  for entry in "${DEPS[@]}"; do
+    IFS='|' read -r bin label pkg check <<<"$entry"
+    if [ -n "$only" ] && [ "$bin" != "$only" ]; then
+      continue
+    fi
+    if dep_present "$bin" "$check"; then
+      echo "  deps: $label ok"
+      continue
+    fi
+    echo "  deps: falta $label"
+    pkg="$(dep_package_for "$bin" "$pkg" "$manager")"
+    if [ -n "$manager" ]; then
+      cmd="$(dep_install_cmd "$manager" "$pkg")"
+      answer=""
+      ask answer "Instalar $label agora? ($cmd) (s/n)" "n"
+      if dep_answer_yes "$answer"; then
+        echo "  deps: instalando $label com $cmd"
+        if ! dep_install "$manager" "$pkg"; then
+          echo "ERRO: falha ao instalar $label. Rode manualmente: $cmd" >&2
+          exit 1
+        fi
+      elif ! dep_wait_manual "$label" "$cmd"; then
+        echo "ERRO: $label continua ausente. Rode: $cmd" >&2
+        exit 1
+      fi
+    else
+      case "$bin" in
+        "docker compose") cmd="instale o plugin Docker Compose (pacote $pkg)" ;;
+        docker) cmd="instale Docker Engine + plugin compose (https://docs.docker.com/engine/install/)" ;;
+        *) cmd="instale o pacote $pkg com o gerenciador da sua distro" ;;
+      esac
+      if ! dep_wait_manual "$label" "$cmd"; then
+        echo "ERRO: $label continua ausente. Instale manualmente e rode de novo." >&2
+        exit 1
+      fi
+    fi
+    if ! dep_present "$bin" "$check"; then
+      echo "ERRO: $label ainda ausente depois da instalacao. Rode: $cmd" >&2
+      exit 1
+    fi
+    echo "  deps: $label ok"
+  done
+}
+# <<< setup-deps <<<
 
 open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a URL
   local url="$1"
@@ -57,6 +229,7 @@ open_url() {  # abre no navegador se houver sessão gráfica; senão imprime a U
 echo "== Media stack setup =="
 
 # --- 1. PUID/PGID/TZ: automáticos, override por env ---
+PROGRESS_CUR="1. PUID/PGID/TZ: automáticos, override por env"
 PUID="${PUID:-$(id -u)}"
 VPN_PROXY="${VPN_PROXY:-socks5h://vpn:1080}"
 PGID="${PGID:-$(id -g)}"
@@ -64,6 +237,7 @@ TZ="${TZ:-America/Fortaleza}"
 echo "PUID=$PUID PGID=$PGID TZ=$TZ (detectado)"
 
 # --- 2. Whitelist do Transmission: subnet da interface da route default ---
+PROGRESS_CUR="2. Whitelist do Transmission: subnet da interface da route default"
 GW_IF="$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'dev \K\S+' | head -1 || true)"
 LAN_IP="$(ip -o -f inet addr show "$GW_IF" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)"
 if [ -n "$LAN_IP" ]; then
@@ -77,6 +251,7 @@ WHITELIST="${WHITELIST:-$WHITELIST_DETECTED}"
 echo "Whitelist RPC do Transmission: $WHITELIST (detectada; WHITELIST=... sobrepõe)"
 
 # --- 3. Paths de armazenamento ---
+PROGRESS_CUR="3. Paths de armazenamento"
 echo ""
 echo "Onde ficam os data? (diretorios sao criados se nao existirem)"
 # NAO pre-definir BASE_DIR antes do ask: o helper trata variavel ja' preenchida como "veio do
@@ -122,6 +297,7 @@ echo "  -> MEDIA_DIR=$MEDIA_DIR"
 echo "  -> DOWNLOAD_DIR=$DOWNLOAD_DIR"
 
 # --- 4. Media server: plex (default) ou jellyfin (sem claim/conta) ---
+PROGRESS_CUR="4. Media server: plex (default) ou jellyfin (sem claim/conta)"
 PLEX_CLAIM="${PLEX_CLAIM:-}"
 JELLYFIN_PASSWORD="${JELLYFIN_PASSWORD:-}"
 # PLEX_URL / PLEX_TOKEN: os dois valores que o command `plex-refresh` precisa no executor do hub
@@ -162,7 +338,15 @@ if [ "$STACK" = "plex" ]; then
   export PLEX_URL PLEX_TOKEN
 fi
 
+# Preflight do host logo apos o flavor e antes de qualquer configuracao: o .env da secao 5 e o
+# `compose up` da secao 8 dependem de Docker+Compose, jq e curl. Falha aqui fecha o fluxo antes de
+# gravar arquivo pela metade; `--yes` nao instala sem aceite (ver ensure_dependencies).
+# >>> setup-deps-check >>>
+ensure_dependencies
+# <<< setup-deps-check <<<
+
 # --- 4a. Apps opt-in: o que instalar neste deploy ---
+PROGRESS_CUR="4a. Apps opt-in: o que instalar neste deploy"
 #
 # Antes cada flag era lida em silencio do ambiente/.env anterior e quem instalava do zero nao
 # descobria que existiam (ou pior: herdava a flag de uma rodada antiga sem saber). Agora e' um
@@ -196,7 +380,7 @@ _app_from_env() { # _app_from_env <VAR> <default>
   [ -n "$tmp" ] || tmp="$def"
   printf -v "$var" '%s' "$tmp"
 }
-for _app in HUB:0 ANIME:0 PTBR_SUBS:0 PLAYER:0 MDNS:1 DNS:0 PROXY:0; do
+for _app in HUB:0 ANIME:0 PTBR_SUBS:0 PLAYER:0 DNS:0 PROXY:0; do
   _app_from_env "${_app%%:*}" "${_app##*:}"
 done
 unset _app
@@ -207,7 +391,6 @@ ask_app PTBR_SUBS    "Legendas PT-BR (translator en->pt-BR)?"    "$PTBR_SUBS"
 # DEPOIS do PTBR_SUBS de proposito (a ordem segue a dependencia) e o guard abaixo aborta a
 # combinacao invalida em vez de subir um player que nao traduz.
 ask_app PLAYER       "Player (HLS do torrent, atras do nginx)?"  "$PLAYER"
-ask_app MDNS         "Publicar nomes mDNS na LAN?"               "$MDNS"
 ask_app DNS          "Resolver DNS curinga do dominio?"          "$DNS"
 ask_app PROXY        "Token proxy?"                              "$PROXY"
 # LITEFIN_PLUGIN e' plugin DENTRO do Jellyfin: em stack Plex nao existe onde instalar, entao
@@ -218,14 +401,14 @@ if [ "$STACK" = "jellyfin" ]; then
 else
   LITEFIN_PLUGIN=0
 fi
-# STACK=headless: sem media server, a UNICA biblioteca do deploy e' a do anime-tracker (e' o
+# STACK=headless: sem media server, a UNICA biblioteca do deploy e' a do anideck (e' o
 # importer dele que publica media.imported, e o player le dali). Transmission + nginx sem tracker
 # seriam um cliente de torrent sem UI nem import — nao e' o flavor que este nome promete. Como o
 # HUB=1 implicado do jellyfin, aqui a decisao e' deterministica: IMPLICA em vez de perguntar, e o
 # aviso fica no log (responder "n" em 'Anime-tracker' nao pode deixar um headless sem nada dentro).
 if [ "$STACK" = "headless" ]; then
   if [ "$ANIME" != "1" ] || [ "$HUB" != "1" ]; then
-    echo "   STACK=headless: ANIME=1 e HUB=1 implicados (sem media server, o anime-tracker e' a biblioteca)"
+    echo "   STACK=headless: ANIME=1 e HUB=1 implicados (sem media server, o anideck e' a biblioteca)"
   fi
   ANIME=1
   HUB=1
@@ -246,7 +429,7 @@ case "$ANIME_INPLACE" in
   0|1) ;;
   *) echo "!! ANIME_INPLACE must be 0 or 1 (got '$ANIME_INPLACE')" >&2; exit 1 ;;
 esac
-# ANIME_DB_CLIENT/ANIME_DB_URL: libsql server mode (sqld) enables true blue/green for anime-tracker.
+# ANIME_DB_CLIENT/ANIME_DB_URL: libsql server mode (sqld) enables true blue/green for anideck.
 # Default keeps better-sqlite3 local. When libsql is selected, anime-db profile is enabled.
 if [ -z "${ANIME_DB_CLIENT:-}" ] && [ -f .env ]; then
   ANIME_DB_CLIENT="$(sed -n 's/^ANIME_DB_CLIENT=//p' .env | head -1)"
@@ -256,8 +439,19 @@ if [ -z "${ANIME_DB_URL:-}" ] && [ -f .env ]; then
   ANIME_DB_URL="$(sed -n 's/^ANIME_DB_URL=//p' .env | head -1)"
 fi
 ANIME_DB_URL="${ANIME_DB_URL:-}"
-export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL PTBR_SUBS MDNS DNS PROXY LITEFIN_PLUGIN PLAYER
-echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT ptbr=$PTBR_SUBS player=$PLAYER mdns=$MDNS dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
+# ANIME_INDEXERS: lista separada por virgula dos indexers que o anideck usa (nomes
+# exatamente como no registry do app). Default nyaa,tokyotosho: o comportamento de hoje,
+# quando essa lista morava hardcoded no app. Preserva do .env anterior quando unset/vazio,
+# no mesmo padrao de ANIME_DB_CLIENT acima — sem ler de volta, a 2a rodada apagaria a
+# escolha gravada. Quem valida cada nome (desconhecido ou research-only) e' o boot do
+# app, dono unico do registry: aqui a string so' e' transportada (setup -> .env -> compose
+# -> container) e nunca cai silenciosamente para o default com um nome invalido nela.
+if [ -z "${ANIME_INDEXERS:-}" ] && [ -f .env ]; then
+  ANIME_INDEXERS="$(sed -n 's/^ANIME_INDEXERS=//p' .env | head -1)"
+fi
+ANIME_INDEXERS="${ANIME_INDEXERS:-nyaa,tokyotosho}"
+export HUB ANIME ANIME_INPLACE ANIME_DB_CLIENT ANIME_DB_URL ANIME_INDEXERS PTBR_SUBS DNS PROXY LITEFIN_PLUGIN PLAYER
+echo "  Apps: hub=$HUB anime=$ANIME inplace=$ANIME_INPLACE db=$ANIME_DB_CLIENT indexers=$ANIME_INDEXERS ptbr=$PTBR_SUBS player=$PLAYER dns=$DNS proxy=$PROXY litefin=$LITEFIN_PLUGIN"
 
 # Flag RETIRADA: o scale-to-zero agora e' o fluxo efemero do nerv (ephemeral/services no
 # anime2: gate `hub:9381`, idle 900 s, pagina "Starting..."). Um SABLIER=1 esquecido no
@@ -298,6 +492,9 @@ if [ ! -d "$HUB_DIR" ] && [ -d "$HOME/projects/event-hub" ]; then
 fi
 HUB_DATA="${HUB_DATA:-./hub-data}"
 # image dos subscribers de `command`: mesmo default do --executor-image do hub
+# LOCAL-ONLY (nunca publicada): hub-executor:local e' dev/stack; a tag fixada
+# hub-executor:trace-95538a3 e' preservada (o capture gated do anime2 depende
+# dela) e nunca removida por cleanup/prune.
 HUB_EXECUTOR_IMAGE="${HUB_EXECUTOR_IMAGE:-hub-executor:local}"
 # Diretorio do HOST com os commands do executor. A image do executor NAO carrega script nenhum:
 # o hub monta este diretorio (read-only) em /scripts no container descartavel, entao plugar um
@@ -308,25 +505,26 @@ case "$HUB_SCRIPTS_DIR" in
   /*) ;;
   *) HUB_SCRIPTS_DIR="$(pwd)/${HUB_SCRIPTS_DIR#./}" ;;
 esac
-# Versao do hub usada pelo stack: uma tag publicada no GHCR (pacote publico => pull anonimo, sem
-# credencial). O default acompanha a ULTIMA tag publicada; uma tag que nao existe no GHCR nao falha
+# Versao do hub usada pelo stack: PIN DE PRODUCAO em versao publicada exata no GHCR
+# (pacote publico => pull anonimo, sem credencial). O default e' HUB_VERSION (tag exata
+# publicada; nunca `latest`/`local` silencioso). Uma tag que nao existe no GHCR nao falha
 # aqui — ela vira `not found` no meio do `compose up`, longe do arquivo que a prometeu. Por isso o
 # job `journey` do e2e.yml valida a tag com `docker manifest inspect` antes de puxar. O build a
-# partir do FONTE local segue disponivel com HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
+# partir do FONTE local segue disponivel APENAS como opt-in dev explicito:
+# HUB_IMAGE=nervature:local (o codigo mora em HUB_DIR).
 # 1.10.0 e' o primeiro release com `--executor-scripts` (o mount de HUB_SCRIPTS_DIR em /scripts):
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-# 1.13.1 e' a ultima tag do CODIGO, mas a imagem publicada no GHCR foi buildada antes de
-# `--executor-stack-dir` existir: o deploy pipeline (DEPLOY_AUTO=1) precisa desta flag e o
-# preflight abaixo falha cedo se o help da imagem nao a tiver. Ate um release novo, use
-# HUB_IMAGE=nervature:local (o .env preserva a escolha entre rodadas quando ela e' tag local;
-# `event-hub:local` segue como alias da mesma imagem por uma release).
+# O default e' o digest imutavel da build publicada 1.1.0 atual (a tag `1.1.0` antiga ficou
+# presa a um build anterior ao mdns.template); HUB_VERSION explicito continua escolhendo a tag
+# `ghcr.io/ravileal/nervature:<versao>`, e HUB_IMAGE de registro/vizinho vence tudo.
 # >>> hub-image-env >>>
-HUB_VERSION="${HUB_VERSION:-1.13.1}"
+_HUB_VERSION_EXPLICIT="${HUB_VERSION:-}"
+HUB_VERSION="${HUB_VERSION:-1.1.0}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
-# `nervature:local` (build do fonte): essa escolha precisa sobreviver entre rodadas. Uma
-# referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.13.1) NAO e' lida de volta,
+# `nervature:local` (build do fonte, opt-in dev): essa escolha precisa sobreviver entre rodadas.
+# Uma referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.1.0) NAO e' lida de volta,
 # senao bumpar HUB_VERSION aqui no script nunca teria efeito.
 if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
   _hub_image_env="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
@@ -335,17 +533,43 @@ if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
     *) HUB_IMAGE="$_hub_image_env" ;;
   esac
 fi
-# image do hub: default e' a tag publicada; valor com "/" e' registro e vira pull (ver bloco do build)
-HUB_IMAGE="${HUB_IMAGE:-ghcr.io/ravileal/nervature:${HUB_VERSION}}"
+# image do hub: default = digest imutavel da build publicada; HUB_VERSION explicito
+# escolhe a tag exata `<repo>:<versao>`; valor com "/" e' registro e vira pull.
+if [ -n "${HUB_IMAGE:-}" ]; then
+  :
+elif [ -n "$_HUB_VERSION_EXPLICIT" ]; then
+  HUB_IMAGE="ghcr.io/ravileal/nervature:${HUB_VERSION}"
+else
+  HUB_IMAGE="ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
+fi
+# Politica de pull coerente com o pin (docker-compose.hub.yml usa
+# ${HUB_PULL_POLICY:-missing}): digest (@sha256:) e tag imutavel de versao exata
+# (v?X.Y.Z...) nao puxam de novo (missing); tag mutavel de registro
+# (latest/local/alias) puxa sempre para nao ficar presa em cache local velho;
+# tag local sem "/" (build do fonte) so' puxa se faltar.
+case "$HUB_IMAGE" in
+  *@sha256:*) HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+  */*)
+    case "${HUB_IMAGE##*:}" in
+      latest|local|beta|alpha|edge|main|master|develop|"")
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+      v[0-9]*.[0-9]*.[0-9]*|[0-9]*.[0-9]*.[0-9]*)
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+      *)
+        HUB_PULL_POLICY="${HUB_PULL_POLICY:-always}" ;;
+    esac
+    ;;
+  *) HUB_PULL_POLICY="${HUB_PULL_POLICY:-missing}" ;;
+esac
 # <<< hub-image-env <<<
-export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_SCRIPTS_DIR
+export HUB HUB_VERSION HUB_DIR HUB_DATA HUB_EXECUTOR_IMAGE HUB_IMAGE HUB_PULL_POLICY HUB_SCRIPTS_DIR
 
-# ANIME=1 (opt-in): liga o fluxo do anime-tracker no stack. Preserva a flag do .env anterior,
+# ANIME=1 (opt-in): liga o fluxo do anideck no stack. Preserva a flag do .env anterior,
 # como HUB. Com ANIME=1 o setup: acrescenta o override docker-compose.anime.yml,
 # renderiza events.json com --anime (topicos download.* + producer `transmission` + o subscriber
-# webhook da api do anime), sobe o service `anime-tracker` e liga o slot `script-torrent-done` do
+# webhook da api do anime), sobe o service `anideck` e liga o slot `script-torrent-done` do
 # Transmission apontando para /config/on-torrent-done.sh.
-# A flag e' um FLAVOR: o anime-tracker faz busca, fila e import por conta propria, entao Sonarr e
+# A flag e' um FLAVOR: o anideck faz busca, fila e import por conta propria, entao Sonarr e
 # seerr (que vivem do fluxo de serie) ficam ESTACIONADOS pelo profile `series` do override — nao
 # sobem, nao sao configurados e nao aparecem no events.json (ver os guards abaixo e o
 # `--without sonarr` do render). Trazer os dois de volta e' `--profile series`, explicito.
@@ -360,12 +584,15 @@ case "$ANIME" in
   0|1) ;;
   *) echo "!! ANIME must be 0 or 1 (got '$ANIME')" >&2; exit 1 ;;
 esac
-# ANIME_IMAGE/ANIME_DIR/ANIME_DATA: imagem do service `anime-tracker`, checkout de onde ela e'
+# ANIME_IMAGE/ANIME_DIR/ANIME_DATA: imagem do service `anideck`, checkout de onde ela e'
 # construida (o repo nao mora aqui — mesmo padrao do HUB_DIR/HUB_IMAGE) e o dir do SQLite dentro do
 # stack. Preserva cada um do .env anterior: sem isso, a 2a rodada trocava o path do banco e deixava
 # o anterior inalcancavel (mesmo motivo do STACK/HUB_DIR).
+# PIN DE PRODUCAO: default e' o digest imutavel publicado da api do anideck (nunca
+# `:local`/`:latest` silencioso). Build local e' opt-in dev explicito:
+# ANIME_IMAGE=<tag local de dev> ./setup.sh ... (o compose exige ANIME_IMAGE, sem fallback).
 # ANIME_REPO: de onde o setup CLONA esse checkout quando ANIME_DIR ainda nao existe. O repo do
-# anime-tracker tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
+# anideck tem remote publicado, entao o flavor deixa de depender de um diretorio que so'
 # existia na maquina do dono. So' e' lido no clone — um checkout existente nunca e' trocado por ele.
 if [ -f .env ]; then
   [ -z "${ANIME_IMAGE:-}" ] && ANIME_IMAGE="$(sed -n 's/^ANIME_IMAGE=//p' .env | head -1)"
@@ -374,11 +601,17 @@ if [ -f .env ]; then
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
   [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
-ANIME_IMAGE="${ANIME_IMAGE:-anime-tracker-api:local}"
-ANIME_DIR="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140}"
+case "$ANIME_IMAGE" in
+  *:latest)
+    echo "!! ANIME_IMAGE='$ANIME_IMAGE' usa tag mutavel ':latest' — pine versao exata ou digest @sha256:." >&2
+    exit 1
+    ;;
+esac
+ANIME_DIR="${ANIME_DIR:-$HOME/projects/AniDeck}"
 ANIME_DATA="${ANIME_DATA:-./anime-data}"
 ANIME_IMPORT_MODE="${ANIME_IMPORT_MODE:-copy}"
-ANIME_REPO="${ANIME_REPO:-https://github.com/ravileal/anime-tracker.git}"
+ANIME_REPO="${ANIME_REPO:-https://github.com/ravileal/AniDeck.git}"
 case "$ANIME_IMPORT_MODE" in
   copy|hardlink|auto) ;;
   *) echo "!! ANIME_IMPORT_MODE must be copy, hardlink or auto (got '$ANIME_IMPORT_MODE')" >&2; exit 1 ;;
@@ -390,18 +623,17 @@ if [ "$ANIME" = "1" ] && [ "$HUB" != "1" ]; then
   # aviso e o deploy "passava" com a fiacao morta — o tipo de falha silenciosa que este flavor
   # existe para nao ter. As duas flags andam juntas.
   echo "!! ANIME=1 exige HUB=1: o hook do transmission publica download.completed no hub e o" >&2
-  echo "   importer do anime-tracker e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
+  echo "   importer do anideck e' o subscriber. Sem hub nao ha' fluxo, so' containers de pe." >&2
   exit 1
 fi
 
-# DEPLOY_AUTO=1 (opt-in): agenda a activity `pipeline-poll` (a cada 15 min), que dispara o
-# pipeline `anime-tracker` no motor do hub; as etapas `capture` e `deploy` rodam em sequencia no
-# executor: a captura resolve o digest da imagem publicada no registry e o deploy faz
-# `docker compose pull` + `up -d --no-deps` de UM servico. Os topicos
-# `pipeline.requested`/`pipeline.deployable`/`pipeline.run.finished` sao so' observabilidade, sem
-# subscriber estatico. Preserva a flag do .env anterior, como ANIME. Sem HUB=1 o bloco nem
-# chega ao events.json (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor
-# que nao muda nada no deploy atual.
+# DEPLOY_AUTO=1 (opt-in): declara o bloco `deploy` no events.json renderizado (topicos
+# observaveis + pipelines de captura/deploy e de release explicita). Sem rotina automatica:
+# nao ha activity periodica de publish/promote/prune; runs rodam sob comando/evento de release.
+# As etapas `capture` e `deploy` rodam no motor do hub: a captura resolve o digest da imagem
+# publicada no registry e o deploy faz `docker compose pull` + `up -d --no-deps` de UM servico.
+# Preserva a flag do .env anterior, como ANIME. Sem HUB=1 o bloco nem chega ao events.json
+# (o render so' roda no fluxo do hub), entao DEPLOY_AUTO=0 e' o unico valor que nao muda nada.
 if [ -z "${DEPLOY_AUTO:-}" ] && [ -f .env ]; then
   DEPLOY_AUTO="$(sed -n 's/^DEPLOY_AUTO=//p' .env | head -1)"
 fi
@@ -412,8 +644,8 @@ case "$DEPLOY_AUTO" in
 esac
 export DEPLOY_AUTO
 
-# O stack ao vivo usa HUB_IMAGE=nervature:local (build do fonte) enquanto o release publicado
-# nao tiver --executor-stack-dir. Um build local feito de um checkout com mudancas nao commitadas
+# Dev opt-in explicito HUB_IMAGE=nervature:local (build do fonte) continua suportado; o default
+# e' o pin de release exato. Um build local feito de um checkout com mudancas nao commitadas
 # nao corresponde a commit nenhum; avisa (nao falha) para a imagem nao virar um artefato sem
 # origem quando o pipeline esta ligado.
 if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
@@ -428,7 +660,7 @@ if [ "$DEPLOY_AUTO" = "1" ] && [ -n "$HUB_DIR" ]; then
   esac
 fi
 
-# Checkout do anime-tracker (ANIME_DIR): o build do service usa esse diretorio como contexto e o
+# Checkout do anideck (ANIME_DIR): o build do service usa esse diretorio como contexto e o
 # codigo nao mora neste repo. Com o repo publicado, o setup passa a poder traze-lo:
 #   - ANIME_DIR ausente (ou sem .git): clone raso da main para um `.cloning` e so' entao move para
 #     ANIME_DIR. Clone que falha (rede, credencial do repo privado) nao deixa diretorio pela
@@ -531,8 +763,14 @@ PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
 # A tag e' VERBATIM a publicada no GHCR. O player versiona com prefixo `v` (v0.3.11, v0.3.10, ...),
 # entao `PLAYER_VERSION=0.3.11` aponta para uma tag que nao existe e o deploy morre num pull — o
 # mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
-PLAYER_VERSION="${PLAYER_VERSION:-v0.6.3}"
+PLAYER_VERSION="${PLAYER_VERSION:-v0.6.17}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
+case "$PLAYER_VERSION" in
+  latest|local)
+    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.17)." >&2
+    exit 1
+    ;;
+esac
 case "${PLAYER_IMAGE##*/}" in
   *:*)
     echo "!! PLAYER_IMAGE='$PLAYER_IMAGE' carrega tag: a tag e' PLAYER_VERSION (o compose junta" >&2
@@ -618,6 +856,20 @@ export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 # O render (scripts/events-render.py) tira do deploy os subscribers cujo SERVICO nao existe neste
 # flavor: no prod (plex) o `media.imported` levava o webhook do translator (servico ausente) e o
 # command `jellyfin-refresh` (sem JELLYFIN_API_KEY) — delivery impossivel, 4 retries por evento.
+
+# PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default
+# anideck,media-stack,event-hub + as releases explicitas). Resolvido AQUI, fora do bloco HUB=1, porque o heredoc do
+# .env sempre expande a variavel: com HUB=0 e ela unset, `set -u` derrubava o setup em "unbound
+# variable" antes de qualquer config ser gravada. Preserva a flag do .env anterior, como
+# ANIME/DEPLOY_AUTO.
+if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
+  PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
+fi
+# `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o nome
+# do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
+PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
+export PIPELINE_FLAVORS
+
 if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
   # PTBR_SUBS resolvido aqui (o bloco dele vem depois): quem tem translator ganha o subscriber
@@ -628,28 +880,20 @@ if [ "$HUB" = "1" ]; then
   _events_extra=()
   [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
   # ANIME=1 acrescenta os topicos e o producer do anime + o subscriber webhook da api do
-  # anime-tracker (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
-  # renderizado nao cita download.* nem o servico `anime-tracker` — e' o ANIME=0 que garante o
+  # anideck (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
+  # renderizado nao cita download.* nem o servico `anideck` — e' o ANIME=0 que garante o
   # prod intocado.
   # E tira o Sonarr do flavor (`--without sonarr`): com ANIME=1 ele nao sobe (profile `series` do
   # override), entao license-br/prioritize-episodes/progressive-import sairiam como delivery
   # impossivel e o executor os listaria como command obrigatorio sem ter a quem falar.
   if [ "$ANIME" = "1" ]; then
-    _events_extra+=(--with anime-tracker --anime --without sonarr)
+    _events_extra+=(--with anideck --anime --without sonarr)
   fi
-  # DEPLOY_AUTO=1 acrescenta o pipeline `anime-tracker` (etapas `capture` e `deploy`), os topicos
-  # observaveis e a activity `pipeline-poll` (action `run_pipeline`). Nao ha' subscriber estatico
-  # na cadeia: quem executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o
-  # events.json sai identico.
-  # PIPELINE_FLAVORS: lista separada por virgula dos pipelines a declarar (default anime-tracker).
-  # Preserva a flag do .env anterior, como ANIME/DEPLOY_AUTO.
-  if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
-    PIPELINE_FLAVORS="$(sed -n 's/^PIPELINE_FLAVORS=//p' .env | head -1)"
-  fi
-  # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o
-  # nome do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
-  PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anime-tracker,media-stack,event-hub}"
-  export PIPELINE_FLAVORS
+  # DEPLOY_AUTO=1 acrescenta os pipelines comuns/de release (etapas `capture`/`deploy` e
+  # publish/smoke/promote/prune explicitas) e os topicos observaveis. Sem rotina automatica:
+  # nenhuma activity periodica de publish/deploy. Nao ha' subscriber estatico na cadeia: quem
+  # executa as etapas e' o motor do hub. Sem a flag o render descarta o bloco e o events.json
+  # sai identico.
   if [ "$DEPLOY_AUTO" = "1" ]; then
     _events_extra+=(--deploy --pipelines "$PIPELINE_FLAVORS")
   fi
@@ -677,6 +921,7 @@ if [ -z "${VPN:-}" ] && [ -f .env ]; then
 fi
 
 # --- 4b. VPN: pergunta em 3 passos ---
+PROGRESS_CUR="4b. VPN: pergunta em 3 passos"
 #
 # Antes o VPN tinha default silencioso (`gluetun` = WARP) e nunca perguntava: quem queria
 # configurar outra VPN descobria depois que o setup ignorou a intencao e subiu o WARP.
@@ -744,14 +989,29 @@ if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
 elif [ -f .env ] && [ -n "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)" ]; then
   COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
   PROJECT_NAMED=1
+elif [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+  # Zero-config (Frente H): em modo pipeline sem projeto explicito, o nome e'
+  # gerado por run — sufixo do EVENT_HUB_RUN_ID ou rand hex — em vez de derivar
+  # do diretorio (num clone /work todos os runs colidiriam no projeto "work").
+  # PROJECT_NAMED=1 abaixo faz o NAME_PREFIX derivar media-stack-<sufixo>-.
+  _auto_suffix="$(printf '%s' "${EVENT_HUB_RUN_ID:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+  if [ -z "$_auto_suffix" ]; then
+    _auto_suffix="$(openssl rand -hex 3 2>/dev/null | tr -cd 'a-z0-9' || true)"
+  fi
+  [ -n "$_auto_suffix" ] || _auto_suffix="run$$"
+  COMPOSE_PROJECT_NAME="media-stack-${_auto_suffix}"
+  PROJECT_NAMED=1
+  echo "   projeto automatico (zero-config): COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
+  unset _auto_suffix
 else
   COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')"
   PROJECT_NAMED=0
 fi
 export COMPOSE_PROJECT_NAME
 
-# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a activity `pipeline-poll`
-# atualiza, e o directory do stack que o hub monta READ-ONLY em /stack no container do command.
+# Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a etapa `deploy` atualiza
+# (sob comando/evento de release), e o directory do stack que o hub monta READ-ONLY em /stack
+# no container do command.
 # DEPLOY_PROJECT default = o projeto deste proprio compose; DEPLOY_SERVICE default vazio (o
 # command sai 64 sem tocar em nada ate o operador escolher o servico); DEPLOY_STACK_DIR e' sempre
 # o directory absoluto de onde o setup roda (e' o caminho do HOST que o daemon resolve no mount).
@@ -770,8 +1030,8 @@ esac
 # Healthcheck do deploy (blue/green): se definido, o deploy so' declara sucesso depois do
 # endpoint responder; se falhar, faz rollback para a imagem anterior.
 DEPLOY_HEALTH_URL="${DEPLOY_HEALTH_URL:-}"
-if [ -z "$DEPLOY_HEALTH_URL" ] && [ "${DEPLOY_SERVICE:-}" = "anime-tracker" ]; then
-  DEPLOY_HEALTH_URL="http://anime-tracker:8481/health"
+if [ -z "$DEPLOY_HEALTH_URL" ] && [ "${DEPLOY_SERVICE:-}" = "anideck" ]; then
+  DEPLOY_HEALTH_URL="http://anideck:8481/health"
 fi
 DEPLOY_HEALTH_RETRIES="${DEPLOY_HEALTH_RETRIES:-12}"
 DEPLOY_HEALTH_DELAY="${DEPLOY_HEALTH_DELAY:-5}"
@@ -784,7 +1044,7 @@ DEPLOY_KEEP_PREVIOUS_IMAGES="${DEPLOY_KEEP_PREVIOUS_IMAGES:-1}"
 DEPLOY_USE_ARTIFACT="${DEPLOY_USE_ARTIFACT:-1}"
 # Modo gated da pipeline: fonte do checkout (o ref vem do input do run quando
 # SOURCE_REF esta' vazio) e o token de clone para repo privado.
-REPO_URL="${REPO_URL:-https://github.com/ravileal/anime-tracker.git}"
+REPO_URL="${REPO_URL:-https://github.com/ravileal/AniDeck.git}"
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"
 export DEPLOY_PROJECT DEPLOY_SERVICE DEPLOY_STACK_DIR DEPLOY_FILES DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES DEPLOY_USE_ARTIFACT REPO_URL GITHUB_TOKEN
 
@@ -867,6 +1127,52 @@ for v in NAME_PREFIX NGINX_HTTP_PORT NGINX_ALT_PORT PLEX_PORT JELLYFIN_HTTP_PORT
   export "${v?}"
 done
 
+# Zero-config de portas (Frente H, so' modo pipeline): porta vazia (sem input
+# nem .env) e' sondada no daemon — quem publica porta no host e' container, e
+# `docker ps` ve todos (producao incluida) de qualquer netns. Ocupada cai para
+# a proxima livre e o valor resolvido e' o gravado no .env; livre mantem a
+# base (80/32560) explicitada. Fora do pipeline, vazio segue vazio (default
+# do compose, comportamento legado do setup direto).
+if [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+  _next_free_port() { # _next_free_port <base> [exclude] — proxima porta sem publicacao no daemon (nem a excluida)
+    local _p="$1" _ex="${2:-}" _n=0
+    while [ "$_n" -lt 50 ]; do
+      if [ "$_p" != "$_ex" ] && ! docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${_p}->"; then
+        printf '%s' "$_p"
+        return 0
+      fi
+      _p=$((_p + 1))
+      _n=$((_n + 1))
+    done
+    return 1
+  }
+  _port_in_use() { docker ps --format '{{.Ports}}' 2>/dev/null | grep -qE "(^|[^0-9])${1}->"; }
+  if [ -z "${NGINX_HTTP_PORT:-}" ]; then
+    NGINX_HTTP_PORT="$(_next_free_port 80 "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre em 80..129 para o NGINX_HTTP_PORT automatico" >&2; exit 1; }
+    export NGINX_HTTP_PORT
+    echo "   porta automatica (zero-config): NGINX_HTTP_PORT=$NGINX_HTTP_PORT"
+  elif _port_in_use "$NGINX_HTTP_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_HTTP_PORT" "${NGINX_ALT_PORT:-}")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_HTTP_PORT=$NGINX_HTTP_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_HTTP_PORT=$NGINX_HTTP_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_HTTP_PORT="$_new_port"
+    export NGINX_HTTP_PORT
+    unset _new_port
+  fi
+  if [ -z "${NGINX_ALT_PORT:-}" ]; then
+    NGINX_ALT_PORT="$(_next_free_port 32560 "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre em 32560..32609 para o NGINX_ALT_PORT automatico" >&2; exit 1; }
+    export NGINX_ALT_PORT
+    echo "   porta automatica (zero-config): NGINX_ALT_PORT=$NGINX_ALT_PORT"
+  elif _port_in_use "$NGINX_ALT_PORT"; then
+    _new_port="$(_next_free_port "$NGINX_ALT_PORT" "$NGINX_HTTP_PORT")" || { echo "ERRO: nenhuma porta livre a partir de NGINX_ALT_PORT=$NGINX_ALT_PORT" >&2; exit 1; }
+    echo "AVISO: porta explicita ocupada NGINX_ALT_PORT=$NGINX_ALT_PORT no host; usando a proxima livre $_new_port (zero-config)" >&2
+    NGINX_ALT_PORT="$_new_port"
+    export NGINX_ALT_PORT
+    unset _new_port
+  fi
+  unset -f _next_free_port _port_in_use
+  unset -f _next_free_port
+fi
+
 # The stack file is ALWAYS named explicitly: `-f` replaces compose's default file list, so
 # adding any other file (the VPN provider) to a plex install would silently drop
 # docker-compose.yml — and compose then fails with "service transmission has neither an image
@@ -892,8 +1198,8 @@ COMPOSE_F="-f docker-compose.yml"
 # a cada container recriado. O setup passa a faze-lo sozinho (bloco depois do `up`).
 #
 # POR QUE NAO UM OVERLAY DO COMPOSE: anexar o service a uma rede pelo compose leva junto o ALIAS DO
-# NOME DO SERVICO — o container ficaria com `anime-tracker` na `ingress`, e o nginx de producao
-# (que esta' nas duas redes) passaria a resolver `anime-tracker` para o tracker da INSTANCIA: o
+# NOME DO SERVICO — o container ficaria com `anideck` na `ingress`, e o nginx de producao
+# (que esta' nas duas redes) passaria a resolver `anideck` para o tracker da INSTANCIA: o
 # `anime.localhost` do prod responderia com o banco da instancia, 200 e silencioso. O
 # `docker network connect --alias` publica SO' o alias pedido.
 #
@@ -914,9 +1220,6 @@ export INGRESS_TRACKER_ALIAS INGRESS_NGINX_ALIAS
 # DNS=1: resolver dos nomes de LAN (wildcard -> ingress). Servico proprio, independente do resto;
 # entra antes do -f do nginx-conf, que fica sempre por ultimo.
 [ "${DNS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.dns.yml"
-# MDNS=1: publica <rota>.<LAN_DOMAIN> no mDNS a partir de um container (network host + o D-Bus do
-# host). Entra depois do dns e antes do nginx-conf, que fica sempre por ultimo.
-[ "${MDNS:-1}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.mdns.yml"
 # PTBR_SUBS=1: overlay do translator (traduz a subtitle embutida EN->PT-BR no import). Vale nos
 # dois flavors: antes o service vivia no overlay do jellyfin e nao existia em stack Plex.
 # ffmpeg externo: so' entra na cadeia quando ha' algum consumer (translator ou player); o service
@@ -1053,12 +1356,37 @@ if [ -z "${DEPLOY_REGISTRY:-}" ]; then
     *) DEPLOY_REGISTRY="" ;;
   esac
 fi
+# As credenciais NASCEM DEFINIDAS (vazias): sem .env anterior e sem env do stage,
+# o heredoc do .env as expande sob set -u e o provision morria com
+# "DEPLOY_REGISTRY_USER: unbound variable" num clone limpo (run 6 do hub).
+DEPLOY_REGISTRY_USER="${DEPLOY_REGISTRY_USER:-}"
+DEPLOY_REGISTRY_TOKEN="${DEPLOY_REGISTRY_TOKEN:-}"
 if [ -z "${DEPLOY_REGISTRY_USER:-}" ] && [ -f .env ]; then
   DEPLOY_REGISTRY_USER="$(sed -n 's/^DEPLOY_REGISTRY_USER=//p' .env | head -1)"
 fi
 if [ -z "${DEPLOY_REGISTRY_TOKEN:-}" ] && [ -f .env ]; then
   DEPLOY_REGISTRY_TOKEN="$(sed -n 's/^DEPLOY_REGISTRY_TOKEN=//p' .env | head -1)"
 fi
+# Package signing secrets: empty defaults, preserved from previous .env, exported
+# for compose interpolation and masked in the generated .env dump below.
+PIPELINE_PACKAGE_GPG_KEY_B64="${PIPELINE_PACKAGE_GPG_KEY_B64:-}"
+PIPELINE_PACKAGE_GPG_PASSPHRASE="${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}"
+PIPELINE_PACKAGE_APK_KEY_B64="${PIPELINE_PACKAGE_APK_KEY_B64:-}"
+PIPELINE_PACKAGE_APK_PASSPHRASE="${PIPELINE_PACKAGE_APK_PASSPHRASE:-}"
+if [ -z "${PIPELINE_PACKAGE_GPG_KEY_B64:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_GPG_KEY_B64="$(sed -n 's/^PIPELINE_PACKAGE_GPG_KEY_B64=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_GPG_PASSPHRASE="$(sed -n 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_APK_KEY_B64:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_APK_KEY_B64="$(sed -n 's/^PIPELINE_PACKAGE_APK_KEY_B64=//p' .env | head -1)"
+fi
+if [ -z "${PIPELINE_PACKAGE_APK_PASSPHRASE:-}" ] && [ -f .env ]; then
+  PIPELINE_PACKAGE_APK_PASSPHRASE="$(sed -n 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=//p' .env | head -1)"
+fi
+export PIPELINE_PACKAGE_GPG_KEY_B64 PIPELINE_PACKAGE_GPG_PASSPHRASE \
+  PIPELINE_PACKAGE_APK_KEY_B64 PIPELINE_PACKAGE_APK_PASSPHRASE
 # O guard olha a IMAGEM, nao o registry: um DEPLOY_REGISTRY exportado/antigo nao pode mascarar
 # uma tag local, senao a captura passaria e falharia so' na hora de resolver o digest.
 case "$PIPELINE_IMAGE" in
@@ -1094,6 +1422,7 @@ else
 fi
 
 # --- 5. Gera .env ---
+PROGRESS_CUR="5. Gera .env"
 # O .env e reescrito a cada run: preserva as flags opcionais do .env anterior
 # (a menos que venham no ambiente) pra um reprovisionamento nao perde-las.
 if [ -z "${LITEFIN_PLUGIN:-}" ] && [ -f .env ]; then
@@ -1126,11 +1455,11 @@ unset v
 JELLYFIN_PORT=8096
 export JELLYFIN_PORT
 
-# LAN_DOMAIN: sufixo mDNS dos nomes de LAN. As rotas do nginx sao por Host header e
+# LAN_DOMAIN: sufixo dos nomes de LAN. As rotas do nginx sao por Host header e
 # `*.localhost` so' vale na propria maquina — no celular resolve pro proprio aparelho. Com o
-# dominio, cada rota ganha um segundo nome (`sonarr.<dominio>`) que o avahi publica apontando
-# pro host. Sem ele o pedido do celular cai no servidor DEFAULT do nginx (UI errada).
-# Default: o hostname desta maquina (o mesmo nome que o avahi ja' publica). `LAN_DOMAIN=-` desliga.
+# dominio, cada rota ganha um segundo nome (`sonarr.<dominio>`) que o hub nervature publica em
+# `.local`. Sem ele o pedido do celular cai no servidor DEFAULT do nginx (UI errada).
+# Default: o hostname desta maquina.
 if [ -z "${LAN_DOMAIN:-}" ] && [ -f .env ]; then
   LAN_DOMAIN="$(sed -n 's/^LAN_DOMAIN=//p' .env | head -1)"
 fi
@@ -1200,132 +1529,6 @@ if [ "$DNS" = "1" ] && [ -z "$DNS_TARGET" ]; then
 fi
 export DNS DNS_TARGET DNS_PORT
 
-# MDNS=1 (opt-in, default): publica <rota>.<LAN_DOMAIN> no mDNS a partir do container `mdns`
-# (network_mode: host). Independente de IP: o container descobre o endereco em runtime e
-# republica quando ele muda. O avahi-daemon do HOST continua dono da 5353 — o container so' fala
-# com ele pelo D-Bus. Preserva a flag do .env anterior, como HUB/DNS.
-if [ -z "${MDNS:-}" ] && [ -f .env ]; then
-  MDNS="$(sed -n 's/^MDNS=//p' .env | head -1)"
-fi
-MDNS="${MDNS:-1}"
-case "$MDNS" in
-  0|1) ;;
-  *) echo "!! MDNS must be 0 or 1 (got '$MDNS')" >&2; exit 1 ;;
-esac
-# Sem LAN_DOMAIN nao ha' dominio para publicar: desliga a flag em vez de quebrar o setup.
-if [ "$MDNS" = "1" ] && [ -z "$LAN_DOMAIN" ]; then
-  echo "!! MDNS=1 exige LAN_DOMAIN (mantendo a flag desligada)" >&2
-  MDNS=0
-fi
-# O -f do mdns entrou no COMPOSE_F antes deste bloco (o default e' 1). Se a flag acabou
-# desligada, tira o override e regrava o COMPOSE_FILE: um `up` com o servico dentro falharia no
-# ${LAN_DOMAIN:?...} do compose (ou subiria sem nada para publicar).
-case " $COMPOSE_F " in
-  *" -f docker-compose.mdns.yml "*)
-    if [ "$MDNS" != "1" ]; then
-      COMPOSE_F="$(printf '%s' "$COMPOSE_F" | sed 's| -f docker-compose\.mdns\.yml||')"
-      COMPOSE_FILE="$(printf '%s' "$COMPOSE_F" | sed 's/ -f /:/g; s/^-f //')"
-      export COMPOSE_FILE
-      DEPLOY_FILES="$(printf '%s' "$COMPOSE_FILE" | sed 's|^|/stack/|; s|:|:/stack/|g')"
-      export DEPLOY_FILES
-    fi
-    ;;
-esac
-MDNS_REFRESH="${MDNS_REFRESH:-15}"
-# MDNS_NAMES: nomes publicaveis derivados do conf do nginx — o GERADO quando ja' existe (run
-# anterior), senao o conf do flavor. Os tokens de server_name que terminam em .localhost sao as
-# rotas; corta-se o sufixo e ordena/deduplica. Derivado AQUI, antes do heredoc, para o dump do
-# .env ja' sair com a chave preenchida; o passo 5b so' reescreve a chave com este valor.
-_MDNS_CONF="nginx/nginx.generated.conf"
-[ -f "$_MDNS_CONF" ] || _MDNS_CONF="${CONF_BASE:-nginx/nginx.conf}"
-MDNS_NAMES="$(
-  grep -ho 'server_name[[:space:]][^;]*' "$_MDNS_CONF" 2>/dev/null \
-    | sed 's/^server_name[[:space:]]*//' \
-    | tr -s '[:space:]' '\n' \
-    | grep '\.localhost$' \
-    | sed 's/\.localhost$//' \
-    | sort -u \
-    | tr '\n' ' ' \
-    | sed 's/[[:space:]]*$//'
-)"
-MDNS_NAMES="${MDNS_NAMES:-plex sonarr transmission}"
-
-# Sufixo POR STACK: com um segundo stack ativo no mesmo host/dominio, `plex.<dominio>` ja'
-# existe na rede e publicar de novo brigaria pelo nome. O setup entao publica `plex2.<dominio>`,
-# `sonarr2.<dominio>`, ... (um sufixo so' para todos os nomes). Deteccao so' quando
-# MDNS_SUFFIX esta' vazio e MDNS_SUFFIX_AUTO=1; um sufixo ja' gravado no .env MANDA — sem isso,
-# o proprio stack (ja' publicado) faria o setup pular de 2 para 3 a cada rodada.
-# MDNS_SUFFIX=3 no ambiente forca o 3, sem sondar.
-mdns_pick_suffix() {
-  if ! command -v avahi-resolve >/dev/null 2>&1; then
-    echo "mdns: avahi-resolve ausente, sufixo nao verificado" >&2
-    return 0
-  fi
-  # primeira tentativa: os nomes base (sufixo vazio); depois 2, 3, ... 10 — no maximo 9 tentativas
-  _suf=""
-  while :; do
-    _taken=0
-    for _n in $MDNS_NAMES; do
-      # QUALQUER nome que resolva ja' e' colisao (outro stack, ou um container de teste).
-      # O rc do avahi-resolve nao serve (esta build sai 0 mesmo no timeout): vale a linha
-      # "nome<TAB>ip" na saida.
-      _out="$(avahi-resolve -n "${_n}${_suf}.${LAN_DOMAIN}" 2>/dev/null)"
-      if printf '%s' "$_out" | grep -Eq '[[:space:]][0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
-        _taken=1
-        break
-      fi
-    done
-    if [ "$_taken" = "0" ]; then
-      printf '%s\n' "$_suf"
-      return 0
-    fi
-    if [ -z "$_suf" ]; then
-      _suf=2
-    elif [ "$_suf" -ge 10 ]; then
-      break
-    else
-      _suf=$((_suf + 1))
-    fi
-  done
-  echo "!! nenhum sufixo livre de 2 a 10 para $LAN_DOMAIN" >&2
-  return 1
-}
-if [ -z "${MDNS_SUFFIX:-}" ] && [ -f .env ]; then
-  MDNS_SUFFIX="$(sed -n 's/^MDNS_SUFFIX=//p' .env | head -1)"
-fi
-MDNS_SUFFIX="${MDNS_SUFFIX:-}"
-if [ -z "${MDNS_SUFFIX_AUTO:-}" ] && [ -f .env ]; then
-  MDNS_SUFFIX_AUTO="$(sed -n 's/^MDNS_SUFFIX_AUTO=//p' .env | head -1)"
-fi
-MDNS_SUFFIX_AUTO="${MDNS_SUFFIX_AUTO:-1}"
-case "$MDNS_SUFFIX_AUTO" in
-  0|1) ;;
-  *) echo "!! MDNS_SUFFIX_AUTO must be 0 or 1 (got '$MDNS_SUFFIX_AUTO')" >&2; exit 1 ;;
-esac
-# Sem MDNS ativo nao ha' nome a publicar: nao sonda e nao persiste sufixo.
-if [ "$MDNS" != "1" ]; then
-  MDNS_SUFFIX=""
-else
-  case "$MDNS_SUFFIX" in
-    "") ;;
-    1) echo "!! MDNS_SUFFIX=1 nao existe: use vazio (nomes base) ou 2, 3, ..." >&2; exit 1 ;;
-    *[!0-9]*) echo "!! MDNS_SUFFIX must be empty or an integer >= 2 (got '$MDNS_SUFFIX')" >&2; exit 1 ;;
-  esac
-  if [ -z "$MDNS_SUFFIX" ] && [ "$MDNS_SUFFIX_AUTO" = "1" ]; then
-    MDNS_SUFFIX="$(mdns_pick_suffix)" || exit 1
-  fi
-fi
-# A lista publicada ja' sai com o sufixo: o compose e o watchdog leem nomes FINAIS.
-if [ -n "$MDNS_SUFFIX" ]; then
-  _mdns_final=""
-  for _n in $MDNS_NAMES; do
-    _mdns_final="$_mdns_final ${_n}${MDNS_SUFFIX}"
-  done
-  MDNS_NAMES="${_mdns_final# }"
-fi
-# O render (passo 5b) gera `plex2.<dominio>` a partir do mesmo sufixo; sem MDNS fica vazio.
-LAN_DOMAIN_SUFFIX="$MDNS_SUFFIX"
-export MDNS MDNS_REFRESH MDNS_NAMES MDNS_SUFFIX MDNS_SUFFIX_AUTO LAN_DOMAIN_SUFFIX
 
 # VPN_CIDR: rede da VPN (NetBird) que pode entrar no host pelas portas do ingress e do resolver.
 # O nginx publica em 0.0.0.0, mas o ufw so' liberava a LAN — o peer da VPN via a porta fechada
@@ -1420,7 +1623,7 @@ then
   exit 1
 fi
 
-# ANIME=1: as variaveis do service `anime-tracker` vao para o .env porque o COMPOSE_FILE gravado
+# ANIME=1: as variaveis do service `anideck` vao para o .env porque o COMPOSE_FILE gravado
 # ali inclui o override — um `docker compose up -d` sem o setup tem que interpolar os MESMOS
 # valores (imagem, checkout de origem do build e dir do SQLite). Entra na linha do ANIME, sem
 # quebra de linha quando a flag e' 0: com ANIME=0 o .env fica byte a byte igual ao de antes.
@@ -1428,12 +1631,13 @@ _anime_env=""
 if [ "$ANIME" = "1" ]; then
   _anime_env="$(
     printf '%s\n' "" \
-      "# anime-tracker (ANIME=1): imagem, checkout do build, remote do clone e dir do SQLite (bind)" \
+      "# anideck (ANIME=1): imagem, checkout do build, remote do clone e dir do SQLite (bind)" \
       "ANIME_IMAGE=$ANIME_IMAGE" \
       "ANIME_DIR=$ANIME_DIR" \
       "ANIME_REPO=$ANIME_REPO" \
       "ANIME_DATA=$ANIME_DATA" \
-      "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE"
+      "ANIME_IMPORT_MODE=$ANIME_IMPORT_MODE" \
+      "ANIME_INDEXERS=$ANIME_INDEXERS"
   )"
 fi
 
@@ -1491,7 +1695,7 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 # origem do /config do Jellyfin: bind (default, = prod) ou volume nomeado (o e2e tira o SQLite do ntfs3)
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 HUB=$HUB
-# fluxo do anime-tracker (hook download.completed + topicos no events.json + service api); opt-in
+# fluxo do anideck (hook download.completed + topicos no events.json + service api); opt-in
 ANIME=$ANIME$_anime_env
 # 1 = torrent do anime baixa direto na pasta final da biblioteca, sem mover em /downloads/incomplete
 ANIME_INPLACE=$ANIME_INPLACE
@@ -1504,17 +1708,19 @@ PROXY_SUBNET=$PROXY_SUBNET
 PROXY_HUB_IP=$PROXY_HUB_IP
 PROXY_IP_RANGE=$PROXY_IP_RANGE
 HUB_EXECUTOR_IMAGE=$HUB_EXECUTOR_IMAGE
-# image do hub RESOLVIDA (tag publicada ou o build local): o compose tem default nervature:local
-# para quando roda avulso, e sem esta linha um docker compose up -d depois do setup subiria por
-# engano uma image local antiga — hub sem --executor-scripts, entrega em 64. O setup reescreve
+# image do hub RESOLVIDA (pin de release ou build local dev opt-in): o compose tem default de
+# versao exata para quando roda avulso, e sem esta linha um docker compose up -d depois do setup
+# subiria por engano outra image — hub sem --executor-scripts, entrega em 64. O setup reescreve
 # esta linha a cada rodada, entao bumpar HUB_VERSION aqui no script basta — EXCECAO: quando o
 # .env guarda uma tag LOCAL (sem "/", ex.: nervature:local), ela e' preservada de proposito
-# (build do fonte entre rodadas) e o bump de versao nao a substitui.
+# (build do fonte entre rodadas, opt-in dev) e o bump de versao nao a substitui.
 HUB_IMAGE=$HUB_IMAGE
+# politica de pull da image do hub (digest/versao imutavel: missing; tag mutavel: always)
+HUB_PULL_POLICY=$HUB_PULL_POLICY
 # diretorio de commands do executor (caminho do HOST): o hub o monta em /scripts; sem ele no
 # .env um docker compose avulso subiria o hub sem nenhum command disponivel
 HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
-# deploy (opt-in DEPLOY_AUTO=1): a activity pipeline-poll dispara o pipeline de 15 em 15 min; a
+# deploy (opt-in DEPLOY_AUTO=1): etapas sob comando/evento de release (sem rotina periodica); a
 # etapa capture (command pipeline-capture) resolve o digest no registry e a etapa deploy (command
 # deploy) faz docker compose pull + up -d --no-deps de UM servico, a partir da imagem publicada.
 # PROJECT default = o projeto do
@@ -1522,8 +1728,8 @@ HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
 # HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
 # print abaixo o mascara) e so' chega ao executor por --executor-env.
 DEPLOY_AUTO=$DEPLOY_AUTO
-# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anime-tracker).
-# Opt-in: adicione anime-tracker-source e/ou anime-tracker-local para habilitar os caminhos alternativos.
+# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anideck).
+# Opt-in: adicione anideck-source e/ou anideck-local para habilitar os caminhos alternativos.
 PIPELINE_FLAVORS=$PIPELINE_FLAVORS
 DEPLOY_PROJECT=$DEPLOY_PROJECT
 DEPLOY_SERVICE=$DEPLOY_SERVICE
@@ -1536,6 +1742,11 @@ DEPLOY_KEEP_PREVIOUS_IMAGES=$DEPLOY_KEEP_PREVIOUS_IMAGES
 DEPLOY_USE_ARTIFACT=$DEPLOY_USE_ARTIFACT
 REPO_URL=$REPO_URL
 GITHUB_TOKEN=$GITHUB_TOKEN
+# assinatura dos pacotes/indices (segredos do hub; o dump abaixo mascara os valores)
+PIPELINE_PACKAGE_GPG_KEY_B64=$PIPELINE_PACKAGE_GPG_KEY_B64
+PIPELINE_PACKAGE_GPG_PASSPHRASE=$PIPELINE_PACKAGE_GPG_PASSPHRASE
+PIPELINE_PACKAGE_APK_KEY_B64=$PIPELINE_PACKAGE_APK_KEY_B64
+PIPELINE_PACKAGE_APK_PASSPHRASE=$PIPELINE_PACKAGE_APK_PASSPHRASE
 DEPLOY_FILES=$DEPLOY_FILES
 # pipeline: a imagem que a captura resolve e o registry (com credenciais opcionais) que o deploy
 # usa no login. Imagem e registry sao re-derivados a cada run (PIPELINE_IMAGE = ANIME_IMAGE quando
@@ -1568,20 +1779,13 @@ VPN_DOMAIN=$VPN_DOMAIN
 DNS=$DNS
 DNS_TARGET=$DNS_TARGET
 DNS_PORT=$DNS_PORT
-# mDNS dos nomes de LAN (opt-in): 1 sobe o container mdns (publica <rota>.<LAN_DOMAIN> pela 5353)
-MDNS=$MDNS
-MDNS_NAMES=$MDNS_NAMES
-MDNS_REFRESH=${MDNS_REFRESH:-15}
-# sufixo por stack dos nomes publicados (2, 3, ...; vazio = nomes base) e a deteccao automatica
-MDNS_SUFFIX=$MDNS_SUFFIX
-MDNS_SUFFIX_AUTO=$MDNS_SUFFIX_AUTO
 # rede da VPN autorizada no firewall do host (vazio = nao mexe em firewall)
 VPN_CIDR=$VPN_CIDR
 EOF
 mv .env.tmp .env
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_KEY_B64=.*/PIPELINE_PACKAGE_GPG_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=.*/PIPELINE_PACKAGE_GPG_PASSPHRASE=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_KEY_B64=.*/PIPELINE_PACKAGE_APK_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=.*/PIPELINE_PACKAGE_APK_PASSPHRASE=<oculto>/' .env | sed 's/^/  /'
 
 # Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
 # --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o
@@ -1595,6 +1799,7 @@ if [ "$STACK" = "plex" ]; then
 fi
 
 # --- 5b. conf do nginx: cadeia de renders sobre o conf do flavor ---
+PROGRESS_CUR="5b. conf do nginx: cadeia de renders sobre o conf do flavor"
 # O conf do flavor (nginx/nginx.conf[.jellyfin]) nunca e' editado. Cada ajuste le' a saida do
 # anterior, e o resultado final vai pro arquivo que o docker-compose.nginx-conf.yml monta:
 #   0. player — scripts/player-render-conf.py, quando PLAYER=1 (a rota player.localhost)
@@ -1610,14 +1815,22 @@ CONF_BASE="nginx/nginx.conf"
 SRC="$CONF_BASE"
 # 0. player (opt-in PLAYER=1) — a rota `player.localhost` -> `player:8080` entra ANTES do
 # lan-domain: e' o passo 1 que acrescenta `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` a cada
-# server_name `.localhost`, entao entrando depois a rota ficaria sem nome de LAN. Como o
-# MDNS_NAMES e' re-derivado do conf RENDERIZADO, o nome `player` cai na lista publicada sozinho.
+# server_name `.localhost`, entao entrando depois a rota ficaria sem nome de LAN.
 if [ "${PLAYER:-0}" = "1" ]; then
   python3 scripts/player-render-conf.py "$SRC" nginx/nginx.player.conf
   SRC="nginx/nginx.player.conf"
 else
   rm -f nginx/nginx.player.conf
 fi
+# LAN_DOMAIN_SUFFIX: sufixo dos nomes de LAN por stack (`2`, `3`, ...), derivado do NAME_PREFIX
+# logo antes do render. Sem ele um segundo stack no mesmo host/dominio gera os MESMOS
+# `sonarr.<dominio>` e briga pelo nome; o render le esta variavel e produz `sonarr2.<dominio>`.
+# O prefixo e' `<projeto>-` (ex.: `anime2-`), entao o sufixo e' a sequencia de digitos no fim do
+# nome sem o traco (`anime2` -> `2`). Prefixo sem digitos (`e2e-`) ou vazio -> sem sufixo.
+LAN_DOMAIN_SUFFIX="${NAME_PREFIX:-}"
+LAN_DOMAIN_SUFFIX="${LAN_DOMAIN_SUFFIX%-}"
+LAN_DOMAIN_SUFFIX="${LAN_DOMAIN_SUFFIX##*[!0-9]}"
+export LAN_DOMAIN_SUFFIX
 if [ -n "$LAN_DOMAIN$VPN_DOMAIN" ]; then
   python3 scripts/lan-domain-render.py "$SRC" nginx/nginx.lan.conf \
     ${LAN_DOMAIN:+"$LAN_DOMAIN"} ${VPN_DOMAIN:+"$VPN_DOMAIN"}
@@ -1627,7 +1840,7 @@ else
 fi
 # headless (STACK=headless): o conf base marca `default_server` no bloco do Plex, que neste flavor
 # nao existe — o IP:porta sem Host cairia num upstream `plex:32400` que nunca resolve (502). O
-# passo MOVE o default para o bloco do anime-tracker; e' o unico ajuste que o flavor precisa no
+# passo MOVE o default para o bloco do anideck; e' o unico ajuste que o flavor precisa no
 # conf, por isso vem depois dos renders e antes do sed do netns.
 if [ "$STACK" = "headless" ]; then
   python3 scripts/headless-render-conf.py "$SRC" nginx/nginx.headless.conf
@@ -1643,59 +1856,8 @@ else
 fi
 echo "  nginx: conf gerado (LAN=${LAN_DOMAIN:-off} VPN=${VPN_DOMAIN:-off} player=${PLAYER:-0} netns=${NETNS:-0})"
 
-# MDNS_NAMES: re-derivado do conf RENDERIZADO. A primeira derivacao (antes do heredoc) usa o
-# nginx.generated.conf se ele ja' existir; num clone novo cai no nginx.conf BASE, que carrega as
-# rotas do flavor oposto — um stack jellyfin publicava `plex.<dominio>` e nao publicava
-# `jellyfin.<dominio>`. Aqui a lista vem das rotas que realmente vao subir, com o mesmo sufixo.
-if [ "${MDNS:-1}" = "1" ] && [ -f nginx/nginx.generated.conf ]; then
-  _mdns_base="$(
-    grep -ho 'server_name[[:space:]][^;]*' nginx/nginx.generated.conf 2>/dev/null \
-      | sed 's/^server_name[[:space:]]*//' \
-      | tr -s '[:space:]' '\n' \
-      | grep '\.localhost$' \
-      | sed 's/\.localhost$//' \
-      | sort -u \
-      | tr '\n' ' ' \
-      | sed 's/[[:space:]]*$//'
-  )"
-  if [ -n "$_mdns_base" ]; then
-    _mdns_final=""
-    for _n in $_mdns_base; do _mdns_final="$_mdns_final ${_n}${MDNS_SUFFIX}"; done
-    MDNS_NAMES="${_mdns_final# }"
-    unset _mdns_base _mdns_final _n
-    export MDNS_NAMES
-    # Publica so' as rotas que TEM servico neste stack. O conf base carrega rotas dos dois
-    # flavors (anime, qbittorrent); sem este filtro um stack sem eles anunciaria nomes que
-    # respondem 502 — o nome existe, o servico nao.
-    if _svcs="$(docker compose $COMPOSE_F config --services 2>/dev/null)"; then
-      _keep=""
-      for _n in $MDNS_NAMES; do
-        _base="${_n%"$MDNS_SUFFIX"}"
-        case "$_base" in
-          anime) _svc=anime-tracker ;;
-          litefin-*) continue ;;
-          *) _svc="$_base" ;;
-        esac
-        printf '%s\n' "$_svcs" | grep -qx "$_svc" && _keep="$_keep $_n"
-      done
-      [ -n "${_keep# }" ] && MDNS_NAMES="${_keep# }"
-      unset _keep _n _base _svc
-    fi
-  fi
-elif [ "${MDNS:-1}" != "1" ]; then
-  # MDNS=0: nada e' publicado, entao a chave vai vazia. Sem isso o .env carrega nomes de um
-  # publicador que nao sobe, e a proxima rodada com MDNS=1 herdaria lista velha.
-  MDNS_NAMES=""
-fi
-set_env MDNS_NAMES "$MDNS_NAMES"
-
-# Colisao de nome: uma unit antiga do host publicando os mesmos nomes brigaria com o container.
-# So' avisa — desligar a unit fica a cargo de quem administra o host.
-if [ "$MDNS" = "1" ] && systemctl cat avahi-publish-subdomains.service >/dev/null 2>&1; then
-  echo "!! avahi-publish-subdomains.service existe no host: desative (systemctl disable --now) para evitar colisão de nome mDNS" >&2
-fi
-
 # --- 6. Renderiza settings.json do transmission (whitelist da LAN) ---
+PROGRESS_CUR="6. Renderiza settings.json do transmission (whitelist da LAN)"
 # O diretorio e' criado aqui, antes do render: num clone novo ele nao existe (o config do
 # transmission e' gitignored) e o redirect falharia. O mkdir do passo 7 vem depois.
 mkdir -p transmission/config
@@ -1851,6 +2013,7 @@ if [ "${PLAYER:-0}" = "1" ] && [ "$ANIME_INPLACE" != "1" ]; then
 fi
 
 # --- 7. Diretorios + permissões ---
+PROGRESS_CUR="7. Diretorios + permissões"
 # Rede de ingress compartilhada entre este stack e as instancias secundarias (ex.: `anime2`). O
 # bloco `server_name anime2.*` do nginx resolve `anime2-tracker` por ela; sem a rede o `up` do
 # nginx falha com "network ingress declared as external, but could not be found". Criar aqui,
@@ -1867,7 +2030,7 @@ fi
 for d in config transcode jellyfin/config sonarr/config "$SEERR_CFG" hub-data "$MEDIA_DIR" "$DOWNLOAD_DIR" "$DOWNLOAD_DIR/incomplete" "$DOWNLOAD_DIR/tv-sonarr"; do
   mkdir -p "$d"
 done
-# ANIME=1: dir do SQLite do anime-tracker. Bind (nao volume nomeado) criado AQUI como o usuario do
+# ANIME=1: dir do SQLite do anideck. Bind (nao volume nomeado) criado AQUI como o usuario do
 # host, que e' o uid que o service usa (`user: ${PUID}:${PGID}` no docker-compose.anime.yml) — o
 # `node` (1000) fixo da imagem deixou de ser o contrato. O unico caso que sobra e' um diretorio
 # root-owned de uma rodada antiga (bind criado pelo proprio Docker): a api nao conseguiria abrir o
@@ -1901,6 +2064,7 @@ if [ -d "$SEERR_CFG" ] && [ -n "$(find "$SEERR_CFG" \( ! -uid 1000 -o ! -gid 100
 fi
 
 # --- 7b. Firewall: portas do ingress e do resolver para a rede da VPN ---
+PROGRESS_CUR="7b. Firewall: portas do ingress e do resolver para a rede da VPN"
 # O peer da VPN chega pelo IP do tunel (o nginx esta' em 0.0.0.0) ou pela rota da LAN que o cliente
 # anuncia; quem barrava era o ufw, com regra so' para 192.168.1.0/24. Idempotente: o proprio ufw
 # ignora regra repetida. Sem `sudo -n` (senha) o setup nao trava — avisa e segue.
@@ -1925,10 +2089,11 @@ if [ -n "$VPN_CIDR" ]; then
 fi
 
 # --- 8. Sobe o stack? ---
+PROGRESS_CUR="8. Sobe o stack?"
 if [ "$DO_UP" = "ask" ]; then
-  if [ "$AUTOYES" = "1" ]; then DO_UP=yes; else
+  if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then DO_UP=yes; else
     # o que vem depois do `up` depende do flavor: com ANIME=1 nao ha' Sonarr a configurar
-    [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anime-tracker? [S/n]: " \
+    [ "$ANIME" = "1" ] && _prompt="Subir o stack agora (docker compose up -d) e configurar o anideck? [S/n]: " \
       || _prompt="Subir o stack agora (docker compose up -d) e configurar o Sonarr? [S/n]: "
     read -rp "$_prompt" r || true
     case "${r:-s}" in s|S|"") DO_UP=yes ;; *) DO_UP=no ;; esac
@@ -1938,13 +2103,8 @@ fi
 if [ "$DO_UP" = "no" ]; then
   echo ""
   echo "== Configs prontas. Suba com: docker compose $COMPOSE_F up -d =="
-  if [ "$MDNS" = "1" ]; then
-    echo "mdns: ativo (dominio=$LAN_DOMAIN, sufixo=${MDNS_SUFFIX:-nenhum}, nomes=$MDNS_NAMES)"
-  else
-    echo "mdns: desligado"
-  fi
   if [ "$ANIME" = "1" ]; then
-    echo "  (pos-up manual: abra o anime-tracker em http://localhost:32560 — Host: anime.localhost)"
+    echo "  (pos-up manual: abra o anideck em http://localhost:32560 — Host: anime.localhost)"
   else
     echo "  (pos-up manual: configure o Sonarr em http://localhost:32560 — Host: sonarr.localhost)"
   fi
@@ -1959,10 +2119,24 @@ if [ "$DO_UP" = "no" ]; then
   exit 0
 fi
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "ERRO: docker nao found. Instale Docker + compose plugin e rode 'docker compose up -d'." >&2
-  exit 1
-fi
+# Recheck minimo antes do up: o preflight ja passou, mas um Docker que sumiu no meio do setup
+# (removido, PATH trocado) tem que parar AQUI, com a mesma mensagem/fail-closed, nao no compose.
+# >>> setup-deps-recheck >>>
+ensure_dependencies docker
+# <<< setup-deps-recheck <<<
+
+# Preflight de colisao de nomes (Frente J): container alvo ja existente de
+# OUTRO projeto compose faz o compose up morrer com Conflict cru no meio da
+# criacao (run 18: testhub do stack manual). Nomear aqui, antes de build/pull.
+for _svc in hub anideck nginx transmission vpn; do
+  _cn="${NAME_PREFIX:-}${_svc}"
+  _proj="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$_cn" 2>/dev/null || true)"
+  if [ -n "$_proj" ] && [ "$_proj" != "$COMPOSE_PROJECT_NAME" ]; then
+    echo "ERRO: colisao de nome: container $_cn ja existe (projeto compose $_proj, esperado $COMPOSE_PROJECT_NAME) — NAME_PREFIX colide com um stack existente no host" >&2
+    exit 1
+  fi
+done
+unset _svc _cn _proj
 
 # Pre-flight do proxy (opt-in): antes de subir, confere que ./proxy.json e' JSON valido e que
 # TODO destino tem a forma host:porta. Um erro aqui e' barato; um proxy.json malformado vira
@@ -2077,7 +2251,7 @@ PY
     esac
   fi
 fi
-# ANIME=1: a imagem do anime-tracker vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
+# ANIME=1: a imagem do anideck vem do CHECKOUT do repo dele (o codigo nao mora aqui, mesmo
 # padrao do hub). O checkout ja' foi garantido no bloco do ANIME la' em cima (clone de ANIME_REPO
 # quando ausente, fetch quando existe). ANIME_IMAGE com "/" e' referencia de registro (ex.:
 # ghcr.io/owner/img:tag) e vira pull; sem "/" e' tag local e vira build. Falha cedo: sem a imagem o
@@ -2086,13 +2260,13 @@ if [ "$ANIME" = "1" ] && [ "$PREPARE_IMAGES" = "1" ]; then
   case "$ANIME_IMAGE" in
     */*)
       docker pull "$ANIME_IMAGE" \
-        || { echo "ERRO: pull da image do anime-tracker '$ANIME_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
+        || { echo "ERRO: pull da image do anideck '$ANIME_IMAGE' falhou — verifique o registro e a tag." >&2; exit 1; }
       ;;
     *)
       [ -f "$ANIME_DIR/pnpm-workspace.yaml" ] \
-        || { echo "ERRO: ANIME_DIR='$ANIME_DIR' nao parece o checkout do anime-tracker (falta pnpm-workspace.yaml) — aponte ANIME_DIR ou use ANIME_IMAGE de registro." >&2; exit 1; }
-      docker compose $COMPOSE_F build anime-tracker \
-        || { echo "ERRO: build da image do anime-tracker falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
+        || { echo "ERRO: ANIME_DIR='$ANIME_DIR' nao parece o checkout do anideck (falta pnpm-workspace.yaml) — aponte ANIME_DIR ou use ANIME_IMAGE de registro." >&2; exit 1; }
+      docker compose $COMPOSE_F build anideck \
+        || { echo "ERRO: build da image do anideck falhou — o importer do fluxo de anime nao vai rodar." >&2; exit 1; }
       ;;
   esac
 fi
@@ -2166,7 +2340,7 @@ ingress_publish_alias() { # ingress_publish_alias <container-name> <alias>
   fi
 }
 if [ -n "$INGRESS_TRACKER_ALIAS" ]; then
-  ingress_publish_alias "${NAME_PREFIX:-}anime-tracker" "$INGRESS_TRACKER_ALIAS"
+  ingress_publish_alias "${NAME_PREFIX:-}anideck" "$INGRESS_TRACKER_ALIAS"
   ingress_publish_alias "${NAME_PREFIX:-}nginx" "$INGRESS_NGINX_ALIAS"
 fi
 
@@ -2176,6 +2350,7 @@ if [ "$HUB" = "1" ]; then
 fi
 
 # --- 8b. ApiKeys do executor do hub ---
+PROGRESS_CUR="8b. ApiKeys do executor do hub"
 # O .env e' escrito ANTES do up (o compose precisa dele), mas a ApiKey do Sonarr so' existe
 # depois que o container sobe e o config.xml e' criado — e a do Jellyfin so' depois do wizard.
 # O hub passa esses valores ao container do executor por --executor-env: sem eles, TODA entrega
@@ -2328,6 +2503,7 @@ print("ok" if any(n.get("implementation") == "Webhook"
 
 fi
 # --- 11. Media server pos-up ---
+PROGRESS_CUR="11. Media server pos-up"
 #      plex: provisionador (claim + biblioteca via SQLite + prefs + token)
 #      jellyfin: wizard automatico (admin + biblioteca 'Animes') via API
 # Diretorio de config do Plex no host: env > flavor com Preferences.xml ja' criado
@@ -2484,6 +2660,7 @@ fi
 
 echo ""
 # --- 12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv) ---
+PROGRESS_CUR="12. Verifica o claim do Plex (codigo expira ~4min e o 1o boot precisa de plex.tv)"
 #      (flavor jellyfin: sem claim — nada a verify)
 if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   echo "== Verificando claim do Plex =="
@@ -2504,7 +2681,7 @@ if [ "$STACK" = "plex" ] && [ -n "$PLEX_CLAIM" ]; then
   TRIES=0
   while [ "$CLAIMED" = "0" ] && [ "$TRIES" -lt 3 ]; do
     TRIES=$((TRIES + 1))
-    if [ "$AUTOYES" = "1" ]; then
+    if [ "$AUTOYES" = "1" ] || { [ ! -t 0 ] && [ -n "${EVENT_HUB_PIPELINE:-}" ]; }; then
       echo "  AVISO: Plex ainda NAO claimado — o codigo expirou (~4min) ou nao valeu."
       echo "  Retome com um codigo novo: PLEX_CLAIM=claim-... ./setup.sh"
       break
@@ -2544,10 +2721,10 @@ echo ""
 echo "== Pronto =="
 echo "  Media:     $MEDIA_DIR   (folders romaji por series, ex: /animes/Bleach)"
 echo "  Downloads: $DOWNLOAD_DIR"
-# Quem faz o import depende do flavor: sem ANIME=1 e' o Sonarr; com ANIME=1 e' o anime-tracker,
+# Quem faz o import depende do flavor: sem ANIME=1 e' o Sonarr; com ANIME=1 e' o anideck,
 # que publica media.imported no hub. As linhas de refresh seguem essa fonte para nao anunciar um
 # gatilho que nao existe neste deploy.
-if [ "$ANIME" = "1" ]; then IMPORT_ORIGEM="o anime-tracker"; else IMPORT_ORIGEM="o Sonarr"; fi
+if [ "$ANIME" = "1" ]; then IMPORT_ORIGEM="o anideck"; else IMPORT_ORIGEM="o Sonarr"; fi
 if [ "$STACK" = "plex" ]; then
   if [ -n "$PLEX_CLAIM" ]; then
     echo "  Plex: ver status do claim na secao acima"
@@ -2561,7 +2738,7 @@ if [ "$STACK" = "plex" ]; then
     echo "        sem PLEX_TOKEN no .env o hub deixa a entrega em temporary_failure"
   fi
   if [ "$ANIME" = "1" ]; then
-    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+    echo "  Seerr: estacionado (ANIME=1) — o anideck faz busca/fila; volta com --profile series"
   else
     echo "  Seerr/Seerr: pedidos de media (Discover + busca) — http://localhost:32560"
     echo "                    com Host: seerr.localhost; ja configurado com Plex+Sonarr"
@@ -2572,7 +2749,7 @@ elif [ "$STACK" = "headless" ]; then
   # nao pode procurar um Plex/Jellyfin que nao existe. Reforca tambem o que NAO tem refresh.
   echo "  Media server: NENHUM (STACK=headless) — sem Plex, sem Jellyfin, sem Sonarr, sem Seerr"
   if [ "${HUB:-0}" = "1" ]; then
-    echo "  Refresh de biblioteca: nao existe — o importer do anime-tracker escreve direto em /animes;"
+    echo "  Refresh de biblioteca: nao existe — o importer do anideck escreve direto em /animes;"
     echo "        sem media server nao ha' scan a pedir (os commands jellyfin-refresh/plex-refresh saem do events.json)"
   fi
   echo "  Seerr/Sonarr: fora do flavor headless; voltam com 'docker compose --profile media up -d'"
@@ -2584,7 +2761,7 @@ else
   echo "  Jellyfin: playback default audio japones + subtitle pt-BR sempre (override:"
   echo "            JELLYFIN_AUDIO_LANG / JELLYFIN_SUBTITLE_LANG / JELLYFIN_SUBTITLE_MODE)"
   if [ "$ANIME" = "1" ]; then
-    echo "  Seerr: estacionado (ANIME=1) — o anime-tracker faz busca/fila; volta com --profile series"
+    echo "  Seerr: estacionado (ANIME=1) — o anideck faz busca/fila; volta com --profile series"
   else
     echo "  Seerr: pedidos de media (Jellyfin atras dele) — http://localhost:32560"
     echo "              com Host: seerr.localhost; ja configurado com Jellyfin+Sonarr"
@@ -2607,9 +2784,4 @@ fi
 if [ "${PLAYER:-0}" = "1" ]; then
   echo "  Player: HLS do torrent atras do ingress — Host: player.localhost / player.$LAN_DOMAIN"
   echo "          (nenhuma porta publicada; a legenda ao vivo vem do translator via POST /cues)"
-fi
-if [ "$MDNS" = "1" ]; then
-  echo "mdns: ativo (dominio=$LAN_DOMAIN, sufixo=${MDNS_SUFFIX:-nenhum}, nomes=$MDNS_NAMES)"
-else
-  echo "mdns: desligado"
 fi

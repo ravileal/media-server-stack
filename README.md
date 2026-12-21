@@ -1,5 +1,7 @@
 # Media Stack reproduzível
 
+> **Deploy em produção:** pela pipeline do hub (`nrv pipeline run`/API/MCP), como no ban central `/home/ravi/AGENTS.md`; os comandos manuais deste README (`setup.sh`, `docker compose ...`) são para desenvolvimento/diagnóstico local.
+
 Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP por padrão)
 (proxy p/ trackers) — e, na variante jellyfin, **Seerr** (pedidos de mídia)
 — numa network docker `media_net`.
@@ -41,6 +43,19 @@ Plex **ou Jellyfin** + Sonarr + Transmission + nginx (reverse proxy) + VPN (WARP
 - Disco com espaço pra mídia (recomendado ext4 — NTFS não suporta hardlink e
   o Sonarr duplica file em vez de linkar; se for NTFS, veja nota no fim)
 - Portas livres: 80, 32400, 32560 (80 dá pra trocar no compose)
+- A árvore/checkout do media-stack nesta máquina (o provisionamento também
+  clona o stack quando nenhum candidato é uma raiz válida)
+- Credenciais das imagens privadas do GHCR, quando o flavor as usa
+  (`GHCR_TOKEN` com `read:packages` para `ghcr.io/ravileal/anime-tracker-api`
+  e `ghcr.io/ravileal/liveplay` — ver a seção de CI/E2E mais abaixo)
+- Permissão de sudo no host para instalar pacotes que faltarem e aplicar
+  regras de ufw quando aplicável (sem sudo sem senha, o provisionamento em
+  TTY interativa fora do modo pipeline pode pedir a senha no terminal; fora
+  dela, `sudo -n` falha rápido e o setup avisa e segue)
+
+O host local sozinho basta: o token de mesh é gerado na própria máquina e
+mesh **não** é pré-requisito do setup standalone — ele só entra para
+interligar hubs (sincronizar eventos entre máquinas).
 
 ## Setup
 
@@ -132,10 +147,15 @@ e acesse `http://sonarr.localhost:32560`, `http://transmission.localhost:32560`.
 
 ### Nomes de LAN fora da máquina (`DNS=1`)
 
-O `.local` da LAN é mDNS: o avahi publica só o nome do **host** (`SEU-HOST.local`), nunca o das
-rotas. `plex.SEU-HOST.local` não resolve em cliente nenhum — no celular, só resta digitar o IP.
-Com `DNS=1` o stack sobe o serviço `dns` (dnsmasq), que responde **todos** os nomes do domínio com
-o IP do ingress (`nginx:80`, que roteia por Host header):
+Os nomes `.local` das rotas (`plex.SEU-HOST.local`, `sonarr.SEU-HOST.local`, ...) agora são
+publicados pelo **hub nervature** — bloco `mdns` do `scripts/events.json`, com a lista de nomes e
+o IP do host. O media-stack não sobe mais container `mdns` nem publica mDNS por conta própria;
+um `up` do stack não recria publishers concorrentes.
+
+O `.local` só resolve por multicast dentro da LAN. Em cliente que não fala mDNS (celular via VPN,
+por exemplo), `plex.SEU-HOST.local` não resolve — aí entra o wildcard. Com `DNS=1` o stack sobe o
+serviço `dns` (dnsmasq), que responde **todos** os nomes do domínio com o IP do ingress
+(`nginx:80`, que roteia por Host header):
 
 ```bash
 DNS=1 ./setup.sh --yes        # LAN_DOMAIN default = <hostname>.local
@@ -454,10 +474,11 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
-  publicada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:v0.3.11`; o `v` faz parte da tag — o player publica `vX.Y.Z`). A tag é
+  publicada pinada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
+  `ghcr.io/ravileal/liveplay:v0.6.17`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
+  `latest`/`:local`). A tag é
   a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
-  `GET /api/health` responde `{"ok":true,"version":"v0.3.11","contract":1}` e nomeia a versão que o
+  `GET /api/health` responde `{"ok":true,"version":"v0.6.17","contract":1}` e nomeia a versão que o
   `PLAYER_VERSION` prometeu.
 - **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
   de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag
@@ -466,7 +487,8 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 - **Compilar do código em dev** é override, nunca implícito:
   `PLAYER=1 PTBR_SUBS=1 PLAYER_FROM_SOURCE=1 ./setup.sh --yes` soma
   `docker-compose.player.source.yml` ao `COMPOSE_FILE`, que builda `PLAYER_BUILD_CONTEXT`
-  (default `../torrent-play-poc`) e marca a imagem como `liveplay:source`. A tag própria é de
+  (default `../torrent-play-poc`) e marca a imagem como `liveplay:source` (dev-only, fora do
+  provision de produção). A tag própria é de
   propósito: um build local **não** pode sombrear `ghcr.io/ravileal/liveplay:<tag>` no host, senão o
   próximo `pull` vira no-op e código de dev responde por uma release. Com `PLAYER_FROM_SOURCE=0`
   (default) o compose nem olha o source tree.
@@ -478,8 +500,8 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
   checagem (tolerante a player fora do ar, estrita com `PLAYER_CONTRACT_STRICT=1`).
 - **Sem `ports`**: o player não publica nada. O ingress é o nginx do stack, com a rota
   `player.localhost` -> `http://player:8080` (renderizada por `scripts/player-render-conf.py`) e o
-  par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. Como o
-  `MDNS_NAMES` é derivado do conf renderizado, o nome `player` entra na lista do mDNS/DNS de graça.
+  par `player.<LAN_DOMAIN>`/`player.<VPN_DOMAIN>` acrescentado pelo render de LAN. O `.local`
+  publicado é responsabilidade do hub nervature (bloco `mdns` do `events.json`).
 - Volumes: `${MEDIA_DIR}:/animes:ro` (só leitura), `${DOWNLOAD_DIR}:/downloads` (escrita: o ffmpeg
   remuxa ali) e o volume nomeado `player-hls` em `/tmp/hls` (descartável).
 - Com `PLAYER=1` o setup também ajusta o `settings.json` do Transmission:
@@ -605,7 +627,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 
 | peça | o que é |
 |---|---|
-| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image `ghcr.io/ravileal/event-hub:${HUB_VERSION}`, SQLite em `./hub-data`) |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image pinada por digest imutável (`ghcr.io/ravileal/nervature@sha256:aea280f9…`), SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
 | `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
@@ -618,9 +640,12 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import, refresh
 da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda sem hub (o setup implica `HUB=1`).
 
-- Ajustes por env: `HUB_VERSION` (tag do hub usada pelo stack, default em `setup.sh`), `HUB_IMAGE`
-  (override completo; `event-hub:local` volta a construir do fonte em `HUB_DIR`), `HUB_DIR`
-  (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`).
+- Ajustes por env: `HUB_VERSION` (tag de release exata do hub quando setada explicitamente; o default é o digest imutável da build publicada em `setup.sh`, nunca `latest`/`:local` implícito), `HUB_IMAGE` (override completo; para dev local
+  explícito `HUB_IMAGE=nervature:local` builda do fonte em `HUB_DIR`), `HUB_PULL_POLICY` (`missing`
+  para digest/tag imutável de versão, `always` para tag mutável), `HUB_DIR`
+  (default `$HOME/projects/event-hub`), `HUB_DATA` (default `./hub-data`), `HUB_OTEL_SAMPLE`
+  (razão do sampler OTel, default `0.01`; spans ficam no SQLite do hub e são lidos em
+  `/trace/<trace_id>/spans` e `/trace/<trace_id>/wide` com `x-mesh-token`).
 - **Nenhuma port publicada**: o acesso é pelo nginx (`Host: hub.localhost`) e o consumo entre containers
   é pelo name `hub:8095`.
 - Endpoints: `POST /events/{topic}`, `POST /topics`, `POST /topics/{t}/subscribers`,
@@ -800,10 +825,13 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 | `LOG_LEVEL` | `info` (lit do `ANIME_LOG_LEVEL` no ambiente) |
 | `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**, como o webhook do translator. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
 
-- **Imagem:** `ANIME_IMAGE` (default `anime-tracker-api:local`). Com `/` é referência de registro e
-  o setup faz `pull`; sem `/` é tag local e o setup faz `docker compose build anime-tracker` com o
-  contexto em `ANIME_DIR` (default `$HOME/projects/anime-tracker`) — o código do tracker não mora
-  neste repo, mesmo padrão do `HUB_DIR`/`HUB_IMAGE`. **Faltando o checkout**, o setup o clona de
+- **Imagem:** `ANIME_IMAGE` (default de produção: digest imutável
+  `ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140`).
+  Com `/` é referência de registro e o setup faz `pull`; sem `/` é tag local e o setup faz
+  `docker compose build` com o contexto em `ANIME_DIR` — build local é dev-only explícito
+  (override `ANIME_IMAGE` com tag local); o compose exige `ANIME_IMAGE` sem fallback silencioso e
+  `:latest` é rejeitado no preflight. O código do tracker não mora neste repo, mesmo padrão do
+  `HUB_DIR`/`HUB_IMAGE`. **Faltando o checkout**, o setup o clona de
   `ANIME_REPO` (`https://github.com/ravileal/anime-tracker.git`, `--depth 1 --branch main`, num
   `.cloning` temporário que só vira `ANIME_DIR` no fim); com checkout existente ele só faz `fetch
   origin` e **avisa** quando o local está atrás do `origin/main` — nunca reset nem checkout, porque
@@ -812,12 +840,81 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   compilado a partir da raiz do contexto): o mesmo arquivo que o
   `infra/sandbox/docker-compose.yml` usa, então a imagem que roda aqui e a que o E2E do anime
   exercita saem das mesmas instruções.
+- **Pins de produção:** o provision declarativo (`provision.yaml`) e os defaults do setup usam
+  versão exata ou digest imutável; `:latest`/`:local` são rejeitados no provision de produção
+  (aceitos só como override dev explícito). `translator:local` é dev-only local com
+  `pull_policy: missing` (sem `translator:latest`/registry); `ffmpeg-tools:local` e
+  `hub-executor:local` são imagens locais documentadas (never published; `hub-executor:trace-95538a3`
+  preservada); `wg-mock`/`liveplay:source` pertencem só aos overlays de teste/dev.
+- **Pipelines de release:** inputs do run chegam como `EVENT_HUB_INPUT_PIPELINE_RELEASE_*`
+  (lidos pelo helper `executor/scripts/lib/release-inputs.sh`); checkout/build validam ref/commit
+  pinados e o build injeta versão/labels OCI. A cadeia publish → smoke → promote → deploy → prune
+  carrega os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release
+  só emite tag exata e promote `skipped`, nunca move `latest`. `anideck-release`/`liveplay-release`
+  têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
+  pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
+  referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
+  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). Smoke e
+  compatibilidade sondam o container alvo por `docker exec` (curl/node/python3/wget dentro do
+  container, nunca curl no loopback do executor em `media_net`), com cleanup e falha fechada.
+- **Compatibilidade hub × manifesto (F1.6):** estágio `compat` da `nervature-release` (antes do
+  `promote`) roda a matriz fixa `{hub prod, latest, candidato} × {manifest develop, prod}` por
+  digest pinado; `latest × develop` vermelho bloqueia a promoção de `latest` (`promote` recusa a
+  evidência). Dono = pipeline de release do hub; gatilho = release explícita ou comando do
+  operador, sem rotina automática/cron/Actions; manifest prod só por cópia/fixture read-only.
+- **Sync media-stack:** `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou
+  env, valida ref imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref
+  imutável falha fechado sem reiniciar o hub.
+- **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
+  `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
+  `pipeline-restart-hub.sh` não é caminho de produção. A fase vem de `EVENT_HUB_STAGE`/
+  `HUB_DEPLOY_PHASE`, a instância de `HUB_DEPLOY_INSTANCE` (default `anime2`), o ref esperado do
+  artefato promovido e `HUB_DEPLOY_EXPECT_VERSION` derivado do input/artefato; contrato completo
+  em `executor/README.md`.
 - **Banco:** bind em `./anime-data`, criado pelo setup como o usuário do host (uid 1000) e escrito
   pelo `node` do container (uid 1000) — volume nomeado nasceria root-owned e o api não abriria o
   SQLite. `ANIME_DATA` pode ser absoluto.
 - **Healthcheck:** `node -e "fetch('http://127.0.0.1:8481/health')"` — a imagem slim não tem curl.
   `/health` responde 200 mesmo com o hub fora (`{"status":"ok","db":"ok","hub":"down"}`), então o
   check atesta "a api atende"; quem reporta o hub é o próprio JSON.
+
+### Pacotes das distros assinados (`gh-pages`)
+
+A pipeline `nervature-packages-release` (`scripts/events.json`: checkout → gates → build →
+publish → prune) publica pacotes e índices assinados para APT, RPM, APK e pacman. O build
+compila os binários estáticos musl (`x86_64-unknown-linux-musl`) e usa os mesmos 3 no tarball e
+nos 4 pacotes (rodam em Alpine musl e em Debian/Fedora/Arch; glibc dinâmico falhou no smoke
+`alpine:3.20` do 1.15.0). Os segredos viajam só por ambiente do hub/stages, nunca no
+repo/argv/log: `PIPELINE_PACKAGE_GPG_KEY_B64`,
+`PIPELINE_PACKAGE_GPG_PASSPHRASE`, `PIPELINE_PACKAGE_APK_KEY_B64` e
+`PIPELINE_PACKAGE_APK_PASSPHRASE`; o `docker-compose.hub.yml` repassa as quatro ao ambiente do hub
+(sem `--executor-env`), o `setup.sh` preserva/grava no `.env` e mascara `<oculto>` no dump, e só
+`build`/`publish`/`prune` de `nervature-packages-release` as declaram.
+
+- As chaves públicas versionadas ficam em `keys/` (`keys/nervature-<keyid>.asc` e
+  `keys/nervature-apk-<16hex>.rsa.pub`, append-only); o `gh-pages` tem `apt/`, `rpm/`, `apk/` e
+  `pacman/` assinados (`InRelease`/`Release.gpg`, `repomd.xml.asc`, `APKINDEX.tar.gz` RSA/SHA1,
+  `nervature.db.tar.gz.sig`/`.files.tar.gz.sig` e cópias regulares `.db`/`.files`/`.db.sig`/`.files.sig`,
+  sem symlinks para Git/raw não devolver o texto do target) e `SHA256SUMS` cobrindo chaves e assinaturas. O
+  layout APK é `apk/x86_64/` no estável e `apk/prerelease/<versão>/x86_64/` no prerelease; o
+  pacote usa o nome canônico `<pkgname>-<pkgver>.apk` derivado do `.PKGINFO` do APK gerado pelo
+  nfpm (`nervature_<pkgver>_x86_64.apk`), que é o nome buscado pelo cliente Alpine, e o APK plano
+  legado é removido na promoção estável.
+- Instalação sempre assinada: APT com `signed-by=`, RPM com `gpgcheck=1`/`repo_gpgcheck=1`, APK
+  com a pública em `/etc/apk/keys/` e pacman com `pacman-key --lsign-key` e
+  `SigLevel = Required DatabaseOptional`; o smoke nunca relaxa a verificação de assinatura. O
+  publish e o prune fazem smoke pós-push instalando os quatro formatos pela URL do repositório em
+  container limpo e fazem rollback `--force-with-lease` ao commit anterior em qualquer falha. A
+  URL do smoke é a raw pinada no commit empurrado (`raw.githubusercontent.com/<owner>/<repo>/<commit>`),
+  derivada de `PIPELINE_PACKAGE_URL_BASE` por `pkg_raw_base_at_commit`, nunca a branch mutável
+  `gh-pages` (que pode servir cache velho de CDN).
+- **Rotação de chaves:** gere o par novo, publique a pública nova ao lado da antiga em `keys/`,
+  atualize `nfpm.yaml` (nome literal da chave APK)/fingerprints/clientes e só remova a antiga
+  quando não houver mais artefato/índice assinado por ela.
+- O executor precisa de `libarchive-tools` (`bsdtar`), `binutils` (`ar`), `gnupg` e `openssl` além
+  do `nfpm`/índices; após mudar `executor/Dockerfile`, faça o rebuild do `hub-executor:local` antes
+  do deploy (nunca reconstrua/retague `hub-executor:trace-95538a3`). A carga das chaves no `.env`
+  do hub de produção e o deploy real só com ok explícito do operador.
 
 ### Como ligar/desligar (opt-in idempotente)
 

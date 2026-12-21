@@ -114,7 +114,50 @@ check "extras do pack (Creditless OP/ED) nunca casam com o episodio 1" \
 check "episodio 1 e 2 do mesmo pack nao casam com o 11 nem com o 12" \
   "$BLOOM" '[1,2]' '1' '[2,3]'
 
+# Spec 22 (M1-M3): o matching roda sobre o basename, nao sobre o caminho —
+# o numero da pasta do pack ("001 ~ 167", "Season 01") nao pode vazar
+# para todos os arquivos dentro dela.
+PACK=$(jq -nc '[
+  "[Erai-raws] InuYasha - 001 ~ 167 [1080p]/[Erai-raws] InuYasha - 001 [x].mkv",
+  "[Erai-raws] InuYasha - 001 ~ 167 [1080p]/[Erai-raws] InuYasha - 002 [x].mkv",
+  "[Erai-raws] InuYasha - 001 ~ 167 [1080p]/[Erai-raws] InuYasha - 003 [x].mkv"
+]')
+
+check "M1 pasta do pack 001 ~ 167 nao casa o ep. 1 para todos -> so [0]" \
+  "$PACK" '[1]' '' '[0]'
+
+# M1 (asseveracao negativa): sem linha `ambiguous` para o ep. 1 no pack.
+ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/episode-files-test.XXXXXX")
+M1_ACTUAL=$(episode_file_indices "$PACK" '[1]' '' 2>"$ERR_FILE")
+M1_STDERR=$(cat "$ERR_FILE")
+rm -f "$ERR_FILE"
+if [ "$M1_ACTUAL" = '[0]' ] && ! printf '%s' "$M1_STDERR" | grep -q 'ambiguous'; then
+  printf 'ok - %s\n' "M1 pack: sem linha ambiguous para o ep. 1"
+else
+  printf 'FAIL - %s: esperado [0] sem ambiguous, obtido %s (stderr: %s)\n' \
+    "M1 pack: sem linha ambiguous para o ep. 1" "$M1_ACTUAL" "$M1_STDERR"
+  FAILS=$((FAILS + 1))
+  exit 1
+fi
+
+check "M2 pasta do pack 001 ~ 167: ep. 2 -> [1]" \
+  "$PACK" '[2]' '' '[1]'
+
+check "M2 pasta do pack 001 ~ 167: eps. 1 e 3 -> [0,2]" \
+  "$PACK" '[1,3]' '' '[0,2]'
+
+SEASON_FOLDER='["Series (Season 01)/Series - S02E01.mkv", "Series (Season 01)/Series - S01E01.mkv"]'
+
+check "M3 season 2 com pasta Season 01: o S02E01 da pasta nao vaza -> [0]" \
+  "$SEASON_FOLDER" '[1]' '2' '[0]'
+
+check "M3 season 1 com pasta Season 01: so o S01E01 do arquivo -> [1]" \
+  "$SEASON_FOLDER" '[1]' '1' '[1]'
+
+check "M3 sem season: os dois SxxE01 casam (semantica atual) -> [0,1]" \
+  "$SEASON_FOLDER" '[1]' '' '[0,1]'
+
 if [ "$FAILS" -ne 0 ]; then
   exit 1
 fi
-printf 'all %d cases ok\n' 13
+printf 'all %d cases ok\n' 20

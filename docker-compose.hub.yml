@@ -12,13 +12,27 @@
 
 services:
   hub:
-    image: ${HUB_IMAGE:-nervature:local}
+    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7}
+    # PIN DE PRODUCAO: default e' uma tag de release exata; setup.sh exporta
+    # HUB_PULL_POLICY=missing para digest/tag imutavel e always para tag mutavel
+    # (latest/:local/alias). Sem pull sempre num cache local velho de tag local,
+    # o hub ficava em loop de restart; tag local sem "/" usa missing.
+    pull_policy: ${HUB_PULL_POLICY:-missing}
     container_name: ${NAME_PREFIX:-}hub
     restart: unless-stopped
+    stop_grace_period: 90s
     command: ["--db", "/data/nervature.db", "--port", "8095", "--retention-days", "30",
               "--backup-dir", "/data/backups", "--backup-keep", "7",
               "--docker-socket", "/var/run/docker.sock",
+              # LOCAL-ONLY: hub-executor:local e' imagem de build local (nunca publicada);
+              # a tag fixada hub-executor:trace-95538a3 e' preservada e nunca removida
+              # por cleanup/prune. Smoke: dispatch de command no container executor.
               "--executor-image", "${HUB_EXECUTOR_IMAGE:-hub-executor:local}",
+              # OTel opt-in do hub: spans vao para o SQLite local (/data/nervature.db)
+              # e sao lidos em /trace/<trace_id>/spans|wide. Sem coletor/endpoint externo.
+              # Sampling default 0.01 (mesmo default do hub); ajuste por HUB_OTEL_SAMPLE.
+              "--otel-enabled",
+              "--otel-sample", "${HUB_OTEL_SAMPLE:-0.01}",
               # config do fluxo de events: routes do `POST /ingest` (o Sonarr manda o payload
               # dele e o hub decide o topic por `eventType`) + a secao `topics`, que o hub
               # reconcilia no boot. Copiada pro directory do stack no deploy.
@@ -94,6 +108,11 @@ services:
               "--executor-env", "DEPLOY_PRUNE_OLD_IMAGES",
               "--executor-env", "DEPLOY_KEEP_PREVIOUS_IMAGES",
               "--executor-env", "DEPLOY_USE_ARTIFACT",
+              "--executor-env", "DEPLOY_ARTIFACT_ENV",
+              "--executor-env", "DEPLOY_ARTIFACT_ALLOW_LOCAL",
+              "--executor-env", "DEPLOY_HEALTH_REQUIRE",
+              "--executor-env", "DEPLOY_HEALTH_EXPECT_VERSION",
+              "--executor-env", "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
               # instancia secundaria: o `up` recria o container sem os aliases publicados na
               # ingress, entao o deploy reconecta INGRESS_TRACKER_ALIAS (na INGRESS_NETWORK) ao
               # fim. Vazio = nao reconecta (o caso do prod).
@@ -147,7 +166,7 @@ services:
       # nao filtra"); com `:-` o vazio voltaria a ser o default e o filtro desligado continuaria
       # ligado. Onde a variavel esta ausente, o default abaixo vale.
       - ANIME_DOWNLOAD_DIR=${ANIME_DOWNLOAD_DIR-/downloads/anime}
-      - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anime-tracker}
+      - ANIME_DOWNLOAD_LABEL=${ANIME_DOWNLOAD_LABEL-anideck}
       # 1 = download in-place: o `dir` do event e' a pasta final da biblioteca e remover o
       # torrent nao apaga o dado. O setup grava no .env (1 quando ANIME=1); `:-` porque
       # ausente/vazio aqui significa "fluxo antigo" e tem de voltar ao 0 explicitamente.
@@ -159,12 +178,24 @@ services:
       # valor. Com ANIME=0 o name `anime-tracker` nao resolve na rede, mas ninguem le a var: os
       # commands de anime so' entram no events.json do flavor ANIME=1. `:-` e nao `-` porque em
       # ANIME=1 vazio no .env tem de voltar ao default — gate desligado ali e' o buraco.
-      - ANIME_API_URL=${ANIME_API_URL:-http://anime-tracker:8481}
+      - ANIME_API_URL=${ANIME_API_URL:-http://anideck:8481}
       # Diretorio do HOST com os commands do executor, montado READ-ONLY em /scripts no
       # container descartavel: script novo = arquivo novo, sem rebuild da image do executor.
       # Vai por VARIAVEL e nao por flag de proposito — uma image antiga do hub ignora o que nao
       # conhece e continua subindo; uma flag desconhecida a derrubaria no boot.
       - HUB_EXECUTOR_SCRIPTS=${HUB_SCRIPTS_DIR:-}
+      # diretorio de bootstrap do executor: o hub clona o repo declarado no manifesto
+      # (executor_source) ANTES do 1o stage e o daemon monta esse mesmo path no container
+      # do executor — por isso host e container usam o MESMO path absoluto P (volume com
+      # identidade abaixo); named volume nao serve, o daemon so resolve bind do host.
+      # Variavel (nao flag) pelo mesmo motivo do HUB_EXECUTOR_SCRIPTS acima. Ausente no
+      # .env, o default absoluto vale nos dois lados sem mudanca nenhuma.
+      # Precedencia no boot do hub: --executor-bootstrap-dir > esta env > derivado do
+      # --db (<pai-do-db>/executor-bootstrap; instalacao nativa sem container usa o
+      # derivado sozinha). Aqui o derivado seria /data/executor-bootstrap, mas /data e'
+      # bind de ./hub-data — no host o path seria <stack>/hub-data/... e a identidade
+      # host==container quebraria; por isso o env explicito + volume identidade vencem.
+      - HUB_EXECUTOR_BOOTSTRAP_DIR=${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}
       # deploy (DEPLOY_AUTO=1): parametros do `docker compose` que o command `deploy` roda.
       # DEPLOY_DIR e' o caminho DENTRO do container (o stack inteiro aparece em /stack); o
       # DEPLOY_PROJECT/SERVICE dizem qual projeto e qual servico, e DEPLOY_STACK_DIR e' o caminho
@@ -180,6 +211,14 @@ services:
       - DEPLOY_HEALTH_URL=${DEPLOY_HEALTH_URL:-}
       - DEPLOY_HEALTH_RETRIES=${DEPLOY_HEALTH_RETRIES:-}
       - DEPLOY_HEALTH_DELAY=${DEPLOY_HEALTH_DELAY:-}
+      - DEPLOY_HEALTH_REQUIRE=${DEPLOY_HEALTH_REQUIRE:-}
+      - DEPLOY_HEALTH_EXPECT_VERSION=${DEPLOY_HEALTH_EXPECT_VERSION:-}
+      - DEPLOY_HEALTH_VERSION_FROM_ARTIFACT=${DEPLOY_HEALTH_VERSION_FROM_ARTIFACT:-}
+      - DEPLOY_ARTIFACT_ENV=${DEPLOY_ARTIFACT_ENV:-}
+      - DEPLOY_ARTIFACT_ALLOW_LOCAL=${DEPLOY_ARTIFACT_ALLOW_LOCAL:-}
+      - EXPECT_IMAGE=${EXPECT_IMAGE:-}
+      - HUB_IMAGE=${HUB_IMAGE:-}
+      - HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}
       - DEPLOY_PRUNE_OLD_IMAGES=${DEPLOY_PRUNE_OLD_IMAGES:-}
       - DEPLOY_KEEP_PREVIOUS_IMAGES=${DEPLOY_KEEP_PREVIOUS_IMAGES:-}
       - DEPLOY_USE_ARTIFACT=${DEPLOY_USE_ARTIFACT:-}
@@ -188,12 +227,104 @@ services:
       - SOURCE_REF=${SOURCE_REF:-}
       - SOURCE_CHECKOUT=${SOURCE_CHECKOUT:-}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GHCR_TOKEN=${GHCR_TOKEN:-}
+      # package signing secrets: stay in the hub environment and reach only the
+      # build/publish/prune stage environments declared in scripts/events.json.
+      - PIPELINE_PACKAGE_GPG_KEY_B64=${PIPELINE_PACKAGE_GPG_KEY_B64:-}
+      - PIPELINE_PACKAGE_GPG_PASSPHRASE=${PIPELINE_PACKAGE_GPG_PASSPHRASE:-}
+      - PIPELINE_PACKAGE_APK_KEY_B64=${PIPELINE_PACKAGE_APK_KEY_B64:-}
+      - PIPELINE_PACKAGE_APK_PASSPHRASE=${PIPELINE_PACKAGE_APK_PASSPHRASE:-}
       - BUILD_CONTEXT=${BUILD_CONTEXT:-}
       - BUILD_DOCKERFILE=${BUILD_DOCKERFILE:-}
       - BUILD_TAG=${BUILD_TAG:-}
+      - BUILD_ARGS=${BUILD_ARGS:-}
+      - BUILD_LABELS=${BUILD_LABELS:-}
       - PIPELINE_GATES_IMAGE=${PIPELINE_GATES_IMAGE:-}
       - PIPELINE_GATES_GIT_IMAGE=${PIPELINE_GATES_GIT_IMAGE:-}
       - PIPELINE_GATES_VOLUME=${PIPELINE_GATES_VOLUME:-}
+      # pipelines de release explicitas (publish/smoke/promote/prune e pacotes):
+      # valores sem default no repo; build comum nao recebe publish. Tokens seguem
+      # somente via ambiente (GITHUB_TOKEN/GHCR_TOKEN/PIPELINE_PUBLISH_TOKEN).
+      # inputs de release chegam do run como EVENT_HUB_INPUT_PIPELINE_RELEASE_*;
+      # aqui ficam apenas ajustes estaticos/opcionais das pipelines de release.
+      - PIPELINE_RELEASE_TAGS=${PIPELINE_RELEASE_TAGS:-}
+      - PIPELINE_IMAGE_REPO=${PIPELINE_IMAGE_REPO:-}
+      - PIPELINE_PUBLISH_TOKEN=${PIPELINE_PUBLISH_TOKEN:-}
+      - PIPELINE_PUBLISH_USER=${PIPELINE_PUBLISH_USER:-}
+      - PIPELINE_SMOKE_PROFILE=${PIPELINE_SMOKE_PROFILE:-}
+      - PIPELINE_SMOKE_TAG=${PIPELINE_SMOKE_TAG:-}
+      - PIPELINE_SMOKE_CONTAINER_PORT=${PIPELINE_SMOKE_CONTAINER_PORT:-}
+      - PIPELINE_SMOKE_BASE_URL=${PIPELINE_SMOKE_BASE_URL:-}
+      - PIPELINE_SMOKE_RUN_ARGS=${PIPELINE_SMOKE_RUN_ARGS:-}
+      - PIPELINE_SMOKE_MIN_CONTRACT=${PIPELINE_SMOKE_MIN_CONTRACT:-}
+      - PIPELINE_SMOKE_ROUTE=${PIPELINE_SMOKE_ROUTE:-}
+      - PIPELINE_SMOKE_EXTRA_CMD=${PIPELINE_SMOKE_EXTRA_CMD:-}
+      - PIPELINE_SMOKE_WAIT_SECS=${PIPELINE_SMOKE_WAIT_SECS:-}
+      - PIPELINE_SMOKE_POLL_INTERVAL=${PIPELINE_SMOKE_POLL_INTERVAL:-}
+      - PIPELINE_SMOKE_HTTP_TIMEOUT=${PIPELINE_SMOKE_HTTP_TIMEOUT:-}
+      - PIPELINE_SMOKE_HEALTH_PATH=${PIPELINE_SMOKE_HEALTH_PATH:-}
+      - PIPELINE_SMOKE_READY_PATH=${PIPELINE_SMOKE_READY_PATH:-}
+      - PIPELINE_SMOKE_CONFIG_PATH=${PIPELINE_SMOKE_CONFIG_PATH:-}
+      - PIPELINE_SMOKE_EXPECT_VERSION=${PIPELINE_SMOKE_EXPECT_VERSION:-}
+      - PIPELINE_SMOKE_FFMPEG=${PIPELINE_SMOKE_FFMPEG:-}
+      - PIPELINE_SMOKE_FFPROBE=${PIPELINE_SMOKE_FFPROBE:-}
+      - FFMPEG_BIN=${FFMPEG_BIN:-}
+      - FFPROBE_BIN=${FFPROBE_BIN:-}
+      - PIPELINE_SMOKE_FIXTURE_SECONDS=${PIPELINE_SMOKE_FIXTURE_SECONDS:-}
+      - PIPELINE_SMOKE_FIXTURE_SIZE=${PIPELINE_SMOKE_FIXTURE_SIZE:-}
+      - PIPELINE_SMOKE_FIXTURE_RATE=${PIPELINE_SMOKE_FIXTURE_RATE:-}
+      - PIPELINE_SMOKE_HLS_WAIT_SECS=${PIPELINE_SMOKE_HLS_WAIT_SECS:-}
+      - PIPELINE_SMOKE_HLS_POLL_INTERVAL=${PIPELINE_SMOKE_HLS_POLL_INTERVAL:-}
+      - PIPELINE_SMOKE_HLS_MIN_SEGMENTS=${PIPELINE_SMOKE_HLS_MIN_SEGMENTS:-}
+      - PIPELINE_SMOKE_HLS_PRESET=${PIPELINE_SMOKE_HLS_PRESET:-}
+      - PIPELINE_SMOKE_THROTTLE_WAIT_SECS=${PIPELINE_SMOKE_THROTTLE_WAIT_SECS:-}
+      - PIPELINE_SMOKE_STOP_WAIT_SECS=${PIPELINE_SMOKE_STOP_WAIT_SECS:-}
+      - PIPELINE_SMOKE_HUB_SIDECAR=${PIPELINE_SMOKE_HUB_SIDECAR:-}
+      - PIPELINE_SMOKE_HUB_WAIT_SECS=${PIPELINE_SMOKE_HUB_WAIT_SECS:-}
+      - PIPELINE_REQUIRE_COMPAT=${PIPELINE_REQUIRE_COMPAT:-}
+      - HUB_COMPAT_PROD_REF=${HUB_COMPAT_PROD_REF:-}
+      - HUB_COMPAT_LATEST_REF=${HUB_COMPAT_LATEST_REF:-}
+      - HUB_COMPAT_MANIFEST_DEVELOP_DIR=${HUB_COMPAT_MANIFEST_DEVELOP_DIR:-}
+      - HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL=${HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL:-}
+      - HUB_COMPAT_MANIFEST_DEVELOP_REF=${HUB_COMPAT_MANIFEST_DEVELOP_REF:-}
+      - HUB_COMPAT_MANIFEST_PROD_DIR=${HUB_COMPAT_MANIFEST_PROD_DIR:-}
+      - HUB_COMPAT_WAIT_SECS=${HUB_COMPAT_WAIT_SECS:-}
+      - HUB_COMPAT_POLL_INTERVAL=${HUB_COMPAT_POLL_INTERVAL:-}
+      - HUB_COMPAT_HTTP_TIMEOUT=${HUB_COMPAT_HTTP_TIMEOUT:-}
+      - PIPELINE_PACKAGE_DIR=${PIPELINE_PACKAGE_DIR:-}
+      - PIPELINE_PACKAGE_REPO_URL=${PIPELINE_PACKAGE_REPO_URL:-}
+      - PIPELINE_PACKAGE_PAGES_URL=${PIPELINE_PACKAGE_PAGES_URL:-}
+      - PIPELINE_PACKAGE_PAGES_BRANCH=${PIPELINE_PACKAGE_PAGES_BRANCH:-}
+      - PIPELINE_PACKAGE_URL_BASE=${PIPELINE_PACKAGE_URL_BASE:-}
+      - PIPELINE_PACKAGE_KEEP_PREVIOUS=${PIPELINE_PACKAGE_KEEP_PREVIOUS:-}
+      - PIPELINE_PACKAGE_REFERENCES_FILE=${PIPELINE_PACKAGE_REFERENCES_FILE:-}
+      - PIPELINE_PACKAGE_REFERENCE_FILES=${PIPELINE_PACKAGE_REFERENCE_FILES:-}
+      - PIPELINE_PACKAGE_REFERENCES_CMD=${PIPELINE_PACKAGE_REFERENCES_CMD:-}
+      - PIPELINE_PACKAGE_TMP=${PIPELINE_PACKAGE_TMP:-}
+      - PIPELINE_CARGO_IMAGE=${PIPELINE_CARGO_IMAGE:-}
+      - PIPELINE_GATES_APT_PACKAGES=${PIPELINE_GATES_APT_PACKAGES:-}
+      - PIPELINE_GATES_SKIP_TARGETS=${PIPELINE_GATES_SKIP_TARGETS:-}
+      - PIPELINE_GATES_SKIP_TESTS=${PIPELINE_GATES_SKIP_TESTS:-}
+      - PIPELINE_GHCR_API_URL=${PIPELINE_GHCR_API_URL:-}
+      - PIPELINE_PRUNE_KEEP_ROLLBACK=${PIPELINE_PRUNE_KEEP_ROLLBACK:-}
+      - PIPELINE_PRUNE_REFERENCES=${PIPELINE_PRUNE_REFERENCES:-}
+      - PIPELINE_PRUNE_REFERENCE_FILES=${PIPELINE_PRUNE_REFERENCE_FILES:-}
+      - PIPELINE_PRUNE_REFERENCE_CMD=${PIPELINE_PRUNE_REFERENCE_CMD:-}
+      # self-deploy do hub (nervature-release): o contrato de fase/instancia do
+      # hub-deploy.sh esta documentado em executor/README.md; sem valores no repo.
+      - HUB_DEPLOY_PHASE=${HUB_DEPLOY_PHASE:-}
+      - HUB_DEPLOY_INSTANCE=${HUB_DEPLOY_INSTANCE:-anime2}
+      - HUB_DEPLOY_EXPECT_IMAGE=${HUB_DEPLOY_EXPECT_IMAGE:-}
+      - HUB_DEPLOY_EXPECT_VERSION=${HUB_DEPLOY_EXPECT_VERSION:-}
+      - HUB_DEPLOY_STACK_DIR=${HUB_DEPLOY_STACK_DIR:-}
+      - HUB_DEPLOY_STATE_DIR=${HUB_DEPLOY_STATE_DIR:-}
+      - HUB_DEPLOY_CONTAINER=${HUB_DEPLOY_CONTAINER:-}
+      - HUB_DEPLOY_PROJECT=${HUB_DEPLOY_PROJECT:-}
+      - HUB_DEPLOY_NEW_BINARY=${HUB_DEPLOY_NEW_BINARY:-}
+      - HUB_DEPLOY_EXPECTED_STARTED_AT=${HUB_DEPLOY_EXPECTED_STARTED_AT:-}
+      - HUB_DEPLOY_EXPECTED_RESTARTS=${HUB_DEPLOY_EXPECTED_RESTARTS:-}
+      - HUB_DEPLOY_LEADER_URL=${HUB_DEPLOY_LEADER_URL:-}
+      - HUB_DEPLOY_MESH_TOKEN_FILE=${HUB_DEPLOY_MESH_TOKEN_FILE:-}
       # instancia secundaria: alias reconectado a rede ingress depois do `up` (vazio = prod,
       # nao mexe). A rede do alias e INGRESS_NETWORK no executor (default ingress).
       - INGRESS_TRACKER_ALIAS=${INGRESS_TRACKER_ALIAS:-}
@@ -205,14 +336,29 @@ services:
       - DEPLOY_REGISTRY=${DEPLOY_REGISTRY:-}
       - DEPLOY_REGISTRY_USER=${DEPLOY_REGISTRY_USER:-}
       - DEPLOY_REGISTRY_TOKEN=${DEPLOY_REGISTRY_TOKEN:-}
+      # nome do ambiente (derivado do projeto compose) usado pelo template mDNS do hub
+      # ({env} em {service}.{env}.{hostname}.local)
+      - NERVATURE_ENV=${COMPOSE_PROJECT_NAME:-}
+      # Tokens de servico da API de logs (JSON {"servico":"token"}), lidos no boot do hub.
+      # O valor vive no .env do stack, nunca no repo; vazio mantem a API de logs sem tokens de servico.
+      - NERVATURE_LOG_TOKENS=${NERVATURE_LOG_TOKENS:-}
     volumes:
       - ${HUB_DATA:-./hub-data}:/data
+      # cache do clone do bootstrap: RW e com identidade host==container (a mesma
+      # interpolacao dos dois lados) — o hub escreve o clone em P dentro do seu container
+      # e o daemon usa o mesmo P do HOST como bind source no container do executor.
+      - ${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}:${HUB_EXECUTOR_BOOTSTRAP_DIR:-/var/lib/nervature/executor-bootstrap}
       # a config de events (versionada no repo, copiada pro directory do stack)
       - ${HUB_EVENTS:-./events.json}:/data/events.json:ro
       # a config do proxy (versionada no repo, copiada pro directory do stack pelo setup)
       - ${HUB_PROXY_FILE:-./proxy.json}:/data/proxy.json:ro
       # para a delivery por command: o hub creates um container disposable do executor por run
       - /var/run/docker.sock:/var/run/docker.sock
+      # mDNS gerenciado publica os registros A via `avahi-publish` (filhos do hub), que fala
+      # com o avahi do HOST por D-Bus — sem estes sockets o publisher morre no boot e o
+      # anuncio vira no-op logado ('mdns gerenciado anunciado' sem responder na LAN)
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
+      - /run/avahi-daemon/socket:/run/avahi-daemon/socket
     networks:
       - media_net
     healthcheck:

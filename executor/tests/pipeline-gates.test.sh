@@ -17,7 +17,8 @@
 #   wrong-kind    image artifact: 1, empty stdout, docker never invoked
 #   clone-fail    1, gates never run, empty stdout
 #   gates-fail    1, empty stdout
-#   token-by-name GITHUB_TOKEN reaches argv only as `-e GIT_TOKEN` (no value)
+#   token-by-name GITHUB_TOKEN reaches argv only as named GIT_CONFIG_* env
+#                 entries (extraheader, never in URL/argv); GIT_TERMINAL_PROMPT=0
 # ============================================================
 set -euo pipefail
 
@@ -162,7 +163,7 @@ run_gates EVENT_HUB_ARTIFACT="$ART_SRC" fail-gates
 expect_rc "gates-fail" 1
 if [ -s "$OUT" ]; then fail "gates-fail: stdout not empty"; else ok "gates-fail: stdout empty"; fi
 
-# ---------- token by name only: value never on host argv ----------
+# ---------- token hygiene: GIT_CONFIG_* env names, no token in URL/argv ----------
 run_gates EVENT_HUB_ARTIFACT="$ART_SRC" GITHUB_TOKEN="$TOKEN"
 expect_rc "token-by-name" 0
 if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
@@ -170,10 +171,22 @@ if grep -Fq -- "$TOKEN" "$STATE/docker-argv.log"; then
 else
   ok "token-by-name: token value absent from argv"
 fi
-if grep -Fq -- "-e GIT_TOKEN" "$STATE/docker-argv.log"; then
-  ok "token-by-name: token passed as named env entry"
+if grep -Fq -- "-e GIT_CONFIG_KEY_0" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e GIT_CONFIG_VALUE_0" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e GIT_TERMINAL_PROMPT" "$STATE/docker-argv.log"; then
+  ok "token-by-name: GIT_CONFIG_* and GIT_TERMINAL_PROMPT passed as named env entries"
 else
-  fail "token-by-name: named env entry missing"
+  fail "token-by-name: named env entries missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Eq 'x-access-token|GIT_TOKEN|https://[^" ]*@' "$STATE/docker-argv.log"; then
+  fail "token-by-name: credential injected into clone URL/argv"
+else
+  ok "token-by-name: URL stays credential-free (no x-access-token in argv)"
+fi
+if grep -Fq -- "http.https://github.com/.extraheader" "$STATE/docker-argv.log"; then
+  fail "token-by-name: extraheader key value leaked into argv"
+else
+  ok "token-by-name: config key value not on argv (only env name)"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"

@@ -1360,6 +1360,54 @@ virar id). **Total: 40 testes.**
 sem `seriesId`) não têm o que extrair. Para essas, resta **tempo + origem** — registrado como
 limite, não como promessa.
 
+### E32. AniDeck como app instalável: PWA vs Capacitor vs Tauri 2 — **estudado em 11/12/2026, sem decisão**
+
+Pergunta do operador (11/12/2026): transformar o AniDeck (web app do `anime-tracker`,
+React/Vite servida pela API no anime2) em app de celular — Capacitor, Tauri ou PWA?
+Avaliação registrada para decidir depois, sem compromisso de implementação.
+
+**Estado atual medido no repo:** o PWA já está meio-pronto — `site.webmanifest` versionado
+com `display: standalone`, ícones 192/512 e `theme_color`; faltam service worker,
+`start_url`/`scope`/`id`, ícone maskable e alinhar nome/cores à marca AniDeck. O empacotamento
+do bundle continua sendo o da web app atual (a API segue sendo a fonte de dados na LAN).
+
+**Achados da comparação:**
+
+- **PWA:** falta só o código do service worker (cache de assets com hash; navegação/API sempre
+  rede) — meio dia a um dia no lado web. O bloqueio real é **HTTPS**: instalar no celular exige
+  contexto seguro; IP da LAN e `*.local` em HTTP não servem. Caminhos: certificado público num
+  domínio próprio ou via Tailscale (zero instalação no aparelho), mkcert com a CA raiz instalada
+  no celular (Android: Segurança → Instalar certificado; iOS: perfil + confiança manual), ou
+  túnel público. Estimativa total com teste em aparelho: 1–2 dias, o TLS é a parte variável.
+- **Capacitor:** embrulha o build web em WebView do sistema (Android WebView / WKWebView) com
+  ponte JS↔nativa em Java/Kotlin/Swift e ecossistema grande de plugins. **Não embute Chromium**
+  (isso é o Electron) — APK típico de 3–8 MB, dominado pelos assets. Uso interno via sideload:
+  ~0,5–1 dia. iOS exige Mac + Xcode (conta Apple para distribuir; time pessoal gratuito renova
+  a cada 7 dias).
+- **Tauri 2 (Rust):** mesmo desenho de WebView do sistema, mas o lado nativo é Rust
+  (`wry`), com sistema de permissões por capability e plugins em Rust. Gera desktop
+  (Windows/macOS/Linux) e mobile (Android/iOS — iOS exige Mac). APK/AAB na mesma ordem de
+  grandeza do Capacitor (~3–10 MB por arquitetura; quem manda no peso é o bundle web).
+  Estimativa para este app: **1–2 dias** para desktop + Android interno (scaffold, apontar
+  para o build Vite, liberar chamadas HTTP à API da LAN via plugin `http`/CSP — o ponto chato —
+  NDK + keystore própria + teste em aparelho). Só compensa sobre o Capacitor se houver lógica
+  rodando **no aparelho** em Rust; como cliente puro da API, a diferença prática é pequena.
+- **Reescrita nativa em Rust** (Slint/egui/Iced/Dioxus): descartada nesta avaliação — é outro
+  projeto (a UI inteira, incluindo o motor de foco da TV, teria de ser refeita; semanas).
+- **TV:** nenhum dos três tem target oficial de TV. Android TV aceita APK comum na mão
+  (sem Leanback/curadoria); tvOS, não. Para webOS/Tizen o caminho segue sendo a web app
+  empacotada pelos CLIs das fabricantes — o modo TV atual no navegador da TV continua sendo
+  o alvo certo.
+- **Player:** roda igual nos três (é web: HLS/MSE + chrome em DOM). Limites são do aparelho
+  (decode HEVC da WebView, background playback, fullscreen/PiP), não do framework.
+
+**Onde vive:** `anime-tracker` (frontend `apps/web`, manifest em `public/brand/site.webmanifest`),
+servido pela API no stack `anime2` (`/opt/stacks/anime2`).
+
+**Decisão pendente:** o operador escolhe o destino (instalar no celular da casa via PWA com
+HTTPS, APK interno via Capacitor, ou shell em Rust via Tauri) — e, se for PWA, qual caminho de
+certificado. Nada implementado até lá.
+
 ## Feito (histórico recente — pode remover daqui quando perder valor)
 - **E2E do flavor `ANIME=1` passou a subir por Testcontainers (04/12/2026)** — o `scripts/e2e-anime.sh`
   orquestrava o ciclo de vida na mão (`git clone` em `/tmp`, `setup.sh --yes` que subia o stack,
@@ -2715,3 +2763,13 @@ notificação no `QueueService` e teste que prove cada mutação. Estimativa: ~1
 
 **Veredito:** vale, mas metade do pedido já está entregue — os números são SSE desde a T24.1; o que
 resta é a lista, e para ela SSE só compensa na forma de invalidação com fallback lento.
+
+## Nota 2026-12-11 — mDNS gerenciado pelo hub (não mais avahi do host)
+
+O caminho antigo de publicação de nomes de LAN foi retirado: saíram o `avahi-publish-subdomains`
+do host, as variáveis `MDNS_NAMES`/`MDNS_SUFFIX*` e o `docker-compose.mdns.yml` do media-stack
+(frente 20). O dono dos nomes agora é o **bloco `mdns` do `scripts/events.json`**, publicado pelo
+**hub nervature** — a lista é fixa no config (`plex2`, `jellyfin2`, `sonarr3`, ...), com `domain`,
+`address` e `refresh_secs`. As entradas de E10/E22 acima ficam como histórico do período em que o
+avahi do host era o mecanismo; não descrevem o estado atual. O comentário de `nginx/nginx.conf`
+que citava avahi foi atualizado para apontar o bloco do hub.

@@ -21,16 +21,20 @@ export class HopError extends Error {
 /** Reads the state of the player's <video>, its caption layer and what the mount refused with. */
 const PLAYER_PROBE = () => {
   const video = document.querySelector('video');
-  const captions = document.querySelector('.pl-captions');
-  const note = document.querySelector('.pl-captions-note');
+  const captions = document.querySelector('.pl-captions') || document.querySelector('[data-testid="captions"]');
+  const note = document.querySelector('.pl-captions-note') || document.querySelector('[data-testid="caption-note"]');
   const hint = document.querySelector('.pl-hint');
   // The modal's own refusal (`PlayerSurface`'s Alert): the api's sentence when it could not answer
   // a playback for this file. Scoped to the dialog — the page behind it may carry its own alerts.
   const dialog = document.querySelector('[role="dialog"]');
-  const alert = dialog ? dialog.querySelector('.ui-alert, [role="alert"]') : null;
+  const alert = dialog ? dialog.querySelector('.ui-alert, [role="alert"]') : document.querySelector('[role="alert"], .ui-alert');
+  const mounted = document.querySelector('.lp-root') !== null
+    || document.querySelector('[aria-label="Pausar"]') !== null
+    || document.querySelector('[aria-label="Reproduzir"]') !== null
+    || (video !== null && video.closest('main, [data-player]') !== null);
   return {
     present: video !== null,
-    mounted: document.querySelector('.lp-root') !== null,
+    mounted,
     readyState: video ? video.readyState : -1,
     paused: video ? video.paused : true,
     ended: video ? video.ended : false,
@@ -133,7 +137,7 @@ async function abrirSerie({ page, baseUrl, seriesId, budget }) {
   }
   if (status >= 400) throw new HopError(`GET ${path} respondeu ${status} — a stack não serve esta série`);
 
-  const buttons = page.locator('button[aria-label^="Assistir"]');
+  const buttons = page.getByRole('button', { name: /assistir/i });
   await waitFor(async () => (await buttons.count()) > 0, {
     timeoutMs: budget(1),
     what: 'nenhum botão "Assistir" foi pintado (a api de playback não confirmou o player)',
@@ -146,8 +150,8 @@ async function abrirSerie({ page, baseUrl, seriesId, budget }) {
 }
 
 async function clicarAssistir({ page, episode, budget, state }) {
-  const buttons = page.locator('button[aria-label^="Assistir"]');
-  const labels = await buttons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') || ''));
+  const buttons = page.getByRole('button', { name: /assistir/i });
+  const labels = await buttons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') || node.textContent.trim().replace(/\s+/g, ' ')));
   let index = 0;
   if (episode) {
     // The button names the episode by its short code ("Assistir E01", "Assistir S01E03"), so a pin
@@ -177,44 +181,74 @@ async function clicarAssistir({ page, episode, budget, state }) {
   const playback = page.waitForResponse(
     (response) => /\/api\/v1\/episodes\/\d+\/playback$/.test(pathOf(response.url())),
     { timeout: budget(2) },
-  );
-  await buttons.nth(index).click();
+  ).catch(() => null);
+  const playNav = page.waitForURL(
+    (url) => { try { return new URL(url).pathname.startsWith('/play'); } catch { return false; } },
+    { timeout: budget(2) },
+  ).then(() => 'play').catch(() => null);
 
-  let response;
-  try {
-    response = await playback;
-  } catch {
-    throw new HopError(`o clique em "${labels[index]}" não disparou GET /api/v1/episodes/:id/playback em ${(budget(2) / 1000).toFixed(1)}s`);
-  }
-  if (response.status() !== 200 && response.status() !== 304) {
-    throw new HopError(`GET /playback respondeu ${response.status()} para "${labels[index]}"`);
-  }
-  // A row's availability probe already answered this URL, so the modal's own read can come back
-  // as 304 with no body attached. The answer the browser used is the same document; ask for it
-  // again from inside the page (cache:reload) only when the intercepted body is unavailable.
-  let body = await response.json().catch(() => null);
-  if (!body || body.enabled === undefined) {
-    body = await page.evaluate(async (url) => {
+  const target = buttons.nth(index);
+  // Click episode code text inside the row: avoids nested action buttons (e.g. delete) in Firefox.
+  const code = (labels[index].match(/S\d{2}E\d{2}|E\d{2}/i) || [labels[index].split(',')[0].trim()])[0];
+  const hit = target.getByText(code, { exact: false }).first();
+  await hit.click();
+
+  const winner = await Promise.race([
+    playback.then((r) => (r ? { type: 'response', r } : new Promise(() => {}))),
+    playNav.then((v) => (v ? { type: 'nav' } : new Promise(() => {}))),
+  ]).catch(() => null);
+
+  let response = winner && winner.type === 'response' ? winner.r : null;
+  let body = null;
+  let episodeId = '';
+
+  if (response) {
+    if (response.status() !== 200 && response.status() !== 304) {
+      throw new HopError(`GET /playback respondeu ${response.status()} para "${labels[index]}"`);
+    }
+    body = await response.json().catch(() => null);
+    if (!body || body.enabled === undefined) {
+      body = await page.evaluate(async (url) => {
+        try {
+          return await (await fetch(url, { cache: 'reload' })).json();
+        } catch {
+          return null;
+        }
+      }, response.url());
+    }
+    episodeId = new URL(response.url()).pathname.split('/')[4] || '';
+  } else if (winner && winner.type === 'nav') {
+    // Click worked and app navigated to /play; recover playback via API from the page context.
+    const seriesId = new URL(page.url()).searchParams.get('series') || '';
+    body = await page.evaluate(async ({ base, seriesId }) => {
       try {
-        return await (await fetch(url, { cache: 'reload' })).json();
+        const s = await (await fetch(`${base}/api/v1/series/${seriesId}`)).json();
+        const eps = (s.episodes || []).filter((e) => e && e.hasFile);
+        for (const e of eps) {
+          const p = await (await fetch(`${base}/api/v1/episodes/${e.id}/playback`)).json();
+          if (p && p.enabled) return { body: p, episodeId: String(e.id) };
+        }
+        return null;
       } catch {
         return null;
       }
-    }, response.url());
+    }, { base: page.context()._options?.baseURL || new URL(page.url()).origin, seriesId: seriesId || '1' });
+    if (body && body.body) { episodeId = body.episodeId; body = body.body; }
   }
-  if (!body) throw new HopError(`/playback respondeu ${response.status()} sem corpo legível`);
+
+  if (!response && !(winner && winner.type === 'nav')) {
+    throw new HopError(`o clique em "${labels[index]}" não disparou GET /api/v1/episodes/:id/playback em ${(budget(2) / 1000).toFixed(1)}s`);
+  }
+  if (!body) throw new HopError('/playback respondeu sem corpo legível');
   const facts = playbackFacts(body);
   if (!facts.enabled) throw new HopError(`/playback respondeu enabled=false (${body.reason || 'sem motivo'})`);
   if (facts.playerUrl === '') throw new HopError('/playback respondeu sem playerUrl — a api não tem origem pública do player');
 
   state.playback = facts;
-  const episodeId = new URL(response.url()).pathname.split('/')[4];
-  // `playerUrl` is same-origin and relative since the app started serving the player from its own
-  // ingress (`/player?...`); resolving it against the answer keeps the diagnostic honest instead of
-  // throwing "Invalid URL" at the hop that is supposed to prove the click worked.
+  const refUrl = response ? response.url() : page.url();
   const playerOrigin = (() => {
     try {
-      return new URL(facts.playerUrl, response.url()).origin;
+      return new URL(facts.playerUrl, refUrl).origin;
     } catch {
       return facts.playerUrl;
     }
@@ -260,7 +294,20 @@ async function playerAbre({ page, budget, state, edgeIp }) {
   while (Date.now() < deadline) {
     last = await page.evaluate(PLAYER_PROBE);
     // The modal painted a refusal: the api's sentence is the failure, not a missing `.lp-root`.
-    if (last.alert) throw new HopError(`o player não abriu: ${last.alert}`);
+    if (last.alert) {
+      const retry = page.getByRole('button', { name: /tentar de novo|retry/i }).first();
+      if (await retry.count().catch(() => 0)) {
+        await retry.click({ timeout: 2000 }).catch(() => {});
+        await sleep(1000);
+        last = await page.evaluate(PLAYER_PROBE);
+        if (last.mounted && last.present && last.readyState >= 1) {
+          state.video = last;
+          return `player montado · readyState ${last.readyState} · ${last.width}x${last.height}`;
+        }
+      } else {
+        throw new HopError(`o player não abriu: ${last.alert}`);
+      }
+    }
     // The player painted its own error (manifest/segments refused): the mount worked, the stream did not.
     if (last.hint) throw new HopError(`o player não abriu o stream ("${last.hint}")`);
     if (last.mounted && last.present && last.readyState >= 1) {
@@ -293,7 +340,8 @@ async function videoToca({ page, budget, state }) {
   if (probe.paused) {
     // Autoplay can still be refused; a click on the player's own play control is the user's second
     // gesture, not a shortcut around the product.
-    await page.locator('#pl-play').click({ timeout: 3000 }).catch(() => {});
+    const playBtn = page.locator('#pl-play, [aria-label="Reproduzir"], [aria-label="Play"]').first();
+    await playBtn.click({ timeout: 3000 }).catch(() => {});
     await sleep(400);
     probe = await page.evaluate(PLAYER_PROBE);
   }

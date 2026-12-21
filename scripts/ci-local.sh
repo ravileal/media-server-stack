@@ -5,7 +5,7 @@
 # checkout (1000) e o runner (1001) — bind do SQLite sem permissão e cache ilegível na cópia do
 # stack. Rodando como 1000 o teste passa e mente; como 1001 ele reproduz o runner.
 #
-# Uso: scripts/ci-local.sh [journey|cases|anime|all]
+# Uso: scripts/ci-local.sh [journey|cases|anime|provision|all]
 set -euo pipefail
 
 CI_UID="${CI_UID:-1001}"
@@ -40,13 +40,13 @@ run_journey() {
   as_ci "JOURNEY_API_IMAGE='$(resolve_journey_image)' $IMAGE_ENV JOURNEY_BROWSER='${JOURNEY_BROWSER:-}' node scripts/journey-run.mjs --fresh"
 }
 
-# Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../anime-tracker` — num
+# Sem JOURNEY_API_IMAGE o default do driver e' uma tag LOCAL, que builda `../AniDeck` — num
 # clone sem o repo vizinho isso falha antes de subir nada. Nesse caso as lanes usam a imagem
 # publicada, a MESMA que o CI fixa, e o comando funciona sem env nenhum.
 resolve_journey_image() {
   local image="${JOURNEY_API_IMAGE:-}"
-  if [ -z "$image" ] && [ ! -d "$REPO/../anime-tracker" ]; then
-    image="ghcr.io/ravileal/anime-tracker-api:latest"
+  if [ -z "$image" ] && [ ! -d "$REPO/../AniDeck" ]; then
+    image="ghcr.io/ravileal/anideck-api:latest"
   fi
   printf '%s' "$image"
 }
@@ -67,17 +67,41 @@ run_anime() {
   # E2E_NO_VPN/E2E_KEEP tambem passam: o primeiro tira a dependencia de um gluetun com wireguard no
   # runner, o segundo deixa o stack de pe' (inspecao e a prova de que o assert de ingress denuncia
   # vhost quebrado).
-  local anime_dir="${ANIME_DIR:-$HOME/projects/anime-tracker}"
+  local anime_dir="${ANIME_DIR:-$HOME/projects/AniDeck}"
   echo "== e2e-tc (uid $CI_UID) =="
   as_ci "ANIME_IMAGE='${ANIME_IMAGE:-}' ANIME_DIR='$anime_dir' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_KEEP='${E2E_KEEP:-}' node scripts/e2e-tc.mjs"
+}
+
+# A lane de provision (scripts/e2e-provision.sh): renders pre-up + binds +
+# `docker compose config` em temp descartavel. No modo `provision` e' GATE:
+# o flavor anideck (default) roda com E2E_REAL_UP=1 por padrao (up real do
+# projeto descartavel: hub+anideck+nginx+vpn+transmission, guarda de disco,
+# saude nomeada por servico e teardown assertado); plex/jellyfin seguem
+# config-only por padrao (custo de imagem), com real-up opt-in explicito via
+# E2E_REAL_UP=1. E2E_FLAVOR escolhe o perfil; E2E_KEEP=1 escapa o teardown;
+# E2E_NO_VPN=1 desliga gluetun/warp; E2E_WARP_CONF_FIXTURE semeia o warp.conf;
+# E2E_PROVISION_TMP/MinDisk/HealthTimeout seguem para a lane.
+run_provision() {
+  local flavor="${E2E_FLAVOR:-anideck}"
+  local real_up="${E2E_REAL_UP:-}"
+  if [ -z "$real_up" ]; then
+    case "$flavor" in
+      anideck) real_up=1 ;;
+      plex|jellyfin) real_up=0 ;;
+      *) real_up=0 ;;
+    esac
+  fi
+  echo "== e2e-provision (uid $CI_UID, flavor $flavor, real-up $real_up) =="
+  as_ci "E2E_FLAVOR='$flavor' E2E_NO_VPN='${E2E_NO_VPN:-}' E2E_REAL_UP='$real_up' E2E_KEEP='${E2E_KEEP:-}' E2E_PROVISION_KEEP='${E2E_PROVISION_KEEP:-}' E2E_WARP_CONF_FIXTURE='${E2E_WARP_CONF_FIXTURE:-}' E2E_PROVISION_TMP='${E2E_PROVISION_TMP:-}' E2E_PROVISION_UP_MIN_DISK_KB='${E2E_PROVISION_UP_MIN_DISK_KB:-}' E2E_PROVISION_HEALTH_TIMEOUT='${E2E_PROVISION_HEALTH_TIMEOUT:-}' bash scripts/e2e-provision.sh"
 }
 
 case "$WHAT" in
   journey) run_journey ;;
   cases) run_cases ;;
   anime) run_anime ;;
+  provision) run_provision ;;
   all) run_journey; run_cases; run_anime ;;
-  *) echo "uso: $0 [journey|cases|anime|all]" >&2; exit 2 ;;
+  *) echo "uso: $0 [journey|cases|anime|provision|all]" >&2; exit 2 ;;
 esac
 
 echo "== ok: passou com o uid do runner =="

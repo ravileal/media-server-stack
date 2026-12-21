@@ -85,7 +85,7 @@
         {
           "name": "api-subtitle-status",
           "kind": "webhook",
-          "url": "http://anime-tracker:8481/api/v1/events/subtitle.status",
+          "url": "http://anideck:8481/api/v1/events/subtitle.status",
           "timeout_ms": 30000
         }
       ]
@@ -139,9 +139,9 @@
       "description": "Scheduled airing scan: the hub asks the api to refresh airing state and the next episode",
       "subscribers": [
         {
-          "name": "anime-tracker-airing",
+          "name": "anideck-airing",
           "kind": "webhook",
-          "url": "http://anime-tracker:8481/api/v1/events/airing.scan",
+          "url": "http://anideck:8481/api/v1/events/airing.scan",
           "max_attempts": 3,
           "backoff_ms": 5000,
           "timeout_ms": 120000
@@ -273,10 +273,29 @@
       }
     }
   },
+  "mdns": {
+    "enabled": true,
+    "template": "{service}.{env}.{hostname}.local",
+    "services": [
+      "anideck",
+      "plex",
+      "sonarr",
+      "transmission",
+      "anime",
+      "jellyfin",
+      "hub",
+      "player",
+      "qbittorrent",
+      "seerr"
+    ],
+    "domain": "ravipc-cachy.local",
+    "address": "192.168.1.12",
+    "refresh_secs": 15
+  },
   "anime": {
     "topics": {
       "download.queued": {
-        "description": "Release accepted by anime-tracker and queued for the download client (anime-tracker publishes it; the subscriber adds the torrent)",
+        "description": "Release accepted by AniDeck and queued for the download client (AniDeck publishes it; the subscriber adds the torrent)",
         "subscribers": [
           {
             "name": "transmission-add",
@@ -287,12 +306,12 @@
         ]
       },
       "download.completed": {
-        "description": "Download finished in the client; the anime-tracker api imports it and publishes media.imported",
+        "description": "Download finished in the client; the AniDeck api imports it and publishes media.imported",
         "subscribers": [
           {
-            "name": "anime-tracker-api",
+            "name": "anideck-api",
             "kind": "webhook",
-            "url": "http://anime-tracker:8481/api/v1/events/download.completed",
+            "url": "http://anideck:8481/api/v1/events/download.completed",
             "max_attempts": 5,
             "backoff_ms": 2000,
             "timeout_ms": 30000
@@ -303,9 +322,9 @@
         "description": "Relogio do vigia de torrent: a atividade `torrent-watchdog-tick` publica aqui a cada 60 s enquanto ha download em voo; com a fila vazia a api pausa a atividade e o hub para de bater",
         "subscribers": [
           {
-            "name": "anime-tracker-watchdog",
+            "name": "anideck-watchdog",
             "kind": "webhook",
-            "url": "http://anime-tracker:8481/api/v1/events/torrent.watchdog.tick",
+            "url": "http://anideck:8481/api/v1/events/torrent.watchdog.tick",
             "max_attempts": 3,
             "backoff_ms": 5000,
             "timeout_ms": 120000
@@ -410,9 +429,14 @@
     },
     "pipelines": [
       {
-        "slug": "anime-tracker",
-        "name": "Anime tracker",
-        "description": "Um pipeline, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build)",
+        "slug": "anideck",
+        "name": "AniDeck",
+        "description": "Um pipeline comum, tres modos pelo input: remote (imagem do registry), local (imagem do daemon) e gated (checkout+gates+build local). Build comum fica somente local (sem publish; release explicita usa anideck-release).",
+        "environments": {
+          "gated": {
+            "BUILD_TAG": "anideck-api:local"
+          }
+        },
         "stages": [
           {
             "name": "capture-remote",
@@ -557,7 +581,12 @@
               "DEPLOY_HEALTH_DELAY",
               "DEPLOY_PRUNE_OLD_IMAGES",
               "DEPLOY_KEEP_PREVIOUS_IMAGES",
-              "DEPLOY_USE_ARTIFACT"
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT"
             ]
           }
         ]
@@ -613,7 +642,11 @@
               "PIPELINE_STACK_RENDER_ARGS",
               "DEPLOY_PROJECT",
               "DEPLOY_FILES",
-              "HUB_HEALTH_URL"
+              "HUB_HEALTH_URL",
+              "EXPECT_IMAGE",
+              "HUB_DEPLOY_EXPECT_IMAGE",
+              "HUB_EXPECT_VERSION",
+              "HUB_IMAGE"
             ]
           }
         ]
@@ -621,13 +654,12 @@
       {
         "slug": "event-hub",
         "name": "Event hub",
-        "description": "Checkout + cargo test + build da imagem do hub + recreate no anime2",
+        "description": "Checkout + cargo test + build local da imagem do hub (sem publish nem deploy; release e self-deploy ficam na pipeline nervature-release com inputs explicitos).",
         "environments": {
           "gated": {
-            "REPO_URL": "https://github.com/ravileal/event-hub.git",
+            "REPO_URL": "https://github.com/ravileal/nervature.git",
             "BUILD_DOCKERFILE": "Dockerfile",
-            "BUILD_TAG": "event-hub:local",
-            "EXPECT_IMAGE": "event-hub:local"
+            "BUILD_TAG": "event-hub:local"
           }
         },
         "stages": [
@@ -699,51 +731,1312 @@
                 "topic": "pipeline.deployable"
               }
             ]
+          }
+        ]
+      },
+      {
+        "slug": "anideck-release",
+        "name": "AniDeck release",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "environments": {
+          "release": {
+            "REPO_URL": "https://github.com/ravileal/AniDeck.git",
+            "BUILD_CONTEXT": ".",
+            "BUILD_DOCKERFILE": "apps/api/Dockerfile",
+            "BUILD_TAG": "anideck-api:local",
+            "PIPELINE_NAME": "anideck-release",
+            "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/anideck-api",
+            "PIPELINE_SMOKE_PROFILE": "anideck",
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "anideck",
+            "DEPLOY_HEALTH_REQUIRE": "status=ok,db=ok,hub=ok",
+            "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
+            "DEPLOY_HEALTH_URL": "http://anideck:8481/health",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+          }
+        },
+        "default_environment": "release",
+        "inputs": [
+          {
+            "name": "PIPELINE_RELEASE_CHANNEL",
+            "label": "Release channel",
+            "kind": "select",
+            "required": true,
+            "options": [
+              {
+                "value": "stable",
+                "label": "Stable (exact vX.Y.Z + promote latest after green smoke)"
+              },
+              {
+                "value": "prerelease",
+                "label": "Prerelease (exact tag only; never moves latest)"
+              }
+            ],
+            "help": "Explicit release input. Absent means common/local build, never publish."
           },
           {
-            "name": "restart",
-            "command": "pipeline-restart-hub",
-            "timeout_ms": 300000,
+            "name": "PIPELINE_RELEASE_VERSION",
+            "label": "Release version",
+            "kind": "text",
+            "required": true,
+            "help": "Exact semver without leading v (X.Y.Z or X.Y.Z-beta.N)."
+          },
+          {
+            "name": "PIPELINE_RELEASE_COMMIT",
+            "label": "Release commit",
+            "kind": "text",
+            "required": true,
+            "help": "Pinned commit (40-char sha) matching the release ref."
+          },
+          {
+            "name": "PIPELINE_RELEASE_REF",
+            "label": "Release ref",
+            "kind": "text",
+            "required": true,
+            "help": "Tag/ref checked out for the release (must match the pinned commit)."
+          }
+        ],
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
             "docker": true,
-            "when": {
-              "mode": "gated"
-            },
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_GATES_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "gates"
+            ],
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "BUILD_ARGS",
+              "BUILD_LABELS",
+              "BUILD_VERSION",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "publish",
+            "command": "pipeline-publish-image",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
             "depends_on": [
               "build"
             ],
             "env": [
-              "STACK_DIR",
-              "DEPLOY_PROJECT",
-              "DEPLOY_FILES",
-              "HUB_HEALTH_URL",
+              "PIPELINE_RELEASE_TAGS",
+              "PIPELINE_NAME",
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
-              "EXPECT_IMAGE"
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
             ]
+          },
+          {
+            "name": "smoke",
+            "command": "pipeline-smoke-image",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "publish"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_TAG",
+              "PIPELINE_SMOKE_CONTAINER_PORT",
+              "PIPELINE_SMOKE_BASE_URL",
+              "PIPELINE_SMOKE_RUN_ARGS",
+              "PIPELINE_SMOKE_MIN_CONTRACT",
+              "PIPELINE_SMOKE_ROUTE",
+              "PIPELINE_SMOKE_EXTRA_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL",
+              "PIPELINE_SMOKE_HUB_SIDECAR",
+              "PIPELINE_SMOKE_HUB_WAIT_SECS",
+              "PIPELINE_SMOKE_WAIT_SECS",
+              "PIPELINE_SMOKE_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HTTP_TIMEOUT",
+              "PIPELINE_SMOKE_PROFILE"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "promote",
+            "command": "pipeline-promote-image",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "smoke"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL"
+            ]
+          },
+          {
+            "name": "prune",
+            "command": "pipeline-prune-images",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "deploy"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PROMOTE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_GHCR_API_URL",
+              "PIPELINE_PRUNE_KEEP_ROLLBACK",
+              "PIPELINE_PRUNE_REFERENCES",
+              "PIPELINE_PRUNE_REFERENCE_FILES",
+              "PIPELINE_PRUNE_REFERENCE_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "slug": "liveplay-release",
+        "name": "Liveplay release",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "environments": {
+          "release": {
+            "REPO_URL": "https://github.com/ravileal/liveplay.git",
+            "BUILD_CONTEXT": ".",
+            "BUILD_DOCKERFILE": "app/Dockerfile",
+            "BUILD_TAG": "liveplay:local",
+            "PIPELINE_NAME": "liveplay-release",
+            "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/liveplay",
+            "PIPELINE_SMOKE_PROFILE": "liveplay",
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "player",
+            "DEPLOY_HEALTH_REQUIRE": "ok=true",
+            "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
+            "DEPLOY_HEALTH_URL": "http://player:8080/api/health",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+          }
+        },
+        "default_environment": "release",
+        "inputs": [
+          {
+            "name": "PIPELINE_RELEASE_CHANNEL",
+            "label": "Release channel",
+            "kind": "select",
+            "required": true,
+            "options": [
+              {
+                "value": "stable",
+                "label": "Stable (exact vX.Y.Z + promote latest after green smoke)"
+              },
+              {
+                "value": "prerelease",
+                "label": "Prerelease (exact tag only; never moves latest)"
+              }
+            ],
+            "help": "Explicit release input. Absent means common/local build, never publish."
+          },
+          {
+            "name": "PIPELINE_RELEASE_VERSION",
+            "label": "Release version",
+            "kind": "text",
+            "required": true,
+            "help": "Exact semver without leading v (X.Y.Z or X.Y.Z-beta.N)."
+          },
+          {
+            "name": "PIPELINE_RELEASE_COMMIT",
+            "label": "Release commit",
+            "kind": "text",
+            "required": true,
+            "help": "Pinned commit (40-char sha) matching the release ref."
+          },
+          {
+            "name": "PIPELINE_RELEASE_REF",
+            "label": "Release ref",
+            "kind": "text",
+            "required": true,
+            "help": "Tag/ref checked out for the release (must match the pinned commit)."
+          }
+        ],
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_GATES_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "gates"
+            ],
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "BUILD_ARGS",
+              "BUILD_LABELS",
+              "BUILD_VERSION",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "publish",
+            "command": "pipeline-publish-image",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "build"
+            ],
+            "env": [
+              "PIPELINE_RELEASE_TAGS",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "smoke",
+            "command": "pipeline-smoke-image",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "publish"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_TAG",
+              "PIPELINE_SMOKE_CONTAINER_PORT",
+              "PIPELINE_SMOKE_BASE_URL",
+              "PIPELINE_SMOKE_RUN_ARGS",
+              "PIPELINE_SMOKE_MIN_CONTRACT",
+              "PIPELINE_SMOKE_ROUTE",
+              "PIPELINE_SMOKE_EXTRA_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL",
+              "PIPELINE_SMOKE_FFMPEG",
+              "PIPELINE_SMOKE_FFPROBE",
+              "FFMPEG_BIN",
+              "FFPROBE_BIN",
+              "PIPELINE_SMOKE_FIXTURE_SECONDS",
+              "PIPELINE_SMOKE_FIXTURE_SIZE",
+              "PIPELINE_SMOKE_FIXTURE_RATE",
+              "PIPELINE_SMOKE_HLS_WAIT_SECS",
+              "PIPELINE_SMOKE_HLS_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HLS_MIN_SEGMENTS",
+              "PIPELINE_SMOKE_HLS_PRESET",
+              "PIPELINE_SMOKE_THROTTLE_WAIT_SECS",
+              "PIPELINE_SMOKE_STOP_WAIT_SECS",
+              "PIPELINE_SMOKE_HUB_SIDECAR",
+              "PIPELINE_SMOKE_HUB_WAIT_SECS",
+              "PIPELINE_SMOKE_WAIT_SECS",
+              "PIPELINE_SMOKE_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HTTP_TIMEOUT",
+              "PIPELINE_SMOKE_PROFILE"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "promote",
+            "command": "pipeline-promote-image",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "smoke"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL"
+            ]
+          },
+          {
+            "name": "prune",
+            "command": "pipeline-prune-images",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "deploy"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PROMOTE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_GHCR_API_URL",
+              "PIPELINE_PRUNE_KEEP_ROLLBACK",
+              "PIPELINE_PRUNE_REFERENCES",
+              "PIPELINE_PRUNE_REFERENCE_FILES",
+              "PIPELINE_PRUNE_REFERENCE_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "slug": "nervature-release",
+        "name": "Nervature hub release",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "environments": {
+          "release": {
+            "REPO_URL": "https://github.com/ravileal/nervature.git",
+            "BUILD_CONTEXT": ".",
+            "BUILD_DOCKERFILE": "Dockerfile",
+            "BUILD_TAG": "nervature:local",
+            "PIPELINE_NAME": "nervature-release",
+            "PIPELINE_IMAGE_REPO": "ghcr.io/ravileal/nervature",
+            "PIPELINE_SMOKE_PROFILE": "nervature",
+            "SOURCE_CHECKOUT": "1",
+            "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
+            "HUB_DEPLOY_SKIP_PRERELEASE": "1",
+            "PIPELINE_REQUIRE_COMPAT": "1",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+          }
+        },
+        "default_environment": "release",
+        "inputs": [
+          {
+            "name": "PIPELINE_RELEASE_CHANNEL",
+            "label": "Release channel",
+            "kind": "select",
+            "required": true,
+            "options": [
+              {
+                "value": "stable",
+                "label": "Stable (exact vX.Y.Z + promote latest after green smoke)"
+              },
+              {
+                "value": "prerelease",
+                "label": "Prerelease (exact tag only; never moves latest)"
+              }
+            ],
+            "help": "Explicit release input. Absent means common/local build, never publish."
+          },
+          {
+            "name": "PIPELINE_RELEASE_VERSION",
+            "label": "Release version",
+            "kind": "text",
+            "required": true,
+            "help": "Exact semver without leading v (X.Y.Z or X.Y.Z-beta.N)."
+          },
+          {
+            "name": "PIPELINE_RELEASE_COMMIT",
+            "label": "Release commit",
+            "kind": "text",
+            "required": true,
+            "help": "Pinned commit (40-char sha) matching the release ref."
+          },
+          {
+            "name": "PIPELINE_RELEASE_REF",
+            "label": "Release ref",
+            "kind": "text",
+            "required": true,
+            "help": "Tag/ref checked out for the release (must match the pinned commit)."
+          }
+        ],
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-cargo-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_CARGO_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME",
+              "PIPELINE_GATES_APT_PACKAGES"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "gates"
+            ],
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "BUILD_ARGS",
+              "BUILD_LABELS",
+              "BUILD_VERSION",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "publish",
+            "command": "pipeline-publish-image",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "build"
+            ],
+            "env": [
+              "PIPELINE_RELEASE_TAGS",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "smoke",
+            "command": "pipeline-smoke-image",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "publish"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_TAG",
+              "PIPELINE_SMOKE_CONTAINER_PORT",
+              "PIPELINE_SMOKE_BASE_URL",
+              "PIPELINE_SMOKE_RUN_ARGS",
+              "PIPELINE_SMOKE_MIN_CONTRACT",
+              "PIPELINE_SMOKE_ROUTE",
+              "PIPELINE_SMOKE_EXTRA_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "compat",
+            "command": "pipeline-hub-manifest-compat",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "smoke"
+            ],
+            "env": [
+              "GITHUB_TOKEN",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_REGISTRY_URL",
+              "HUB_COMPAT_PROD_REF",
+              "HUB_COMPAT_LATEST_REF",
+              "HUB_COMPAT_MANIFEST_DEVELOP_DIR",
+              "HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL",
+              "HUB_COMPAT_MANIFEST_DEVELOP_REF",
+              "HUB_COMPAT_MANIFEST_PROD_DIR",
+              "HUB_COMPAT_WAIT_SECS",
+              "HUB_COMPAT_POLL_INTERVAL",
+              "HUB_COMPAT_HTTP_TIMEOUT"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "promote",
+            "command": "pipeline-promote-image",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "compat"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "hub-gate",
+            "command": "hub-deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "promote"
+            ],
+            "env": [
+              "HUB_DEPLOY_PHASE",
+              "HUB_DEPLOY_INSTANCE",
+              "HUB_DEPLOY_EXPECT_IMAGE",
+              "HUB_DEPLOY_EXPECT_VERSION",
+              "HUB_DEPLOY_STACK_DIR",
+              "HUB_DEPLOY_STATE_DIR",
+              "HUB_DEPLOY_CONTAINER",
+              "HUB_DEPLOY_PROJECT",
+              "HUB_DEPLOY_NEW_BINARY",
+              "HUB_DEPLOY_EXPECTED_STARTED_AT",
+              "HUB_DEPLOY_EXPECTED_RESTARTS",
+              "HUB_DEPLOY_LEADER_URL",
+              "HUB_DEPLOY_MESH_TOKEN_FILE",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_NAME"
+            ]
+          },
+          {
+            "name": "hub-snapshot",
+            "command": "hub-deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "hub-gate"
+            ],
+            "env": [
+              "HUB_DEPLOY_PHASE",
+              "HUB_DEPLOY_INSTANCE",
+              "HUB_DEPLOY_EXPECT_IMAGE",
+              "HUB_DEPLOY_EXPECT_VERSION",
+              "HUB_DEPLOY_STACK_DIR",
+              "HUB_DEPLOY_STATE_DIR",
+              "HUB_DEPLOY_CONTAINER",
+              "HUB_DEPLOY_PROJECT",
+              "HUB_DEPLOY_NEW_BINARY",
+              "HUB_DEPLOY_EXPECTED_STARTED_AT",
+              "HUB_DEPLOY_EXPECTED_RESTARTS",
+              "HUB_DEPLOY_LEADER_URL",
+              "HUB_DEPLOY_MESH_TOKEN_FILE",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_NAME"
+            ]
+          },
+          {
+            "name": "hub-apply",
+            "command": "hub-deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "hub-snapshot"
+            ],
+            "env": [
+              "HUB_DEPLOY_PHASE",
+              "HUB_DEPLOY_INSTANCE",
+              "HUB_DEPLOY_EXPECT_IMAGE",
+              "HUB_DEPLOY_EXPECT_VERSION",
+              "HUB_DEPLOY_STACK_DIR",
+              "HUB_DEPLOY_STATE_DIR",
+              "HUB_DEPLOY_CONTAINER",
+              "HUB_DEPLOY_PROJECT",
+              "HUB_DEPLOY_NEW_BINARY",
+              "HUB_DEPLOY_EXPECTED_STARTED_AT",
+              "HUB_DEPLOY_EXPECTED_RESTARTS",
+              "HUB_DEPLOY_LEADER_URL",
+              "HUB_DEPLOY_MESH_TOKEN_FILE",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_NAME"
+            ]
+          },
+          {
+            "name": "prune",
+            "command": "pipeline-prune-images",
+            "timeout_ms": 600000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "hub-apply"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_ARTIFACT",
+              "PIPELINE_PROMOTE_ARTIFACT",
+              "PIPELINE_PUBLISH_ARTIFACT",
+              "PIPELINE_GHCR_API_URL",
+              "PIPELINE_PRUNE_KEEP_ROLLBACK",
+              "PIPELINE_PRUNE_REFERENCES",
+              "PIPELINE_PRUNE_REFERENCE_FILES",
+              "PIPELINE_PRUNE_REFERENCE_CMD",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL",
+              "PIPELINE_PUBLISH_TOKEN",
+              "GHCR_TOKEN",
+              "PIPELINE_PUBLISH_USER",
+              "PIPELINE_IMAGE_REPO",
+              "PIPELINE_REGISTRY_URL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "slug": "nervature-packages-release",
+        "name": "Nervature distro packages release",
+        "description": "Release explicita dos pacotes das distros (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF): checkout -> gates (cargo test) -> build+somem local -> publish gh-pages (smoke pos-push, prerelease sem tocar estavel) -> prune pos-verde. Sem activity periodica.",
+        "environments": {
+          "release": {
+            "PIPELINE_NAME": "nervature-packages-release",
+            "PIPELINE_PACKAGE_REPO_URL": "https://github.com/ravileal/nervature.git",
+            "PIPELINE_PACKAGE_PAGES_URL": "https://github.com/ravileal/nervature.git",
+            "PIPELINE_PACKAGE_PAGES_BRANCH": "gh-pages",
+            "PIPELINE_PACKAGE_URL_BASE": "https://raw.githubusercontent.com/ravileal/nervature/gh-pages",
+            "SOURCE_CHECKOUT": "0",
+            "PIPELINE_PACKAGE_DIR": "/data",
+            "REPO_URL": "https://github.com/ravileal/nervature.git"
+          }
+        },
+        "default_environment": "release",
+        "inputs": [
+          {
+            "name": "PIPELINE_RELEASE_CHANNEL",
+            "label": "Release channel",
+            "kind": "select",
+            "required": true,
+            "options": [
+              {
+                "value": "stable",
+                "label": "Stable (exact vX.Y.Z + promote latest after green smoke)"
+              },
+              {
+                "value": "prerelease",
+                "label": "Prerelease (exact tag only; never moves latest)"
+              }
+            ],
+            "help": "Explicit release input. Absent means common/local build, never publish."
+          },
+          {
+            "name": "PIPELINE_RELEASE_VERSION",
+            "label": "Release version",
+            "kind": "text",
+            "required": true,
+            "help": "Exact semver without leading v (X.Y.Z or X.Y.Z-beta.N)."
+          },
+          {
+            "name": "PIPELINE_RELEASE_COMMIT",
+            "label": "Release commit",
+            "kind": "text",
+            "required": true,
+            "help": "Pinned commit (40-char sha) matching the release ref."
+          },
+          {
+            "name": "PIPELINE_RELEASE_REF",
+            "label": "Release ref",
+            "kind": "text",
+            "required": true,
+            "help": "Tag/ref checked out for the release (must match the pinned commit)."
+          }
+        ],
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-cargo-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_CARGO_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME",
+              "PIPELINE_GATES_APT_PACKAGES",
+              "PIPELINE_GATES_SKIP_TARGETS",
+              "PIPELINE_GATES_SKIP_TESTS"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-package-build",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "env": [
+              "PIPELINE_PACKAGE_DIR",
+              "PIPELINE_PACKAGE_REPO_URL",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_PACKAGE_GPG_KEY_B64",
+              "PIPELINE_PACKAGE_GPG_PASSPHRASE",
+              "PIPELINE_PACKAGE_APK_KEY_B64",
+              "PIPELINE_PACKAGE_APK_PASSPHRASE",
+              "PIPELINE_GIT",
+              "PIPELINE_CARGO",
+              "PIPELINE_NFPM",
+              "PIPELINE_PACKAGE_DOCKER",
+              "PIPELINE_PACKAGE_TMP"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ],
+            "data_dir": "/var/lib/nervature/release-packages",
+            "depends_on": [
+              "gates"
+            ]
+          },
+          {
+            "name": "publish",
+            "command": "pipeline-package-publish",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "build"
+            ],
+            "env": [
+              "PIPELINE_PACKAGE_DIR",
+              "PIPELINE_PACKAGE_PAGES_URL",
+              "PIPELINE_PACKAGE_PAGES_BRANCH",
+              "PIPELINE_PACKAGE_URL_BASE",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_PACKAGE_GPG_KEY_B64",
+              "PIPELINE_PACKAGE_GPG_PASSPHRASE",
+              "PIPELINE_PACKAGE_APK_KEY_B64",
+              "PIPELINE_PACKAGE_APK_PASSPHRASE",
+              "PIPELINE_GIT",
+              "PIPELINE_CURL",
+              "PIPELINE_PACKAGE_DOCKER",
+              "PIPELINE_PACKAGE_TMP",
+              "PIPELINE_DPKG_SCANPACKAGES",
+              "PIPELINE_CREATEREPO",
+              "PIPELINE_APK",
+              "PIPELINE_REPO_ADD",
+              "PIPELINE_GZIP",
+              "PIPELINE_SHA256SUM"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ],
+            "data_dir": "/var/lib/nervature/release-packages"
+          },
+          {
+            "name": "tag",
+            "command": "pipeline-git-tag",
+            "timeout_ms": 120000,
+            "docker": false,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "REPO_URL",
+              "PIPELINE_RELEASE_VERSION",
+              "PIPELINE_RELEASE_CHANNEL",
+              "PIPELINE_RELEASE_COMMIT",
+              "PIPELINE_RELEASE_REF",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "prune",
+            "command": "pipeline-package-prune",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "publish"
+            ],
+            "env": [
+              "PIPELINE_PACKAGE_PAGES_URL",
+              "PIPELINE_PACKAGE_PAGES_BRANCH",
+              "PIPELINE_PACKAGE_KEEP_PREVIOUS",
+              "PIPELINE_PACKAGE_REFERENCES_FILE",
+              "PIPELINE_PACKAGE_REFERENCE_FILES",
+              "PIPELINE_PACKAGE_REFERENCES_CMD",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_PACKAGE_GPG_KEY_B64",
+              "PIPELINE_PACKAGE_GPG_PASSPHRASE",
+              "PIPELINE_PACKAGE_APK_KEY_B64",
+              "PIPELINE_PACKAGE_APK_PASSPHRASE",
+              "PIPELINE_GIT",
+              "PIPELINE_PACKAGE_TMP",
+              "PIPELINE_DPKG_SCANPACKAGES",
+              "PIPELINE_CREATEREPO",
+              "PIPELINE_APK",
+              "PIPELINE_REPO_ADD",
+              "PIPELINE_GZIP",
+              "PIPELINE_SHA256SUM"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ],
+            "data_dir": "/var/lib/nervature/release-packages"
           }
         ]
       }
     ],
-    "activities": [
+    "activities": []
+  },
+  "default_topic": "unclassified",
+  "nerv_sources": {
+    "allowed": [
       {
-        "slug": "pipeline-poll",
-        "name": "Pipeline poll",
-        "description": "Every 15 min: the pipeline engine runs the anime-tracker pipeline in remote mode (registry image, then deploy)",
-        "action": "run_pipeline",
-        "pipeline": "anime-tracker",
-        "payload": {
-          "reason": "schedule",
-          "mode": "remote"
-        },
-        "tags": [
-          "deploy"
-        ],
-        "schedule": {
-          "kind": "interval",
-          "interval_minutes": 15
-        }
+        "domain": "https://github.com",
+        "repos": [
+          "ravileal/media-server-stack"
+        ]
       }
     ]
-  },
-  "default_topic": "unclassified"
+  }
 }

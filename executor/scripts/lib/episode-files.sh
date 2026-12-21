@@ -14,6 +14,10 @@
 #     season:   número quando o event traz `season`; vazio = sem contexto
 #   stdout: JSON array ordenado de índices; exit 0 mesmo quando vazio.
 #
+# O matching roda sobre o basename de cada caminho (o nome do arquivo, apos
+# o ultimo `/`), nunca sobre o caminho completo: um numero na pasta do pack
+# ("001 ~ 167", "Season 01") nao pode casar como episodio de todos os arquivos.
+#
 # Regras (nesta ordem, a primeira que casa decide):
 #   1. S<dd>E<ee>  (\bS(\d+)E0*<n>(?![0-9]), case-insensitive). Com `season`,
 #      o S tem de ser igual; sem `season`, qualquer temporada casa.
@@ -40,15 +44,16 @@ episode_file_indices() {
         --arg season "$season" '
       def matches($name; $ep):
         ($ep | tostring) as $n
-        | ([ $name | match("\\bS(\\d+)E0*" + $n + "(?![0-9])"; "i") ] | first) as $m
+        | ($name | split("/") | last) as $base
+        | ([ $base | match("\\bS(\\d+)E0*" + $n + "(?![0-9])"; "i") ] | first) as $m
         | if $m != null then
             if ($season | length) > 0
             then (($m.captures[0].string | tonumber) == ($season | tonumber))
             else true
             end
           else
-            ($name | test("(^|[^A-Za-z0-9])E0*" + $n + "(?![0-9])"; "i"))
-            or ($name | test("\\s-\\s0*" + $n + "(?![0-9])"))
+            ($base | test("(^|[^A-Za-z0-9])E0*" + $n + "(?![0-9])"; "i"))
+            or ($base | test("\\s-\\s0*" + $n + "(?![0-9])"))
           end;
 
       ($episodes | if type == "array" then . else [] end) as $eps

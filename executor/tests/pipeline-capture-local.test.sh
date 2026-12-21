@@ -7,9 +7,11 @@
 # inspects images (never pull/login) and never puts a credential on argv.
 #
 # Contract under test:
-#   stdout  exactly ONE JSON object with the image artifact:
+#   stdout  exactly ONE JSON object with the canonical image artifact:
 #           {"run_id","pipeline","stage":"capture","image","registry",
-#            "kind":"image","ref":<chosen image>,"digest","status":"found"}
+#            "kind":"image","ref":<chosen image>,"digest","status":"found",
+#            "local_image_id":<digest>,"version":"","commit":"","source_ref":"",
+#            "channel":"","tags":[],"remote_digest":"","published":false}
 #   stderr  human logs only
 #   exit    0 found, 64 missing EVENT_HUB_EVENT_ID, 1 no image / bad digest /
 #           docker failure
@@ -206,12 +208,14 @@ expect_rc "deploy-image" 0
 expect_one_line "deploy-image"
 check_json "deploy-image: exact image artifact contract" "$(cat "$OUT")" \
   '. as $o
-   | (keys | sort) == ["digest","image","kind","pipeline","ref","registry","run_id","stage","status"]
+   | (keys | sort) == ["channel","commit","digest","image","kind","local_image_id","pipeline","published","ref","registry","remote_digest","run_id","source_ref","stage","status","tags","version"]
      and $o.run_id == $run_id and $o.pipeline == "anime-tracker"
      and $o.stage == "capture" and $o.image == $ref
      and $o.kind == "image" and $o.ref == $ref
      and $o.registry == "ghcr.io" and $o.digest == $digest
-     and $o.status == "found"' \
+     and $o.status == "found" and $o.published == false
+     and $o.local_image_id == $digest and $o.remote_digest == ""
+     and $o.tags == []' \
   --arg run_id "$RUN_ID" --arg ref "$IMG_REG" --arg digest "$DIGEST_OLD"
 expect_inspected "deploy-image: inspected the requested image" "$IMG_REG"
 expect_no_mutating_docker

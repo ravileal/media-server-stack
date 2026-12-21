@@ -75,7 +75,7 @@ CURL_TIMEOUT="${ANIME_DOWNLOAD_CURL_TIMEOUT:-10}"
 # Default so' quando a variavel esta AUSENTE (`-`, nao `:-`): vazio e' escolha do operador e
 # significa "este criterio nao filtra" — com `:-` um vazio viraria o default em silencio e o
 # filtro que o operador desligou continuaria ligado.
-LABEL="${ANIME_DOWNLOAD_LABEL-anime-tracker}"
+LABEL="${ANIME_DOWNLOAD_LABEL-anideck}"
 ANIME_DIR_PATH="${ANIME_DOWNLOAD_DIR-/downloads/anime}"
 ANIME_DIR_PATH="${ANIME_DIR_PATH%/}"   # /downloads/anime/ e /downloads/anime sao o mesmo diretorio
 EVENT_ID="${EVENT_HUB_EVENT_ID:-}"

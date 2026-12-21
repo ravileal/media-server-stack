@@ -99,8 +99,8 @@ SERVICOS="$(docker compose config --services 2>/dev/null | sort | tr '\n' ' ')"
 case " $SERVICOS " in
   *" sonarr "*) failure "sonarr ainda no modelo do compose com ANIME=1 ($SERVICOS)" ;;
   *" seerr "*) failure "seerr ainda no modelo do compose com ANIME=1 ($SERVICOS)" ;;
-  *" anime-tracker "*) ok "compose do flavor: $SERVICOS" ;;
-  *) failure "anime-tracker ausente do modelo do compose ($SERVICOS)" ;;
+  *" anideck "*) ok "compose do flavor: $SERVICOS" ;;
+  *) failure "anideck ausente do modelo do compose ($SERVICOS)" ;;
 esac
 for ct in sonarr seerr; do
   if docker inspect "${PRE}${ct}" >/dev/null 2>&1; then
@@ -121,24 +121,24 @@ else
 fi
 
 # 3b. Containers do flavor de pe.
-for ct in anime-tracker hub transmission nginx "$STACK"; do
+for ct in anideck hub transmission nginx "$STACK"; do
   st="$(docker inspect -f '{{.State.Status}}' "${PRE}${ct}" 2>/dev/null || true)"
   [ "$st" = running ] && ok "container ${PRE}${ct} running" || failure "container ${PRE}${ct} nao esta' running (estado: '${st:-ausente}')"
 done
-ARQ_ST="$(docker inspect -f '{{.State.Health.Status}}' "${PRE}anime-tracker" 2>/dev/null || true)"
-[ "$ARQ_ST" = healthy ] && ok "anime-tracker healthy" || failure "anime-tracker sem healthcheck ok (estado: '${ARQ_ST:-?}')"
+ARQ_ST="$(docker inspect -f '{{.State.Health.Status}}' "${PRE}anideck" 2>/dev/null || true)"
+[ "$ARQ_ST" = healthy ] && ok "anideck healthy" || failure "anideck sem healthcheck ok (estado: '${ARQ_ST:-?}')"
 # Diagnostico da api: com ela fora do ar, o estado (restarting/unhealthy) nao diz POR QUE, e a unica
 # prova mora no log do container — que este script nunca imprimiu, e por isso a lane passou uma
 # rodada inteira sem dizer que o SQLite nao abria o bind (SQLITE_CANTOPEN). Sai so' no caso ruim: o
 # caminho verde continua com a mesma saida de antes.
 if [ "$ARQ_ST" != healthy ]; then
-  echo "  --- ${PRE}anime-tracker: estado + logs (o 'por que' da falha) ---"
+  echo "  --- ${PRE}anideck: estado + logs (o 'por que' da falha) ---"
   docker inspect -f '    status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} started={{.State.StartedAt}}' \
-    "${PRE}anime-tracker" 2>/dev/null || true
+    "${PRE}anideck" 2>/dev/null || true
   docker inspect -f '{{range .Mounts}}    mount {{.Source}} -> {{.Destination}}{{println}}{{end}}' \
-    "${PRE}anime-tracker" 2>/dev/null || true
+    "${PRE}anideck" 2>/dev/null || true
   ls -lnd anime-data 2>/dev/null | sed 's/^/    dono do bind: /' || true
-  docker logs --tail 40 "${PRE}anime-tracker" 2>&1 | sed 's/^/    | /' || true
+  docker logs --tail 40 "${PRE}anideck" 2>&1 | sed 's/^/    | /' || true
 fi
 
 # 3c. Rotas: o tracker atende, e as duas rotas estacionadas dao 502 (servico fora do projeto).
@@ -174,7 +174,7 @@ for topic, body in (data.get("topics") or {}).items():
 falhas = []
 if "download.completed" not in subs:
     falhas.append("sem download.completed")
-elif not any("anime-tracker" in s for s in subs["download.completed"]):
+elif not any("anideck" in s for s in subs["download.completed"]):
     falhas.append("download.completed sem o webhook do tracker")
 if "torrent.watchdog.tick" not in subs:
     falhas.append("sem torrent.watchdog.tick")
@@ -203,10 +203,10 @@ case "$HUB_TOPICS" in
   *download.completed*) ok "hub: /topics tem download.completed" ;;
   *) failure "hub: /topics sem download.completed ($(printf '%s' "$HUB_TOPICS" | head -c 120))" ;;
 esac
-if [ -f anime-data/anime-tracker.db ]; then
-  ok "anime-data/anime-tracker.db criado (bind do ./anime-data)"
+if [ -f anime-data/anideck.db ]; then
+  ok "anime-data/anideck.db criado (bind do ./anime-data)"
 else
-  failure "anime-data/anime-tracker.db nao existe"
+  failure "anime-data/anideck.db nao existe"
 fi
 
 # 3g. Gate da linha cancelada (T31.2-A): o `transmission-add` so' consegue perguntar o estado
@@ -222,8 +222,8 @@ case "$HUB_CMD" in
   *) failure "hub sem --executor-env ANIME_API_URL no command ($(printf '%s' "$HUB_CMD" | head -c 120))" ;;
 esac
 case "$HUB_ENV" in
-  *"ANIME_API_URL=http://anime-tracker:8481"*) ok "hub: ANIME_API_URL=http://anime-tracker:8481 (gate do transmission-add ligado)" ;;
-  *) failure "hub sem ANIME_API_URL do anime-tracker — gate da linha cancelada fica desligado" ;;
+  *"ANIME_API_URL=http://anideck:8481"*) ok "hub: ANIME_API_URL=http://anideck:8481 (gate do transmission-add ligado)" ;;
+  *) failure "hub sem ANIME_API_URL do anideck — gate da linha cancelada fica desligado" ;;
 esac
 
 # --- RUN 4: fluxo real -------------------------------------------------------------
@@ -239,7 +239,7 @@ esac
 echo ""
 echo "########## RUN 4 (fluxo: release -> import -> refresh) ##########"
 HUB_DB="$STACK_DIR/hub-data/event-hub.db"
-ANIME_DB="$STACK_DIR/anime-data/anime-tracker.db"
+ANIME_DB="$STACK_DIR/anime-data/anideck.db"
 TR="${PRE}transmission"
 DL="$DOWNLOAD_DIR/anime"
 LIB="$MEDIA_DIR"
@@ -289,7 +289,7 @@ case "$INFO_HASH" in
 esac
 
 # 4b. serie + release (a release nao tem endpoint de criacao: vem da busca no indexer; aqui a
-# linha entra no SQLite do tracker como o proprio sandbox do anime-tracker faz)
+# linha entra no SQLite do tracker como o proprio sandbox do anideck faz)
 SC="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Host: anime.localhost' \
   -H 'content-type: application/json' \
   -d "{\"anilistId\":$ANILIST_ID,\"autoDownload\":false}" "$BASE/api/v1/series")"

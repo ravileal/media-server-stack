@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "namespace": "media-stack",
+  "pipelines": [
+    {
+      "slug": "setup-apply",
+      "name": "Media stack setup (declarative)",
+      "description": "Provisiona o stack a partir dos inputs declarados no provision.yaml, aplica as configs versionadas e verifica a saude do stack ao final. Nome de projeto, portas e destino nascem por run no motor; nunca sao input do usuario.",
+      "executor_source": {
+        "url": "https://github.com/ravileal/media-server-stack.git",
+        "ref": "develop",
+        "scripts_path": "executor/scripts"
+      },
+      "inputs": [
+        {
+          "name": "MEDIA_DIR",
+          "label": "Directory",
+          "kind": "text",
+          "required": true,
+          "default": "$cwd",
+          "help": "Parent directory; the setup creates <dir>/media-stack-<uuid8>/ with media/ and configs"
+        },
+        {
+          "name": "STACK",
+          "label": "Media server stack",
+          "kind": "select",
+          "required": true,
+          "default": "anideck",
+          "options": [
+            { "value": "anideck", "label": "AniDeck" },
+            "plex",
+            "jellyfin"
+          ]
+        },
+        {
+          "name": "LAN_DOMAIN",
+          "label": "LAN domain",
+          "kind": "text",
+          "required": false,
+          "help": "Optional LAN suffix for service names; empty disables LAN names"
+        },
+        {
+          "name": "PLEX_CLAIM",
+          "label": "Plex claim token",
+          "kind": "secret",
+          "required": false,
+          "when": "STACK=plex",
+          "help": "Only used when STACK is plex; prompted or provided via env, never stored in the manifest"
+        },
+        {
+          "name": "PLAYER",
+          "hidden": true,
+          "label": "Player (opt-in)",
+          "kind": "select",
+          "required": false,
+          "default": "1",
+          "options": [
+            { "value": "0", "label": "Off (DL-10: PLAYER_ENABLED=0)" },
+            { "value": "1", "label": "On" }
+          ]
+        },
+        {
+          "name": "VPN",
+          "hidden": true,
+          "label": "VPN (opt-in)",
+          "kind": "select",
+          "required": false,
+          "default": "none",
+          "options": [
+            { "value": "none", "label": "Off (default)" },
+            { "value": "gluetun", "label": "On (gluetun/WARP)" }
+          ]
+        },
+        {
+          "name": "VPN_MOCK",
+          "hidden": true,
+          "label": "VPN mock (e2e gated)",
+          "kind": "select",
+          "required": false,
+          "default": "0",
+          "options": [
+            { "value": "0", "label": "Off (real WARP/gluetun)" },
+            { "value": "1", "label": "On (local WireGuard mock, ephemeral keys)" }
+          ]
+        },
+        {
+          "name": "VPN_CONF",
+          "hidden": true,
+          "label": "WireGuard peer conf override",
+          "kind": "text",
+          "required": false,
+          "help": "Absolute path to an existing WireGuard peer conf for gluetun (mock profile); empty registers a fresh WARP identity"
+        },
+        {
+          "name": "WG_MOCK_DIR",
+          "hidden": true,
+          "label": "WireGuard mock dir",
+          "kind": "text",
+          "required": false,
+          "help": "Absolute host dir holding the mock server.conf (bind-mounted read-only by the wg-mock service); empty disables the mount"
+        },
+        {
+          "name": "EXTRA_COMPOSE_FILES",
+          "hidden": true,
+          "label": "Extra compose overlays",
+          "kind": "text",
+          "required": false,
+          "help": "Comma-separated workspace-relative compose files appended before nginx-conf (e.g. docker-compose.vpn-mock.yml); each must exist in the run workspace clone"
+        }
+      ],
+      "stages": [
+        {
+          "name": "provision",
+          "action": "provision_stack",
+          "docker": true,
+          "timeout_ms": 1800000,
+          "env": [
+            "EVENT_HUB_INPUT_MEDIA_DIR",
+            "EVENT_HUB_INPUT_STACK",
+            "EVENT_HUB_INPUT_LAN_DOMAIN",
+            "EVENT_HUB_INPUT_PLEX_CLAIM"
+          ]
+        },
+        {
+          "name": "sync-stack",
+          "action": "sync_stack",
+          "docker": true,
+          "timeout_ms": 900000,
+          "env": [
+            "EVENT_HUB_ARTIFACT",
+            "EVENT_HUB_INPUT_STACK"
+          ]
+        },
+        {
+          "name": "verify",
+          "action": "verify_stack",
+          "docker": true,
+          "timeout_ms": 300000,
+          "env": [
+            "EVENT_HUB_ARTIFACT",
+            "EVENT_HUB_INPUT_STACK",
+            "EVENT_HUB_INPUT_LAN_DOMAIN"
+          ]
+        }
+      ]
+    }
+  ]
+}
