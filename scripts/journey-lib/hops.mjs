@@ -133,7 +133,7 @@ async function abrirSerie({ page, baseUrl, seriesId, budget }) {
   }
   if (status >= 400) throw new HopError(`GET ${path} respondeu ${status} — a stack não serve esta série`);
 
-  const buttons = page.locator('button[aria-label^="Assistir"]');
+  const buttons = page.getByRole('button', { name: /assistir/i });
   await waitFor(async () => (await buttons.count()) > 0, {
     timeoutMs: budget(1),
     what: 'nenhum botão "Assistir" foi pintado (a api de playback não confirmou o player)',
@@ -146,8 +146,8 @@ async function abrirSerie({ page, baseUrl, seriesId, budget }) {
 }
 
 async function clicarAssistir({ page, episode, budget, state }) {
-  const buttons = page.locator('button[aria-label^="Assistir"]');
-  const labels = await buttons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') || ''));
+  const buttons = page.getByRole('button', { name: /assistir/i });
+  const labels = await buttons.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label') || node.textContent.trim().replace(/\s+/g, ' ')));
   let index = 0;
   if (episode) {
     // The button names the episode by its short code ("Assistir E01", "Assistir S01E03"), so a pin
@@ -178,7 +178,11 @@ async function clicarAssistir({ page, episode, budget, state }) {
     (response) => /\/api\/v1\/episodes\/\d+\/playback$/.test(pathOf(response.url())),
     { timeout: budget(2) },
   );
-  await buttons.nth(index).click();
+  const target = buttons.nth(index);
+  // Click episode code text inside the row: avoids nested action buttons (e.g. delete) in Firefox.
+  const code = (labels[index].match(/S\d{2}E\d{2}|E\d{2}/i) || [labels[index].split(',')[0].trim()])[0];
+  const hit = target.getByText(code, { exact: false }).first();
+  await hit.click();
 
   let response;
   try {
