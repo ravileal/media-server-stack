@@ -29,7 +29,7 @@
 #   HUB_COMPAT_PROD_MANIFEST_DIR    prod manifest dir (copy/fixture; read only)
 #   HUB_COMPAT_MANIFEST_DEVELOP_DIR develop manifest dir (or clone below)
 #   HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL (default media-server-stack repo)
-#   HUB_COMPAT_MANIFEST_DEVELOP_REF      (default develop)
+#   HUB_COMPAT_MANIFEST_DEVELOP_REF      (default main)
 #   PIPELINE_PUBLISH_TOKEN / GHCR_TOKEN, PIPELINE_PUBLISH_USER
 #   PIPELINE_DOCKER (default docker), PIPELINE_CURL (default curl; registry
 #                             digest resolution only — container probes run via
@@ -210,7 +210,7 @@ DEVELOP_SOURCE="dir"
 if [ -z "$DEVELOP_MANIFEST_DIR" ]; then
   DEVELOP_SOURCE="git-clone"
   DEV_URL="${HUB_COMPAT_MANIFEST_DEVELOP_REPO_URL:-https://github.com/ravileal/media-server-stack.git}"
-  DEV_REF="${HUB_COMPAT_MANIFEST_DEVELOP_REF:-develop}"
+  DEV_REF="${HUB_COMPAT_MANIFEST_DEVELOP_REF:-main}"
   DEVELOP_MANIFEST_DIR="$WORK/develop-manifest"
   git_env=()
   if [ -n "${GITHUB_TOKEN:-}" ]; then
