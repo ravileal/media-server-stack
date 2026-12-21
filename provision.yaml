@@ -79,9 +79,10 @@ profiles:
     nginx_base: nginx/nginx.conf.jellyfin
 
 execution:
-  isolation: per-run
+  # in-place por padrão (update). NEW_INSTANCE=1 cria stack novo com {uuid8}.
+  isolation: in-place
   project_name: media-stack-{uuid8}
-  # destino criado por run dentro do Directory informado: <Directory>/media-stack-<uuid8>
+  # destino criado por run dentro do Directory informado: <Directory>/media-stack-{uuid8}
   stack_dir: "{media_dir}/media-stack-{uuid8}"
   ports:
     http:

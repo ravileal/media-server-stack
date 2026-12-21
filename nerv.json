@@ -27,7 +27,10 @@
           "required": true,
           "default": "anideck",
           "options": [
-            { "value": "anideck", "label": "AniDeck" },
+            {
+              "value": "anideck",
+              "label": "AniDeck"
+            },
             "plex",
             "jellyfin"
           ]
@@ -55,8 +58,14 @@
           "required": false,
           "default": "1",
           "options": [
-            { "value": "0", "label": "Off (DL-10: PLAYER_ENABLED=0)" },
-            { "value": "1", "label": "On" }
+            {
+              "value": "0",
+              "label": "Off (DL-10: PLAYER_ENABLED=0)"
+            },
+            {
+              "value": "1",
+              "label": "On"
+            }
           ]
         },
         {
@@ -67,8 +76,14 @@
           "required": false,
           "default": "none",
           "options": [
-            { "value": "none", "label": "Off (default)" },
-            { "value": "gluetun", "label": "On (gluetun/WARP)" }
+            {
+              "value": "none",
+              "label": "Off (default)"
+            },
+            {
+              "value": "gluetun",
+              "label": "On (gluetun/WARP)"
+            }
           ]
         },
         {
@@ -79,8 +94,14 @@
           "required": false,
           "default": "0",
           "options": [
-            { "value": "0", "label": "Off (real WARP/gluetun)" },
-            { "value": "1", "label": "On (local WireGuard mock, ephemeral keys)" }
+            {
+              "value": "0",
+              "label": "Off (real WARP/gluetun)"
+            },
+            {
+              "value": "1",
+              "label": "On (local WireGuard mock, ephemeral keys)"
+            }
           ]
         },
         {
@@ -106,6 +127,24 @@
           "kind": "text",
           "required": false,
           "help": "Comma-separated workspace-relative compose files appended before nginx-conf (e.g. docker-compose.vpn-mock.yml); each must exist in the run workspace clone"
+        },
+        {
+          "name": "NEW_INSTANCE",
+          "label": "New instance",
+          "kind": "select",
+          "required": false,
+          "default": "0",
+          "options": [
+            {
+              "value": "0",
+              "label": "Update existing (default)"
+            },
+            {
+              "value": "1",
+              "label": "Create new instance"
+            }
+          ],
+          "help": "0 updates in place; 1 creates a new media-stack-{uuid8} instance"
         }
       ],
       "stages": [
