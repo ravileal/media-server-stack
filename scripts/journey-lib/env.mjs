@@ -73,6 +73,7 @@ export const COMPOSE_FILES = [
   'docker-compose.anime.yml',
   'docker-compose.translator.yml',
   'docker-compose.player.yml',
+  'docker-compose.ffmpeg.yml',
   'docker-compose.nginx-conf.yml',
   'docker-compose.journey.yml',
 ];
