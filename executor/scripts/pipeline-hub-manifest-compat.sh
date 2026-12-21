@@ -22,7 +22,7 @@
 #                             image_artifact.
 #   PIPELINE_IMAGE_REPO       registry/owner/pkg of the candidate (optional;
 #                             defaults to the artifact ref repo)
-#   HUB_COMPAT_PROD_REF       pinned prod hub ref; if unset, read HUB_IMAGE from
+#   HUB_COMPAT_PROD_REF       pinned prod hub ref; if unset, use HUB_IMAGE (running hub),
 #                             HUB_COMPAT_PROD_MANIFEST_DIR/.env
 #   HUB_COMPAT_LATEST_REF     latest hub ref; default <repo>:latest (resolved
 #                             to a digest through the registry)
@@ -265,7 +265,7 @@ if [ ! -d "$PROD_MANIFEST_DIR" ]; then
 fi
 
 # ---------- resolve the three hub images (pinned digests) ----------
-PROD_RAW="${HUB_COMPAT_PROD_REF:-}"
+PROD_RAW="${HUB_COMPAT_PROD_REF:-${HUB_IMAGE:-}}"
 if [ -z "$PROD_RAW" ] && [ -f "$PROD_MANIFEST_DIR/.env" ]; then
   PROD_RAW="$(sed -n 's/^HUB_IMAGE=//p' "$PROD_MANIFEST_DIR/.env" | head -1 | tr -d '"'\''')"
 fi
