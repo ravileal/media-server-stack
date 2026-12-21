@@ -922,6 +922,25 @@ apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> a
     return 11
   fi
   [ "$rc" -eq 0 ] || return 1
+  if [ "$preconditioned" = "1" ] && [ "$KIND" = "container" ]; then
+    local expected_id current_id
+    expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired" 2>/dev/null || true)"
+    current_id="$("$DOCKER" inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"
+    if [ -n "$expected_id" ] && [ -n "$current_id" ] && [ "$expected_id" = "$current_id" ]; then
+      log "apply: $INST already runs expected image $expected_id; no swap needed"
+      log "phase ready: instance=$INST"
+      if wait_ready new; then
+        if ! refresh_expected_fingerprint; then
+          log "apply: $INST already at expected image but could not refresh expected fingerprint in $STATE_FILE"
+          return 1
+        fi
+        log "apply: $INST already at expected image and ready"
+        return 0
+      fi
+      log "apply: $INST already at expected image but after-gate red; nothing swapped"
+      return 1
+    fi
+  fi
   log "phase swap: instance=$INST"
   rc=0
   if [ "$KIND" = "host" ]; then

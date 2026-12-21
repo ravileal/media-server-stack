@@ -1158,6 +1158,32 @@ run_hub FAKE_CONTAINER_DATA_DIR="$W/data" \
   -- apply plex
 check_rc 0 "legacy-expected-version-alias"
 
+# ---- preconditioned self-deploy apply: hub already on the expected image id => no recreate ----
+reset_fake
+printf 'sha256:new\n' >"$STATE/container-image"
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/noopapply"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub EVENT_HUB_STAGE=hub-snapshot HUB_DEPLOY_INSTANCE=plex \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- >/dev/null
+check_rc 0 "apply-noop-setup-snapshot"
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex EVENT_HUB_ARTIFACT="$ARTV" \
+  HUB_DEPLOY_PRECONDITIONED=1 \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 0 "apply-noop-already-expected"
+contains "$ERR" "already runs expected image" "apply-noop-already-expected: no-op named"
+not_contains "$STATE/docker.log" "docker run" "apply-noop-already-expected: no sibling recreate scheduled"
+contains "$STATE/curl.log" "/ready" "apply-noop-already-expected: /ready still verified"
+
 # ---- pipeline self-deploy phase sequence: gate -> snapshot -> apply ----
 reset_fake
 printf '2.0.0\n' >"$STATE/ready-version"
