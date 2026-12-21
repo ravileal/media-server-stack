@@ -992,7 +992,7 @@
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "tag"
+              "promote"
             ],
             "env": [
               "DEPLOY_PROJECT",
@@ -1325,7 +1325,7 @@
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "tag"
+              "promote"
             ],
             "env": [
               "DEPLOY_PROJECT",
@@ -1673,7 +1673,7 @@
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "tag"
+              "promote"
             ],
             "env": [
               "HUB_DEPLOY_PHASE",
@@ -1991,7 +1991,7 @@
             "max_attempts": 1,
             "docker": true,
             "depends_on": [
-              "tag"
+              "publish"
             ],
             "env": [
               "PIPELINE_PACKAGE_PAGES_URL",
