@@ -184,15 +184,16 @@ for slug in ("anideck-release", "liveplay-release", "nervature-release"):
     rel_env = (p.get("environments") or {}).get("release") or {}
     check(f"{slug} sets the prerelease promote skip policy in its release env",
           rel_env.get("PIPELINE_PROMOTE_PRERELEASE_POLICY") == "skip")
-    check(f"{slug} declares release inputs but does not list them as plain stage env",
-          all(i.get("name") not in (s.get("env") or [])
+    check(f"{slug} keeps release inputs off non-tag stages and declares them on tag",
+          all((i.get("name") in (s.get("env") or [])) == (s.get("name") == "tag")
               for s in p.get("stages") or []
               for i in p.get("inputs") or []))
 pkgs = pipes.get("nervature-packages-release", {})
 check("nervature-packages-release uses checkout+gates before package scripts",
       [s.get("command") for s in pkgs.get("stages") or []] == [
           "pipeline-source-github", "pipeline-cargo-gates",
-          "pipeline-package-build", "pipeline-package-publish", "pipeline-package-prune"])
+          "pipeline-package-build", "pipeline-package-publish",
+          "pipeline-git-tag", "pipeline-package-prune"])
 PKG_SIGN_ENVS = (
     "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_GPG_PASSPHRASE",
     "PIPELINE_PACKAGE_APK_KEY_B64", "PIPELINE_PACKAGE_APK_PASSPHRASE",
@@ -231,6 +232,14 @@ hub_rel = pipes.get("nervature-release", {})
 hub_cmds = [s.get("command") for s in hub_rel.get("stages") or []]
 check("nervature-release self-deploys via hub-deploy.sh (3 phases, no pipeline-restart-hub)",
       hub_cmds.count("hub-deploy") == 3 and "pipeline-restart-hub" not in events_text)
+check("nervature-release hub-deploy stages mount managed stack data_dir",
+      all(s.get("data_dir") == "/opt/stacks/anime2"
+          for s in hub_rel.get("stages") or [] if s.get("command") == "hub-deploy"))
+_hub_env = (hub_rel.get("environments") or {}).get("release") or {}
+check("nervature-release hub deploy env maps data/state inside executor /data",
+      _hub_env.get("HUB_DEPLOY_STATE_DIR") == "/data/.hub-deploy"
+      and _hub_env.get("HUB_DEPLOY_ANIME2_DATA_DIR") == "/data/hub-data"
+      and _hub_env.get("HUB_DEPLOY_PRECONDITIONED") == "1")
 check("release pipelines use single release-input helper (EVENT_HUB_INPUT_*)",
       all((pathlib.Path("executor/scripts") / name).read_text().find("lib/release-inputs.sh") >= 0
           for name in ("pipeline-source-github.sh", "pipeline-build.sh",

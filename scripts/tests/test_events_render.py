@@ -121,7 +121,7 @@ class EventsRenderTest(unittest.TestCase):
                              ["compat"] if slug == "nervature-release" else ["smoke"])
             self.assertEqual(stage_by_name["tag"]["command"], "pipeline-git-tag")
             self.assertFalse(stage_by_name["tag"].get("docker"))
-            self.assertEqual(stage_by_name["tag"]["depends_on"], ["promote"])
+            self.assertEqual(stage_by_name["tag"]["depends_on"], ["prune"])
             input_names = [i["name"] for i in p["inputs"]]
             for env in ("PIPELINE_RELEASE_VERSION", "PIPELINE_RELEASE_CHANNEL",
                         "PIPELINE_RELEASE_COMMIT"):
@@ -135,8 +135,8 @@ class EventsRenderTest(unittest.TestCase):
             rel_stages = {s["name"]: s for s in rel["stages"]}
             self.assertEqual(rel_stages["deploy"]["command"], "deploy")
             self.assertEqual(rel_stages["tag"]["command"], "pipeline-git-tag")
-            self.assertEqual(rel_stages["tag"]["depends_on"], ["promote"])
-            self.assertEqual(rel_stages["deploy"]["depends_on"], ["tag"])
+            self.assertEqual(rel_stages["tag"]["depends_on"], ["prune"])
+            self.assertEqual(rel_stages["deploy"]["depends_on"], ["promote"])
             self.assertEqual(rel_stages["prune"]["depends_on"], ["deploy"])
             self.assertEqual(set(rel_stages["deploy"]["env"]),
                              set(next(s for s in next(p for p in data["pipelines"]
@@ -158,8 +158,8 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(pkg_by_name["gates"]["depends_on"], ["checkout"])
         self.assertEqual(pkg_by_name["build"]["depends_on"], ["gates"])
         self.assertEqual(pkg_by_name["publish"]["depends_on"], ["build"])
-        self.assertEqual(pkg_by_name["tag"]["depends_on"], ["publish"])
-        self.assertEqual(pkg_by_name["prune"]["depends_on"], ["tag"])
+        self.assertEqual(pkg_by_name["tag"]["depends_on"], ["prune"])
+        self.assertEqual(pkg_by_name["prune"]["depends_on"], ["publish"])
         for name in RELEASE_INPUTS:
             self.assertIn(name, pkg_by_name["tag"]["env"])
         self.assertFalse(pkg_by_name["tag"].get("docker"))
@@ -175,8 +175,8 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(hub_by_name["compat"]["depends_on"], ["smoke"])
         self.assertEqual(hub_by_name["promote"]["depends_on"], ["compat"])
         self.assertEqual(hub_by_name["tag"]["command"], "pipeline-git-tag")
-        self.assertEqual(hub_by_name["tag"]["depends_on"], ["promote"])
-        self.assertEqual(hub_by_name["hub-gate"]["depends_on"], ["tag"])
+        self.assertEqual(hub_by_name["tag"]["depends_on"], ["prune"])
+        self.assertEqual(hub_by_name["hub-gate"]["depends_on"], ["promote"])
         hub_commands = [s["command"] for s in hub_release["stages"]]
         self.assertEqual(hub_commands.count("hub-deploy"), 3)
         self.assertNotIn("pipeline-restart-hub", dumped)
@@ -184,6 +184,11 @@ class EventsRenderTest(unittest.TestCase):
             if st["command"] == "hub-deploy":
                 self.assertIn("HUB_DEPLOY_EXPECT_VERSION", st["env"])
                 self.assertNotIn("HUB_DEPLOY_EXPECTED_VERSION", st["env"])
+                self.assertEqual(st.get("data_dir"), "/opt/stacks/anime2")
+        hub_env = hub_release["environments"]["release"]
+        self.assertEqual(hub_env.get("HUB_DEPLOY_STATE_DIR"), "/data/.hub-deploy")
+        self.assertEqual(hub_env.get("HUB_DEPLOY_ANIME2_DATA_DIR"), "/data/hub-data")
+        self.assertEqual(hub_env.get("HUB_DEPLOY_PRECONDITIONED"), "1")
         # Nenhuma pipeline comum dispara publish/smoke/promote/prune.
         for slug in ("anideck", "media-stack", "event-hub"):
             p = next(p for p in data["pipelines"] if p["slug"] == slug)

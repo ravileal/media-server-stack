@@ -1404,7 +1404,10 @@
             "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
             "HUB_DEPLOY_SKIP_PRERELEASE": "1",
             "PIPELINE_REQUIRE_COMPAT": "1",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "HUB_DEPLOY_STATE_DIR": "/data/.hub-deploy",
+            "HUB_DEPLOY_ANIME2_DATA_DIR": "/data/hub-data",
+            "HUB_DEPLOY_PRECONDITIONED": "1"
           }
         },
         "default_environment": "release",
@@ -1693,7 +1696,8 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ]
+            ],
+            "data_dir": "/opt/stacks/anime2"
           },
           {
             "name": "hub-snapshot",
@@ -1721,7 +1725,8 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ]
+            ],
+            "data_dir": "/opt/stacks/anime2"
           },
           {
             "name": "hub-apply",
@@ -1749,7 +1754,8 @@
               "PIPELINE_DOCKER",
               "PIPELINE_CURL",
               "PIPELINE_NAME"
-            ]
+            ],
+            "data_dir": "/opt/stacks/anime2"
           },
           {
             "name": "prune",
