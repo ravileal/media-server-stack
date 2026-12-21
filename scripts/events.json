@@ -1404,6 +1404,7 @@
             "PIPELINE_PROMOTE_PRERELEASE_POLICY": "skip",
             "HUB_DEPLOY_SKIP_PRERELEASE": "1",
             "PIPELINE_REQUIRE_COMPAT": "1",
+            "HUB_COMPAT_PROD_REF": "ghcr.io/ravileal/nervature:v1.16.0",
             "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
           }
         },
