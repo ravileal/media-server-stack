@@ -39,5 +39,10 @@ services:
     volumes:
       - ${MEDIA_DIR}:/animes
     networks:
-      - media_net
+      media_net:
+        # Alias de service: o player chama o translator por `translator` (TRANSLATOR_URL default
+        # e PLAYER_TRANSLATOR_URL do .env). Sem o alias o DNS so' conhece `<prefixo>translator` e
+        # a traducao de legenda ao vivo morre em ENOTFOUND.
+        aliases:
+          - translator
     restart: unless-stopped

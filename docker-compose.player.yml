@@ -76,7 +76,13 @@ services:
       retries: 3
       start_period: 20s
     networks:
-      - media_net
+      media_net:
+        # Alias de service na media_net: consumidores chamam o player por `player`
+        # (PLAYER_INTERNAL_URL default do anideck/gateway). Com NAME_PREFIX o container e'
+        # `<prefixo>player` e o DNS so' responde pelo nome do container — sem o alias o probe de
+        # playback morre em `getaddrinfo ENOTFOUND player` e todo veredito fica player_unavailable.
+        aliases:
+          - player
     restart: unless-stopped
 
 volumes:
