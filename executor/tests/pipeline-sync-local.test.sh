@@ -84,12 +84,19 @@ if args and args[0] == "run":
 sys.exit(0)
 PYEOF
 
+cat >"$T/fake-bin/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_STATE:?}/curl-argv.log"
+cat "${FAKE_STATE:?}/topics-response.json"
+EOF
+printf '[]\n' >"$T/topics-response.json"
+
 cat >"$T/restart-stub.sh" <<EOF
 #!/bin/bash
 echo "restart-invocado" >> "$T/restart.log"
 exit 0
 EOF
-chmod +x "$T/fake-bin/git" "$T/fake-bin/docker" "$T/restart-stub.sh"
+chmod +x "$T/fake-bin/git" "$T/fake-bin/docker" "$T/fake-bin/curl" "$T/restart-stub.sh"
 export FAKE_STATE="$T"
 
 run_sync() { # run_sync <rotulo> <env-linhas>
@@ -102,6 +109,7 @@ run_sync() { # run_sync <rotulo> <env-linhas>
       "export PATH=\"$T/fake-bin:\$PATH\"" \
       "export PIPELINE_DOCKER=\"$T/fake-bin/docker\" PIPELINE_GIT=\"$T/fake-bin/git\"" \
       "export PIPELINE_RESTART_SCRIPT=\"$T/restart-stub.sh\"" \
+      "export PIPELINE_CURL=\"$T/fake-bin/curl\"" \
       "export PIPELINE_SYNC_TMP=\"$T\"" \
       "export EVENT_HUB_ARTIFACT='{\"kind\":\"source\",\"ref\":\"https://example.invalid/repo.git\",\"commit\":\"abc\"}'" \
       "export EXECUTOR_WRITABLE_ROOT=\"$T/work\" EXECUTOR_WRITABLE_ROOT_HOST=\"$T/work\""
@@ -139,6 +147,7 @@ rc=$?
 if [ "$rc" -eq 0 ]; then ok "anime2: sync legado rc=0"; else fail "anime2: rc=$rc ($(tail -3 "$T/sync-anime2.out" | tr '\n' ' ' | cut -c1-200))"; fi
 if [ -f "$T/anime2-stack/.env" ]; then ok "anime2: promocao para o STACK_DIR do environment"; else fail "anime2: promocao nao chegou ao destino"; fi
 if [ -e "$T/restart.log" ]; then ok "anime2: restart padrao invocado (comportamento preservado)"; else fail "anime2: restart padrao nao invocado"; fi
+if grep -Fq "http://anime2-hub:8095/topics" "$T/curl-argv.log" 2>/dev/null; then ok "anime2: pos-boot consultou /topics derivado"; else fail "anime2: pos-boot /topics nao consultado"; fi
 
 # --- D: zero-config (run 13): sem input STACK_DIR e sem environment, resolve pelo writable-host injetado ---
 printf 'NAME_PREFIX=media-stack-4242-\nCOMPOSE_PROJECT_NAME=media-stack-4242\n' >> "$T/work/.env"

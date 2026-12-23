@@ -20,6 +20,9 @@
 #                        refused outside EVENT_HUB_ENVIRONMENT=anime2.
 #   PIPELINE_STACK_RENDER_ARGS (default the anime2 render flags, space-split)
 #   PIPELINE_RESTART_SCRIPT    (default /scripts/pipeline-restart-hub.sh)
+#   PIPELINE_CURL             (default curl) used for the post-boot /topics check
+#   HUB_HEALTH_URL            (default http://anime2-hub:8095/health) its
+#                             /health suffix is removed to derive <base>/topics
 #   EXPECT_IMAGE         (optional) immutable hub image ref expected after the
 #                        restart (digest or exact version tag). When unset it is
 #                        derived from HUB_IMAGE in <STACK_DIR>/.env and validated
@@ -55,6 +58,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)
 ARTIFACT="${EVENT_HUB_ARTIFACT:-}"
 DOCKER="${PIPELINE_DOCKER:-docker}"
 GIT="${PIPELINE_GIT:-git}"
+CURL="${PIPELINE_CURL:-curl}"
 RESTART_SCRIPT="${PIPELINE_RESTART_SCRIPT:-/scripts/pipeline-restart-hub.sh}"
 EXECUTOR_IMAGE="${PIPELINE_EXECUTOR_IMAGE:-hub-executor:local}"
 if [ ! -f "$SCRIPT_DIR/lib/ref-guard.sh" ]; then
@@ -100,6 +104,115 @@ fi
 export STACK_DIR
 log "sync destino: $STACK_DIR (modo $SYNC_MODE)"
 TMP_ROOT="${PIPELINE_SYNC_TMP:-${TMPDIR:-/tmp}}"
+
+anime_mode() {
+  if [ -f "$STACK_DIR/.env" ] && grep -qx 'ANIME=1' "$STACK_DIR/.env"; then
+    return 0
+  fi
+  if [ -n "${PIPELINE_STACK_RENDER_ARGS:-}" ] && \
+    printf '%s\n' "$PIPELINE_STACK_RENDER_ARGS" | grep -Eq '(^|[[:space:]])--anime([[:space:]]|$)'; then
+    return 0
+  fi
+  return 1
+}
+
+guard_anime_events() {
+  anime_mode || return 0
+  local events="$STACK_DIR/events.json" failures
+  if [ ! -f "$events" ] || ! jq -e '(.topics | type) == "object"' "$events" >/dev/null 2>&1; then
+    log "anime events guard: $events ausente, JSON invalido ou sem objeto topics"
+    return 1
+  fi
+  failures=$(jq -r '
+    def check($topic; $name):
+      (.topics[$topic] // null) as $t
+      | if $t == null then "topico \($topic) ausente (subscriber exigido: \($name))"
+        elif (($t.subscribers // []) | type) != "array" then "topico \($topic) sem array subscribers (subscriber exigido: \($name))"
+        elif ([ $t.subscribers[] | select(.name == $name) ] | length) == 0 then "topico \($topic) sem subscriber \($name)"
+        elif ([ $t.subscribers[]
+                | select(.name == $name)
+                | select(
+                    .kind == "webhook"
+                    and ((.url // "") | type) == "string"
+                    and ((.url // "") | tostring | test("^https?://anideck([:/?#]|$)"))
+                  ) ] | length) == 0 then "topico \($topic) subscriber \($name) invalido (kind webhook e url do host anideck obrigatorios)"
+        else empty end;
+    check("airing.scan"; "anideck-airing"),
+    check("download.completed"; "anideck-api"),
+    check("torrent.watchdog.tick"; "anideck-watchdog")
+  ' "$events" 2>/dev/null) || {
+    log "anime events guard: falha ao avaliar $events"
+    return 1
+  }
+  if [ -n "$failures" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      log "anime events guard: $line"
+    done <<< "$failures"
+    return 1
+  fi
+  return 0
+}
+
+verify_hub_topics() {
+  local events="$STACK_DIR/events.json"
+  local health_url="${HUB_HEALTH_URL:-http://anime2-hub:8095/health}"
+  local base="${health_url%/health}"
+  base="${base%/}"
+  local topics_url="$base/topics"
+  local tmp err failures msg
+  tmp=$(mktemp "${TMP_ROOT%/}/pipeline-sync-topics.XXXXXX") || return 1
+  err=$(mktemp "${TMP_ROOT%/}/pipeline-sync-topics-err.XXXXXX") || { rm -f "$tmp"; return 1; }
+  cleanup_dirs+=("$tmp" "$err")
+  if [ ! -f "$events" ] || ! jq -e '(.topics | type) == "object"' "$events" >/dev/null 2>&1; then
+    log "pos-boot: $events ausente ou JSON invalido sem topics"
+    rm -f "$tmp" "$err"
+    return 1
+  fi
+  if ! "$CURL" -fsS --max-time 15 "$topics_url" >"$tmp" 2>"$err"; then
+    msg=$(head -c 200 "$err" | tr '\n' ' ')
+    log "pos-boot: falha ao consultar $topics_url${msg:+ ($msg)}"
+    rm -f "$tmp" "$err"
+    return 1
+  fi
+  if ! jq -e 'type == "array"' "$tmp" >/dev/null 2>&1; then
+    log "pos-boot: JSON invalido ou inesperado em $topics_url (esperado array de topicos)"
+    rm -f "$tmp" "$err"
+    return 1
+  fi
+  failures=$(jq -n -r --slurpfile decl "$events" --slurpfile live "$tmp" '
+    ($decl[0].topics // {}) as $topics
+    | ($live[0]) as $live_topics
+    | [
+        $topics | to_entries[] | .key as $topic
+        | ((.value.subscribers // [])[]) as $sub
+        | select(
+            ([ $live_topics[]
+               | select(.name == $topic)
+               | ((.subscribers // [])[])
+               | select(.name == $sub.name)
+               | select(.active == 1 or .active == true)
+             ] | length) == 0
+          )
+        | "topico \($topic) subscriber \($sub.name // "<sem-nome>") ausente ou inativo"
+      ]
+    | .[]
+  ' 2>/dev/null) || {
+    log "pos-boot: falha ao comparar $events com $topics_url"
+    rm -f "$tmp" "$err"
+    return 1
+  }
+  if [ -n "$failures" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      log "pos-boot: $line"
+    done <<< "$failures"
+    rm -f "$tmp" "$err"
+    return 1
+  fi
+  rm -f "$tmp" "$err"
+  return 0
+}
 
 if [ -z "$ARTIFACT" ]; then
   log "missing EVENT_HUB_ARTIFACT (nothing to sync)"
@@ -221,11 +334,15 @@ elif [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
   exit 1
 else
-  render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anime-tracker --anime --without sonarr --deploy --pipelines anime-tracker,media-stack,event-hub}"
+  render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
   # shellcheck disable=SC2086
   python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
     "$STACK_DIR/events.json" $render_args 2>&1 | tail -1 >&2
   log "rendered events.json"
+fi
+
+if ! guard_anime_events; then
+  exit 1
 fi
 
 if ! "$DOCKER" build -t "$EXECUTOR_IMAGE" "$src_root/repo/executor" >/dev/null 2>&1; then
@@ -307,4 +424,12 @@ fi
 if [ -n "${HUB_EXPECT_VERSION:-}" ]; then
   export HUB_EXPECT_VERSION
 fi
-exec bash "$RESTART_SCRIPT"
+rc=0
+bash "$RESTART_SCRIPT" || rc=$?
+if [ "$rc" -ne 0 ]; then
+  exit "$rc"
+fi
+if ! verify_hub_topics; then
+  exit 1
+fi
+exit 0

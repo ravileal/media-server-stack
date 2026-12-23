@@ -1,6 +1,7 @@
 #!/bin/bash
-# Contract of pipeline-sync-stack.sh with fake git/docker and a stub restart:
-# clone -> sync files -> render -> rebuild executor image -> restart script.
+# Contract of pipeline-sync-stack.sh with fake git/docker, a stub restart and
+# a stub PIPELINE_CURL: clone -> sync files -> render -> anime events guard ->
+# rebuild executor image -> restart script -> post-boot /topics verification.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPT="$HERE/../scripts/pipeline-sync-stack.sh"
@@ -18,6 +19,40 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-sync-stack-test.XXXXXX")
 trap 'rm -rf "$STATE"' EXIT
 mkdir -p "$STATE/bin"
 export FAKE_STATE="$STATE"
+
+# Minimal realistic fixtures: the complete anime events.json declares the three
+# guarded pairs plus an extra subscriber on another topic (post-boot checks all).
+cat >"$STATE/events-complete.json" <<'EOF'
+{
+  "topics": {
+    "airing.scan": {
+      "subscribers": [
+        {"name": "anideck-airing", "kind": "webhook", "url": "http://anideck:8481/api/v1/events/airing.scan"},
+        {"name": "translator", "kind": "webhook", "url": "http://translator:8080/events"}
+      ]
+    },
+    "download.completed": {
+      "subscribers": [
+        {"name": "anideck-api", "kind": "webhook", "url": "http://anideck:8481/api/v1/events/download.completed"}
+      ]
+    },
+    "torrent.watchdog.tick": {
+      "subscribers": [
+        {"name": "anideck-watchdog", "kind": "webhook", "url": "http://anideck:8481/api/v1/events/torrent.watchdog.tick"}
+      ]
+    }
+  }
+}
+EOF
+cat >"$STATE/events-incomplete.json" <<'EOF'
+{"topics":{"media.imported":{"subscribers":[{"name":"translator","kind":"webhook","url":"http://translator:8080/events"}]}}}
+EOF
+cp "$STATE/events-complete.json" "$STATE/render-events.json"
+
+all_active_response() {
+  jq '[.topics | to_entries[] | {name: .key, subscribers: [(.value.subscribers // [])[] | {name: .name, kind: .kind, active: 1}]}]' "$1" >"$STATE/topics-response.json"
+}
+all_active_response "$STATE/events-complete.json"
 
 cat >"$STATE/bin/git" <<'EOF'
 #!/bin/bash
@@ -42,10 +77,14 @@ if [ "${1:-}" = "clone" ]; then
   printf 'compose-hub\n' >"$dest/docker-compose.hub.yml"
   printf '{"topics":{}}\n' >"$dest/scripts/events.json"
   cat >"$dest/scripts/events-render.py" <<'PY'
-import sys
-print("args:" + " ".join(sys.argv[1:]))
-with open(sys.argv[2], "w") as f:
-    f.write('{"rendered":true}\n')
+import os, sys
+state = os.environ["FAKE_STATE"]
+with open(os.path.join(state, "render-argv.log"), "a") as fh:
+    fh.write(" ".join(sys.argv[1:]) + "\n")
+with open(os.path.join(state, "render-events.json")) as src:
+    body = src.read()
+with open(sys.argv[2], "w") as out:
+    out.write(body)
 PY
   exit 0
 fi
@@ -77,12 +116,22 @@ fi
 echo "restart-called STACK_DIR=${STACK_DIR:-} EXPECT_IMAGE=${EXPECT_IMAGE:-} HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}" >>"$FAKE_STATE/calls.log"
 exit 0
 EOF
-chmod +x "$STATE/bin/git" "$STATE/bin/docker" "$STATE/restart-stub.sh"
+cat >"$STATE/curl-stub.sh" <<'EOF'
+#!/bin/bash
+state="${FAKE_STATE:?}"
+printf '%s\n' "$*" >>"$state/curl-argv.log"
+if [ -e "$state/curl-fail" ]; then
+  echo "curl: (7) Failed to connect" >&2
+  exit 7
+fi
+cat "$state/topics-response.json"
+EOF
+chmod +x "$STATE/bin/git" "$STATE/bin/docker" "$STATE/restart-stub.sh" "$STATE/curl-stub.sh"
 
 STACK="$STATE/stack"
 OUT="$STATE/out"; ERR="$STATE/err"; RC=0
 run_sync() {
-  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"; : >"$STATE/calls.log"
+  : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"; : >"$STATE/calls.log"; : >"$STATE/curl-argv.log"; : >"$STATE/render-argv.log"
   rm -f "$STATE/fail-clone"
   rm -rf "$STACK"
   mkdir -p "$STACK/executor/scripts"
@@ -95,7 +144,9 @@ run_sync() {
   (
     unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
       STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
-      EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION
+      EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION \
+      PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL
+    export PIPELINE_CURL="$STATE/curl-stub.sh"
     for a in "$@"; do
       case "$a" in
         fail-clone) touch "$STATE/fail-clone" ;;
@@ -112,6 +163,11 @@ run_sync() {
   RC=$?
   set -e
 }
+reset_fixture() {
+  cp "$STATE/events-complete.json" "$STATE/render-events.json"
+  all_active_response "$STATE/events-complete.json"
+  rm -f "$STATE/stack-env-override" "$STATE/curl-fail"
+}
 
 run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
 if [ "$RC" = 0 ]; then ok "ok: exit 0"; else fail "ok: exit $RC ($(cat "$ERR"))"; fi
@@ -120,10 +176,10 @@ if grep -Fxq "synced-script" "$STACK/executor/scripts/newcmd.sh" 2>/dev/null; th
 else
   fail "ok: scripts not synced"
 fi
-if grep -Fxq '{"rendered":true}' "$STACK/events.json" 2>/dev/null; then
+if jq -e '.topics["airing.scan"].subscribers[] | select(.name == "anideck-airing")' "$STACK/events.json" >/dev/null 2>&1; then
   ok "ok: events.json rendered into the stack"
 else
-  fail "ok: rendered events missing"
+  fail "ok: rendered events missing or invalid"
 fi
 if grep -Fxq "package-script" "$STACK/executor/scripts/pipeline-package-build.sh" 2>/dev/null; then
   ok "ok: package script synced"
@@ -161,6 +217,21 @@ if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:1.1.0 HUB_EXPECT_VERSION=1.
   ok "ok: EXPECT_IMAGE derived from stack .env HUB_IMAGE and version derived from exact tag"
 else
   fail "ok: restart env missing derived EXPECT_IMAGE/HUB_EXPECT_VERSION: $(cat "$STATE/calls.log")"
+fi
+if grep -Fq -- "--stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release" "$STATE/render-argv.log"; then
+  ok "ok: default render args use current anideck name and pipelines"
+else
+  fail "ok: default render args stale: $(cat "$STATE/render-argv.log")"
+fi
+if grep -Fq "anime-tracker" "$STATE/render-argv.log"; then
+  fail "ok: default render args still cite anime-tracker"
+else
+  ok "ok: default render args cite no anime-tracker"
+fi
+if grep -Fq "http://anime2-hub:8095/topics" "$STATE/curl-argv.log"; then
+  ok "ok: post-boot /topics derived from HUB_HEALTH_URL"
+else
+  fail "ok: post-boot /topics not called on derived URL: $(cat "$STATE/curl-argv.log")"
 fi
 
 run_sync
@@ -221,6 +292,172 @@ if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:v2.0.0 HUB_EXPECT_VERSION=2
   ok "explicit EXPECT_IMAGE wins over stack .env and derives version"
 else
   fail "explicit EXPECT_IMAGE env not passed: $(cat "$STATE/calls.log")"
+fi
+
+# ---------- anime events guard (pre-build, rejected before docker/restart) ----------
+reset_fixture
+cp "$STATE/events-incomplete.json" "$STATE/render-events.json"
+all_active_response "$STATE/events-incomplete.json"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" -ne 0 ]; then ok "anime-missing: exit nonzero ($RC)"; else fail "anime-missing: exit 0"; fi
+if grep -Fq "torrent.watchdog.tick" "$ERR" && grep -Fq "anideck-watchdog" "$ERR"; then
+  ok "anime-missing: stderr names topic and subscriber"
+else
+  fail "anime-missing: stderr missing names ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq "build" "$STATE/calls.log" || [ -s "$STATE/docker-argv.log" ]; then
+  fail "anime-missing: docker build was invoked"
+else
+  ok "anime-missing: docker build never ran"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then
+  fail "anime-missing: restart was called"
+else
+  ok "anime-missing: restart never called"
+fi
+
+reset_fixture
+jq '.topics["download.completed"].subscribers[0].url = "http://other:8481/api/v1/events/download.completed"' \
+  "$STATE/events-complete.json" >"$STATE/render-events.json"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" -ne 0 ]; then ok "anime-bad-webhook: exit nonzero ($RC)"; else fail "anime-bad-webhook: exit 0"; fi
+if grep -Fq "download.completed" "$ERR" && grep -Fq "anideck-api" "$ERR"; then
+  ok "anime-bad-webhook: stderr names subscriber"
+else
+  fail "anime-bad-webhook: stderr missing subscriber name ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log" || [ -s "$STATE/docker-argv.log" ]; then
+  fail "anime-bad-webhook: build/restart ran"
+else
+  ok "anime-bad-webhook: build and restart untouched"
+fi
+
+reset_fixture
+printf '{"rendered":true}\n' >"$STATE/render-events.json"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" -ne 0 ]; then ok "anime-invalid-events: exit nonzero ($RC)"; else fail "anime-invalid-events: exit 0"; fi
+if grep -Fq "topics" "$ERR"; then
+  ok "anime-invalid-events: stderr names topics contract"
+else
+  fail "anime-invalid-events: stderr does not name topics ($(tr '\n' '|' <"$ERR"))"
+fi
+if [ -s "$STATE/docker-argv.log" ]; then fail "anime-invalid-events: docker ran"; else ok "anime-invalid-events: docker untouched"; fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "anime-complete-active: exit 0"; else fail "anime-complete-active: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "build" "$STATE/calls.log" && grep -Fq "restart-called" "$STATE/calls.log"; then
+  ok "anime-complete-active: build and restart ran"
+else
+  fail "anime-complete-active: build/restart missing"
+fi
+if grep -Fq "http://anime2-hub:8095/topics" "$STATE/curl-argv.log"; then
+  ok "anime-complete-active: post-boot queried /topics"
+else
+  fail "anime-complete-active: /topics not queried"
+fi
+
+# ---------- ANIME=0 / missing .env: guard does not block ----------
+reset_fixture
+cp "$STATE/events-incomplete.json" "$STATE/render-events.json"
+all_active_response "$STATE/events-incomplete.json"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=0\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "anime-disabled: exit 0"; else fail "anime-disabled: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "build" "$STATE/calls.log" && grep -Fq "restart-called" "$STATE/calls.log"; then
+  ok "anime-disabled: build and restart ran"
+else
+  fail "anime-disabled: build/restart missing"
+fi
+
+reset_fixture
+cp "$STATE/events-incomplete.json" "$STATE/render-events.json"
+all_active_response "$STATE/events-incomplete.json"
+rm -f "$STATE/stack-env-override"
+SKIP_DEFAULT_STACK_ENV=1 run_sync EVENT_HUB_ARTIFACT="$ART_SRC" EXPECT_IMAGE="ghcr.io/ravileal/nervature:v2.0.0"
+if [ "$RC" = 0 ]; then ok "no-env-file: guard does not block exit 0"; else fail "no-env-file: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if ! grep -Fq "restart-called" "$STATE/calls.log"; then fail "no-env-file: restart missing"; else ok "no-env-file: restart ran"; fi
+
+# ---------- PIPELINE_STACK_RENDER_ARGS override with --anime triggers guard ----------
+reset_fixture
+cp "$STATE/events-incomplete.json" "$STATE/render-events.json"
+all_active_response "$STATE/events-incomplete.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" PIPELINE_STACK_RENDER_ARGS="--stack headless --with anideck --anime --without sonarr"
+if [ "$RC" -ne 0 ]; then ok "override-anime: guard blocks exit nonzero ($RC)"; else fail "override-anime: exit 0"; fi
+if grep -Fq "anideck-watchdog" "$ERR"; then
+  ok "override-anime: stderr names missing subscriber"
+else
+  fail "override-anime: stderr missing name ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq -- "--stack headless --with anideck --anime --without sonarr" "$STATE/render-argv.log"; then
+  ok "override-anime: render override preserved verbatim"
+else
+  fail "override-anime: override not passed: $(cat "$STATE/render-argv.log")"
+fi
+if [ -s "$STATE/docker-argv.log" ] || grep -Fq "restart-called" "$STATE/calls.log"; then
+  fail "override-anime: build/restart ran"
+else
+  ok "override-anime: build and restart untouched"
+fi
+
+# ---------- post-boot /topics verification states ----------
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+jq '[.topics | to_entries[] | {name: .key, subscribers: [(.value.subscribers // [])[] | {name: .name, kind: .kind, active: (if .name == "anideck-watchdog" then 0 else 1 end)}]}]' \
+  "$STATE/events-complete.json" >"$STATE/topics-response.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 1 ]; then ok "post-boot-inactive: exit 1"; else fail "post-boot-inactive: exit $RC"; fi
+if grep -Fq "anideck-watchdog" "$ERR" && grep -Fq "torrent.watchdog.tick" "$ERR"; then
+  ok "post-boot-inactive: stderr names inactive subscriber"
+else
+  fail "post-boot-inactive: stderr missing inactive name ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then ok "post-boot-inactive: restart ran before check"; else fail "post-boot-inactive: restart missing"; fi
+if grep -Fq "build" "$STATE/calls.log"; then ok "post-boot-inactive: build ran"; else fail "post-boot-inactive: build missing"; fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+jq '[.topics | to_entries[] | {name: .key, subscribers: [(.value.subscribers // [])[] | select(.name != "anideck-api") | {name: .name, kind: .kind, active: 1}]}]' \
+  "$STATE/events-complete.json" >"$STATE/topics-response.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 1 ]; then ok "post-boot-missing: exit 1"; else fail "post-boot-missing: exit $RC"; fi
+if grep -Fq "download.completed" "$ERR" && grep -Fq "anideck-api" "$ERR"; then
+  ok "post-boot-missing: stderr names missing subscriber"
+else
+  fail "post-boot-missing: stderr missing name ($(tr '\n' '|' <"$ERR"))"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+touch "$STATE/curl-fail"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+rm -f "$STATE/curl-fail"
+if [ "$RC" = 1 ]; then ok "post-boot-network: exit 1"; else fail "post-boot-network: exit $RC"; fi
+if grep -Fq "http://anime2-hub:8095/topics" "$ERR"; then
+  ok "post-boot-network: stderr names /topics URL"
+else
+  fail "post-boot-network: stderr missing URL ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then ok "post-boot-network: restart ran before check"; else fail "post-boot-network: restart missing"; fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\n' >"$STATE/stack-env-override"
+printf '{not-json\n' >"$STATE/topics-response.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 1 ]; then ok "post-boot-bad-json: exit 1"; else fail "post-boot-bad-json: exit $RC"; fi
+if grep -Fq "JSON" "$ERR"; then
+  ok "post-boot-bad-json: stderr names JSON failure"
+else
+  fail "post-boot-bad-json: stderr missing JSON failure ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fq "{not-json" "$ERR" || grep -Fq "{not-json" "$OUT"; then
+  fail "post-boot-bad-json: raw response leaked"
+else
+  ok "post-boot-bad-json: raw response not printed"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
