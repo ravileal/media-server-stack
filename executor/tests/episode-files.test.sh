@@ -14,10 +14,15 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 FAILS=0
 
-check() {  # check <descrição> <files-json> <episodes-json> <season> <expected-json>
-  local desc="$1" files="$2" episodes="$3" season="$4" expected="$5"
+check() {  # check <descrição> <files-json> <episodes-json> <season> <expected-json> [season_agnostic]
+  local desc="$1" files="$2" episodes="$3" season="$4" expected="$5" season_agnostic="${6:-}"
+  if [ "$#" -eq 6 ]; then
+    # 5th is season_agnostic, 6th is expected
+    season_agnostic="$5"
+    expected="$6"
+  fi
   local actual
-  actual=$(episode_file_indices "$files" "$episodes" "$season")
+  actual=$(episode_file_indices "$files" "$episodes" "$season" "$season_agnostic")
   if [ "$actual" = "$expected" ]; then
     printf 'ok - %s\n' "$desc"
   else
@@ -160,4 +165,40 @@ check "M3 sem season: os dois SxxE01 casam (semantica atual) -> [0,1]" \
 if [ "$FAILS" -ne 0 ]; then
   exit 1
 fi
-printf 'all %d cases ok\n' 20
+# Approach 2: unlabeled whole-series batch. A release may declare no season while its
+# real files carry one Sxx label (e.g. DBZ season-2 row, S01E.. files). The executor may
+# relax Sxx season matching ONLY when season_agnostic is true AND the file list carries at
+# most one distinct Sxx label. Mixed S01/S02 lists stay strict.
+
+DBZ_S01=$(jq -nc '[
+  "[King Cold] Dragon Ball Z 1-291 [BD 1080p]/[King Cold] Dragon Ball Z S01E01.mkv",
+  "[King Cold] Dragon Ball Z 1-291 [BD 1080p]/[King Cold] Dragon Ball Z S01E02.mkv",
+  "[King Cold] Dragon Ball Z 1-291 [BD 1080p]/[King Cold] Dragon Ball Z S01E07.mkv",
+  "[King Cold] Dragon Ball Z 1-291 [BD 1080p]/[King Cold] Dragon Ball Z S01E09.mkv"
+]')
+
+check "DBZ unlabeled batch: season 2 row matches S01 file when season_agnostic true" \
+  "$DBZ_S01" '[1]' '2' 'true' '[0]'
+
+check "DBZ unlabeled batch: season 2 row still strict when season_agnostic absent" \
+  "$DBZ_S01" '[1]' '2' '' '[]'
+
+check "DBZ unlabeled batch: season 2 row still strict when season_agnostic false" \
+  "$DBZ_S01" '[1]' '2' 'false' '[]'
+
+check "unlabeled batch picks only requested present episodes (no absent episode invented)" \
+  "$DBZ_S01" '[1,2,7,9,8]' '2' 'true' '[0,1,2,3]'
+
+MIXED=$(jq -nc '[
+  "Show/Season 01/Show - S01E01.mkv",
+  "Show/Season 01/Show - S01E02.mkv",
+  "Show/Season 02/Show - S02E01.mkv"
+]')
+
+check "mixed S01/S02 list stays strict: season 2 episode 1 matches S02E01 only" \
+  "$MIXED" '[1]' '2' 'true' '[2]'
+
+check "mixed S01/S02 list stays strict: season 2 episode 2 must not match S01E02" \
+  "$MIXED" '[2]' '2' 'true' '[]'
+
+printf 'all episode-files tests passed (including Approach 2 cases)\n'

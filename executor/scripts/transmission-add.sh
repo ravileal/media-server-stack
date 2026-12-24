@@ -176,6 +176,7 @@ EVENT_DIR=$(jval '.dir')
 TITLE=$(jval '.title')
 [ -n "$TITLE" ] || TITLE=$(jval '.series_title')
 SEASON=$(jval '.season')
+SEASON_AGNOSTIC=$(jval '.season_agnostic')
 EPISODES_JSON=$(printf '%s' "$EVENT_JSON" | jq -c '
   (.episodes // [])
   | if type == "array"
@@ -427,7 +428,7 @@ build_selection() {  # build_selection <torrent-get-json>
   [ "${SELECT_TOTAL:-0}" -gt 0 ] || return 3
 
   names=$(printf '%s' "$torrent_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
-  new=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
+  new=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON" "$SEASON_AGNOSTIC")
   SELECT_COUNT=$(printf '%s' "$new" | jq -r 'length')
   if [ "${SELECT_COUNT:-0}" -eq 0 ]; then
     return 3

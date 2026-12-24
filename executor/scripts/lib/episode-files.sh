@@ -36,18 +36,30 @@ episode_file_indices() {
   local files="${1:-[]}"
   local episodes="${2:-[]}"
   local season="${3:-}"
+  local season_agnostic="${4:-}"
   local result
 
   # jq puro: monta os índices por episódio e as ambiguidades numa passada.
   if ! result=$(printf '%s' "$files" | jq -c \
         --argjson episodes "$episodes" \
-        --arg season "$season" '
-      def matches($name; $ep):
+        --arg season "$season" \
+        --arg season_agnostic "$season_agnostic" '
+      def basename: (split("/") | last);
+      def season_labels:
+        [ .[] | basename | [match("\\bS(\\d+)E\\d+"; "ig") | .captures[0].string | tonumber] | .[] ] | unique;
+      def allow_agnostic($files):
+        (($season_agnostic | ascii_downcase) == "1" or ($season_agnostic | ascii_downcase) == "true" or ($season_agnostic | ascii_downcase) == "yes")
+        and (($files | season_labels | length) <= 1);
+
+      ($episodes | if type == "array" then . else [] end) as $eps
+      | . as $files
+      | allow_agnostic($files) as $agnostic
+      | def matches($name; $ep):
         ($ep | tostring) as $n
-        | ($name | split("/") | last) as $base
+        | ($name | basename) as $base
         | ([ $base | match("\\bS(\\d+)E0*" + $n + "(?![0-9])"; "i") ] | first) as $m
         | if $m != null then
-            if ($season | length) > 0
+            if (($season | length) > 0 and ($agnostic | not))
             then (($m.captures[0].string | tonumber) == ($season | tonumber))
             else true
             end
@@ -56,9 +68,7 @@ episode_file_indices() {
             or ($base | test("\\s-\\s0*" + $n + "(?![0-9])"))
           end;
 
-      ($episodes | if type == "array" then . else [] end) as $eps
-      | . as $files
-      | [ range(0; ($eps | length)) as $i
+      [ range(0; ($eps | length)) as $i
           | [ range(0; ($files | length)) as $idx
               | select(matches($files[$idx]; $eps[$i]))
               | $idx ]
