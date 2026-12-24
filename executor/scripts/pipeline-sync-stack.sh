@@ -11,13 +11,21 @@
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT   (required) source artifact {"kind":"source",...}
-#   STACK_DIR            destination stack dir on the host. Resolution (never a
+#   STACK_DIR            destination stack dir on the HOST. Resolution (never a
 #                        silent /opt/stacks/anime2 default): the declared input
 #                        EVENT_HUB_INPUT_STACK_DIR wins ("writable-host" =
 #                        EXECUTOR_WRITABLE_ROOT_HOST, the local test clone);
 #                        else the environment-provided STACK_DIR (anime2
 #                        context); else FAIL CLOSED. /opt/stacks/anime2 is
 #                        refused outside EVENT_HUB_ENVIRONMENT=anime2.
+#   EVENT_HUB_DATA_DIR   (optional) container filesystem path where the stage's
+#                        declared data_dir is mounted (hub exports it as /data
+#                        for data_dir: /opt/stacks/anime2). STACK_DIR stays the
+#                        host path (export/log/sibling bind); all stack file
+#                        reads/writes use STACK_DIR_FS=${EVENT_HUB_DATA_DIR:-
+#                        $STACK_DIR} so the host path is never written when the
+#                        stage runs inside a sibling executor container. Without
+#                        the mount it falls back to STACK_DIR (legacy behavior).
 #   PIPELINE_STACK_RENDER_ARGS (default the anime2 render flags, space-split)
 #   PIPELINE_RESTART_SCRIPT    (default /scripts/pipeline-restart-hub.sh)
 #   PIPELINE_CURL             (default curl) used for the post-boot /topics check
@@ -25,7 +33,7 @@
 #                             /health suffix is removed to derive <base>/topics
 #   EXPECT_IMAGE         (optional) immutable hub image ref expected after the
 #                        restart (digest or exact version tag). When unset it is
-#                        derived from HUB_IMAGE in <STACK_DIR>/.env and validated
+#                        derived from HUB_IMAGE in <STACK_DIR_FS>/.env and validated
 #                        by lib/ref-guard.sh; missing/mutable fails closed before
 #                        the restart (never launches restart without EXPECT_IMAGE).
 #   HUB_EXPECT_VERSION   (optional) hub version reported by /ready+/health; when
@@ -102,11 +110,15 @@ if [ "$STACK_DIR" = "/opt/stacks/anime2" ] && [ "${EVENT_HUB_ENVIRONMENT:-}" != 
   exit 1
 fi
 export STACK_DIR
+# Path of the stack files INSIDE this container: the hub mounts the stage's
+# data_dir at /data and exports EVENT_HUB_DATA_DIR; STACK_DIR remains the HOST
+# path (exported for pipeline-restart-hub/hub-deploy and the sibling bind).
+STACK_DIR_FS="${EVENT_HUB_DATA_DIR:-$STACK_DIR}"
 log "sync destino: $STACK_DIR (modo $SYNC_MODE)"
 TMP_ROOT="${PIPELINE_SYNC_TMP:-${TMPDIR:-/tmp}}"
 
 anime_mode() {
-  if [ -f "$STACK_DIR/.env" ] && grep -qx 'ANIME=1' "$STACK_DIR/.env"; then
+  if [ -f "$STACK_DIR_FS/.env" ] && grep -qx 'ANIME=1' "$STACK_DIR_FS/.env"; then
     return 0
   fi
   if [ -n "${PIPELINE_STACK_RENDER_ARGS:-}" ] && \
@@ -118,7 +130,7 @@ anime_mode() {
 
 guard_anime_events() {
   anime_mode || return 0
-  local events="$STACK_DIR/events.json" failures
+  local events="$STACK_DIR_FS/events.json" failures
   if [ ! -f "$events" ] || ! jq -e '(.topics | type) == "object"' "$events" >/dev/null 2>&1; then
     log "anime events guard: $events ausente, JSON invalido ou sem objeto topics"
     return 1
@@ -155,7 +167,7 @@ guard_anime_events() {
 }
 
 verify_hub_topics() {
-  local events="$STACK_DIR/events.json"
+  local events="$STACK_DIR_FS/events.json"
   local health_url="${HUB_HEALTH_URL:-http://anime2-hub:8095/health}"
   local base="${health_url%/health}"
   base="${base%/}"
@@ -275,14 +287,14 @@ if [ -n "$commit" ]; then
   fi
 fi
 
-mkdir -p "$STACK_DIR/executor/scripts"
-cp -a "$src_root/repo/executor/scripts/." "$STACK_DIR/executor/scripts/"
+mkdir -p "$STACK_DIR_FS/executor/scripts"
+cp -a "$src_root/repo/executor/scripts/." "$STACK_DIR_FS/executor/scripts/"
 for _meta in Dockerfile runner.py; do
   if [ -f "$src_root/repo/executor/$_meta" ]; then
-    cp "$src_root/repo/executor/$_meta" "$STACK_DIR/executor/$_meta"
+    cp "$src_root/repo/executor/$_meta" "$STACK_DIR_FS/executor/$_meta"
   fi
 done
-cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR/docker-compose.hub.yml"
+cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR_FS/docker-compose.hub.yml"
 log "synced executor scripts/package + hub compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
 
 # Promotion (Frente C): files the provision generated in its writable work copy
@@ -337,7 +349,7 @@ else
   render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
   # shellcheck disable=SC2086
   python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
-    "$STACK_DIR/events.json" $render_args 2>&1 | tail -1 >&2
+    "$STACK_DIR_FS/events.json" $render_args 2>&1 | tail -1 >&2
   log "rendered events.json"
 fi
 
@@ -398,8 +410,8 @@ fi
 # when the caller did not pass it, and refuse mutable/missing refs before the
 # restart (never call the restart script without EXPECT_IMAGE).
 EXPECT_IMAGE="${EXPECT_IMAGE:-${HUB_DEPLOY_EXPECT_IMAGE:-${HUB_IMAGE:-}}}"
-if [ -z "$EXPECT_IMAGE" ] && [ -f "$STACK_DIR/.env" ]; then
-  EXPECT_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' "$STACK_DIR/.env" | head -1 | tr -d '\"'"'"''"'"'')"
+if [ -z "$EXPECT_IMAGE" ] && [ -f "$STACK_DIR_FS/.env" ]; then
+  EXPECT_IMAGE="$(sed -n 's/^HUB_IMAGE=//p' "$STACK_DIR_FS/.env" | head -1 | tr -d '\"'"'"''"'"'')"
 fi
 if [ -z "$EXPECT_IMAGE" ]; then
   log "EXPECT_IMAGE/HUB_IMAGE ausente: nao reinicio sem ref imutavel esperada (nada tocado)"

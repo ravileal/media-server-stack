@@ -209,8 +209,14 @@ class EventsRenderTest(unittest.TestCase):
         self.assertNotIn("gated", envs)
         anime2 = envs["anime2"]
         self.assertEqual(anime2.get("STACK_DIR"), "/opt/stacks/anime2")
+        self.assertEqual(anime2.get("HUB_DEPLOY_ANIME2_STACK_DIR"), "/opt/stacks/anime2")
+        self.assertEqual(anime2.get("HUB_DEPLOY_ANIME2_DATA_DIR"), "/data/hub-data")
+        self.assertEqual(anime2.get("HUB_DEPLOY_STATE_DIR"), "/data/.hub-deploy")
         self.assertEqual(anime2.get("REPO_URL"),
                          "https://github.com/ravileal/media-server-stack.git")
+        sync = next(s for s in media_stack["stages"] if s["name"] == "sync")
+        self.assertEqual(sync.get("data_dir"), "/opt/stacks/anime2")
+        self.assertNotIn("DEPLOY_FILES", sync.get("env") or [])
 
     def test_deploy_has_no_periodic_publish_activity(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -145,7 +145,8 @@ run_sync() {
     unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
       STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
       EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION \
-      PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL
+      PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL \
+      EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT
     export PIPELINE_CURL="$STATE/curl-stub.sh"
     for a in "$@"; do
       case "$a" in
@@ -458,6 +459,74 @@ if grep -Fq "{not-json" "$ERR" || grep -Fq "{not-json" "$OUT"; then
   fail "post-boot-bad-json: raw response leaked"
 else
   ok "post-boot-bad-json: raw response not printed"
+fi
+
+# ---------- container data_dir mount (EVENT_HUB_DATA_DIR) ----------
+reset_fixture
+HOST_STACK="$STATE/host-stack"
+CONTAINER_STACK="$STATE/container-stack"
+rm -rf "$HOST_STACK" "$CONTAINER_STACK"
+mkdir -p "$CONTAINER_STACK/executor/scripts"
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\n' >"$CONTAINER_STACK/.env"
+: >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"
+: >"$STATE/calls.log"; : >"$STATE/curl-argv.log"; : >"$STATE/render-argv.log"
+set +e
+(
+  unset EVENT_HUB_ARTIFACT PIPELINE_DOCKER PIPELINE_GIT GITHUB_TOKEN \
+    STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
+    EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION \
+    PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL \
+    EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT
+  export PIPELINE_CURL="$STATE/curl-stub.sh"
+  export EVENT_HUB_ARTIFACT="$ART_SRC"
+  export EVENT_HUB_ENVIRONMENT="anime2"
+  export STACK_DIR="$HOST_STACK"
+  export EVENT_HUB_DATA_DIR="$CONTAINER_STACK"
+  export PATH="$STATE/bin:$PATH"
+  export PIPELINE_DOCKER="$STATE/bin/docker"
+  export PIPELINE_GIT="$STATE/bin/git"
+  export PIPELINE_RESTART_SCRIPT="$STATE/restart-stub.sh"
+  bash "$SCRIPT"
+) >"$OUT" 2>"$ERR"
+RC=$?
+set -e
+if [ "$RC" = 0 ]; then
+  ok "container-mount: exit 0"
+else
+  fail "container-mount: exit $RC ($(tr '\n' '|' <"$ERR"))"
+fi
+if grep -Fxq "synced-script" "$CONTAINER_STACK/executor/scripts/newcmd.sh" 2>/dev/null; then
+  ok "container-mount: executor scripts synced into container mount"
+else
+  fail "container-mount: scripts not synced into container mount"
+fi
+if grep -Fxq "executor-dockerfile" "$CONTAINER_STACK/executor/Dockerfile" 2>/dev/null \
+  && grep -Fxq "runner-py" "$CONTAINER_STACK/executor/runner.py" 2>/dev/null \
+  && grep -Fxq "compose-hub" "$CONTAINER_STACK/docker-compose.hub.yml" 2>/dev/null; then
+  ok "container-mount: Dockerfile/runner.py/compose synced into container mount"
+else
+  fail "container-mount: Dockerfile/runner.py/compose missing in container mount"
+fi
+if jq -e '.topics["airing.scan"].subscribers[] | select(.name == "anideck-airing")' \
+  "$CONTAINER_STACK/events.json" >/dev/null 2>&1; then
+  ok "container-mount: events.json rendered into container mount"
+else
+  fail "container-mount: rendered events missing in container mount"
+fi
+if [ ! -e "$HOST_STACK" ]; then
+  ok "container-mount: nothing written at host stack path"
+else
+  fail "container-mount: host stack path was written: $(find "$HOST_STACK" -type f 2>/dev/null | tr '\n' ' ')"
+fi
+if grep -Fq "restart-called STACK_DIR=$HOST_STACK " "$STATE/calls.log"; then
+  ok "container-mount: restart script received host STACK_DIR"
+else
+  fail "container-mount: restart STACK_DIR not the host path: $(cat "$STATE/calls.log")"
+fi
+if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:1.1.0 HUB_EXPECT_VERSION=1.1.0" "$STATE/calls.log"; then
+  ok "container-mount: EXPECT_IMAGE derived from container mount .env"
+else
+  fail "container-mount: EXPECT_IMAGE missing from container mount .env: $(cat "$STATE/calls.log")"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"

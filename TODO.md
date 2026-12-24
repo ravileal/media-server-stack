@@ -993,3 +993,9 @@ Spec: `spec/44-pipeline-integration-fixes.md`; plano/contrato em `~/projects/spe
 # Pipeline media-stack no environment anime2 (branch `fix/media-stack-anime2-env`)
 
 - [done] Env `anime2` com `STACK_DIR=/opt/stacks/anime2` + `REPO_URL`, `default_environment: "anime2"`, remoção do `gated`, trigger do pre-push e README — prova: RED `test_events_render` 1 falha/9 (esperado `default_environment == anime2`), `pipeline-config-pins` 5 falhas/121; GREEN após o fix 9/9 OK e 121/121 checks, `bash -n scripts/hooks/pre-push` limpo, `git diff --check` limpo.
+
+# Sync media-stack: mount do stack no executor (branch `fix/media-stack-sync-data-mount`)
+
+- [done] M1 — testes RED: `test_events_render` (data_dir + env mapping + sem DEPLOY_FILES no sync), `pipeline-config-pins` equivalente, `pipeline-sync-stack` caso container-mount — prova: RED medido `test_events_render` 9 testes/1 falha, `pipeline-config-pins` CHECKS=125 FAILS=3, `pipeline-sync-stack` 73 checks/7 failures (66 existentes verdes)
+- [done] M2 — fix `scripts/events.json` (data_dir no sync + HUB_DEPLOY_* no environment anime2, remover DEPLOY_FILES do sync) e `pipeline-sync-stack.sh` (`STACK_DIR_FS` em leituras/escritas, path host no export/bind, header) — prova: GREEN `test_events_render` 9/9 OK, `pipeline-config-pins` CHECKS=125 FAILS=0, `pipeline-sync-stack` 73/0, `pipeline-sync-local` 17/0, `pipeline-writable-root` 8/0
+- [done] M3 — docs (`README.md` Sync media-stack, `TODO.md`), suítes correlatas + `bash -n` + `git diff --check` limpos, commit único com paths explícitos — prova: placar verde acima, `bash -n executor/scripts/pipeline-sync-stack.sh` rc 0, `git diff --check` limpo, commit único na branch `fix/media-stack-sync-data-mount` sem push/merge/deploy

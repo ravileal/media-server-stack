@@ -299,6 +299,18 @@ check("media-stack anime2 environment declares REPO_URL",
 check("media-stack pipeline has no gated environment",
       "gated" not in _ms_envs,
       f"environments={sorted(_ms_envs)!r}")
+_ms_sync = next(s for s in pipes["media-stack"]["stages"] if s["name"] == "sync")
+check("media-stack sync stage mounts stack dir as data_dir",
+      _ms_sync.get("data_dir") == "/opt/stacks/anime2",
+      f"got={_ms_sync.get('data_dir')!r}")
+check("media-stack anime2 environment maps HUB_DEPLOY stack/data/state paths",
+      _ms_anime2.get("HUB_DEPLOY_ANIME2_STACK_DIR") == "/opt/stacks/anime2"
+      and _ms_anime2.get("HUB_DEPLOY_ANIME2_DATA_DIR") == "/data/hub-data"
+      and _ms_anime2.get("HUB_DEPLOY_STATE_DIR") == "/data/.hub-deploy",
+      f"env={_ms_anime2!r}")
+check("media-stack sync stage env has no DEPLOY_FILES",
+      "DEPLOY_FILES" not in (_ms_sync.get("env") or []),
+      f"env={_ms_sync.get('env')!r}")
 _prepush = read("scripts/hooks/pre-push")
 check("pre-push media-stack trigger sends environment anime2",
       '\\"environment\\":\\"anime2\\"' in _prepush

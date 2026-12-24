@@ -864,9 +864,16 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   operador, sem rotina automática/cron/Actions; manifest prod só por cópia/fixture read-only.
 - **Sync media-stack:** a pipeline `media-stack` roda no environment `anime2`
   (`default_environment: "anime2"`), com `STACK_DIR=/opt/stacks/anime2` e o `REPO_URL` do
-  manifesto; `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou
-  env, valida ref imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref
-  imutável falha fechado sem reiniciar o hub.
+  manifesto; o stage `sync` declara `data_dir: "/opt/stacks/anime2"`, que o hub monta em
+  `/data` no executor e exporta em `EVENT_HUB_DATA_DIR` — o `pipeline-sync-stack.sh` usa
+  `STACK_DIR_FS="${EVENT_HUB_DATA_DIR:-$STACK_DIR}"` como path de escrita no container
+  (scripts, Dockerfile/runner, compose, `.env`, `events.json`) e mantém `STACK_DIR` como path
+  host no export/restart/bind do sibling; o environment `anime2` mapeia
+  `HUB_DEPLOY_ANIME2_STACK_DIR=/opt/stacks/anime2`, `HUB_DEPLOY_ANIME2_DATA_DIR=/data/hub-data`
+  e `HUB_DEPLOY_STATE_DIR=/data/.hub-deploy` para o `hub-deploy`. O
+  `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou env, valida ref
+  imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref imutável falha
+  fechado sem reiniciar o hub.
 - **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
   `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
   `pipeline-restart-hub.sh` não é caminho de produção. A fase vem de `EVENT_HUB_STAGE`/
