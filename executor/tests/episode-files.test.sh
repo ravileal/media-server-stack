@@ -201,4 +201,74 @@ check "mixed S01/S02 list stays strict: season 2 episode 1 matches S02E01 only" 
 check "mixed S01/S02 list stays strict: season 2 episode 2 must not match S01E02" \
   "$MIXED" '[2]' '2' 'true' '[]'
 
+# Spec 47: marcador `.NNN.` (token de exatamente 3 digitos entre pontos, > 0).
+# Pack DBZ 1145: 39 arquivos `Dragon Ball Z.001.LEVELS...mkv` .. `.039.`.
+DBZ_DOT=$(jq -nc '[
+  range(1; 40) as $n
+  | "Dragon Ball Z 1-291 [BD 1080p]/Dragon Ball Z."
+    + (("00" + ($n | tostring))[-3:])
+    + ".LEVELS.1080p.x264-iKaos [v4] [CRC].mkv"
+]')
+
+check "dot pack DBZ .001..039: ep. 5 -> indice 4" \
+  "$DBZ_DOT" '[5]' '' '[4]'
+
+check "dot pack DBZ .001..039: eps. 5,6,11 -> [4,5,10]" \
+  "$DBZ_DOT" '[5,6,11]' '' '[4,5,10]'
+
+check "dot pack DBZ .001..039: ep. 1 -> [0]" \
+  "$DBZ_DOT" '[1]' '' '[0]'
+
+check "dot pack DBZ .001..039: ep. 39 -> [38]" \
+  "$DBZ_DOT" '[39]' '' '[38]'
+
+check "dot pack DBZ .001..039: season 2 nao bloqueia (season-agnostico) -> [4]" \
+  "$DBZ_DOT" '[5]' '2' '[4]'
+
+DOT_ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/episode-files-test.XXXXXX")
+DOT_ACTUAL=$(episode_file_indices "$DBZ_DOT" '[5,6,11]' '' 2>"$DOT_ERR_FILE")
+DOT_STDERR=$(cat "$DOT_ERR_FILE")
+rm -f "$DOT_ERR_FILE"
+if [ "$DOT_ACTUAL" = '[4,5,10]' ] && ! printf '%s' "$DOT_STDERR" | grep -q 'ambiguous'; then
+  printf 'ok - %s\n' "dot pack DBZ .001..039: sem linha ambiguous para 5,6,11"
+else
+  printf 'FAIL - %s: esperado [4,5,10] sem ambiguous, obtido %s (stderr: %s)\n' \
+    "dot pack DBZ .001..039: sem linha ambiguous para 5,6,11" "$DOT_ACTUAL" "$DOT_STDERR"
+  FAILS=$((FAILS + 1))
+  exit 1
+fi
+
+check "dot multiplos tokens: Show.001.002.mkv ep. 2 -> [0]" \
+  '["Show.001.002.mkv"]' '[2]' '' '[0]'
+
+check "dot multiplos tokens: Show.000.005.mkv ep. 5 -> [0]" \
+  '["Show.000.005.mkv"]' '[5]' '' '[0]'
+
+check "dot .05. (2 digitos) nao casa ep. 5" \
+  '["Dragon Ball Z.05.LEVELS.1080p.x264-iKaos.mkv"]' '[5]' '' '[]'
+
+check "dot .0005. (4 digitos) nao casa ep. 5" \
+  '["Dragon Ball Z.0005.LEVELS.1080p.x264-iKaos.mkv"]' '[5]' '' '[]'
+
+check "dot .1080p. (4 digitos) nao casa ep. 108 nem 80" \
+  '["Dragon Ball Z.1080p.x264-iKaos.mkv"]' '[108,80]' '' '[]'
+
+check "dot .2024. (4 digitos) nao casa ep. 202 nem 24" \
+  '["Dragon Ball Z.2024.LEVELS.mkv"]' '[202,24]' '' '[]'
+
+check "dot .000. (zero) nao casa" \
+  '["Dragon Ball Z.000.LEVELS.1080p.mkv"]' '[0]' '' '[]'
+
+check "x264 sem pontos nao casa ep. 264" \
+  '["Dragon Ball Z x264-LEVELS.mkv"]' '[264]' '' '[]'
+
+check "CRC entre colchetes nao casa ep. 123" \
+  '["[SubsPlease] Show [A1B2C3D4].mkv"]' '[123]' '' '[]'
+
+check "pasta com .001. nao vaza para basename sem marcador" \
+  '["Pack.001./Show.mkv", "Pack.001./Show.002.mkv"]' '[1]' '' '[]'
+
+check "pasta com .001. nao vaza: basename .002. continua valendo" \
+  '["Pack.001./Show.mkv", "Pack.001./Show.002.mkv"]' '[2]' '' '[1]'
+
 printf 'all episode-files tests passed (including Approach 2 cases)\n'

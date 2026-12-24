@@ -1003,3 +1003,12 @@ Spec: `spec/44-pipeline-integration-fixes.md`; plano/contrato em `~/projects/spe
 # Sync media-stack: force swap do hub mesmo com imagem igual (branch `fix/media-stack-sync-force-swap`)
 
 - [done] FS-1 — testes RED primeiro (`hub-deploy` caso `HUB_DEPLOY_PRECONDITIONED=1`+`HUB_DEPLOY_FORCE_SWAP=1` com imagem igual recria; `pipeline-sync-stack` sync de produção passa `HUB_DEPLOY_FORCE_SWAP=1`), fix `HUB_DEPLOY_FORCE_SWAP` em `hub-deploy.sh` e export no `pipeline-sync-stack.sh`, docs README/TODO, GREEN nas 3 suítes + `bash -n` + `git diff --check`, commit único explícito sem push/merge/deploy — prova: RED medido hub-deploy `223 checks, 5 failures` (script HEAD vs teste final) e pipeline-sync-stack `74 checks, 1 failures`; GREEN `hub-deploy` 223/0, `pipeline-sync-stack` 74/0, `pipeline-restart-hub` 49/0, `bash -n` rc 0, `git diff --check` limpo; commit único na branch `fix/media-stack-sync-force-swap`
+
+# Marcador `.NNN.` no matcher do executor (spec 47, branch `fix/dot-number-episode-marker`)
+
+## Plan
+- [done] Step 1: Casos RED em `executor/tests/episode-files.test.sh` (pack `.001..039`, negativos `.05.`/`.0005.`/`.000.`/CRC/pasta) e rodar antes do fix — prova: suíte RED para em `dot pack DBZ .001..039: ep. 5 -> indice 4: esperado [4], obtido []` (rc 1); probe dos novos casos antes do fix: `RED_FAILURES=6` (5 casos do pack DBZ + basename `.002.`), 8 negativos já davam `[]`
+- [done] Step 2: Implementar `.NNN.` em `episode_file_indices` (`jq` puro, basename, season-agnóstico) e atualizar o cabeçalho — prova: diff em `executor/scripts/lib/episode-files.sh` (regra 4 `(?<=\.)(\d{3})(?=\.)` com valor > 0, `first` do token e comparação numérica; cabeçalho atualizado)
+- [done] Step 3: Provar GREEN, rodar `bash executor/tests/episode-files.test.sh` e `bash -n`; commit local com caminhos explícitos na branch — prova: GREEN 41 ok / 0 FAIL rc 0; `bash -n` lib e teste rc 0; entrada malformada `[]` rc 0 stderr 0 bytes; commit local explícito nesta branch (sem push/merge/deploy)
+- [done] Step 3b (review R1): `.NNN.` deve considerar TODOS os tokens do basename (`match` com `"g"` + `any`), não só o primeiro — prova: RED `Show.001.002.mkv` ep 2 → `[]` e `Show.000.005.mkv` ep 5 → `[]`; GREEN 43 ok / 0 FAIL rc 0; `bash -n` lib e teste rc 0; malformado `[]` rc 0; commit local explícito (sem push/merge/deploy)
+- [done] Step 4: Reviewer read-only separado deu PASS final (43 ok / 0 FAIL, `bash -n` limpo, owner paths ok); merge na `main`, push e deploy/sync do executor ficam pendentes para o gestor (não executados por esta frente)
