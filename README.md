@@ -873,7 +873,9 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   e `HUB_DEPLOY_STATE_DIR=/data/.hub-deploy` para o `hub-deploy`. O
   `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou env, valida ref
   imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref imutável falha
-  fechado sem reiniciar o hub.
+  fechado sem reiniciar o hub. O sync de produção exporta `HUB_DEPLOY_FORCE_SWAP=1` para o
+  restart: o hub é recriado mesmo quando a imagem é a mesma, para carregar o `events.json` e os
+  scripts novos (o no-op por imagem igual só vale fora do sync).
 - **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
   `hub-deploy.sh` (gate → snapshot → apply, snapshot com sha256 e rollback 12/13);
   `pipeline-restart-hub.sh` não é caminho de produção. A fase vem de `EVENT_HUB_STAGE`/

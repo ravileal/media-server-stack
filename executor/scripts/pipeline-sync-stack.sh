@@ -7,7 +7,10 @@
 # the hub compose override and the freshly rendered events.json. Then it
 # rebuilds the hub-executor image from the synced scripts and recreates the
 # hub via pipeline-restart-hub.sh. This is how changes to the executor
-# scripts or the pipeline definitions reach the live hub.
+# scripts or the pipeline definitions reach the live hub. The production
+# restart always forces a hub recreate (HUB_DEPLOY_FORCE_SWAP=1) even when
+# the hub image is unchanged, because the sync rewrote events.json/scripts
+# and the hub must reload them.
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT   (required) source artifact {"kind":"source",...}
@@ -436,6 +439,10 @@ fi
 if [ -n "${HUB_EXPECT_VERSION:-}" ]; then
   export HUB_EXPECT_VERSION
 fi
+# Sync just rewrote events.json and the executor scripts in the stack: force
+# the hub recreate even when the expected image id equals the running one,
+# so the hub reloads the new topology instead of no-op'ing on the same image.
+export HUB_DEPLOY_FORCE_SWAP=1
 rc=0
 bash "$RESTART_SCRIPT" || rc=$?
 if [ "$rc" -ne 0 ]; then

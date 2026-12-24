@@ -209,7 +209,8 @@ run_hub() {
       EVENT_HUB_INPUT_PIPELINE_RELEASE_CHANNEL PIPELINE_RELEASE_CHANNEL \
       EVENT_HUB_ARTIFACT HUB_DEPLOY_EXPECT_VERSION HUB_DEPLOY_EXPECTED_VERSION \
       EVENT_HUB_INPUT_PIPELINE_RELEASE_VERSION PIPELINE_RELEASE_VERSION \
-      HUB_DEPLOY_PRECONDITIONED EVENT_HUB_RUN_ID EVENT_HUB_EVENT_ID EVENT_HUB_PIPELINE
+      HUB_DEPLOY_PRECONDITIONED HUB_DEPLOY_FORCE_SWAP \
+      EVENT_HUB_RUN_ID EVENT_HUB_EVENT_ID EVENT_HUB_PIPELINE
     export FAKE_STATE="$STATE"
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -1183,6 +1184,36 @@ check_rc 0 "apply-noop-already-expected"
 contains "$ERR" "already runs expected image" "apply-noop-already-expected: no-op named"
 not_contains "$STATE/docker.log" "docker run" "apply-noop-already-expected: no sibling recreate scheduled"
 contains "$STATE/curl.log" "/ready" "apply-noop-already-expected: /ready still verified"
+
+# ---- preconditioned apply with HUB_DEPLOY_FORCE_SWAP=1: same image still recreates ----
+reset_fake
+printf 'sha256:new\n' >"$STATE/container-image"
+printf '2.0.0\n' >"$STATE/ready-version"
+printf '2.0.0\n' >"$STATE/health-version"
+W="$STATE/cases/forceswap"; mkdir -p "$W/data/backups" "$W/state" "$W/stack"
+run_hub EVENT_HUB_STAGE=hub-snapshot HUB_DEPLOY_INSTANCE=plex \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  -- >/dev/null
+check_rc 0 "apply-force-swap-setup-snapshot"
+run_hub EVENT_HUB_STAGE=hub-apply HUB_DEPLOY_INSTANCE=plex \
+  HUB_DEPLOY_EXPECT_IMAGE="nervature:v2.0.0" \
+  HUB_DEPLOY_PRECONDITIONED=1 HUB_DEPLOY_FORCE_SWAP=1 \
+  FAKE_CONTAINER_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_DATA_DIR="$W/data" \
+  HUB_DEPLOY_PLEX_STACK_DIR="$W/stack" \
+  HUB_DEPLOY_STATE_DIR="$W/state" \
+  --
+check_rc 0 "apply-force-swap-same-image"
+not_contains "$ERR" "already runs expected image" "apply-force-swap-same-image: no no-op despite same image id"
+not_contains "$ERR" "no swap needed" "apply-force-swap-same-image: no swap-needed no-op"
+contains "$STATE/docker.log" "docker run" "apply-force-swap-same-image: sibling recreate scheduled"
+contains "$STATE/docker.log" "force-recreate" "apply-force-swap-same-image: recreate uses force-recreate"
+contains "$STATE/docker.log" "HUB_IMAGE=nervature:v2.0.0" "apply-force-swap-same-image: recreate pins expected image"
+contains "$STATE/curl.log" "/ready" "apply-force-swap-same-image: /ready verified after swap"
 
 # ---- pipeline self-deploy phase sequence: gate -> snapshot -> apply ----
 reset_fake
