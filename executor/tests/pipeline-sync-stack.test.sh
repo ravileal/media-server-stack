@@ -101,6 +101,14 @@ state="${FAKE_STATE:?}"
   printf ' %s' "$@"
   printf '\n'
 } >>"$state/docker-argv.log"
+if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+  [ -f "$state/docker-expected-id" ] && cat "$state/docker-expected-id"
+  exit 0
+fi
+if [ "${1:-}" = "inspect" ]; then
+  [ -f "$state/docker-current-id" ] && cat "$state/docker-current-id"
+  exit 0
+fi
 if [ "${1:-}" = "build" ]; then
   echo build >>"$state/calls.log"
   exit 0
@@ -120,6 +128,33 @@ cat >"$STATE/curl-stub.sh" <<'EOF'
 #!/bin/bash
 state="${FAKE_STATE:?}"
 printf '%s\n' "$*" >>"$state/curl-argv.log"
+url="${!#}"
+if [ "${url%/config/reload}" != "$url" ]; then
+  cfg=""
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = "-K" ] && cfg="$a"
+    prev="$a"
+  done
+  if [ -n "$cfg" ] && [ -f "$cfg" ] && grep -Fq 'x-mesh-token: test-mesh-token' "$cfg"; then
+    echo "reload-auth-ok" >>"$state/reload.log"
+  elif [ -n "$cfg" ] && [ -f "$cfg" ]; then
+    echo "reload-auth-bad" >>"$state/reload.log"
+  else
+    echo "reload-auth-missing" >>"$state/reload.log"
+  fi
+  printf '%s\n' "$cfg" >>"$state/reload-cfg-path.log"
+  if [ -e "$state/reload-fail" ]; then
+    echo "curl: (22) reload failed" >&2
+    exit 22
+  fi
+  if [ -f "$state/reload-response.json" ]; then
+    cat "$state/reload-response.json"
+  else
+    printf '{"applied":["db"],"unchanged":[],"failed":[],"requires_restart":[]}\n'
+  fi
+  exit 0
+fi
 if [ -e "$state/curl-fail" ]; then
   echo "curl: (7) Failed to connect" >&2
   exit 7
@@ -132,6 +167,7 @@ STACK="$STATE/stack"
 OUT="$STATE/out"; ERR="$STATE/err"; RC=0
 run_sync() {
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/git-argv.log"; : >"$STATE/calls.log"; : >"$STATE/curl-argv.log"; : >"$STATE/render-argv.log"
+  : >"$STATE/reload.log"; : >"$STATE/reload-cfg-path.log"
   rm -f "$STATE/fail-clone"
   rm -rf "$STACK"
   mkdir -p "$STACK/executor/scripts"
@@ -167,7 +203,9 @@ run_sync() {
 reset_fixture() {
   cp "$STATE/events-complete.json" "$STATE/render-events.json"
   all_active_response "$STATE/events-complete.json"
-  rm -f "$STATE/stack-env-override" "$STATE/curl-fail"
+  rm -f "$STATE/stack-env-override" "$STATE/curl-fail" \
+    "$STATE/docker-expected-id" "$STATE/docker-current-id" \
+    "$STATE/reload-response.json" "$STATE/reload-fail"
 }
 
 run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
@@ -532,6 +570,106 @@ if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:1.1.0 HUB_EXPECT_VERSION=1.
   ok "container-mount: EXPECT_IMAGE derived from container mount .env"
 else
   fail "container-mount: EXPECT_IMAGE missing from container mount .env: $(cat "$STATE/calls.log")"
+fi
+
+# ---------- online config reload (same hub image, no self-kill) ----------
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-current-id"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "reload-same-image: exit 0"; else fail "reload-same-image: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "http://anime2-hub:8095/config/reload" "$STATE/curl-argv.log"; then
+  ok "reload-same-image: POST /config/reload called"
+else
+  fail "reload-same-image: reload not called: $(cat "$STATE/curl-argv.log")"
+fi
+if grep -Fxq "reload-auth-ok" "$STATE/reload.log"; then
+  ok "reload-same-image: x-mesh-token sent via curl config file"
+else
+  fail "reload-same-image: auth header wrong/missing: $(cat "$STATE/reload.log" 2>/dev/null)"
+fi
+if grep -Fq "test-mesh-token" "$STATE/curl-argv.log" || grep -Fq "test-mesh-token" "$OUT" || grep -Fq "test-mesh-token" "$ERR"; then
+  fail "reload-same-image: token leaked into argv/output"
+else
+  ok "reload-same-image: token never in argv or output"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then
+  fail "reload-same-image: restart script ran (would self-kill)"
+else
+  ok "reload-same-image: hub not recreated"
+fi
+if grep -Fq "http://anime2-hub:8095/topics" "$STATE/curl-argv.log"; then
+  ok "reload-same-image: topics verified after reload"
+else
+  fail "reload-same-image: topics not verified: $(cat "$STATE/curl-argv.log")"
+fi
+_reload_cfg=$(tail -1 "$STATE/reload-cfg-path.log" 2>/dev/null || true)
+if [ -n "$_reload_cfg" ] && [ ! -e "$_reload_cfg" ]; then
+  ok "reload-same-image: token temp file removed"
+else
+  fail "reload-same-image: token temp file left behind ($_reload_cfg)"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:bbbbbbbb\n' >"$STATE/docker-current-id"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "reload-image-differs: exit 0"; else fail "reload-image-differs: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "config/reload" "$STATE/curl-argv.log"; then
+  fail "reload-image-differs: reload called for a different image"
+else
+  ok "reload-image-differs: reload skipped"
+fi
+if grep -Fq "restart-called" "$STATE/calls.log" && grep -Fq "HUB_DEPLOY_FORCE_SWAP=1" "$STATE/calls.log"; then
+  ok "reload-image-differs: falls back to forced restart"
+else
+  fail "reload-image-differs: forced restart missing: $(cat "$STATE/calls.log")"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-current-id"
+printf '{"applied":[],"unchanged":[],"failed":["db"],"requires_restart":[]}\n' >"$STATE/reload-response.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "reload-failed-section: exit 0 after fallback"; else fail "reload-failed-section: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then
+  ok "reload-failed-section: falls back to restart"
+else
+  fail "reload-failed-section: restart fallback missing"
+fi
+if grep -Fq "reload" "$ERR"; then
+  ok "reload-failed-section: fallback reason logged"
+else
+  fail "reload-failed-section: stderr missing fallback reason"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-current-id"
+touch "$STATE/reload-fail"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then ok "reload-http-fail: exit 0 after fallback"; else fail "reload-http-fail: exit $RC ($(tr '\n' '|' <"$ERR"))"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then
+  ok "reload-http-fail: falls back to restart"
+else
+  fail "reload-http-fail: restart fallback missing"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-current-id"
+jq '.topics["media.imported"].subscribers[0].name = "other"' "$STATE/events-complete.json" >"$STATE/topics-response.json"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 1 ]; then ok "reload-topics-inactive: exit 1"; else fail "reload-topics-inactive: exit $RC"; fi
+if grep -Fq "restart-called" "$STATE/calls.log"; then
+  fail "reload-topics-inactive: restart ran after failed verify"
+else
+  ok "reload-topics-inactive: hub not recreated on failed verify"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
