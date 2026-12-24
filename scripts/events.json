@@ -596,10 +596,12 @@
         "name": "Media stack",
         "description": "Sincroniza scripts e config deste repo para o stack anime2, reconstroi o executor e reinicia o hub",
         "environments": {
-          "gated": {
-            "REPO_URL": "https://github.com/ravileal/media-server-stack.git"
+          "anime2": {
+            "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
+            "STACK_DIR": "/opt/stacks/anime2"
           }
         },
+        "default_environment": "anime2",
         "stages": [
           {
             "name": "checkout",

@@ -284,6 +284,28 @@ for needle in ("Pins de produção", "digest", "hub-deploy.sh", "translator:loca
 sync_env = next(s for s in pipes["media-stack"]["stages"] if s["name"] == "sync").get("env") or []
 check("media-stack sync stage receives EXPECT_IMAGE/HUB_EXPECT_VERSION",
       "EXPECT_IMAGE" in sync_env and "HUB_EXPECT_VERSION" in sync_env)
+_ms = pipes.get("media-stack", {})
+_ms_envs = _ms.get("environments") or {}
+_ms_anime2 = _ms_envs.get("anime2") or {}
+check("media-stack default_environment is anime2",
+      _ms.get("default_environment") == "anime2",
+      f"got={_ms.get('default_environment')!r}")
+check("media-stack declares anime2 environment with STACK_DIR=/opt/stacks/anime2",
+      _ms_anime2.get("STACK_DIR") == "/opt/stacks/anime2",
+      f"got={_ms_anime2.get('STACK_DIR')!r}")
+check("media-stack anime2 environment declares REPO_URL",
+      _ms_anime2.get("REPO_URL") == "https://github.com/ravileal/media-server-stack.git",
+      f"got={_ms_anime2.get('REPO_URL')!r}")
+check("media-stack pipeline has no gated environment",
+      "gated" not in _ms_envs,
+      f"environments={sorted(_ms_envs)!r}")
+_prepush = read("scripts/hooks/pre-push")
+check("pre-push media-stack trigger sends environment anime2",
+      '\\"environment\\":\\"anime2\\"' in _prepush
+      or '"environment":"anime2"' in _prepush)
+check("pre-push media-stack trigger does not send environment gated",
+      '\\"environment\\":\\"gated\\"' not in _prepush
+      and '"environment":"gated"' not in _prepush)
 check("compose forwards EXPECT_IMAGE/HUB_EXPECT_VERSION to hub",
       "EXPECT_IMAGE=${EXPECT_IMAGE:-}" in hub and "HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}" in hub)
 check("compose forwards PIPELINE_SMOKE_FFMPEG/FFPROBE/RUN_ARGS",

@@ -198,6 +198,20 @@ class EventsRenderTest(unittest.TestCase):
                 "pipeline-package-publish", "pipeline-package-prune",
             ) for s in p["stages"]))
 
+    def test_media_stack_pipeline_runs_in_anime2_environment_with_stack_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy")
+        media_stack = next(p for p in data["pipelines"] if p["slug"] == "media-stack")
+        self.assertEqual(media_stack.get("default_environment"), "anime2")
+        envs = media_stack.get("environments") or {}
+        self.assertIn("anime2", envs)
+        self.assertNotIn("gated", envs)
+        anime2 = envs["anime2"]
+        self.assertEqual(anime2.get("STACK_DIR"), "/opt/stacks/anime2")
+        self.assertEqual(anime2.get("REPO_URL"),
+                         "https://github.com/ravileal/media-server-stack.git")
+
     def test_deploy_has_no_periodic_publish_activity(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = pathlib.Path(tmp) / "out.json"

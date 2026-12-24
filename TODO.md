@@ -989,3 +989,7 @@ Spec: `spec/44-pipeline-integration-fixes.md`; plano/contrato em `~/projects/spe
 - [done] T3 — verificacao pos-boot em producao apos restart (normal, sem exec) via `PIPELINE_CURL` + `GET <base>/topics` conferindo todos os subscribers declarados com `active == 1` — prova: casos ativo/inativo/ausente/falha de rede/JSON cobertos no teste; resposta bruta nao impressa
 - [done] T4 — rodar suites correlatas + `bash -n` + `git diff --check` — prova: `pipeline-sync-stack` 66 checks/0 failures, `pipeline-sync-local` 17/0, `pipeline-writable-root` 8/0; `bash -n` nos 4 arquivos e `git diff --check` limpos
 - [done] T5 — atualizar spec com provas e commit unico explicito na branch (sem push/merge/deploy) — prova: `git log -1` na `fix/anime-events-guard` e worktree limpo (`git status --short` vazio)
+
+# Pipeline media-stack no environment anime2 (branch `fix/media-stack-anime2-env`)
+
+- [done] Env `anime2` com `STACK_DIR=/opt/stacks/anime2` + `REPO_URL`, `default_environment: "anime2"`, remoção do `gated`, trigger do pre-push e README — prova: RED `test_events_render` 1 falha/9 (esperado `default_environment == anime2`), `pipeline-config-pins` 5 falhas/121; GREEN após o fix 9/9 OK e 121/121 checks, `bash -n scripts/hooks/pre-push` limpo, `git diff --check` limpo.
