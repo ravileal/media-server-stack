@@ -127,6 +127,12 @@
 #                         when the caller already ran `gate` and `snapshot`
 #                         (self-deploy pipeline: gate -> snapshot -> apply);
 #                         the drift recheck before the swap still runs
+#   HUB_DEPLOY_FORCE_SWAP (default 0) with HUB_DEPLOY_PRECONDITIONED=1, skip
+#                         the same-image no-op and run the normal container
+#                         swap even when the running image id already equals
+#                         the expected one (media-stack sync rewrote
+#                         events.json/scripts and needs the hub recreated to
+#                         reload them)
 #   HUB_DEPLOY_LEADER_URL  (default http://127.0.0.1:8097) fleet leader hub
 #   HUB_DEPLOY_MESH_TOKEN / HUB_DEPLOY_MESH_TOKEN_FILE
 #                         mesh token for PUT /mesh/release (header
@@ -922,7 +928,7 @@ apply_instance() { # apply_instance <instance> — gate -> snapshot -> swap -> a
     return 11
   fi
   [ "$rc" -eq 0 ] || return 1
-  if [ "$preconditioned" = "1" ] && [ "$KIND" = "container" ]; then
+  if [ "$preconditioned" = "1" ] && [ "$KIND" = "container" ] && [ "${HUB_DEPLOY_FORCE_SWAP:-0}" != "1" ]; then
     local expected_id current_id
     expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$desired" 2>/dev/null || true)"
     current_id="$("$DOCKER" inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null || true)"

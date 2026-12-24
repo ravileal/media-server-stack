@@ -113,7 +113,7 @@ if [ -z "${EXPECT_IMAGE:-}" ]; then
   echo "restart-stub: missing EXPECT_IMAGE" >&2
   exit 64
 fi
-echo "restart-called STACK_DIR=${STACK_DIR:-} EXPECT_IMAGE=${EXPECT_IMAGE:-} HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-}" >>"$FAKE_STATE/calls.log"
+echo "restart-called STACK_DIR=${STACK_DIR:-} EXPECT_IMAGE=${EXPECT_IMAGE:-} HUB_EXPECT_VERSION=${HUB_EXPECT_VERSION:-} HUB_DEPLOY_FORCE_SWAP=${HUB_DEPLOY_FORCE_SWAP:-}" >>"$FAKE_STATE/calls.log"
 exit 0
 EOF
 cat >"$STATE/curl-stub.sh" <<'EOF'
@@ -146,7 +146,7 @@ run_sync() {
       STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
       EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION \
       PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL \
-      EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT
+      EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT HUB_DEPLOY_FORCE_SWAP
     export PIPELINE_CURL="$STATE/curl-stub.sh"
     for a in "$@"; do
       case "$a" in
@@ -223,6 +223,11 @@ if grep -Fq -- "--stack headless --with translator --with anideck --anime --with
   ok "ok: default render args use current anideck name and pipelines"
 else
   fail "ok: default render args stale: $(cat "$STATE/render-argv.log")"
+fi
+if grep -Fq "HUB_DEPLOY_FORCE_SWAP=1" "$STATE/calls.log"; then
+  ok "ok: production sync passes HUB_DEPLOY_FORCE_SWAP=1 to restart"
+else
+  fail "ok: production sync missing HUB_DEPLOY_FORCE_SWAP=1: $(cat "$STATE/calls.log")"
 fi
 if grep -Fq "anime-tracker" "$STATE/render-argv.log"; then
   fail "ok: default render args still cite anime-tracker"
@@ -476,7 +481,7 @@ set +e
     STACK_DIR PIPELINE_RESTART_SCRIPT PIPELINE_SYNC_TMP PIPELINE_EXECUTOR_IMAGE \
     EXPECT_IMAGE HUB_DEPLOY_EXPECT_IMAGE HUB_EXPECT_VERSION \
     PIPELINE_CURL PIPELINE_STACK_RENDER_ARGS HUB_HEALTH_URL \
-    EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT
+    EVENT_HUB_DATA_DIR EVENT_HUB_ENVIRONMENT HUB_DEPLOY_FORCE_SWAP
   export PIPELINE_CURL="$STATE/curl-stub.sh"
   export EVENT_HUB_ARTIFACT="$ART_SRC"
   export EVENT_HUB_ENVIRONMENT="anime2"
