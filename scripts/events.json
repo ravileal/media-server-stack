@@ -598,7 +598,10 @@
         "environments": {
           "anime2": {
             "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
-            "STACK_DIR": "/opt/stacks/anime2"
+            "STACK_DIR": "/opt/stacks/anime2",
+            "HUB_DEPLOY_ANIME2_STACK_DIR": "/opt/stacks/anime2",
+            "HUB_DEPLOY_ANIME2_DATA_DIR": "/data/hub-data",
+            "HUB_DEPLOY_STATE_DIR": "/data/.hub-deploy"
           }
         },
         "default_environment": "anime2",
@@ -629,6 +632,7 @@
             "command": "pipeline-sync-stack",
             "timeout_ms": 900000,
             "docker": true,
+            "data_dir": "/opt/stacks/anime2",
             "when": {
               "mode": "gated"
             },
@@ -643,7 +647,6 @@
               "STACK_DIR",
               "PIPELINE_STACK_RENDER_ARGS",
               "DEPLOY_PROJECT",
-              "DEPLOY_FILES",
               "HUB_HEALTH_URL",
               "EXPECT_IMAGE",
               "HUB_DEPLOY_EXPECT_IMAGE",
