@@ -1012,3 +1012,9 @@ Spec: `spec/44-pipeline-integration-fixes.md`; plano/contrato em `~/projects/spe
 - [done] Step 3: Provar GREEN, rodar `bash executor/tests/episode-files.test.sh` e `bash -n`; commit local com caminhos explícitos na branch — prova: GREEN 41 ok / 0 FAIL rc 0; `bash -n` lib e teste rc 0; entrada malformada `[]` rc 0 stderr 0 bytes; commit local explícito nesta branch (sem push/merge/deploy)
 - [done] Step 3b (review R1): `.NNN.` deve considerar TODOS os tokens do basename (`match` com `"g"` + `any`), não só o primeiro — prova: RED `Show.001.002.mkv` ep 2 → `[]` e `Show.000.005.mkv` ep 5 → `[]`; GREEN 43 ok / 0 FAIL rc 0; `bash -n` lib e teste rc 0; malformado `[]` rc 0; commit local explícito (sem push/merge/deploy)
 - [done] Step 4: Reviewer read-only separado deu PASS final (43 ok / 0 FAIL, `bash -n` limpo, owner paths ok); merge na `main`, push e deploy/sync do executor ficam pendentes para o gestor (não executados por esta frente)
+
+# Gates da pipeline com layout do liveplay (spec 48, branch `fix/gates-liveplay`)
+
+- [done] G1 — testes RED primeiro em `executor/tests/pipeline-gates.test.sh` (apt com `python3-pytest`/`git`/`ffmpeg`, identidade git, instalação Node por layout sem raiz) — prova: RED medido `38 checks, 8 failures`, exit 1 (`gates-tools`, `gates-identity`, `layout-liveplay` npm/pnpm, `layout-neither`, `layout-npm-fails`)
+- [done] G2 — implementar `executor/scripts/pipeline-gates.sh` (apt baseline, envs de identidade git, `pnpm` só com `package.json` raiz, `npm --prefix packages/player-ui install` para o liveplay) + docs + spec com provas — prova: `bash -n` limpo nos 2 arquivos, README seção de pipelines de release e spec 48 Resultado atualizados
+- [done] G3 — GREEN medido, `bash -n`, `git diff --check` e commit único explícito na branch `fix/gates-liveplay` (sem push/merge/deploy) — prova: GREEN `38 checks, 0 failures` exit 0; `git diff --check` limpo; commit único com os 5 owner paths

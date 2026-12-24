@@ -8,6 +8,13 @@
 # pipeline order is checkout -> gates -> build -> deploy, so a red gate means
 # nothing is built and production keeps running the previous image.
 #
+# Gate container layout support: works with repos that have a root
+# package.json (pnpm install) and with the liveplay layout, which has no root
+# package.json and keeps Node deps in packages/player-ui (npm --prefix install,
+# no pnpm install). The container installs the apt baseline sqlite3 python3
+# python3-pytest jq curl git ffmpeg and exports a fixed non-secret git identity
+# (GIT_AUTHOR_*/GIT_COMMITTER_*) for tests that create throwaway commits.
+#
 # The checkout from the previous stage lives in that stage's disposable
 # container, so this command re-materializes the tree inside a shared Docker
 # volume: clone (git image) -> optional commit checkout -> gates (node image
@@ -103,11 +110,21 @@ if ! "$DOCKER" run --rm --entrypoint sh -v "$VOLUME:/work" "${clone_env[@]}" "$G
   exit 1
 fi
 
-# Gates: install from the lockfile and run the same script CI runs. All output
-# to stderr so stdout stays exactly the artifact object.
+# Gates: install per repository layout and run the same script CI runs. All
+# output to stderr so stdout stays exactly the artifact object. The gate
+# container carries the apt baseline needed by Python/shell/ffmpeg test suites
+# (sqlite3, python3, python3-pytest, jq, curl, git, ffmpeg) and a fixed,
+# non-secret git identity for tests that create throwaway commits. Node deps:
+# a root package.json keeps the pnpm path (packageManager version or 10.33.2);
+# repos without a root package.json (liveplay) install only
+# packages/player-ui when present and skip pnpm install entirely.
 if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src \
-      -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$NODE_IMAGE" \
-      sh -c 'apt-get update >/dev/null 2>&1; apt-get install -y -qq sqlite3 python3 jq curl >/dev/null 2>&1; v=$(node -p "require(\"./package.json\").packageManager||\"\"" 2>/dev/null | sed -n "s/^pnpm@//p"); [ -z "$v" ] && v=10.33.2; npm install -g "pnpm@$v" >/dev/null 2>&1; pnpm install --frozen-lockfile --reporter=silent 2>&1 || { echo "pnpm install failed" >&2; exit 1; }; node scripts/gate.sh > /tmp/gate.out 2>&1; rc=$?; tail -200 /tmp/gate.out; exit $rc' >&2; then
+      -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+      -e "GIT_AUTHOR_NAME=Pipeline Gate" \
+      -e "GIT_AUTHOR_EMAIL=pipeline-gate@localhost" \
+      -e "GIT_COMMITTER_NAME=Pipeline Gate" \
+      -e "GIT_COMMITTER_EMAIL=pipeline-gate@localhost" "$NODE_IMAGE" \
+      sh -c 'apt-get update >/dev/null 2>&1; apt-get install -y -qq sqlite3 python3 python3-pytest jq curl git ffmpeg >/dev/null 2>&1; if [ -f package.json ]; then v=$(node -p "require(\"./package.json\").packageManager||\"\"" 2>/dev/null | sed -n "s/^pnpm@//p"); [ -z "$v" ] && v=10.33.2; npm install -g "pnpm@$v" >/dev/null 2>&1; pnpm install --frozen-lockfile --reporter=silent 2>&1 || { echo "pnpm install failed" >&2; exit 1; }; elif [ -f packages/player-ui/package.json ]; then npm --prefix packages/player-ui install --no-audit --no-fund >/dev/null 2>&1 || { echo "npm install packages/player-ui failed" >&2; exit 1; }; fi; node scripts/gate.sh > /tmp/gate.out 2>&1; rc=$?; tail -200 /tmp/gate.out; exit $rc' >&2; then
   log "gates failed"
   exit 1
 fi

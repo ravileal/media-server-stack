@@ -857,6 +857,10 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). Smoke e
   compatibilidade sondam o container alvo por `docker exec` (curl/node/python3/wget dentro do
   container, nunca curl no loopback do executor em `media_net`), com cleanup e falha fechada.
+  O estágio `gates` (`executor/scripts/pipeline-gates.sh`) suporta o layout do liveplay: sem
+  `package.json` raiz não roda `pnpm install` e instala só `packages/player-ui` via npm; o
+  container de gates traz `sqlite3 python3 python3-pytest jq curl git ffmpeg` e identidade git
+  fixa não-secreta para os testes.
 - **Compatibilidade hub × manifesto (F1.6):** estágio `compat` da `nervature-release` (antes do
   `promote`) roda a matriz fixa `{hub prod, latest, candidato} × {manifest develop, prod}` por
   digest pinado; `latest × develop` vermelho bloqueia a promoção de `latest` (`promote` recusa a
