@@ -45,14 +45,14 @@ repo espelha a semântica no `jq`.
 
 ## Critérios de aceite
 
-- [ ] Casos novos em `episode-files.test.sh`: pack DBZ de 39 arquivos `.001..039`, episodes `[5]`
+- [x] Casos novos em `episode-files.test.sh`: pack DBZ de 39 arquivos `.001..039`, episodes `[5]`
       → índice `[4]`; episodes `[5,6,11]` → `[4,5,10]`; `[1]` → `[0]`; `[39]` → `[38]`; season
       `2` não bloqueia (season-agnóstico); sem linha `ambiguous`.
-- [ ] Negativos: `.05.` com episodes `[5]` → `[]`; `.0005.`/`.1080p.`/`.2024.` não casam;
+- [x] Negativos: `.05.` com episodes `[5]` → `[]`; `.0005.`/`.1080p.`/`.2024.` não casam;
       `.000.` não casa; `x264`/CRC não casam; pasta com `.001.` não vaza (basename continua valendo).
-- [ ] Casos existentes (SxxExx, ` - nn`, E isolado, `第03話`, basename, Approach 2, mixed seasons,
+- [x] Casos existentes (SxxExx, ` - nn`, E isolado, `第03話`, basename, Approach 2, mixed seasons,
       entrada malformada) todos verdes sem alteração de expectativa.
-- [ ] RED observado e registrado antes do fix (casos novos falham), GREEN depois; suíte
+- [x] RED observado e registrado antes do fix (casos novos falham), GREEN depois; suíte
       `bash executor/tests/episode-files.test.sh` inteira verde e `bash -n` limpo; diff restrito
       aos owner paths; commit local na branch com caminhos explícitos.
 
@@ -76,3 +76,5 @@ repo espelha a semântica no `jq`.
   (esperado `[0]`) e `Show.000.005.mkv` ep. 5 → `[]` (esperado `[0]`); fix com
   `match(..., "g")` + `any(.[]; . == ($n | tonumber))` sobre tokens > 0; GREEN
   **43 ok, 0 FAIL** rc 0; `bash -n` lib/teste rc 0.
+- Reviewer read-only separado: **PASS final** com medição **43 ok, 0 FAIL**,
+  `bash -n` limpo e diff restrito aos owner paths; sem findings pendentes.
