@@ -436,7 +436,10 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   `prerelease` nunca move `latest`) → `deploy` (`deploy` com `DEPLOY_USE_ARTIFACT=1`, artefato
   remoto/digest do promote, health/verify e rollback do `deploy.sh`; `anideck-release` e
   `liveplay-release`; no hub o self-deploy e' `hub-deploy`) → `prune` (`pipeline-prune-images`).
-  Sem activity periodica de publish/promote/prune.
+  Sem activity periodica de publish/promote/prune. No prune de imagens, referencia por tag so
+  bloqueia a tag nua ou o ref exato do pacote (`$REPO:$tag`); a mesma tag em outro repositorio
+  (ex.: `liveplay:v1.2.0` local) nao bloqueia, e referencia por digest continua bloqueando
+  independentemente do prefixo.
 - Smoke: o `executor/Dockerfile` traz `ffmpeg`/`ffprobe` estaticos (multi-stage
   `mwader/static-ffmpeg`) para o smoke do liveplay; `FFMPEG_BIN`/`FFPROBE_BIN` vindos do `.env`
   do host que nao existam no executor caem para o `ffmpeg`/`ffprobe` do PATH, e

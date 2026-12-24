@@ -6,7 +6,8 @@
 # loopback. Covers green-evidence requirement (smoke; smoke+promote for stable),
 # removal of old release/prerelease versions while keeping the current version
 # and non-release versions, explicit rollback retention, reference-in-use
-# blocking (env/file/cmd/tag/digest) before any DELETE, prerelease flow,
+# blocking (env/file/cmd/tag/digest; tag only bare or $REPO:$tag, never the same
+# tag on a foreign repository) before any DELETE, prerelease flow,
 # GHCR_TOKEN-only auth, API/delete failures named with EMPTY stdout, and token
 # hygiene (curl --config - stdin, absent from argv/logs).
 # ============================================================
@@ -214,6 +215,34 @@ for ref_spec in \
   if grep -Fq -- "$needle" "$ERR"; then ok "ref-$cname: names $needle"; else fail "ref-$cname: missing $needle in stderr"; fi
   assert_no_deletes "ref-$cname"
 done
+
+# own package repo with another tag still blocks (explicit negative)
+: >"$STATE/requests.jsonl"
+run_prune EVENT_HUB_ARTIFACT="$PUB" PIPELINE_SMOKE_ARTIFACT="$SMOKE" \
+  PIPELINE_PROMOTE_ARTIFACT="$PROMOTE" PIPELINE_IMAGE_REPO="$REPO" \
+  GHCR_TOKEN="$TOKEN" PIPELINE_PRUNE_REFERENCES="$REPO:v1.1.0"
+expect_rc "ref-own-repo-tag" 1
+expect_empty_stdout "ref-own-repo-tag"
+expect_stderr_names "ref-own-repo-tag" "reference in use"
+assert_no_deletes "ref-own-repo-tag"
+
+# foreign repos carrying the same tag do not block prune
+: >"$STATE/requests.jsonl"
+run_prune "${BASE_ENV[@]}" \
+  PIPELINE_PRUNE_REFERENCES="liveplay:v1.2.0 ghcr.io/other/service:v1.2.0"
+expect_rc "ref-foreign-repo" 0
+estic "ref-foreign-repo: passed pruned, removes old releases" \
+  '.passed==true and .result=="pruned" and ([.removed[].id] | sort) == [100,101,102]'
+if grep -Fq "reference in use" "$ERR"; then
+  fail "ref-foreign-repo: stderr emitted reference in use"
+else
+  ok "ref-foreign-repo: no reference in use"
+fi
+if [ "$(delete_paths | sort | tr '\n' ' ')" = "/users/ravileal/packages/container/nervature/versions/100 /users/ravileal/packages/container/nervature/versions/101 /users/ravileal/packages/container/nervature/versions/102 " ]; then
+  ok "ref-foreign-repo: DELETE only old release/prerelease versions"
+else
+  fail "ref-foreign-repo: DELETE paths unexpected: $(delete_paths | tr '\n' ' ')"
+fi
 
 # digest reference blocks too
 write_config "$(jq -nc --arg digest "$DIGEST" --arg other "$OTHER" '[

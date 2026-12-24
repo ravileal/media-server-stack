@@ -856,7 +856,9 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   (`v0.6.18` == `0.6.18`, para o artefato sem prefixo e o `PLAYER_VERSION` com prefixo do
   player), mantendo a mensagem de divergência com os valores originais;
   pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
-  referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
+  referências não vazias). O prune de imagens só considera referência em uso por tag quando é a
+  tag nua ou o ref exato do pacote (`$REPO:$tag`); a mesma tag em outro repositório não bloqueia,
+  e referência por digest continua bloqueando. O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
   e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). O smoke do
   liveplay gera um fixture de 40 s (`PIPELINE_SMOKE_FIXTURE_SECONDS`, default 40) e roda o
   container com `HLS_THROTTLE_AHEAD=2`, alinhado ao mínimo de 2 segmentos do HLS, para o throttle

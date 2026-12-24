@@ -15,7 +15,9 @@
 #   - requires at least one reference source (PIPELINE_PRUNE_REFERENCES,
 #     PIPELINE_PRUNE_REFERENCE_FILES and/or PIPELINE_PRUNE_REFERENCE_CMD) and
 #     refuses the whole prune (no DELETE) when any candidate tag/digest is in
-#     use; never runs red;
+#     use; a tag blocks only as the bare tag or the exact package ref
+#     ($REPO:$tag), never as the same tag on another repository; a digest
+#     blocks regardless of prefix; never runs red;
 #   - emits the removed/kept lists and result; DELETE failures exit named with
 #     EMPTY stdout.
 #
@@ -322,7 +324,8 @@ while IFS= read -r candidate; do
     [ -n "$tag" ] || continue
     for token in "${REF_TOKENS[@]}"; do
       [ -n "$token" ] || continue
-      if [ "$token" = "$tag" ] || [[ "$token" == *":$tag" ]]; then
+      ref_token="${token##*=}"
+      if [ "$ref_token" = "$tag" ] || [ "$ref_token" = "$REPO:$tag" ]; then
         log "reference in use: $tag (version id $cid); refusing prune"
         exit 1
       fi
