@@ -5,12 +5,12 @@
 # Deploys a media-stack checkout (the gated pipeline's checkout stage hands
 # over a source artifact) into the running stack directory: executor scripts,
 # the hub compose override and the freshly rendered events.json. Then it
-# rebuilds the hub-executor image from the synced scripts and recreates the
-# hub via pipeline-restart-hub.sh. This is how changes to the executor
-# scripts or the pipeline definitions reach the live hub. The production
-# restart always forces a hub recreate (HUB_DEPLOY_FORCE_SWAP=1) even when
-# the hub image is unchanged, because the sync rewrote events.json/scripts
-# and the hub must reload them.
+# rebuilds the hub-executor image from the synced scripts and applies the new
+# topology to the live hub: when the hub already runs the expected image
+# (binary unchanged) it calls POST /config/reload online, so the sync does not
+# recreate the hub orchestrating its own pipeline run; when the image differs
+# or the reload is rejected it falls back to pipeline-restart-hub.sh with
+# HUB_DEPLOY_FORCE_SWAP=1 so the hub boots with the new events.json.
 #
 # Env (never hardcoded):
 #   EVENT_HUB_ARTIFACT   (required) source artifact {"kind":"source",...}
@@ -439,9 +439,66 @@ fi
 if [ -n "${HUB_EXPECT_VERSION:-}" ]; then
   export HUB_EXPECT_VERSION
 fi
-# Sync just rewrote events.json and the executor scripts in the stack: force
-# the hub recreate even when the expected image id equals the running one,
-# so the hub reloads the new topology instead of no-op'ing on the same image.
+# Online config reload: when the hub already runs the expected image (no
+# binary change), POST /config/reload applies the rendered events.json and
+# pipeline definitions in place. A hub recreate from inside a pipeline step
+# kills the hub orchestrating this very run, so the same-image sync must not
+# go through the restart path. Any failure (image mismatch, missing token,
+# HTTP error, failed section) falls through to the forced restart below.
+reload_hub_config() {
+  local hub_container expected_id current_id token base cfg body err msg rc
+  hub_container="${HUB_CONTAINER_NAME:-${DEPLOY_PROJECT:-anime2}-hub}"
+  expected_id="$("$DOCKER" image inspect --format '{{.Id}}' "$EXPECT_IMAGE" 2>/dev/null || true)"
+  current_id="$("$DOCKER" inspect --format '{{.Image}}' "$hub_container" 2>/dev/null || true)"
+  if [ -z "$expected_id" ] || [ -z "$current_id" ] || [ "$expected_id" != "$current_id" ]; then
+    log "config reload: hub $hub_container nao roda EXPECT_IMAGE (imagem difere); usando restart"
+    return 1
+  fi
+  token="$(sed -n 's/^MESH_TOKEN=//p' "$STACK_DIR_FS/.env" 2>/dev/null | head -1 | tr -d '\"'"'"''"'"'')"
+  if [ -z "$token" ]; then
+    log "config reload: MESH_TOKEN ausente em $STACK_DIR_FS/.env; usando restart"
+    return 1
+  fi
+  base="${HUB_HEALTH_URL:-http://anime2-hub:8095/health}"
+  base="${base%/health}"
+  base="${base%/}"
+  cfg=$(mktemp "${TMP_ROOT%/}/pipeline-sync-reload.XXXXXX") || return 1
+  body=$(mktemp "${TMP_ROOT%/}/pipeline-sync-reload-body.XXXXXX") || { rm -f "$cfg"; return 1; }
+  err=$(mktemp "${TMP_ROOT%/}/pipeline-sync-reload-err.XXXXXX") || { rm -f "$cfg" "$body"; return 1; }
+  chmod 600 "$cfg" 2>/dev/null || true
+  printf 'header = "x-mesh-token: %s"\n' "$token" >"$cfg"
+  rc=0
+  "$CURL" -fsS --max-time 30 -X POST -K "$cfg" "$base/config/reload" >"$body" 2>"$err" || rc=$?
+  rm -f "$cfg"
+  if [ "$rc" -ne 0 ]; then
+    msg=$(head -c 200 "$err" | tr '\n' ' ')
+    rm -f "$body" "$err"
+    log "config reload: POST $base/config/reload falhou (exit $rc${msg:+: $msg}); usando restart"
+    return 1
+  fi
+  rm -f "$err"
+  if ! jq -e 'type == "object" and (((.failed // []) | length) == 0)' "$body" >/dev/null 2>&1; then
+    msg=$(jq -c '.failed // .' "$body" 2>/dev/null | head -c 200 || true)
+    [ -n "$msg" ] || msg=$(head -c 200 "$body" | tr '\n' ' ')
+    rm -f "$body"
+    log "config reload: hub recusou/falhou a recarga (${msg:-resposta invalida}); usando restart"
+    return 1
+  fi
+  msg=$(jq -c '{applied, unchanged}' "$body" 2>/dev/null || true)
+  rm -f "$body"
+  log "config reload: hub recarregou events.json online (${msg:-ok})"
+  return 0
+}
+
+if reload_hub_config; then
+  if ! verify_hub_topics; then
+    exit 1
+  fi
+  exit 0
+fi
+
+# Fallback (hub image differs or online reload unavailable/rejected): force
+# the hub recreate so the new events.json and topology are loaded on boot.
 export HUB_DEPLOY_FORCE_SWAP=1
 rc=0
 bash "$RESTART_SCRIPT" || rc=$?
