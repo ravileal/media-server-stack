@@ -238,6 +238,12 @@ else
   exit 1
 fi
 
+check "dot multiplos tokens: Show.001.002.mkv ep. 2 -> [0]" \
+  '["Show.001.002.mkv"]' '[2]' '' '[0]'
+
+check "dot multiplos tokens: Show.000.005.mkv ep. 5 -> [0]" \
+  '["Show.000.005.mkv"]' '[5]' '' '[0]'
+
 check "dot .05. (2 digitos) nao casa ep. 5" \
   '["Dragon Ball Z.05.LEVELS.1080p.x264-iKaos.mkv"]' '[5]' '' '[]'
 

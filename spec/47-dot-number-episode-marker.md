@@ -72,3 +72,7 @@ repo espelha a semântica no `jq`.
   `executor/scripts/lib/episode-files.sh`, `executor/tests/episode-files.test.sh`.
 - Commit local na branch `fix/dot-number-episode-marker` com caminhos explícitos;
   sem push/merge/deploy.
+- Review R1 (todos os tokens `.NNN.`): RED em `Show.001.002.mkv` ep. 2 → `[]`
+  (esperado `[0]`) e `Show.000.005.mkv` ep. 5 → `[]` (esperado `[0]`); fix com
+  `match(..., "g")` + `any(.[]; . == ($n | tonumber))` sobre tokens > 0; GREEN
+  **43 ok, 0 FAIL** rc 0; `bash -n` lib/teste rc 0.
