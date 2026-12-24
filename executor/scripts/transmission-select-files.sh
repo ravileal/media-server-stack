@@ -122,6 +122,7 @@ if [ "$HAS_EPISODES" = true ]; then
   ' 2>/dev/null || echo '[]')
   EPISODES_LABEL=$(printf '%s' "$EPISODES_JSON" | jq -r 'join(",")')
   SEASON=$(jval '.season')
+SEASON_AGNOSTIC=$(jval '.season_agnostic')
   if [ "$(printf '%s' "$EPISODES_JSON" | jq -r 'length')" -eq 0 ]; then
     log "invalid event: episodes must be a non-empty array of episode numbers (download_id=${DOWNLOAD_ID:-?})"
     exit 2
@@ -241,7 +242,7 @@ else
   # whatever the client already wanted (an imported episode's file used to
   # stay wanted forever that way, f708547e).
   names=$(printf '%s' "$files_json" | jq -c '[.arguments.torrents[0].files[]?.name]')
-  matched=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON")
+  matched=$(episode_file_indices "$names" "$EPISODES_JSON" "$SEASON" "$SEASON_AGNOSTIC")
   if [ "$(printf '%s' "$matched" | jq -r 'length')" -eq 0 ]; then
     log "no-file: none of $total files names episode(s) $EPISODES_LABEL — nothing to select (download_id=${DOWNLOAD_ID:-?})"
     exit 0
