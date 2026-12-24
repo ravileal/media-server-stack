@@ -23,8 +23,12 @@
 #      o S tem de ser igual; sem `season`, qualquer temporada casa.
 #   2. E<ee> isolado ((^|[^A-Za-z0-9])E0*<n>(?![0-9]), case-insensitive).
 #   3. " - <nn>"   (\s-\s0*<n>(?![0-9])).
+#   4. ".NNN."     ((?<=\.)(\d{3})(?=\.), valor > 0; season-agnostico).
+#      Token de exatamente 3 digitos delimitado por pontos dos dois lados;
+#      descarta 000. O primeiro marcador que casa decide.
 # Nunca um número solto: 1080p, x265, [E2E0001], CRC e S01E13 não podem casar
-# com o episódio 1 nem com 13 por acidente.
+# com o episódio 1 nem com 13 por acidente; .05., .0005., .1080p., .2024.
+# e .000. também ficam fora.
 #
 # Quando mais de um arquivo casa o mesmo episódio (batch que repete o número em
 # várias pastas), TODOS entram na seleção e a função loga
@@ -66,6 +70,10 @@ episode_file_indices() {
           else
             ($base | test("(^|[^A-Za-z0-9])E0*" + $n + "(?![0-9])"; "i"))
             or ($base | test("\\s-\\s0*" + $n + "(?![0-9])"))
+            or (([ $base | match("(?<=\\.)(\\d{3})(?=\\.)") ] | first) as $dot
+                | $dot != null
+                  and (($dot.captures[0].string | tonumber) > 0)
+                  and (($dot.captures[0].string | tonumber) == ($n | tonumber)))
           end;
 
       [ range(0; ($eps | length)) as $i
