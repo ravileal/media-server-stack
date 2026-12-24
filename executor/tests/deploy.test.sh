@@ -312,7 +312,7 @@ run_deploy() {
       DEPLOY_REGISTRY DEPLOY_REGISTRY_USER DEPLOY_REGISTRY_TOKEN \
       INGRESS_TRACKER_ALIAS INGRESS_NETWORK \
       DEPLOY_HEALTH_URL DEPLOY_HEALTH_RETRIES DEPLOY_HEALTH_DELAY \
-      DEPLOY_HEALTH_REQUIRE DEPLOY_HEALTH_EXPECT_VERSION \
+      DEPLOY_HEALTH_REQUIRE DEPLOY_HEALTH_EXPECT_VERSION DEPLOY_HEALTH_VERSION_FROM_ARTIFACT \
       DEPLOY_USE_ARTIFACT EVENT_HUB_ARTIFACT DEPLOY_ARTIFACT_ENV DEPLOY_ARTIFACT_ALLOW_LOCAL \
       DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES \
       ANIME_IMAGE HUB_IMAGE PLAYER_IMAGE PLAYER_VERSION
@@ -768,6 +768,61 @@ else
   fail "player-rollback: rollback up ref '$(sed -n '2p' "$STATE/up-refs.log")'"
 fi
 if [ "$(cat "$STATE/image")" = "$IMG_BEFORE" ]; then ok "player-rollback: previous image restored"; else fail "player-rollback: image wrong"; fi
+
+# ---------- 26a. health version prefix: artifact 0.7.0 vs health v0.7.0 ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER" "$PLAYER_REPO:v0.6.17"
+printf '%s\n' "$PLAYER_REPO@$REMOTE_DIGEST" >"$STATE/repo-digests-$IMG_AFTER"
+printf '%s\n' "$PLAYER_REPO@$PREV_DIGEST" >"$STATE/repo-digests-$IMG_BEFORE"
+set_ref_map "$PLAYER_REPO:v0.7.0" "$IMG_AFTER" "$PLAYER_REPO:v0.6.17" "$IMG_BEFORE"
+printf '{"ok":true,"version":"v0.7.0"}\n' >"$STATE/health-body"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="player" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_PLAYER" \
+  DEPLOY_HEALTH_URL="http://player/api/health" DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY=0 \
+  DEPLOY_HEALTH_VERSION_FROM_ARTIFACT=1
+expect_rc "health-version-prefix-artifact" 0
+expect_stdout "health-version-prefix-artifact" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+expect_err_contains "health-version-prefix-artifact" "healthcheck ok (new 1/1)"
+expect_err_contains "health-version-prefix-artifact" "PLAYER_VERSION=v0.7.0"
+if [ "$(sed -n '1p' "$STATE/up-refs.log")" = "$PLAYER_REPO:v0.7.0" ]; then
+  ok "health-version-prefix-artifact: up used PLAYER_VERSION=v0.7.0"
+else
+  fail "health-version-prefix-artifact: up ref '$(sed -n '1p' "$STATE/up-refs.log")'"
+fi
+
+# ---------- 26b. health version prefix: explicit v0.8.0 vs health 0.8.0 ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER"
+printf '{"status":"ok","version":"0.8.0"}\n' >"$STATE/health-body"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_HEALTH_URL="http://svc/health" DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY=0 \
+  DEPLOY_HEALTH_EXPECT_VERSION="v0.8.0"
+expect_rc "health-version-prefix-explicit" 0
+expect_stdout "health-version-prefix-explicit" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+expect_err_contains "health-version-prefix-explicit" "healthcheck ok (new 1/1)"
+
+# ---------- 26c. health version prefix: mismatch keeps original values and rolls back ----------
+set_state "$IMG_BEFORE" "$IMG_AFTER" "$PLAYER_REPO:v0.6.17"
+printf '%s\n' "$PLAYER_REPO@$REMOTE_DIGEST" >"$STATE/repo-digests-$IMG_AFTER"
+printf '%s\n' "$PLAYER_REPO@$PREV_DIGEST" >"$STATE/repo-digests-$IMG_BEFORE"
+set_ref_map "$PLAYER_REPO:v0.7.0" "$IMG_AFTER" "$PLAYER_REPO:v0.6.17" "$IMG_BEFORE"
+printf '{"ok":true,"version":"v0.7.1"}\n' >"$STATE/health-body"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="player" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_PLAYER" \
+  DEPLOY_HEALTH_URL="http://player/api/health" DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY=0 \
+  DEPLOY_HEALTH_REQUIRE="ok=true" DEPLOY_HEALTH_VERSION_FROM_ARTIFACT=1
+expect_rc "health-version-prefix-mismatch" 21
+expect_empty_stdout "health-version-prefix-mismatch"
+expect_err_contains "health-version-prefix-mismatch" "health-version-mismatch expected=0.7.0 got=v0.7.1"
+expect_err_contains "health-version-prefix-mismatch" "rolled back to $PLAYER_REPO:v0.6.17"
+if [ "$(cat "$STATE/image")" = "$IMG_BEFORE" ]; then
+  ok "health-version-prefix-mismatch: previous image restored"
+else
+  fail "health-version-prefix-mismatch: image $(cat "$STATE/image")"
+fi
+if [ "$(sed -n '2p' "$STATE/up-refs.log")" = "$PLAYER_REPO:v0.6.17" ]; then
+  ok "health-version-prefix-mismatch: rollback up used previous ref"
+else
+  fail "health-version-prefix-mismatch: rollback ref '$(sed -n '2p' "$STATE/up-refs.log")'"
+fi
 
 # ---------- 27. prune uses deployed service repo (not ANIME_IMAGE decoy) ----------
 write_images_preset "$HUB_REPO"

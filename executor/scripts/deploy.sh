@@ -70,6 +70,7 @@
 #                       separated (e.g. `status=ok,db=ok,hub=ok`); HTTP 200 alone never
 #                       passes when a requirement is configured
 #   DEPLOY_HEALTH_EXPECT_VERSION (optional) require JSON `.version` equal to this value
+#                       (one leading `v` is normalized on both sides: v0.6.18 == 0.6.18)
 #   DEPLOY_HEALTH_VERSION_FROM_ARTIFACT (default 0; 1 derives the expected version from the artifact.version)
 #   DEPLOY_HEALTH_RETRIES / DEPLOY_HEALTH_DELAY
 #   DEPLOY_PRUNE_OLD_IMAGES (default 1) after a successful deploy, remove old images of
@@ -576,8 +577,12 @@ health_sample_valid() { # health_sample_valid — validates HEALTH_BODY against 
     done
   fi
   if [ -n "${DEPLOY_HEALTH_EXPECT_VERSION:-}" ] && [ "${HEALTH_SKIP_VERSION:-0}" != "1" ]; then
+    # The published artifact carries .version without a tag prefix (0.6.18) while
+    # the player reports PLAYER_VERSION, the exact compose tag (v0.6.18): strip one
+    # leading "v" on both sides so the equivalent forms match, nothing else.
     if ! printf '%s' "$body" | jq -e --arg v "${DEPLOY_HEALTH_EXPECT_VERSION}" \
-      '(.version // "") | tostring == $v' >/dev/null 2>&1; then
+      'def strip_v: sub("^v"; "");
+       ((.version // "") | tostring | strip_v) == ($v | strip_v)' >/dev/null 2>&1; then
       actual="$(printf '%s' "$body" | jq -r '.version // "<missing>"' 2>/dev/null || printf '<missing>')"
       HEALTH_REASON="health-version-mismatch expected=${DEPLOY_HEALTH_EXPECT_VERSION} got=$actual"
       return 1

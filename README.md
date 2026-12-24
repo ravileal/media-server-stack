@@ -852,6 +852,9 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   carrega os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release
   só emite tag exata e promote `skipped`, nunca move `latest`. `anideck-release`/`liveplay-release`
   têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
+  a checagem de versão do health gate aceita prefixo `v` equivalente em ambos os lados
+  (`v0.6.18` == `0.6.18`, para o artefato sem prefixo e o `PLAYER_VERSION` com prefixo do
+  player), mantendo a mensagem de divergência com os valores originais;
   pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
   referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
   e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). O smoke do
