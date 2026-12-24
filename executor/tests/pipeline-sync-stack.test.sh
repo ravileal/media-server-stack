@@ -70,6 +70,7 @@ if [ "${1:-}" = "clone" ]; then
   dest="${!#}"
   mkdir -p "$dest/executor/scripts/lib" "$dest/scripts"
   printf 'synced-script\n' >"$dest/executor/scripts/newcmd.sh"
+  printf 'new-running-script\n' >"$dest/executor/scripts/pipeline-sync-stack.sh"
   printf 'package-script\n' >"$dest/executor/scripts/pipeline-package-build.sh"
   printf 'package-lib\n' >"$dest/executor/scripts/lib/pipeline-package-lib.sh"
   printf 'executor-dockerfile\n' >"$dest/executor/Dockerfile"
@@ -171,6 +172,10 @@ run_sync() {
   rm -f "$STATE/fail-clone"
   rm -rf "$STACK"
   mkdir -p "$STACK/executor/scripts"
+  if [ -f "$STATE/seed-old-script" ]; then
+    printf 'old-running-script\n' >"$STACK/executor/scripts/pipeline-sync-stack.sh"
+    stat -c '%i' "$STACK/executor/scripts/pipeline-sync-stack.sh" >"$STATE/old-sync-inode.txt"
+  fi
   if [ -f "$STATE/stack-env-override" ]; then
     cp "$STATE/stack-env-override" "$STACK/.env"
   elif [ "${SKIP_DEFAULT_STACK_ENV:-0}" != "1" ]; then
@@ -670,6 +675,36 @@ if grep -Fq "restart-called" "$STATE/calls.log"; then
   fail "reload-topics-inactive: restart ran after failed verify"
 else
   ok "reload-topics-inactive: hub not recreated on failed verify"
+fi
+
+# ---------- self-replace is atomic: running bash keeps its old inode ----------
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nMESH_TOKEN=test-mesh-token\n' >"$STATE/stack-env-override"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-expected-id"
+printf 'sha256:aaaaaaaa\n' >"$STATE/docker-current-id"
+rm -f "$STATE/old-sync-inode.txt"
+touch "$STATE/seed-old-script"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+rm -f "$STATE/seed-old-script"
+if [ "$(cat "$STACK/executor/scripts/pipeline-sync-stack.sh" 2>/dev/null)" = "new-running-script" ]; then
+  ok "atomic-sync: running script replaced with new content"
+else
+  fail "atomic-sync: script content not updated"
+fi
+# Replacing by rename gives the target a new inode, while an in-place
+# copy/truncate keeps the old inode and corrupts the script bash is still
+# reading through its open fd.
+_old_ino=$(cat "$STATE/old-sync-inode.txt" 2>/dev/null || true)
+if [ -n "$_old_ino" ] && [ "$(stat -c '%i' "$STACK/executor/scripts/pipeline-sync-stack.sh" 2>/dev/null)" != "$_old_ino" ]; then
+  ok "atomic-sync: target inode replaced (rename, not in-place truncate)"
+else
+  fail "atomic-sync: target inode unchanged (in-place overwrite corrupts running bash)"
+fi
+rm -f "$STATE/old-sync-inode.txt"
+if ls "$STACK/executor"/.scripts-stage.* >/dev/null 2>&1; then
+  fail "atomic-sync: staging directory left behind"
+else
+  ok "atomic-sync: staging directory cleaned"
 fi
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"

@@ -291,7 +291,24 @@ if [ -n "$commit" ]; then
 fi
 
 mkdir -p "$STACK_DIR_FS/executor/scripts"
-cp -a "$src_root/repo/executor/scripts/." "$STACK_DIR_FS/executor/scripts/"
+# Install through a sibling staging dir + rename: an in-place copy truncates
+# the inode bash is still reading, and this script overwrites itself here.
+# rename(2) swaps the directory entry so the running fd keeps the old inode.
+_scripts_stage="$STACK_DIR_FS/executor/.scripts-stage.$$"
+rm -rf "$_scripts_stage"
+mkdir -p "$_scripts_stage"
+cp -a "$src_root/repo/executor/scripts/." "$_scripts_stage/"
+while IFS= read -r -d '' _src; do
+  _rel="${_src#"$_scripts_stage"/}"
+  _dst="$STACK_DIR_FS/executor/scripts/$_rel"
+  if [ -d "$_src" ] && [ ! -L "$_src" ]; then
+    mkdir -p "$_dst"
+  else
+    mkdir -p "$(dirname "$_dst")"
+    mv -f "$_src" "$_dst"
+  fi
+done < <(find "$_scripts_stage" -mindepth 1 -print0)
+rm -rf "$_scripts_stage"
 for _meta in Dockerfile runner.py; do
   if [ -f "$src_root/repo/executor/$_meta" ]; then
     cp "$src_root/repo/executor/$_meta" "$STACK_DIR_FS/executor/$_meta"
