@@ -854,7 +854,10 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
   pacotes fazem `checkout → gates → build → publish → prune` (prune de pacotes fail-closed sem
   referências não vazias). O executor traz `ffmpeg`/`ffprobe` estáticos para o smoke do liveplay
-  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). Smoke e
+  e o smoke do AniDeck sobe um sidecar de hub fake (sem relaxar `status/db/hub=ok`). O smoke do
+  liveplay gera um fixture de 40 s (`PIPELINE_SMOKE_FIXTURE_SECONDS`, default 40) e roda o
+  container com `HLS_THROTTLE_AHEAD=2`, alinhado ao mínimo de 2 segmentos do HLS, para o throttle
+  pausar o ffmpeg depois que o smoke já tem os segmentos exigidos. Smoke e
   compatibilidade sondam o container alvo por `docker exec` (curl/node/python3/wget dentro do
   container, nunca curl no loopback do executor em `media_net`), com cleanup e falha fechada.
   O estágio `gates` (`executor/scripts/pipeline-gates.sh`) suporta o layout do liveplay: sem

@@ -425,7 +425,8 @@ estic "liveplay-ok: health+thumb+hls+throttle+lifecycle passed, failures empty" 
    and ([.checks[] | select(.name=="hls" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="throttle" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="lifecycle" and .passed==true)] | length)==1'
-if grep -Fq -- "-e HLS_THROTTLE_AHEAD=1" "$STATE/docker-argv.log" &&
+if grep -Fq -- "-e HLS_THROTTLE_AHEAD=2" "$STATE/docker-argv.log" &&
+   ! grep -Fq -- "-e HLS_THROTTLE_AHEAD=1" "$STATE/docker-argv.log" &&
    grep -Fq -- "-e HLS_VIDEO_TRANSCODE=force" "$STATE/docker-argv.log" &&
    grep -Fq -- "-e FFMPEG_BIN=/tmp/smoke-ffmpeg" "$STATE/docker-argv.log" &&
    grep -Fq -- "-e LIBRARY_ROOT=/tmp" "$STATE/docker-argv.log"; then
@@ -458,6 +459,25 @@ else
   fail "liveplay-ok: no docker exec for throttle/lifecycle"
 fi
 docker_cleanup_called "liveplay-ok"
+
+# default fixture length when PIPELINE_SMOKE_FIXTURE_SECONDS is empty (40 s)
+liveplay_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$LIVE_ART" PIPELINE_SMOKE_MIN_CONTRACT=2 \
+  PIPELINE_SMOKE_FIXTURE_SECONDS=
+expect_rc "liveplay-default-fixture" 0
+estic "liveplay-default-fixture: liveplay smoke passed with default fixture" \
+  '.passed==true and .profile=="liveplay" and .failures==[]'
+if grep -Fq -- "duration=40" "$STATE/ffmpeg-argv.log"; then
+  ok "liveplay-default-fixture: default fixture duration is 40s"
+else
+  fail "liveplay-default-fixture: ffmpeg argv: $(cat "$STATE/ffmpeg-argv.log")"
+fi
+if grep -Fq -- "-e HLS_THROTTLE_AHEAD=2" "$STATE/docker-argv.log" &&
+   ! grep -Fq -- "-e HLS_THROTTLE_AHEAD=1" "$STATE/docker-argv.log"; then
+  ok "liveplay-default-fixture: container gets HLS_THROTTLE_AHEAD=2"
+else
+  fail "liveplay-default-fixture: missing HLS_THROTTLE_AHEAD=2: $(cat "$STATE/docker-argv.log")"
+fi
 
 # health contract negatives (fail before functional checks)
 reset_http

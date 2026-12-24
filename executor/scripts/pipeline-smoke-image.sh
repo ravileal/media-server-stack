@@ -18,9 +18,9 @@
 #       liveplay  : GET /api/health 200 + JSON ok == true, version == release,
 #                   contract >= PIPELINE_SMOKE_MIN_CONTRACT (default 1), plus
 #                   REAL functional checks against the pulled image using an
-#                   external ffmpeg/ffprobe and a small generated fixture:
+#                   external ffmpeg/ffprobe and a 40 s generated fixture:
 #                   thumb JPEG, HLS master/index/first segment/init, throttle
-#                   (ffmpeg paused by liveplay with HLS_THROTTLE_AHEAD=1) and
+#                   (ffmpeg paused by liveplay with HLS_THROTTLE_AHEAD=2) and
 #                   lifecycle (DELETE /api/local/hls stops ffmpeg + idempotent
 #                   204, DELETE /api/local/session 204). Fail-closed if the
 #                   external binaries or fixture are missing.
@@ -63,7 +63,7 @@
 #                             FFPROBE_BIN or ffmpeg/ffprobe) external binaries
 #                             used to build the liveplay fixture and copied
 #                             into the smoke container
-#   PIPELINE_SMOKE_FIXTURE_SECONDS (default 16), PIPELINE_SMOKE_FIXTURE_SIZE
+#   PIPELINE_SMOKE_FIXTURE_SECONDS (default 40), PIPELINE_SMOKE_FIXTURE_SIZE
 #                             (default 320x240), PIPELINE_SMOKE_FIXTURE_RATE
 #                             (default 15)
 #   PIPELINE_SMOKE_HLS_WAIT_SECS (default 60),
@@ -371,7 +371,7 @@ LIVE_REF=""
 FFMPEG_RESOLVED=""
 FFPROBE_RESOLVED=""
 if [ "$PROFILE" = "liveplay" ]; then
-  FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-16}"
+  FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-40}"
   FIXTURE_SIZE="${PIPELINE_SMOKE_FIXTURE_SIZE:-320x240}"
   FIXTURE_RATE="${PIPELINE_SMOKE_FIXTURE_RATE:-15}"
   if ! [[ "$FIXTURE_SECONDS" =~ ^[0-9]+$ ]] || [ "$FIXTURE_SECONDS" -lt 1 ] || [ "$FIXTURE_SECONDS" -gt 120 ]; then
@@ -456,9 +456,12 @@ fi
 CONTAINER_NAME="pipeline-smoke-$$-${RANDOM:-0}"
 run_cmd=("$DOCKER" run -d --rm --name "$CONTAINER_NAME")
 if [ "$PROFILE" = "liveplay" ]; then
+  # HLS_THROTTLE_AHEAD=2 accompanies HLS_MIN_SEGMENTS=2: the throttle must not
+  # pause ffmpeg before the smoke has the required segments (a pause at 1
+  # segment would stall index.m3u8 until timeout).
   run_cmd+=(-e LIBRARY_ROOT=/tmp -e HLS_DIR=/tmp/hls
     -e FFMPEG_BIN=/tmp/smoke-ffmpeg -e FFPROBE_BIN=/tmp/smoke-ffprobe
-    -e HLS_THROTTLE_AHEAD=1 -e HLS_THROTTLE_RESUME=0
+    -e HLS_THROTTLE_AHEAD=2 -e HLS_THROTTLE_RESUME=0
     -e HLS_VIDEO_TRANSCODE=force
     -e "HLS_TRANSCODE_PRESET=${PIPELINE_SMOKE_HLS_PRESET:-slow}"
     -e SUB_TRANSLATE=off -e TRANSLATOR_MODE=local)
