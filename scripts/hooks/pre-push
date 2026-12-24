@@ -42,7 +42,7 @@ if [ "${1:-}" = "origin" ] && printf '%s' "$push_refs" | awk '$3 == "refs/heads/
       sleep "${HUB_TRIGGER_DELAY:-15}"
       curl -fsS --max-time 10 -X POST "${hub_url%/}/pipelines/media-stack/run" \
         -H 'Content-Type: application/json' \
-        -d "{\"mode\":\"gated\",\"ref\":\"develop\",\"commit\":\"${local_sha}\",\"environment\":\"gated\"}" >/dev/null 2>&1 \
+        -d "{\"mode\":\"gated\",\"ref\":\"develop\",\"commit\":\"${local_sha}\",\"environment\":\"anime2\"}" >/dev/null 2>&1 \
         && echo "pre-push: hub trigger queued (media-stack gated)" >&2 \
         || echo "pre-push: hub trigger warning: could not reach $hub_url" >&2
     ) >/dev/null 2>&1 &

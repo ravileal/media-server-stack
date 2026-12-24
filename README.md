@@ -862,7 +862,9 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   digest pinado; `latest × develop` vermelho bloqueia a promoção de `latest` (`promote` recusa a
   evidência). Dono = pipeline de release do hub; gatilho = release explícita ou comando do
   operador, sem rotina automática/cron/Actions; manifest prod só por cópia/fixture read-only.
-- **Sync media-stack:** `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou
+- **Sync media-stack:** a pipeline `media-stack` roda no environment `anime2`
+  (`default_environment: "anime2"`), com `STACK_DIR=/opt/stacks/anime2` e o `REPO_URL` do
+  manifesto; `pipeline-sync-stack.sh` deriva `EXPECT_IMAGE` do `.env` (`HUB_IMAGE`) ou
   env, valida ref imutável (ref guard) e deriva `HUB_EXPECT_VERSION` antes do restart; sem ref
   imutável falha fechado sem reiniciar o hub.
 - **Self-deploy do hub:** release pela pipeline `nervature-release` e deploy do hub por
