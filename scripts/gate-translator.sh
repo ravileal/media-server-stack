@@ -10,6 +10,7 @@ python3 translator/test-subtitle-source.py
 python3 translator/test-qa-fallback.py
 python3 translator/test-executor.py
 python3 translator/test-cues.py
+python3 translator/test-priority.py
 python3 translator/test-ffprobe-env.py
 bash translator/test-translate-script.sh
 bash translator/test-compose-config.sh

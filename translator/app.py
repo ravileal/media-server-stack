@@ -621,6 +621,50 @@ def traduz_argos(texto: str) -> str:
 TRADUZ = traduz_argos
 
 
+class PrioridadeModelo:
+    """Lock do modelo com prioridade para o caminho ao vivo (`/cues`) sobre o batch.
+
+    O batch adquire/release POR CUE (ou lote curto) e solta entre cues; o live espera apenas
+    enquanto um cue batch esta' em andamento e entra na frente da proxima aquisicao batch.
+    O batch so' adquire quando nao ha' live esperando nem live ativo, entao dois requests
+    live simultaneos nao sao atravessados por um cue batch.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._batch = False
+        self._live_waiting = 0
+        self._live_active = 0
+
+    def acquire_live(self) -> None:
+        with self._cond:
+            self._live_waiting += 1
+            try:
+                while self._batch:
+                    self._cond.wait()
+                self._live_active += 1
+            finally:
+                self._live_waiting -= 1
+
+    def acquire_batch(self) -> None:
+        with self._cond:
+            while self._batch or self._live_waiting > 0 or self._live_active > 0:
+                self._cond.wait()
+            self._batch = True
+
+    def release(self) -> None:
+        with self._cond:
+            if self._batch:
+                self._batch = False
+            elif self._live_active > 0:
+                self._live_active -= 1
+            self._cond.notify_all()
+
+
+# Lock global do modelo: `/cues` usa acquire_live por request; o batch usa acquire_batch por cue.
+PRIORIDADE = PrioridadeModelo()
+
+
 def traduz_frases(texto: str, fn=traduz_argos) -> str:
     """Traduz por FRASE e remonta o trecho, como o translate-episode.sh faz na legenda.
 
@@ -645,13 +689,8 @@ def caixa_alta(texto: str) -> bool:
     return bool(letras) and sum(1 for c in letras if c.isupper()) / len(letras) > 0.85
 
 
-def traduz_texto(texto: str, fn=traduz_argos) -> str:
-    """Texto de UM cue -> texto traduzido.
-
-    Preserva `<i>`/`<b>` (traduzindo SO' o que esta' entre as tags, como o player faz) e as
-    quebras de linha do cue: o player desenha uma linha por quebra, entao juntar tudo numa linha
-    so' mudaria o desenho. Funcao pura: quem traduz de verdade e' a `fn` recebida.
-    """
+def _traduz_texto_sem_lock(texto: str, fn=traduz_argos) -> str:
+    """Texto de UM cue -> texto traduzido (sem tocar no lock do modelo)."""
     saida: list[str] = []
     for parte in _TAG_INLINE.split(texto):
         if not parte:
@@ -680,8 +719,28 @@ def traduz_texto(texto: str, fn=traduz_argos) -> str:
     return "".join(saida)
 
 
-def traduz_cues(cues: list, fn=traduz_argos) -> list:
-    """Traduz a lista de cues preservando id/start/end e a ORDEM (contrato do player)."""
+def traduz_texto(texto: str, fn=traduz_argos, lock: "PrioridadeModelo | None" = None,
+                 modo: "str | None" = None) -> str:
+    """Texto de UM cue -> texto traduzido.
+
+    Preserva `<i>`/`<b>` (traduzindo SO' o que esta' entre as tags, como o player faz) e as
+    quebras de linha do cue: o player desenha uma linha por quebra, entao juntar tudo numa linha
+    so' mudaria o desenho. Quem traduz de verdade e' a `fn` recebida; com `lock`/`modo`
+    (`live`|`batch`) a chamada adquire o lock de prioridade do modelo e sempre o solta no finally.
+    """
+    if lock is None or modo not in ("live", "batch"):
+        return _traduz_texto_sem_lock(texto, fn)
+    if modo == "live":
+        lock.acquire_live()
+    else:
+        lock.acquire_batch()
+    try:
+        return _traduz_texto_sem_lock(texto, fn)
+    finally:
+        lock.release()
+
+
+def _traduz_cues_sem_lock(cues: list, fn=traduz_argos) -> list:
     out = []
     for cue in cues:
         texto = cue.get("text") or ""
@@ -689,7 +748,42 @@ def traduz_cues(cues: list, fn=traduz_argos) -> list:
             "id": cue.get("id"),
             "start": cue.get("start"),
             "end": cue.get("end"),
-            "text": traduz_texto(texto, fn) if texto.strip() else texto,
+            "text": _traduz_texto_sem_lock(texto, fn) if texto.strip() else texto,
+        })
+    return out
+
+
+def traduz_cues(cues: list, fn=traduz_argos, lock: "PrioridadeModelo | None" = None,
+                modo: "str | None" = None) -> list:
+    """Traduz a lista de cues preservando id/start/end e a ORDEM (contrato do player).
+
+    No modo `batch` o lock e' adquirido/solto POR CUE (cedendo a vez ao live entre cues); no
+    modo `live` o lock e' adquirido uma vez por request, preservando a ordem dos cues.
+    """
+    if lock is None or modo not in ("live", "batch"):
+        return _traduz_cues_sem_lock(cues, fn)
+    if modo == "live":
+        lock.acquire_live()
+        try:
+            return _traduz_cues_sem_lock(cues, fn)
+        finally:
+            lock.release()
+    out = []
+    for cue in cues:
+        texto = cue.get("text") or ""
+        if texto.strip():
+            lock.acquire_batch()
+            try:
+                traduzido = _traduz_texto_sem_lock(texto, fn)
+            finally:
+                lock.release()
+        else:
+            traduzido = texto
+        out.append({
+            "id": cue.get("id"),
+            "start": cue.get("start"),
+            "end": cue.get("end"),
+            "text": traduzido,
         })
     return out
 
@@ -789,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(texto.encode("utf-8")) > MAX_CUE_BYTES:
                 return self._resp(413, {"error": "cue grande demais",
                                         "limit": MAX_CUE_BYTES}, cors=True)
+        # Live adquire por request: espera no maximo o cue batch em andamento, nunca o job todo.
+        PRIORIDADE.acquire_live()
         try:
             traduzidos = traduz_cues(cues, TRADUZ)
         except ModeloIndisponivel as exc:
@@ -797,6 +893,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:      # traducao quebrou: o player mantem a legenda original
             log(f"/cues 502: {type(exc).__name__}: {exc}")
             return self._resp(502, {"error": "translate_failed"}, cors=True)
+        finally:
+            PRIORIDADE.release()
         self._resp(200, {"cues": traduzidos, "model": MODELO_NOME}, cors=True)
 
     def do_OPTIONS(self) -> None:
