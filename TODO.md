@@ -1065,6 +1065,6 @@ plano: `docs/superpowers/plans/2026-12-25-background-episode-translation.md`.
 
 # Limpeza local pós-release: build cache + imagens dangling (spec 52, branch `feat/local-prune`)
 
-- [ ] LP1 — `executor/scripts/pipeline-prune-local.sh` + `executor/tests/pipeline-prune-local.test.sh` (TDD RED→GREEN, flags de config, best-effort, JSON) — prova: `bash executor/tests/pipeline-prune-local.test.sh` verde + `bash -n` limpo
+- [x] LP1 — done — `executor/scripts/pipeline-prune-local.sh` + `executor/tests/pipeline-prune-local.test.sh` (TDD RED→GREEN, flags de config, best-effort, JSON) — prova: RED medido exit 1 `missing or not executable` (0 checks); GREEN `bash executor/tests/pipeline-prune-local.test.sh` 66/66 checks exit 0; `bash -n` limpo nos dois arquivos; `git diff --check` limpo
 - [ ] LP2 — `scripts/events.json` (stage `local-prune` nas 4 releases + env release), testes de render/pins e docs — prova: `python3 -m unittest scripts/tests/test_events_render.py`, `bash scripts/tests/pipeline-config-pins.test.sh`, `bash scripts/gate-translator.sh` com `GATE: PASS`
 - [ ] LP3 — reviewer separado read-only + gate do gestor + merge/push/rollout pela pipeline do hub — prova: reviewer PASS item a item, gate medido pelo gestor, run `media-stack` verde e config viva no stack
