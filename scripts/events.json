@@ -711,7 +711,7 @@
       {
         "slug": "anideck-release",
         "name": "AniDeck release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/AniDeck.git",
@@ -1053,7 +1053,7 @@
       {
         "slug": "translator-release",
         "name": "Translator release (local)",
-        "description": "Build local da imagem do translator (translator/Dockerfile), gate do translator, smoke com fixture MKV de ponta a ponta e deploy local pelo hub com rollback. Imagem local por run (translator:trace-<run>), sem publish/promote/tag em registry.",
+        "description": "Build local da imagem do translator (translator/Dockerfile), gate do translator, smoke com fixture MKV de ponta a ponta, deploy local pelo hub com rollback e local-prune do build cache/dangling. Imagem local por run (translator:trace-<run>), sem publish/promote/tag em registry.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
@@ -1248,7 +1248,7 @@
       {
         "slug": "liveplay-release",
         "name": "Liveplay release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/liveplay.git",
@@ -1603,7 +1603,7 @@
       {
         "slug": "nervature-release",
         "name": "Nervature hub release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/nervature.git",

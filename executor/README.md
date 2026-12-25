@@ -118,9 +118,10 @@ foi feita, sai 0 com uma line explicando.
 | `pipeline-hub-manifest-compat` | stage `compat` da release do hub (F1.6; sob comando/release) | roda a matriz fixa `{hub prod, latest, candidato} x {manifest develop, prod}` (6 celulas) com cada hub pinado por digest: pull + create + `docker cp` do events.json renderizado + start e prova `/health`/`/ready`/`/status`; devolve o artefato de entrada (smoke) com `compat.matrix`/`passed`/`promotion_blocked`; `latest x develop` vermelho marca `blocking_cell=latestxdevelop` e bloqueia `promote`. Env: `HUB_COMPAT_PROD_REF`/`HUB_COMPAT_LATEST_REF`, `HUB_COMPAT_PROD_MANIFEST_DIR`/`HUB_COMPAT_MANIFEST_DEVELOP_DIR` (ou clone develop), `PIPELINE_IMAGE_REPO`, `PIPELINE_DOCKER`/`PIPELINE_CURL`, `HUB_COMPAT_WAIT_SECS`. Sem activity/cron/actions; manifest prod e' copia/fixture read-only (`/stack` nunca /opt/stacks) |
 | `pipeline-prune-local` | stage `local-prune` das releases (depois de `prune`; depois de `deploy` no `translator-release`) | limpeza best-effort do daemon local depois do release verde: `docker builder prune -af` e `docker image prune -f --filter until=24h` (a janela de 24h preserva a imagem de rollback recente). Nunca usa `image prune -a`, `system prune` ou `rmi`, então bases, imagens em uso e stacks vizinhos ficam intactos, e as tags protegidas (`hub-executor:local`, `hub-executor:trace-95538a3`, `ffmpeg-tools:local`, `translator:latest`) nunca são alvo. Emite uma linha JSON no stdout (`kind:"local_prune"`, `result:"pruned\|disabled\|noop\|partial"`, `build_cache`, `dangling`, `warnings`, `pipeline`, `run_id`); falha de cada ação vira warning no JSON/stderr e não aborta a outra nem o release verde (exit 0), e config inválida sai 64 sem chamar o Docker. Env: `PIPELINE_LOCAL_PRUNE` (mestra, `1`), `PIPELINE_LOCAL_PRUNE_BUILD_CACHE` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL` (`24h`), `PIPELINE_DOCKER` (`docker`), `PIPELINE_NAME`, `EVENT_HUB_EVENT_ID`/`EVENT_HUB_RUN_ID` |
 
-O command `deploy` e' o unico que precisa do Docker: o hub monta o socket (rw) e o directory do
-stack (ro, em `/stack`) **so'** no container descartavel do subscriber que declara `docker: true`.
-Por isso a image carrega `docker` + `compose`, e nenhum outro command herda esses mounts.
+Os commands que declaram `docker: true` (como `deploy`, `pipeline-prune-images` e
+`pipeline-prune-local`) recebem do hub o socket (rw) e o directory do stack (ro, em `/stack`)
+**so'** no container descartavel do subscriber. Por isso a image carrega `docker` + `compose`,
+e nenhum outro command herda esses mounts.
 
 ### `transmission-add`
 
