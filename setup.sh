@@ -933,7 +933,7 @@ if [ -z "${PIPELINE_FLAVORS:-}" ] && [ -f .env ]; then
 fi
 # `event-hub` aqui e' o ID do pipeline declarado no events.json (contrato de config), nao o nome
 # do binario/imagem — manter para nao quebrar GET/POST /pipelines/event-hub.
-PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
+PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release,translator-release}"
 export PIPELINE_FLAVORS
 
 # TRANSLATOR_CONTAINER: nome real do container do translator (com NAME_PREFIX de instancia
@@ -1808,7 +1808,8 @@ HUB_SCRIPTS_DIR=$HUB_SCRIPTS_DIR
 # HOST montado ro em /stack no container DESSE command. O token do registry fica no .env (o
 # print abaixo o mascara) e so' chega ao executor por --executor-env.
 DEPLOY_AUTO=$DEPLOY_AUTO
-# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default anideck).
+# flavors de pipeline a declarar quando DEPLOY_AUTO=1 (lista separada por virgula; default inclui
+# anideck, media-stack, event-hub e as releases, inclusive translator-release).
 # Opt-in: adicione anideck-source e/ou anideck-local para habilitar os caminhos alternativos.
 PIPELINE_FLAVORS=$PIPELINE_FLAVORS
 DEPLOY_PROJECT=$DEPLOY_PROJECT
@@ -2365,7 +2366,24 @@ if [ "$DO_UP" = "external" ]; then
   echo "== ciclo de vida EXTERNO: os containers sao de quem chamou (sem 'compose up' aqui) =="
   echo "   imagens ja' preparadas pelo chamador; o pos-up abaixo assume o stack no ar (o chamador sobe ANTES deste ponto)."
 else
-docker compose $COMPOSE_F up -d --remove-orphans
+# O translator e' efemero: imagem e deploy saem SOMENTE pela pipeline translator-release do hub
+# (README). Quando o overlay esta no compose, o up generico recebe a lista explicita de servicos
+# sem ele — `up -d --remove-orphans` sem lista criaria/buildaria o translator fora da pipeline.
+_up_services=""
+if [ "${PTBR_SUBS:-0}" = "1" ] && [ "$ANIME" = "1" ]; then
+  _up_services="$(docker compose $COMPOSE_F config --services 2>/dev/null | grep -vx translator || true)"
+  if [ -z "$_up_services" ]; then
+    echo "ERRO: nao consegui listar os servicos do compose para excluir o translator do up." >&2
+    exit 1
+  fi
+fi
+if [ -n "$_up_services" ]; then
+  # shellcheck disable=SC2086
+  docker compose $COMPOSE_F up -d --remove-orphans $_up_services
+else
+  docker compose $COMPOSE_F up -d --remove-orphans
+fi
+unset _up_services
 
 # STACK=headless: container de um service que saiu do projeto por PROFILE nao e' orfao para o
 # compose — ele conhece o service (o overlay o declara), so' nao o habilita —, entao o
@@ -2600,29 +2618,23 @@ if [ -z "${PLEX_CONFIG_DIR:-}" ]; then
 fi
 export PLEX_CONFIG_DIR
 
-# translator (opt-in PTBR_SUBS=1): traduz a subtitle embutida EN->PT-BR no import. O build baixa
-# ffmpeg estatico + modelo Argos (~100 MB) e roda um smoke test de traducao, entao o service e'
-# construido aqui, de proposito, e nao no `up` generico. Virou funcao porque o flavor headless
-# tambem precisa dele e antes o bloco vivia DENTRO do ramo jellyfin (o plex contava com o `up`).
+# translator (opt-in PTBR_SUBS=1): traduz a subtitle embutida EN->PT-BR no import. A imagem e o
+# deploy saem SOMENTE pela pipeline translator-release do hub (checkout -> gates -> build ->
+# smoke -> deploy); o setup nunca builda nem sobe o servico — so' reporta o estado e aponta a
+# pipeline. O hub o acorda sob demanda (ephemeral_services) e o `up` generico o exclui.
 postup_translator() {
   [ "${PTBR_SUBS:-0}" = "1" ] || return 0
   echo ""
-  echo "== translator (translation EN->PT-BR da subtitle embutida no import) =="
-  echo "  construindo a image (pode levar alguns minutos na 1a vez)..."
-  docker compose $COMPOSE_F up -d --build translator \
-    || echo "  falhou — rode depois: docker compose $COMPOSE_F up -d --build translator"
-  local cid pt_st
+  echo "== translator (traducao EN->PT-BR da subtitle embutida no import) =="
+  echo "  imagem e deploy saem SOMENTE pela pipeline translator-release do hub;"
+  echo "  o setup nao builda nem sobe o translator — o hub o acorda sob demanda."
+  local cid status
   cid="$(docker compose $COMPOSE_F ps -q translator 2>/dev/null || true)"
-  pt_st=""
-  for i in $(seq 1 60); do  # ate ~3min
-    pt_st="$(docker inspect -f '{{.State.Health.Status}}' "$cid" 2>/dev/null || true)"
-    [ "$pt_st" = "healthy" ] && break
-    sleep 3
-  done
-  if [ "$pt_st" = "healthy" ]; then
-    echo "  translator no ar (healthcheck ok) — translate so quando falta PT e existe EN"
+  if [ -n "$cid" ]; then
+    status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)"
+    echo "  translator: container presente (status: ${status:-desconhecido})"
   else
-    echo "  AVISO: translator ainda sem healthcheck ok (veja: docker logs translator)"
+    echo "  translator: sem container ainda — dispare a pipeline translator-release no hub"
   fi
 }
 

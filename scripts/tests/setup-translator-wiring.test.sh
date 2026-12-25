@@ -13,7 +13,10 @@
 #      translator subscriber/producer;
 #   4. with ANIME=1 PTBR_SUBS=0 the translator overlay is not included;
 #   5. docker-compose.player.yml renders TRANSLATOR_URL through AniDeck and
-#      has no depends_on on the translator service.
+#      has no depends_on on the translator service;
+#   6. setup never builds or ups the translator (image/deploy only via the
+#      translator-release pipeline), and DEPLOY_AUTO=1 defaults include that
+#      pipeline in both rendered events.json and .env PIPELINE_FLAVORS.
 #
 # The setup cases run in an isolated copy with docker/jq/curl/sudo stubs so
 # the host's real binaries cannot mask anything.
@@ -62,8 +65,43 @@ new_case() { # new_case <name>
   : >"$d/stdin"
   cat >"$d/bin/docker" <<'SH'
 #!/bin/bash
-if [ "${1:-}" = compose ] && [ "${2:-}" = version ]; then
+if [ -n "${DOCKER_ARGV_LOG:-}" ]; then
+  {
+    printf 'argv'
+    printf ' %s' "$@"
+    printf '\n'
+  } >>"$DOCKER_ARGV_LOG"
+fi
+if [ "${1:-}" = compose ]; then
+  if [ "${2:-}" = version ]; then
+    exit 0
+  fi
+  case " $* " in
+    *" --services "*)
+      printf 'anideck\nhub\nnginx\ntranslator\n'
+      exit 0
+      ;;
+  esac
   exit 0
+fi
+if [ "${1:-}" = run ]; then
+  case " $* " in
+    *" --list "*)
+      printf 'anime-download-progress\ntransmission-add\ntransmission-remove\ntransmission-select-files\n'
+      exit 0
+      ;;
+    *" --help "*)
+      printf -- '--executor-scripts --executor-stack-dir\n'
+      exit 0
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = image ] && [ "${2:-}" = inspect ]; then
+  exit 0
+fi
+if [ "${1:-}" = inspect ]; then
+  exit 1
 fi
 exit 0
 SH
@@ -85,13 +123,16 @@ run_setup_as() { # run_setup_as <case-dir> <env assignments...> -- <args...>
   [ "${1:-}" = "--" ] && shift
   local root="$dir/stack" out rc=0
   copy_repo "$root"
+  : >"$dir/docker-argv.log"
   if out="$(
     cd "$root"
     /usr/bin/env -u PIPELINE_PACKAGE_GPG_KEY_B64 -u PIPELINE_PACKAGE_GPG_PASSPHRASE \
       -u PIPELINE_PACKAGE_APK_KEY_B64 -u PIPELINE_PACKAGE_APK_PASSPHRASE \
       -u TRANSLATION_JOB_TOKEN -u ANIDECK_CALLBACK_URL -u NAME_PREFIX \
       -u PLAYER_TRANSLATOR_URL -u TRANSLATOR_CONTAINER -u TRANSLATOR_GATE_PORT \
+      -u DEPLOY_AUTO -u PIPELINE_FLAVORS \
       PATH="$dir/bin:$SYSBIN" \
+      DOCKER_ARGV_LOG="$dir/docker-argv.log" \
       SETUP_OS_RELEASE="$dir/os-release" \
       MEDIA_DIR="$root/animes" \
       DOWNLOAD_DIR="$root/downloads" \
@@ -331,6 +372,74 @@ if [ -f "$D/stack/.env" ]; then
     "$D/stack/.env" "PLAYER_TRANSLATOR_URL=http://custom:1234"
 else
   fail "custom-player-url: .env missing"
+fi
+
+# --- 5e. setup never builds/ups the translator; local up skips it ---------
+D=$(new_case translator-local-up)
+out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=0 STACK=headless -- --yes)
+expect_rc "translator-local-up: setup succeeds" "$out" 0
+DLOG="$D/docker-argv.log"
+if grep -Eq -- '--build' "$DLOG"; then
+  fail "translator-local-up: setup invoked --build: $(grep -E -- '--build' "$DLOG" | head -1)"
+else
+  ok "translator-local-up: setup never passes --build"
+fi
+if awk '{for(i=1;i<=NF;i++) if($i=="up"){for(j=i+1;j<=NF;j++) if($j=="translator") bad=1}} END{exit bad?0:1}' "$DLOG"; then
+  fail "translator-local-up: setup ups translator: $(grep -E ' up ' "$DLOG" | head -1)"
+else
+  ok "translator-local-up: no compose up targets translator"
+fi
+UP_LINE="$(grep -E ' up -d --remove-orphans ' "$DLOG" | head -1)"
+UP_TAIL="$(printf '%s\n' "$UP_LINE" | sed 's/.* up -d --remove-orphans //')"
+if printf '%s\n' "$UP_LINE" | grep -q ' up -d --remove-orphans ' \
+   && printf '%s\n' "$UP_TAIL" | grep -qw 'anideck' \
+   && ! printf '%s\n' "$UP_TAIL" | grep -qw 'translator'; then
+  ok "translator-local-up: generic up passes explicit services without translator"
+else
+  fail "translator-local-up: generic up missing explicit services or targets translator ($UP_LINE)"
+fi
+expect_contains "translator-local-up: hint points to translator-release pipeline" "$out" "translator-release"
+
+# --- 5f. DO_UP=external never ups/builds translator either ----------------
+D=$(new_case translator-up-external)
+out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=0 STACK=headless -- --yes --up-external)
+expect_rc "translator-up-external: setup succeeds" "$out" 0
+DLOG="$D/docker-argv.log"
+if grep -Eq ' up ' "$DLOG"; then
+  fail "translator-up-external: external setup invoked compose up: $(grep -E ' up ' "$DLOG" | head -1)"
+else
+  ok "translator-up-external: external setup never invokes compose up"
+fi
+if grep -Eq -- '--build' "$DLOG"; then
+  fail "translator-up-external: external setup invoked --build: $(grep -E -- '--build' "$DLOG" | head -1)"
+else
+  ok "translator-up-external: external setup never passes --build"
+fi
+expect_contains "translator-up-external: hint points to translator-release pipeline" "$out" "translator-release"
+
+# --- 5g. DEPLOY_AUTO=1 default PIPELINE_FLAVORS includes translator-release
+D=$(new_case deploy-auto-translator-release)
+out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=0 DEPLOY_AUTO=1 -- --yes --no-up)
+expect_rc "deploy-auto: setup succeeds with --no-up" "$out" 0
+if [ -f "$D/stack/events.json" ] && python3 - "$D/stack/events.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+slugs = [p.get("slug") for p in d.get("pipelines", [])]
+assert "translator-release" in slugs, slugs
+PY
+then
+  ok "deploy-auto: rendered pipelines include translator-release"
+else
+  fail "deploy-auto: rendered pipelines miss translator-release"
+fi
+if [ -f "$D/stack/.env" ]; then
+  FLAVORS="$(env_line "$D/stack/.env" PIPELINE_FLAVORS)"
+  case ",$FLAVORS," in
+    *,translator-release,*) ok "deploy-auto: .env PIPELINE_FLAVORS contains translator-release" ;;
+    *) fail "deploy-auto: .env PIPELINE_FLAVORS missing translator-release ($FLAVORS)" ;;
+  esac
+else
+  fail "deploy-auto: .env missing"
 fi
 
 # --- 6. docker-compose.player.yml rendered contract -----------------------

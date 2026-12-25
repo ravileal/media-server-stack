@@ -746,6 +746,20 @@ if [ "$RC" = 0 ] && grep -Fq -- "--translator-container translator" "$STATE/rend
 else
   fail "translator-name: empty recorded prefix was not preserved (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
 fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nNAME_PREFIX=anime2-\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC" \
+  PIPELINE_STACK_RENDER_ARGS="--stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,translator-release --translator-container=custom-translator"
+if [ "$RC" = 0 ] && grep -Fq -- "--translator-container=custom-translator" "$STATE/render-argv.log"; then
+  if grep -Fq -- "--translator-container anime2-translator" "$STATE/render-argv.log"; then
+    fail "translator-name: --translator-container= override still appended derived flag ($(cat "$STATE/render-argv.log"))"
+  else
+    ok "translator-name: --translator-container= override suppresses derived flag"
+  fi
+else
+  fail "translator-name: --translator-container= override not preserved (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
+fi
 reset_fixture
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"

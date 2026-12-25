@@ -14,6 +14,8 @@ python3 translator/test-cue-gate.py
 python3 translator/test-priority.py
 python3 translator/test-ffprobe-env.py
 bash translator/test-translate-script.sh
+python3 -m unittest scripts/tests/test_events_render.py
+bash scripts/tests/setup-translator-wiring.test.sh
 bash translator/test-compose-config.sh
 bash executor/tests/translator-contract.test.sh
 

@@ -20,7 +20,8 @@ services:
         PGID: ${PGID:-1000}
     # DEV-ONLY/local: imagem construida no proprio stack e nunca publicada em
     # registry (sem :latest; tag local explicita). pull_policy missing nao tenta
-    # registry; o build/smoke da traducao acontece no `up --build`.
+    # registry; o build/smoke da traducao acontece na pipeline translator-release
+    # do hub (ou em build dev explicito) — o setup nunca builda nem sobe o servico.
     image: ${TRANSLATOR_IMAGE:-translator:local}
     pull_policy: missing
     container_name: ${NAME_PREFIX:-}translator

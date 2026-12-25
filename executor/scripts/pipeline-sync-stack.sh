@@ -394,7 +394,7 @@ else
   unset _translator_prefix _translator_recorded _translator_project
   render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release,translator-release}"
   case " $render_args " in
-    *" --translator-container "*) ;;
+    *" --translator-container "*|*" --translator-container="*) ;;
     *) render_args="$render_args --translator-container $TRANSLATOR_CONTAINER" ;;
   esac
   # shellcheck disable=SC2086
