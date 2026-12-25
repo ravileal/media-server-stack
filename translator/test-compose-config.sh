@@ -72,14 +72,16 @@ fi
 DF="$ROOT/translator/Dockerfile"
 grep -Eq '^COPY[[:space:]]+translator/subtitle_source\.py[[:space:]]+/app/subtitle_source\.py' "$DF" \
   && ok "Dockerfile copia subtitle_source.py" || fail "Dockerfile nao copia subtitle_source.py"
-grep -Eq 'mkdir -p /state /work' "$DF" \
-  && ok "Dockerfile cria /state e /work" || fail "Dockerfile nao cria /state /work"
+grep -Eq 'mkdir -p /work' "$DF" \
+  && ok "Dockerfile cria /work" || fail "Dockerfile nao cria /work"
 grep -Eq 'chmod 0755 /app/translate-episode\.sh /app/subtitle_source\.py' "$DF" \
   && ok "Dockerfile chmod script+helper" || fail "Dockerfile sem chmod do script+helper"
-grep -Eq 'TRANSLATOR_STATE_DB=/state/translator\.db' "$DF" \
-  && ok "Dockerfile ENV TRANSLATOR_STATE_DB" || fail "Dockerfile sem ENV TRANSLATOR_STATE_DB"
+grep -Eq 'TRANSLATE_SCRIPT=/app/translate-episode\.sh' "$DF" \
+  && ok "Dockerfile ENV TRANSLATE_SCRIPT" || fail "Dockerfile sem ENV TRANSLATE_SCRIPT"
 grep -Eq 'TRANSLATOR_SCRATCH_DIR=/work' "$DF" \
   && ok "Dockerfile ENV TRANSLATOR_SCRATCH_DIR" || fail "Dockerfile sem ENV TRANSLATOR_SCRATCH_DIR"
+grep -Eq 'ANIDECK_CALLBACK_URL=' "$DF" \
+  && ok "Dockerfile ENV ANIDECK_CALLBACK_URL" || fail "Dockerfile sem ENV ANIDECK_CALLBACK_URL"
 
 echo
 if [ "$FAILS" -ne 0 ]; then

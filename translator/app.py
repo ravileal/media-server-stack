@@ -1,78 +1,50 @@
 #!/usr/bin/env python3
-"""translator — serviço da stack que translate subtitle embutida EN->PT-BR (Argos pb).
+"""translator — executor técnico de tradução de legenda EN->PT-BR (Argos pb).
 
-Uso (o script do Sonarr chama isso no event de import):
-    POST /translate?path=/animes/<series>/<episode>.mkv   -> 202 imediato, processa em background
-    POST /events                                        -> 202 imediato, event JSON do event-hub
-    POST /cues     {"cues":[{"id","start","end","text"}]} -> 200 texto traduzido (player, ao vivo)
-    GET  /health                                          -> 200 {"status":"ok","queue":N}
+O estado/fila mora no AniDeck (control plane); este serviço só executa um job batch por vez
+sob demanda e devolve o desfecho por callback autenticado:
+    POST /jobs  {"job_id","lease_token","path","fingerprint"} -> 202 (ou 409 busy), executa em thread
+    POST /cues  {"cues":[{"id","start","end","text"}]}         -> 200 texto traduzido (player, ao vivo)
+    GET  /health                                               -> 200 {"status":"ok","busy":bool}
 
-O path é o do ARQUIVO DENTRO DO CONTAINER (o Sonarr manda sonarr_episodefile_path,
-que já vem como /animes/...). O serviço confere antes de traduzir:
+O path é o do ARQUIVO DENTRO DO CONTAINER (ex.: /animes/<series>/<episode>.mkv). O serviço confere
+antes de traduzir:
   - já tem trilha por/pt/pt-br -> não faz nada (idempotente)
   - não tem trilha de subtitle inglesa -> não faz nada (caso de OCR, fora de escopo)
   - tem ingles e não tem portugues -> translate e injeta a faixa PT-BR no próprio file
-A tradução em si é o script translate-episode.sh (testado: ~16s por episódio, verificação antes de substituir).
+A tradução em si é o script translate-episode.sh (verificação antes de substituir).
 """
 import glob
 import json
 import os
 import re
 import shutil
-import sqlite3
+import signal
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote, urlparse, parse_qs
+from urllib.parse import urlparse
 
-SCRIPT = os.environ.get("TRADUZ_EP", "/app/translate-episode.sh")
 NOME = os.environ.get("TRADUZ_NOME", "PT-BR")
 PORT = int(os.environ.get("PORT", "8080"))
 LOG = os.environ.get("TRADUZ_LOG", "/var/log/translator.log")
-HUB = os.environ.get("HUB_URL", "http://hub:8095").rstrip("/")
-# Nome de produtor com que o translator assina o que publica. O hub exige `?origem=` sempre que a
-# tabela de rotas declara mais de um produtor (o sandbox declara dois), e e' por esse nome que a
-# topologia sabe que `event=translation` vai para `subtitle.status`.
-PRODUCER = os.environ.get("HUB_PRODUCER", "translator")
-# Linha que o translate-episode.sh imprime a cada 5% dos blocos: `PROGRESSO 42/130`.
-_PROGRESSO = re.compile(r"^PROGRESSO (\d+)/(\d+)$")
+# Callback autenticado para o AniDeck (control plane). O token viaja so' no header.
+DEFAULT_CALLBACK_URL = "http://anideck:8481/api/v1/events/translation-job"
+CALLBACK_DELAYS = (2, 5, 10, 20, 30)   # 1 tentativa + 5 retries
+CALLBACK_TIMEOUT_SECS = 10
 # Usados para descobrir o `tvdbId` de um arquivo (o trace correlaciona por tvdb, e o caminho do
 # .mkv nao carrega esse id). Sem eles, a traducao acontece igual — so' o status sai sem ancora.
 SONARR_URL = os.environ.get("SONARR_URL", "http://sonarr:8989")
 SONARR_API_KEY = os.environ.get("SONARR_API_KEY", "")
 
-_lock = threading.Lock()
-stats = {"received": 0, "ok": 0, "skipped": 0, "deferred": 0, "failures": 0}
-_wake = threading.Event()
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS jobs (
-  path TEXT PRIMARY KEY,
-  fingerprint TEXT NOT NULL,
-  status TEXT NOT NULL,
-  reason TEXT NOT NULL DEFAULT '',
-  attempts INTEGER NOT NULL DEFAULT 0,
-  defer_count INTEGER NOT NULL DEFAULT 0,
-  next_attempt_at REAL NOT NULL DEFAULT 0,
-  priority INTEGER NOT NULL DEFAULT 0,
-  created_at REAL NOT NULL,
-  updated_at REAL NOT NULL,
-  last_error TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_jobs_due
-  ON jobs(status, next_attempt_at, priority DESC, created_at);
-"""
-
-NO_SPACE_DELAYS = (900, 3600, 21600, 43200)
-RETRY_DELAYS = (60, 600)
-MAX_ATTEMPTS = 3
 SCRATCH_MIN_BYTES = 256 * 1024 * 1024
 MUX_EXTRA_BYTES = 100 * 1024 * 1024
-TRADUZ_TIMEOUT_SECS = 1800
+DEFAULT_TIMEOUT_SECS = 1800
 
 
 @dataclass
@@ -83,10 +55,6 @@ class Outcome:
     detail: str = ""
     fallback: str = ""
     seconds: float = 0.0
-
-
-def state_db_path() -> str:
-    return os.environ.get("TRANSLATOR_STATE_DB") or "/state/translator.db"
 
 
 def scratch_dir() -> str:
@@ -105,246 +73,77 @@ def scratch_age_secs() -> int:
     return int(os.environ.get("TRANSLATOR_SCRATCH_AGE_SECS") or "86400")
 
 
-def poll_secs() -> float:
-    return float(os.environ.get("TRANSLATOR_POLL_SECS") or "2")
+def script_path() -> str:
+    return (os.environ.get("TRANSLATE_SCRIPT")
+            or os.environ.get("TRADUZ_EP")
+            or "/app/translate-episode.sh")
 
 
-_DB_LOCK = threading.RLock()
-_CONN = None
-_CONN_PATH = None
-
-
-def open_db(path: "str | None" = None) -> sqlite3.Connection:
-    """Abre (ou cria) o banco da fila com o schema aplicado."""
-    path = path or state_db_path()
-    parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=30.0, check_same_thread=False,
-                           isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=30000")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.executescript(SCHEMA)
-    return conn
-
-
-def _get_conn() -> sqlite3.Connection:
-    global _CONN, _CONN_PATH
-    path = state_db_path()
-    with _DB_LOCK:
-        if _CONN is None or _CONN_PATH != path:
-            if _CONN is not None:
-                try:
-                    _CONN.close()
-                except Exception:
-                    pass
-            _CONN = open_db(path)
-            _CONN_PATH = path
-        return _CONN
-
-
-def close_db() -> None:
-    global _CONN, _CONN_PATH
-    with _DB_LOCK:
-        if _CONN is not None:
-            try:
-                _CONN.close()
-            except Exception:
-                pass
-        _CONN = None
-        _CONN_PATH = None
-
-
-def fingerprint(arq: str) -> str:
+def timeout_secs() -> float:
     try:
-        st = os.stat(arq)
-        return f"{st.st_size}:{st.st_mtime_ns}"
-    except OSError:
-        return ""
+        value = float(os.environ.get("TRANSLATOR_TIMEOUT") or DEFAULT_TIMEOUT_SECS)
+    except (TypeError, ValueError):
+        return float(DEFAULT_TIMEOUT_SECS)
+    return value if value > 0 else float(DEFAULT_TIMEOUT_SECS)
 
 
-def enfileira(arq: str, dedup: bool = False, now: "float | None" = None,
-              conn: "sqlite3.Connection | None" = None) -> bool:
-    """Enfileira para translation no SQLite (upsert por path).
-
-    - queued/running: nao duplica (retorna False);
-    - terminal (done/skipped): mesmo fingerprint ignora; fingerprint diferente reseta;
-    - deferred/failed: reagenda para agora, sobe prioridade, mantem attempts/defer_count.
-    """
-    conn = conn or _get_conn()
-    now = time.time() if now is None else float(now)
-    fp = fingerprint(arq)
-    inserted = False
-    with _DB_LOCK:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = conn.execute("SELECT * FROM jobs WHERE path=?", (arq,)).fetchone()
-            if row is None:
-                conn.execute(
-                    "INSERT INTO jobs (path, fingerprint, status, reason, attempts,"
-                    " defer_count, next_attempt_at, priority, created_at, updated_at,"
-                    " last_error) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (arq, fp, "queued", "", 0, 0, now, 0, now, now, ""))
-                inserted = True
-            elif row["status"] in ("queued", "running"):
-                conn.execute(
-                    "UPDATE jobs SET priority=priority+1, updated_at=? WHERE path=?",
-                    (now, arq))
-                inserted = False
-            elif row["status"] in ("done", "skipped"):
-                if row["fingerprint"] == fp:
-                    inserted = False
-                else:
-                    conn.execute(
-                        "UPDATE jobs SET fingerprint=?, status='queued', reason='',"
-                        " attempts=0, defer_count=0, next_attempt_at=?, priority=0,"
-                        " updated_at=?, last_error='' WHERE path=?",
-                        (fp, now, now, arq))
-                    inserted = True
-            elif row["status"] in ("deferred", "failed"):
-                conn.execute(
-                    "UPDATE jobs SET fingerprint=?, status='queued', reason='',"
-                    " priority=priority+1, next_attempt_at=?, updated_at=?"
-                    " WHERE path=?",
-                    (fp, now, now, arq))
-                inserted = True
-            else:
-                conn.execute(
-                    "UPDATE jobs SET fingerprint=?, status='queued', reason='',"
-                    " next_attempt_at=?, updated_at=? WHERE path=?",
-                    (fp, now, now, arq))
-                inserted = True
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    if inserted:
-        with _lock:
-            stats["received"] += 1
-        _wake.set()
-        log(f"RECEBIDO  {arq}  (queue={queue_size()})")
-    return inserted
+def callback_url() -> str:
+    return (os.environ.get("ANIDECK_CALLBACK_URL")
+            or DEFAULT_CALLBACK_URL).strip()
 
 
-def queue_size() -> int:
-    """Jobs pendentes na fila (queued + running)."""
-    try:
-        conn = _get_conn()
-        with _DB_LOCK:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM jobs WHERE status IN ('queued','running')"
-            ).fetchone()
-        return int(row[0]) if row else 0
-    except Exception:
-        return 0
+def job_token() -> str:
+    return os.environ.get("TRANSLATION_JOB_TOKEN", "")
 
 
-def reivindica(conn: sqlite3.Connection, now: "float | None" = None):
-    """Pega o proximo job devido (prioridade desc, next_attempt/created asc) e marca running."""
-    now = time.time() if now is None else float(now)
-    with _DB_LOCK:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = conn.execute(
-                "SELECT * FROM jobs WHERE status='queued' AND next_attempt_at <= ?"
-                " ORDER BY priority DESC, next_attempt_at ASC, created_at ASC, path ASC"
-                " LIMIT 1", (now,)).fetchone()
-            if row is None:
-                conn.execute("COMMIT")
-                return None
-            conn.execute(
-                "UPDATE jobs SET status='running', updated_at=? WHERE path=?",
-                (now, row["path"]))
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    job = dict(row)
-    job["status"] = "running"
-    job["updated_at"] = now
-    return job
+class ExecutorState:
+    """Estado em memoria do executor: um unico job batch ativo por vez."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.busy = False
+        self.job_id = ""
+        self.lease_token = ""
+        self.started_at = 0.0
+
+    def try_acquire(self, job: dict) -> bool:
+        with self.lock:
+            if self.busy:
+                return False
+            self.busy = True
+            self.job_id = str(job.get("job_id") or "")
+            self.lease_token = str(job.get("lease_token") or "")
+            self.started_at = time.time()
+            return True
+
+    def release(self) -> None:
+        with self.lock:
+            self.busy = False
+            self.job_id = ""
+            self.lease_token = ""
+            self.started_at = 0.0
+
+    def is_busy(self) -> bool:
+        with self.lock:
+            return self.busy
 
 
-def finaliza(conn: sqlite3.Connection, arq: str, outcome: Outcome,
-             now: "float | None" = None, seconds: "float | None" = None) -> dict:
-    """Grava o desfecho no banco e devolve o status a publicar no hub."""
-    now = time.time() if now is None else float(now)
-    kind = outcome.kind
-    reason = outcome.reason or ""
-    detail = (outcome.detail or "")[:500]
-    with _DB_LOCK:
-        row = conn.execute("SELECT * FROM jobs WHERE path=?", (arq,)).fetchone()
-        if row is None:
-            return {"status": "failure", "reason": "unexpected", "terminal": True}
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            if kind == "ok":
-                pub_reason = outcome.fallback or (reason if reason.startswith("fallback_lines=") else "")
-                conn.execute(
-                    "UPDATE jobs SET status='done', reason=?, next_attempt_at=0,"
-                    " last_error='', updated_at=? WHERE path=?",
-                    (pub_reason, now, arq))
-                published = {"status": "ok", "reason": pub_reason, "terminal": True}
-            elif kind == "skipped":
-                conn.execute(
-                    "UPDATE jobs SET status='skipped', reason=?, next_attempt_at=0,"
-                    " last_error='', updated_at=? WHERE path=?",
-                    (reason, now, arq))
-                published = {"status": "skipped", "reason": reason, "terminal": True}
-            elif kind == "deferred" and reason == "no_space":
-                defer_count = int(row["defer_count"]) + 1
-                delay = NO_SPACE_DELAYS[min(defer_count - 1, len(NO_SPACE_DELAYS) - 1)]
-                err = (f"no_space: {detail}" if detail else "no_space")[:500]
-                conn.execute(
-                    "UPDATE jobs SET status='deferred', reason='no_space',"
-                    " defer_count=?, next_attempt_at=?, updated_at=?, last_error=?"
-                    " WHERE path=?",
-                    (defer_count, now + delay, now, err, arq))
-                published = {"status": "deferred", "reason": "no_space", "terminal": False}
-            else:
-                # falha transitoria (ou deferred desconhecido): tenta de novo com backoff
-                fail_reason = reason if kind == "failure" else (reason or "unexpected")
-                attempts = int(row["attempts"]) + 1
-                err = (f"{fail_reason}: {detail}" if detail else fail_reason)[:500]
-                if attempts >= MAX_ATTEMPTS:
-                    conn.execute(
-                        "UPDATE jobs SET status='failed', reason=?, attempts=?,"
-                        " next_attempt_at=0, updated_at=?, last_error=? WHERE path=?",
-                        (fail_reason, attempts, now, err, arq))
-                    published = {"status": "failure", "reason": fail_reason, "terminal": True}
-                else:
-                    delay = RETRY_DELAYS[min(attempts - 1, len(RETRY_DELAYS) - 1)]
-                    conn.execute(
-                        "UPDATE jobs SET status='deferred', reason='retry_wait',"
-                        " attempts=?, next_attempt_at=?, updated_at=?, last_error=?"
-                        " WHERE path=?",
-                        (attempts, now + delay, now, err, arq))
-                    published = {"status": "deferred", "reason": "retry_wait", "terminal": False}
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    if seconds is not None:
-        published["seconds"] = round(seconds, 1)
-    return published
+ESTADO = ExecutorState()
+PARAR = False
+_SERVER = None
+_PROC = None
+_PROC_LOCK = threading.Lock()
 
 
-def recupera_boot(conn: sqlite3.Connection, now: "float | None" = None) -> int:
-    """No boot, job que ficou running volta para queued (reprocesso seguro)."""
-    now = time.time() if now is None else float(now)
-    with _DB_LOCK:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            cur = conn.execute(
-                "UPDATE jobs SET status='queued', updated_at=? WHERE status='running'",
-                (now,))
-            conn.execute("COMMIT")
-            return cur.rowcount
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+def _set_proc(proc) -> None:
+    global _PROC
+    with _PROC_LOCK:
+        _PROC = proc
+
+
+def _get_proc():
+    with _PROC_LOCK:
+        return _PROC
 
 
 def _free_bytes(path: str, statvfs_fn) -> int:
@@ -443,46 +242,37 @@ def langs_subtitle(arq: str) -> list[str]:
 
 
 def traduzir(arq: str) -> Outcome:
-    """Roda o translate-episode.sh publicando o avanco dos blocos como `translating`.
+    """Roda o translate-episode.sh e mapeia o rc para Outcome (sem publicar nada).
 
-    O script imprime `PROGRESSO <feitos>/<total>` a cada 5% dos blocos. Cada linha vira um
-    `subtitle.status` com `status='translating'`, para o trace mostrar que a traducao esta' viva
-    enquanto roda; o desfecho continua sendo um evento separado, `ok`/`skipped`/`deferred`/
-    `failure`. O percentual NAO vai no payload: o mapa do hub nao tem `progress` (o evento chegaria
-    sem ele) e nenhum consumidor o le — ele fica so' no log local, pelo parametro `progress` de
-    `publica_status`.
+    O script imprime `PROGRESSO <feitos>/<total>`; o percentual fica so' no log local (o
+    `translating` e' publicado pelo AniDeck no dispatch, e o desfecho volta por callback).
     """
     env = os.environ.copy()
     env.setdefault("TRANSLATOR_SCRATCH_DIR", scratch_dir())
     try:
-        p = subprocess.Popen(["/bin/bash", SCRIPT, arq, "--name", NOME],
+        p = subprocess.Popen(["/bin/bash", script_path(), arq, "--name", NOME],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, bufsize=1, env=env)
     except OSError as exc:
         return Outcome("failure", "unexpected", detail=f"spawn: {exc}"[:400])
-    linhas: list[str] = []
-    ultimo_pct = -5
+    _set_proc(p)
     try:
-        for linha in p.stdout:  # type: ignore[union-attr]
-            linha = linha.rstrip()
-            linhas.append(linha)
-            achado = _PROGRESSO.match(linha.strip())
-            if achado:
-                feitos, total = int(achado.group(1)), max(1, int(achado.group(2)))
-                pct = min(100, int(feitos * 100 / total))
-                if pct - ultimo_pct >= 5 or pct >= 100:
-                    ultimo_pct = pct
-                    publica_status(arq, "translating", "", 0.0, progress=pct)
-            elif len(linhas) > 400:      # so' a cauda interessa no motivo de falha
-                del linhas[:200]
-        rc = p.wait(timeout=TRADUZ_TIMEOUT_SECS)
-    except subprocess.TimeoutExpired:
         try:
-            p.kill()
-        except Exception:
-            pass
-        return Outcome("failure", "timeout", detail="timeout")
-    output = "\n".join(linhas)
+            output, _ = p.communicate(timeout=timeout_secs())
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            try:
+                p.communicate(timeout=5)
+            except Exception:
+                pass
+            return Outcome("failure", "timeout", detail="timeout")
+    finally:
+        _set_proc(None)
+    output = output or ""
     cauda = " | ".join((output.strip().splitlines() or [""])[-2:])[:400]
     fallback = ""
     achado_fb = re.search(r"QA fallback_lines=(\d+)/(\d+)", output)
@@ -598,127 +388,109 @@ _SERIES_CACHE: dict = {"dados": None, "em": 0.0}
 _CACHE_LOCK = threading.Lock()
 
 
-def publica_status(file: str, status: str, reason: str, seconds: float,
-                   progress: "int | None" = None) -> None:
-    """Publica o resultado da traducao no hub, para o trace ancorar.
+def normaliza_outcome(outcome: Outcome) -> "tuple[str, str]":
+    """Mapeia Outcome para (status, reason) do callback (ponto unico da decisao)."""
+    kind = outcome.kind
+    reason = outcome.reason or ""
+    if kind == "ok":
+        pub_reason = outcome.fallback or (
+            reason if reason.startswith("fallback_lines=") else "")
+        return "ok", pub_reason
+    if kind == "skipped":
+        return "skipped", reason
+    if kind == "deferred" and reason == "no_space":
+        return "deferred", "no_space"
+    fail_reason = reason if kind == "failure" else (reason or "unexpected")
+    return "failure", fail_reason or "unexpected"
 
-    Nunca pode derrubar a traducao: qualquer erro (hub fora do ar, topic inexistente) vira so'
-    uma linha no log.
 
-    `progress` e' 0-100 enquanto `status='translating'` e NAO vai no payload: o mapa do produtor em
-    `events.json` nao tem essa chave (o hub a descartaria em silencio) e nenhum consumidor a le.
-    O parametro existe so' para o log local mostrar o quanto da traducao ja' andou.
-
-    ## Por que manda `tvdb_id`, e por que `?origem=`
-
-    O trace correlaciona por `tvdb_id` — e' o unico identificador que cruza Seerr, Sonarr e o hub.
-    O payload antigo so' tinha o `file`, entao o evento chegava e **nao ancorava em titulo
-    nenhum**: o trace mostrava tudo do anime e nada da traducao.
-
-    O `/ingest` resolve o topico e os campos pelo produtor declarado em `events.json`. Ate' a T27 o
-    translator chamava `/ingest?topic=subtitle.status` sem `?origem=` — o hub ignora `topic` nessa
-    rota e, com mais de um produtor na tabela, recusa a entrega com 400 `table with varios
-    producers: informe ?origem=<name>` — 100% das publicacoes morriam, e o trace nunca via a
-    traducao. Agora o nome vem de `HUB_PRODUCER` (default `translator`) e o produtor `translator`
-    existe nos dois events.json (media-stack e anime-tracker), roteando `event=translation` para
-    `subtitle.status` e mapeando `file`, `path`, `status`, `reason`, `seconds` e `tvdb_id`.
-
-    O `tvdb_id` sai do proprio caminho do arquivo, via `tvdb_do_caminho` (consulta o Sonarr, que e'
-    quem sabe a serie de cada arquivo).
-    """
-    tvdb = tvdb_do_caminho(file)
-    body = json.dumps({
-        "source": "translator",
-        "event": "translation",
-        "eventType": "translation",
+def callback_payload(job: dict, outcome: Outcome, seconds: float, tvdb_id) -> dict:
+    status, reason = normaliza_outcome(outcome)
+    return {
+        "job_id": job.get("job_id"),
+        "lease_token": job.get("lease_token"),
         "status": status,
-        "file": file,
-        "path": file,
         "reason": reason,
         "seconds": round(seconds, 1),
-        # a ancora do trace: sem isto o evento chega mas nao entra no trace de nenhum titulo
-        "tvdb_id": tvdb,
-    }).encode()
-    # O topico sai do produtor `translator` na tabela de rotas (`event=translation`); sem `origem`
-    # o hub nao sabe qual produtor esta' falando e recusa a entrega com 400.
-    url = f"{HUB}/ingest?origem={quote(PRODUCER, safe='')}"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(
-                url, data=body, method="POST",
-                headers={"Content-Type": "application/json"}), timeout=8) as r:
-            pct = f" {progress}%" if progress is not None else ""
-            log(f"STATUS publicado (HTTP {r.status}) {status}{pct} tvdb={tvdb or '?'} {file}")
-    except Exception as exc:  # nunca propaga
-        log(f"status nao publicado: {exc}")
+        "tvdb_id": tvdb_id,
+    }
 
 
-def executa_proximo_job(conn: sqlite3.Connection, now: "float | None" = None):
-    """Reivindica e processa um job devido; devolve o resultado ou None se a fila esta vazia."""
-    job = reivindica(conn, now=now)
-    if job is None:
-        return None
-    arq = job["path"]
-    t0 = time.time()
-    try:
-        limpa_orfaos(media_root(), scratch_dir(), time.time(),
-                     orphan_age_secs(), scratch_age_secs())
-        if not os.path.isfile(arq):
-            outcome = Outcome("skipped", "no_translatable_subtitle",
-                              detail="arquivo nao existe")
-        else:
-            ok, detail = preflight_espaco(arq, scratch_dir())
-            if not ok:
-                outcome = Outcome("deferred", "no_space", detail=detail)
-            else:
-                pre = precheca_arquivo(arq)
-                if pre is not None:
-                    outcome = pre
-                else:
-                    log(f"TRADUZINDO  {arq}")
-                    outcome = traduzir(arq)
-        dt = time.time() - t0
-        published = finaliza(conn, arq, outcome, now=now, seconds=dt)
-        status = published["status"]
-        key = {"ok": "ok", "skipped": "skipped",
-               "deferred": "deferred", "failure": "failures"}.get(status, "failures")
-        with _lock:
-            stats[key] = stats.get(key, 0) + 1
-        log(f"{status.upper()}  ({dt:.0f}s)  {arq}  {published['reason']}")
-        # `failure`/`deferred` tambem vao pro hub: e' o trace que mostra o motivo e o retry.
-        publica_status(arq, status, published["reason"], dt)
-        return {**job, "outcome": outcome, "published": published}
-    except Exception as exc:  # nunca deixa o job preso em running
-        log(f"ERRO inesperado em {arq}: {exc}")
-        outcome = Outcome("failure", "unexpected", detail=str(exc))
+def envia_callback(job: dict, outcome: Outcome, seconds: float) -> bool:
+    """Envia o desfecho ao AniDeck com retry; nunca loga o token."""
+    arq = str(job.get("path") or "")
+    tvdb = tvdb_do_caminho(arq)
+    payload = callback_payload(job, outcome, seconds, tvdb)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    url = callback_url()
+    token = job_token()
+    delays = CALLBACK_DELAYS
+    max_attempts = len(delays) + 1
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/json",
+                     "X-Translation-Token": token})
+        retryable = False
         try:
-            published = finaliza(conn, arq, outcome, now=now)
-            with _lock:
-                stats["failures"] += 1
-            publica_status(arq, published["status"], published["reason"],
-                           time.time() - t0)
-        except Exception as exc2:
-            log(f"ERRO ao finalizar {arq}: {exc2}")
+            with urllib.request.urlopen(req, timeout=CALLBACK_TIMEOUT_SECS) as r:
+                log(f"CALLBACK ok (HTTP {r.status}) job={payload['job_id']} "
+                    f"status={payload['status']} {payload['reason']}")
+                return True
+        except urllib.error.HTTPError as exc:
+            code = int(exc.code)
+            retryable = 500 <= code < 600
             try:
-                conn.execute(
-                    "UPDATE jobs SET status='failed', reason='unexpected', updated_at=?"
-                    " WHERE path=?", (time.time(), arq))
+                exc.close()
             except Exception:
                 pass
-            published = {"status": "failure", "reason": "unexpected", "terminal": True}
-        return {**job, "outcome": outcome, "published": published}
+            log(f"callback falhou (HTTP {code}) job={payload['job_id']} "
+                f"tentativa {attempt}/{max_attempts}")
+        except Exception as exc:
+            retryable = True
+            log(f"callback falhou ({type(exc).__name__}) job={payload['job_id']} "
+                f"tentativa {attempt}/{max_attempts}")
+        if not retryable:
+            return False
+        if attempt < max_attempts:
+            time.sleep(delays[attempt - 1])
+    log(f"callback esgotou tentativas job={payload['job_id']}")
+    return False
 
 
-def processo_worker() -> None:
-    while True:
+def executa_job(job: dict) -> None:
+    """Executa um job batch e devolve o desfecho por callback; libera busy no finally."""
+    arq = str(job.get("path") or "")
+    t0 = time.time()
+    try:
         try:
-            conn = _get_conn()
-            res = executa_proximo_job(conn)
-        except Exception as exc:  # nunca deixa o worker morrer
-            log(f"ERRO no worker: {exc}")
-            res = None
-        if res is None:
-            _wake.wait(timeout=poll_secs())
-            _wake.clear()
+            limpa_orfaos(media_root(), scratch_dir(), time.time(),
+                         orphan_age_secs(), scratch_age_secs())
+            if not os.path.isfile(arq):
+                outcome = Outcome("skipped", "no_translatable_subtitle",
+                                  detail="arquivo nao existe")
+            else:
+                ok, detail = preflight_espaco(arq, scratch_dir())
+                if not ok:
+                    outcome = Outcome("deferred", "no_space", detail=detail)
+                else:
+                    pre = precheca_arquivo(arq)
+                    if pre is not None:
+                        outcome = pre
+                    else:
+                        log(f"TRADUZINDO  {arq}")
+                        outcome = traduzir(arq)
+        except Exception as exc:
+            log(f"ERRO inesperado em {arq}: {exc}")
+            outcome = Outcome("failure", "unexpected", detail=str(exc))
+        dt = time.time() - t0
+        status, reason = normaliza_outcome(outcome)
+        log(f"{status.upper()}  ({dt:.0f}s)  {arq}  {reason}")
+        envia_callback(job, outcome, dt)
+    except Exception as exc:
+        log(f"ERRO no job {arq}: {exc}")
+    finally:
+        ESTADO.release()
 
 
 # --------------------------------------------------------------- POST /cues (texto -> texto)
@@ -939,28 +711,47 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _aceita(self, arq: str) -> None:
-        """Enfileira a translation (aceito por GET e por POST — GET permite --data-urlencode)."""
-        if not arq.startswith("/"):
-            return self._resp(400, {"error": "informe ?path= com path absoluto dentro do container"})
-        enfileira(arq)
-        self._resp(202, {"aceito": arq, "queue": queue_size()})
-
-    def _corpo_json(self) -> dict:
+    def _jobs(self) -> None:
+        """POST /jobs — recebe um job batch do AniDeck e executa em thread (um por vez)."""
+        if PARAR:
+            return self._resp(503, {"error": "shutting down"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            data = json.loads(self.rfile.read(n) or b"{}")
-        except (ValueError, TypeError, OSError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    def _event(self) -> None:
-        """POST /events — receives o event do event-hub e enfileira o campo `path`."""
-        path = self._corpo_json().get("path")
-        if not isinstance(path, str) or not path.strip():
-            return self._resp(400, {"error": "path required"})
-        enfileira(path, dedup=True)
-        self._resp(202, {"enfileirado": True, "path": path})
+        except (TypeError, ValueError):
+            return self._resp(400, {"error": "content-length invalido"})
+        if n < 0:
+            return self._resp(400, {"error": "content-length invalido"})
+        try:
+            raw = self.rfile.read(n) if n else b"{}"
+            data = json.loads(raw or b"{}")
+        except (ValueError, OSError):
+            return self._resp(400, {"error": "json invalido"})
+        if not isinstance(data, dict):
+            return self._resp(400, {"error": "json invalido"})
+        job_id = data.get("job_id")
+        lease_token = data.get("lease_token")
+        path = data.get("path")
+        fingerprint = data.get("fingerprint", "")
+        if not isinstance(job_id, str) or not job_id.strip():
+            return self._resp(400, {"error": "job_id required"})
+        if not isinstance(lease_token, str) or not lease_token.strip():
+            return self._resp(400, {"error": "lease_token required"})
+        if not isinstance(path, str) or not path.startswith("/"):
+            return self._resp(400, {"error": "path must be absolute"})
+        if not isinstance(fingerprint, str):
+            return self._resp(400, {"error": "fingerprint must be string"})
+        job = {"job_id": job_id, "lease_token": lease_token,
+               "path": path, "fingerprint": fingerprint}
+        if not ESTADO.try_acquire(job):
+            return self._resp(409, {"error": "busy"})
+        log(f"JOB aceito  {job_id}  {path}")
+        try:
+            threading.Thread(target=executa_job, args=(job,), daemon=True).start()
+        except Exception as exc:
+            ESTADO.release()
+            log(f"ERRO ao iniciar job {job_id}: {exc}")
+            return self._resp(500, {"error": "spawn_failed"})
+        self._resp(202, {"accepted": True, "job_id": job_id})
 
     def _cues(self) -> None:
         """POST /cues — traducao texto->texto dos cues de um trecho (o player chama isto).
@@ -1017,40 +808,63 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         route = urlparse(self.path)
         if route.path == "/health":
-            self._resp(200, {"status": "ok", "queue": queue_size(), **stats})
-        elif route.path == "/stats":
-            self._resp(200, {"queue": queue_size(), **stats})
-        elif route.path == "/translate":   # aceito tambem por GET: curl -G --data-urlencode "path=..."
-            self._aceita((parse_qs(route.query).get("path") or [""])[0])
+            self._resp(200, {"status": "ok", "busy": ESTADO.is_busy()})
         else:
-            self._resp(404, {"error": "use /health, /stats, /translate?path=<file> ou POST /cues"})
+            self._resp(404, {"error": "use /health, POST /jobs ou POST /cues"})
 
     def do_POST(self) -> None:
         route = urlparse(self.path)
-        if route.path == "/events":        # subscriber de topic do event-hub (body JSON)
-            return self._event()
+        if route.path == "/jobs":          # job batch do AniDeck (control plane)
+            return self._jobs()
         if route.path == "/cues":          # traducao texto->texto (player, ao vivo)
             return self._cues()
-        if route.path != "/translate":
-            return self._resp(404, {"error": "route desconhecida"})
-        self._aceita((parse_qs(route.query).get("path") or [""])[0])
+        self._resp(404, {"error": "route desconhecida"})
 
     def log_message(self, format: str, *args) -> None:  # log do http.server -> nosso log
         log(f"http {self.address_string()} {format % args}")
 
 
+def _encaminha_sinal(signum, _frame=None) -> None:
+    """SIGTERM/SIGINT: encaminha ao script em execucao e nao aceita novo job."""
+    global PARAR
+    PARAR = True
+    proc = _get_proc()
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.send_signal(signum)
+        except Exception:
+            pass
+    srv = _SERVER
+    if srv is not None:
+        def _shutdown_when_idle():
+            deadline = time.time() + 5
+            while _get_proc() is not None and time.time() < deadline:
+                time.sleep(0.05)
+            srv.shutdown()
+        threading.Thread(target=_shutdown_when_idle, daemon=True).start()
+
+
 def main() -> None:
+    global _SERVER
     try:
-        conn = _get_conn()
-        recuperados = recupera_boot(conn)
         orfaos = limpa_orfaos(media_root(), scratch_dir(), time.time(),
                               orphan_age_secs(), scratch_age_secs())
-        log(f"boot: db={state_db_path()} recuperados={recuperados} orfaos={orfaos}")
+        log(f"boot: orfaos={orfaos}")
     except Exception as exc:
-        log(f"boot: falha ao abrir fila/limpar orfaos: {exc}")
-    threading.Thread(target=processo_worker, daemon=True).start()
-    log(f"translator no ar na port {PORT} | script={SCRIPT} | faixa={NOME} | log={LOG}")
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+        log(f"boot: falha ao limpar orfaos: {exc}")
+    srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    _SERVER = srv
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _encaminha_sinal)
+        except (ValueError, OSError):
+            pass
+    log(f"translator no ar na port {PORT} | script={script_path()} | faixa={NOME} | log={LOG}")
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+        _SERVER = None
 
 
 if __name__ == "__main__":

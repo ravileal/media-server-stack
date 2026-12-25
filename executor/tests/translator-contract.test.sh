@@ -64,6 +64,23 @@ sys.exit(0 if sys.argv[1] in json.loads(sys.argv[2]) else 1)
 words() { printf '%s' "$1" | tr '\n' ' ' | sed 's/ *$//'; }
 
 # ---------- the producer: keys of the dict publica_status publishes ----------
+# Task 7 (translator executor) removed publica_status: subtitle.status is now published by the
+# AniDeck from the authenticated callback. The callback contract lives in
+# translator/test-executor.py; the three-way producer contract will be re-pointed in Task 11.
+if ! python3 - "$APP" <<'PY'
+import ast
+import sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+has = any(isinstance(n, ast.FunctionDef) and n.name == "publica_status"
+          for n in ast.walk(tree))
+sys.exit(0 if has else 1)
+PY
+then
+  ok "producer: subtitle.status moved to AniDeck (callback covered by test-executor.py)"
+  printf '\nproducer leg skipped; callback contract checked by translator/test-executor.py\n'
+  exit 0
+fi
+
 if ! PUBLISHED=$(python3 - "$APP" <<'PY'
 import ast
 import json

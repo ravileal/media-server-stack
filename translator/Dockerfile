@@ -71,9 +71,9 @@ RUN chmod 0755 /app/translate-episode.sh /app/subtitle_source.py
 # o smoke test abaixo (se a limpeza quebrar a LEITURA como nao-root, o build falha).
 ARG PUID=1000
 ARG PGID=1000
-# Fila SQLite persistente (/state) e rascunhos de traducao (/work), montados como volumes
-# nomeados no compose. O diretorio nasce com o dono do processo nao-root.
-RUN mkdir -p /state /work && chown ${PUID}:${PGID} /state /work
+# Rascunhos de traducao (/work), montado como volume nomeado no compose. O diretorio nasce
+# com o dono do processo nao-root. O estado/fila mora no AniDeck (sem SQLite aqui).
+RUN mkdir -p /work && chown ${PUID}:${PGID} /work
 USER ${PUID}:${PGID}
 
 # SMOKE TEST do build: prova que o motor translate de verdade depois da limpeza e do strip.
@@ -90,10 +90,10 @@ assert out and 'Ceifador' in out, 'translation inesperada: ' + repr(out)"
 
 # no container: python do sistema e ffmpeg/ffprobe estaticos
 ENV TRADUZ_PY=/usr/local/bin/python3 \
-    TRADUZ_EP=/app/translate-episode.sh \
+    TRANSLATE_SCRIPT=/app/translate-episode.sh \
     TRADUZ_NOME=PT-BR \
-    TRANSLATOR_STATE_DB=/state/translator.db \
     TRANSLATOR_SCRATCH_DIR=/work \
+    ANIDECK_CALLBACK_URL=http://anideck:8481/api/v1/events/translation-job \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8080
