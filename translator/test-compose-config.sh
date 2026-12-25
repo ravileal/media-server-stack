@@ -72,9 +72,11 @@ fi
 DF="$ROOT/translator/Dockerfile"
 grep -Eq '^COPY[[:space:]]+translator/subtitle_source\.py[[:space:]]+/app/subtitle_source\.py' "$DF" \
   && ok "Dockerfile copia subtitle_source.py" || fail "Dockerfile nao copia subtitle_source.py"
+grep -Eq '^COPY[[:space:]]+translator/cue_gate\.py[[:space:]]+/app/cue_gate\.py' "$DF" \
+  && ok "Dockerfile copia cue_gate.py" || fail "Dockerfile nao copia cue_gate.py"
 grep -Eq 'mkdir -p /work' "$DF" \
   && ok "Dockerfile cria /work" || fail "Dockerfile nao cria /work"
-grep -Eq 'chmod 0755 /app/translate-episode\.sh /app/subtitle_source\.py' "$DF" \
+grep -Eq 'chmod 0755 /app/translate-episode\.sh /app/subtitle_source\.py /app/cue_gate\.py' "$DF" \
   && ok "Dockerfile chmod script+helper" || fail "Dockerfile sem chmod do script+helper"
 grep -Eq 'TRANSLATE_SCRIPT=/app/translate-episode\.sh' "$DF" \
   && ok "Dockerfile ENV TRANSLATE_SCRIPT" || fail "Dockerfile sem ENV TRANSLATE_SCRIPT"

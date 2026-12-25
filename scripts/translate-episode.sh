@@ -30,6 +30,15 @@ if [ -z "$HELPER" ]; then
   done
   HELPER="${HELPER:-$SCRIPT_DIR/../translator/subtitle_source.py}"
 fi
+# Helper do gate cooperativo live (flag `.live-active`): o loop de traducao pausa antes de
+# cada cue enquanto houver request /cues ativo no app.py.
+CUE_GATE_HELPER="${TRANSLATOR_CUE_GATE:-}"
+if [ -z "$CUE_GATE_HELPER" ]; then
+  for _cand in "$SCRIPT_DIR/../translator/cue_gate.py" "$SCRIPT_DIR/cue_gate.py"; do
+    if [ -f "$_cand" ]; then CUE_GATE_HELPER="$_cand"; break; fi
+  done
+  CUE_GATE_HELPER="${CUE_GATE_HELPER:-$SCRIPT_DIR/../translator/cue_gate.py}"
+fi
 VENV="${TRADUZ_VENV:-$HOME/.argos-venv}"
 FFMPEG="${FFMPEG_BIN:-ffmpeg}"
 FFPROBE="${FFPROBE_BIN:-ffprobe}"
@@ -194,10 +203,20 @@ echo "== [1/4] extracao                     : $(($(date +%s)-T0))s"
 
 # ---------- 2. traduzir (Argos pb) + normalizar PT-PT->PT-BR, mantendo os tempos ----------
 T=$(date +%s)
-TRADUZ_TMP="$TMP" TRADUZ_STYLE="$STYLE" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
-import os, re, time, glob, pathlib
+TRADUZ_TMP="$TMP" TRADUZ_STYLE="$STYLE" TRADUZ_CUE_GATE_HELPER="$CUE_GATE_HELPER" \
+  "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
+import os, re, sys, time, glob, pathlib
 import ctranslate2, sentencepiece as spm, pysubs2
 D = os.environ["TRADUZ_TMP"]; t0 = time.time()
+_gate_helper = os.environ.get("TRADUZ_CUE_GATE_HELPER") or ""
+if _gate_helper and os.path.isfile(_gate_helper):
+    sys.path.insert(0, os.path.dirname(_gate_helper))
+    import cue_gate as _cue_gate
+else:
+    _cue_gate = None
+def espera_live_flag():
+    if _cue_gate is not None:
+        _cue_gate.wait_live_flag()
 
 # --- motor Argos sem stanza/torch: ctranslate2 + sentencepiece direto (mesmos parametros do Argos) ---
 _pkgs = glob.glob(str(pathlib.Path.home() / ".local/share/argos-translate/packages/translate-en_pb-*"))
@@ -298,6 +317,7 @@ for _i, txt in enumerate(en, 1):
     if not txt:
         pt.append("")
     else:
+        espera_live_flag()
         caps = caixa_alta(txt)
         src = " ".join(w.capitalize() if (len(w) > 3 and w.isupper()) else w for w in txt.split()) if caps else txt
         out = normaliza(translate_trecho(src))

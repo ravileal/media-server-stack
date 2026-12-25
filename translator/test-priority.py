@@ -114,6 +114,10 @@ class PriorityBase(unittest.TestCase):
         self._prioridade = app.PRIORIDADE
         self._traduz = app.TRADUZ
         self._estado = app.ESTADO
+        self._env = os.environ.copy()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.live_flag = os.path.join(self.tmp.name, ".live-active")
+        os.environ["TRANSLATOR_LIVE_FLAG"] = self.live_flag
         app.PRIORIDADE = app.PrioridadeModelo()
         self.lock = app.PRIORIDADE
         self.srv = QuietServer(("127.0.0.1", 0), app.Handler)
@@ -126,9 +130,18 @@ class PriorityBase(unittest.TestCase):
             self.srv.shutdown()
             self.srv.server_close()
         finally:
+            while getattr(app, "_LIVE_FLAG_REF", 0) > 0 and hasattr(app, "sai_live_flag"):
+                app.sai_live_flag()
+            try:
+                os.remove(self.live_flag)
+            except OSError:
+                pass
             app.PRIORIDADE = self._prioridade
             app.TRADUZ = self._traduz
             app.ESTADO = self._estado
+            os.environ.clear()
+            os.environ.update(self._env)
+            self.tmp.cleanup()
 
     def wait_until(self, predicate, timeout=5.0, interval=0.01):
         deadline = time.time() + timeout
@@ -137,6 +150,11 @@ class PriorityBase(unittest.TestCase):
                 return True
             time.sleep(interval)
         return predicate()
+
+    def _order(self, path):
+        if not path.exists():
+            return []
+        return path.read_text(encoding="utf-8").splitlines()
 
 
 class LivePreemptsBatchTest(PriorityBase):
@@ -348,6 +366,44 @@ class LivePreemptsBatchTest(PriorityBase):
         self.assertTrue(batch_done.is_set(), "batch nao continuou depois do erro do live")
         self.assertEqual(order, ["live", "batch-one", "batch-two"])
         self.assertTrue(can_acquire(self.lock, "batch"), "lock ficou preso apos erro do live")
+        self.assertFalse(os.path.exists(self.live_flag),
+                         "flag live ficou para tras apos erro 502")
+
+    def test_live_flag_stays_while_any_live_request_is_active(self):
+        entered = [threading.Event(), threading.Event()]
+        release = [threading.Event(), threading.Event()]
+        calls = []
+        call_lock = threading.Lock()
+
+        def fake(texto):
+            with call_lock:
+                idx = len(calls)
+                calls.append(idx)
+            entered[idx].set()
+            if not release[idx].wait(5):
+                raise RuntimeError("live travou")
+            return texto
+
+        app.TRADUZ = fake
+        t_a, res_a = start_live(self.base, "live-A")
+        self.assertTrue(entered[0].wait(2), "live A nao entrou")
+        t_b, res_b = start_live(self.base, "live-B")
+        self.assertTrue(entered[1].wait(2), "live B nao entrou")
+        self.assertTrue(os.path.exists(self.live_flag), "flag live ausente com 2 lives")
+
+        release[0].set()
+        t_a.join(timeout=5)
+        self.assertFalse(t_a.is_alive(), "live A nao terminou")
+        self.assertEqual(res_a.get("status"), 200, res_a)
+        self.assertTrue(os.path.exists(self.live_flag),
+                        "flag removida enquanto live B ainda estava ativo")
+
+        release[1].set()
+        t_b.join(timeout=5)
+        self.assertFalse(t_b.is_alive(), "live B nao terminou")
+        self.assertEqual(res_b.get("status"), 200, res_b)
+        self.assertFalse(os.path.exists(self.live_flag),
+                         "flag ficou para tras depois do ultimo live")
 
     def test_direct_translation_helpers_release_lock_on_error(self):
         lock = app.PrioridadeModelo()
@@ -376,7 +432,10 @@ class LivePreemptsBatchTest(PriorityBase):
                 self.assertTrue(can_acquire(lock, "live"),
                                 "erro no traduz_cues batch nao soltou o lock")
 
-    def test_cues_responds_while_batch_job_running(self):
+    def test_cues_http_latency_while_batch_job_running(self):
+        """Apenas concorrencia HTTP: prova que `/cues` responde com job ocupado, NAO prova
+        prioridade sobre o batch (a prioridade e' coberta pelos testes de flag/lock acima e
+        por `test_real_batch_script_yields_to_live_flag_between_cues`)."""
         app.TRADUZ = lambda texto: "t-" + texto
         started = threading.Event()
         release = threading.Event()
@@ -417,6 +476,144 @@ class LivePreemptsBatchTest(PriorityBase):
                 release.set()
                 self.assertTrue(self.wait_until(lambda: not app.ESTADO.is_busy(), 3),
                                 "executor continuou busy")
+
+    def test_real_batch_script_yields_to_live_flag_between_cues(self):
+        """Exercita o caminho real `executa_job` -> `traduzir` (subprocesso) com um
+        TRANSLATE_SCRIPT que honra a flag `.live-active` antes de cada cue, igual ao
+        translate-episode.sh: live dispara durante o batch, o script pausa antes do cue2,
+        o live completa e o batch so' retoma depois."""
+        base_dir = pathlib.Path(self.tmp.name) / "real"
+        base_dir.mkdir()
+        media = base_dir / "animes"
+        media.mkdir()
+        scratch = base_dir / "work"
+        scratch.mkdir()
+        arq = media / "ep.mkv"
+        arq.write_bytes(b"x" * 16)
+        order_file = base_dir / "order.log"
+        cue1_done = base_dir / "cue1.done"
+        cue1_gate = base_dir / "cue1.gate"
+        script = base_dir / "fake-translate.sh"
+        script.write_text("""#!/usr/bin/env bash
+set -euo pipefail
+flag="${TRANSLATOR_LIVE_FLAG:-$TRANSLATOR_SCRATCH_DIR/.live-active}"
+order="${FAKE_ORDER_LOG}"
+live_active() {
+  [ -f "$flag" ] || return 1
+  local mtime now age
+  mtime=$(stat -c %Y "$flag" 2>/dev/null || echo 0)
+  now=$(date +%s)
+  age=$((now - mtime))
+  [ "$age" -le 5 ]
+}
+wait_live() { while live_active; do sleep 0.05; done; }
+for i in 1 2 3; do
+  wait_live
+  echo "batch-cue$i" >> "$order"
+  if [ "$i" = "1" ]; then
+    : > "$FAKE_CUE1_DONE"
+    while [ ! -f "$FAKE_CUE1_GATE" ]; do sleep 0.02; done
+  fi
+done
+echo "QA fallback_lines=0/1"
+exit 0
+""", encoding="utf-8")
+        script.chmod(0o755)
+
+        order_lock = threading.Lock()
+
+        def record(item):
+            with order_lock:
+                with open(order_file, "a", encoding="utf-8") as fh:
+                    fh.write(item + "\n")
+
+        live_entered = threading.Event()
+        live_release = threading.Event()
+
+        def fake_live(texto):
+            record("live-start")
+            live_entered.set()
+            if not live_release.wait(5):
+                raise RuntimeError("live travou")
+            record("live-end")
+            return "ao-vivo"
+
+        app.TRADUZ = fake_live
+        env_patch = {
+            "TRANSLATE_SCRIPT": str(script),
+            "TRANSLATOR_MEDIA_ROOT": str(media),
+            "TRANSLATOR_SCRATCH_DIR": str(scratch),
+            "TRANSLATOR_LIVE_FLAG": self.live_flag,
+            "FAKE_ORDER_LOG": str(order_file),
+            "FAKE_CUE1_DONE": str(cue1_done),
+            "FAKE_CUE1_GATE": str(cue1_gate),
+        }
+        with mock.patch.dict(os.environ, env_patch), \
+             mock.patch.object(app, "limpa_orfaos", return_value=0), \
+             mock.patch.object(app, "preflight_espaco", return_value=(True, "")), \
+             mock.patch.object(app, "precheca_arquivo", return_value=None), \
+             mock.patch.object(app, "envia_callback", return_value=True):
+            app.ESTADO = app.ExecutorState()
+            st, body = post_job(self.base, {
+                "job_id": "job-real", "lease_token": "lease-real",
+                "path": str(arq), "fingerprint": "16:1",
+            })
+            self.assertEqual(st, 202, body)
+            self.assertTrue(self.wait_until(cue1_done.exists, 3),
+                            "script batch nao chegou ao cue1")
+            self.assertEqual(self._order(order_file), ["batch-cue1"])
+
+            t_live, live_result = start_live(self.base, "live")
+            self.assertTrue(live_entered.wait(2), "live nao iniciou")
+            self.assertTrue(os.path.exists(self.live_flag), "flag live nao foi criada")
+            cue1_gate.write_text("go", encoding="utf-8")
+            time.sleep(0.25)
+            self.assertEqual(self._order(order_file), ["batch-cue1", "live-start"],
+                             "batch atravessou o live ativo")
+            self.assertTrue(app.ESTADO.is_busy(), "job batch terminou durante o live")
+
+            live_release.set()
+            t_live.join(timeout=5)
+            self.assertFalse(t_live.is_alive(), "live nao terminou")
+            self.assertEqual(live_result.get("status"), 200, live_result)
+            self.assertEqual(live_result["body"]["cues"][0]["text"], "ao-vivo")
+            self.assertTrue(self.wait_until(lambda: not app.ESTADO.is_busy(), 3),
+                            "job batch nao retomou/terminou")
+            self.assertEqual(self._order(order_file),
+                             ["batch-cue1", "live-start", "live-end",
+                              "batch-cue2", "batch-cue3"])
+
+    def test_live_flag_heartbeat_keeps_flag_fresh_and_removes_after_request(self):
+        old_interval = getattr(app, "LIVE_FLAG_HEARTBEAT_SECS", None)
+        app.LIVE_FLAG_HEARTBEAT_SECS = 0.05
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake(texto):
+            entered.set()
+            if not release.wait(5):
+                raise RuntimeError("live travou")
+            return texto
+
+        app.TRADUZ = fake
+        try:
+            t_live, result = start_live(self.base, "live")
+            self.assertTrue(entered.wait(2), "live nao iniciou")
+            self.assertTrue(os.path.exists(self.live_flag),
+                            "flag live ausente durante o request")
+            mtime1 = os.stat(self.live_flag).st_mtime_ns
+            self.assertTrue(
+                self.wait_until(lambda: os.stat(self.live_flag).st_mtime_ns > mtime1, 2),
+                "heartbeat nao atualizou o mtime da flag")
+            release.set()
+            t_live.join(timeout=5)
+            self.assertFalse(t_live.is_alive(), "live nao terminou")
+            self.assertEqual(result.get("status"), 200, result)
+            self.assertFalse(os.path.exists(self.live_flag),
+                             "flag live ficou para tras apos o request")
+        finally:
+            if old_interval is not None:
+                app.LIVE_FLAG_HEARTBEAT_SECS = old_interval
 
 
 if __name__ == "__main__":

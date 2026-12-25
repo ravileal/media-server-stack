@@ -60,11 +60,12 @@ WORKDIR /app
 COPY scripts/translate-episode.sh /app/translate-episode.sh
 COPY translator/app.py /app/app.py
 COPY translator/subtitle_source.py /app/subtitle_source.py
+COPY translator/cue_gate.py /app/cue_gate.py
 # 0755 explicito, nao "chmod +x": o arquivo vem do contexto de build e pode chegar com
 # modo restritivo (a copia no NTFS do e2e ficou 0711). Sobre 0711 o "+x" nao muda nada e
 # o script fica EXECUTAVEL mas ILEGIVEL pro uid nao-root — o bash entao falha com
 # "Permission denied" (RC=126) mesmo com o arquivo em maos.
-RUN chmod 0755 /app/translate-episode.sh /app/subtitle_source.py
+RUN chmod 0755 /app/translate-episode.sh /app/subtitle_source.py /app/cue_gate.py
 
 # Roda como o mesmo PUID/PGID dos outros servicos: o que ele escreve na biblioteca
 # nasce com o dono certo. Daqui pra baixo tudo executa como esse usuario, inclusive

@@ -34,6 +34,46 @@ import os, re, sys, time
 
 code = sys.stdin.read()
 if "ctranslate2" in code:
+    if os.environ.get("TRADUZ_TEST_REAL_LOOP"):
+        if os.environ.get("TRADUZ_TEST_MARKER"):
+            with open(os.environ["TRADUZ_TEST_MARKER"], "w") as fh:
+                fh.write("started\n")
+        import types
+        cue_log = os.environ.get("TRADUZ_TEST_CUES_LOG")
+        class _SP:
+            def __init__(self, model_file=None):
+                pass
+            def encode(self, text, out_type=str):
+                return ["<pt>"]
+            def decode(self, tokens):
+                return "Isso aqui não e apenas uma fala traduzida em portugues com calma"
+        class _Hyp:
+            def __init__(self):
+                self.hypotheses = [["<pt>"]]
+        class _Tr:
+            def __init__(self, *args, **kwargs):
+                pass
+            def translate_batch(self, batch, beam_size=4):
+                if cue_log:
+                    with open(cue_log, "a") as fh:
+                        fh.write("cue\n")
+                return [_Hyp()]
+        spm = types.ModuleType("sentencepiece")
+        spm.SentencePieceProcessor = _SP
+        ct2 = types.ModuleType("ctranslate2")
+        ct2.Translator = _Tr
+        sys.modules["sentencepiece"] = spm
+        sys.modules["ctranslate2"] = ct2
+        fake_home = os.environ.get("TRADUZ_TEST_FAKE_HOME")
+        if fake_home:
+            import pathlib
+            pathlib.Path.home = classmethod(lambda cls: pathlib.Path(fake_home))
+        g = {"__name__": "__main__", "__file__": "<real-loop>"}
+        try:
+            exec(compile(code, "<real-loop>", "exec"), g)
+        except SystemExit as exc:
+            sys.exit(exc.code)
+        sys.exit(0)
     d = os.environ["TRADUZ_TMP"]
     if os.environ.get("TRADUZ_TEST_MARKER"):
         with open(os.environ["TRADUZ_TEST_MARKER"], "w") as fh:
@@ -268,6 +308,49 @@ if [ -z "$(ls -A "$SCRATCH_G" 2>/dev/null)" ]; then
 else
   fail "G: sobras no rascunho: $(ls -A "$SCRATCH_G")"
 fi
+
+# ================= Caso H: loop real pausa enquanto flag live esta' fresca =================
+H_DIR="$STATE/caseH"; mkdir -p "$H_DIR"
+make_fixture "$H_DIR/ep.mkv" basic
+SCRATCH_H="$STATE/scratchH"; mkdir -p "$SCRATCH_H"
+FLAG_H="$SCRATCH_H/.live-active"
+CUE_LOG_H="$STATE/h.cues"
+STARTED_H="$STATE/h.started"
+FAKE_HOME="$STATE/fakehome"
+mkdir -p "$FAKE_HOME/.local/share/argos-translate/packages/translate-en_pb-1_9/model"
+: > "$FAKE_HOME/.local/share/argos-translate/packages/translate-en_pb-1_9/sentencepiece.model"
+: > "$FLAG_H"
+TRADUZ_PY="$STATE/trad.py" run_script "$STATE/h.out" "$STATE/h.err" \
+  TRANSLATOR_SCRATCH_DIR="$SCRATCH_H" TRANSLATOR_LIVE_FLAG="$FLAG_H" \
+  TRADUZ_TEST_FAKE_HOME="$FAKE_HOME" \
+  TRADUZ_TEST_REAL_LOOP=1 TRADUZ_TEST_CUES_LOG="$CUE_LOG_H" TRADUZ_TEST_MARKER="$STARTED_H" \
+  -- "$H_DIR/ep.mkv" &
+PID_H=$!
+for _ in $(seq 1 100); do
+  [ -f "$STARTED_H" ] && break
+  sleep 0.1
+done
+if [ -f "$STARTED_H" ]; then
+  ok "H: loop real iniciou"
+else
+  fail "H: loop real nao iniciou"
+fi
+sleep 0.3
+if [ ! -s "$CUE_LOG_H" ]; then
+  ok "H: loop real pausou antes do cue com flag live fresca"
+else
+  fail "H: loop real traduziu com flag live ativa ($(cat "$CUE_LOG_H" 2>/dev/null))"
+fi
+rm -f "$FLAG_H"
+wait "$PID_H"; RC_H=$?
+check "H: exit 0 apos remover a flag" test "$RC_H" -eq 0
+if [ -s "$CUE_LOG_H" ]; then
+  ok "H: loop real retomou depois da flag removida"
+else
+  fail "H: loop real nao traduziu apos remover a flag ($(cat "$STATE/h.err" 2>/dev/null))"
+fi
+sub_tracks "$H_DIR/ep.mkv" | grep -q "por,PT-BR" \
+  && ok "H: faixa PT-BR injetada" || fail "H: faixa PT-BR ausente"
 
 echo
 if [ "$FAILS" -ne 0 ]; then

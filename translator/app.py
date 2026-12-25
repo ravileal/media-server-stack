@@ -134,6 +134,76 @@ _SERVER = None
 _PROC = None
 _PROC_LOCK = threading.Lock()
 
+# Flag cooperativa `.live-active` para o batch subprocesso (translate-episode.sh) ceder a vez
+# ao live entre cues. O handler /cues cria/renova enquanto atende; o script checa antes de
+# cada cue. A renovacao (heartbeat) evita que um live longo seja visto como flag obsoleta.
+LIVE_FLAG_HEARTBEAT_SECS = 1.0
+_LIVE_FLAG_LOCK = threading.Lock()
+_LIVE_FLAG_REF = 0
+_LIVE_FLAG_STOP: "threading.Event | None" = None
+_LIVE_FLAG_THREAD: "threading.Thread | None" = None
+
+
+def _cue_gate():
+    helper_dir = os.path.dirname(os.path.abspath(__file__))
+    if helper_dir not in sys.path:
+        sys.path.insert(0, helper_dir)
+    import cue_gate  # type: ignore
+    return cue_gate
+
+
+def _touch_live_flag() -> None:
+    path = _cue_gate().flag_path()
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "a", encoding="utf-8"):
+            pass
+        os.utime(path, None)
+    except OSError as exc:
+        log(f"live flag: falha ao atualizar {path}: {exc}")
+
+
+def _heartbeat_live_flag(stop: threading.Event) -> None:
+    while not stop.wait(LIVE_FLAG_HEARTBEAT_SECS):
+        with _LIVE_FLAG_LOCK:
+            if stop.is_set() or _LIVE_FLAG_REF <= 0:
+                return
+            _touch_live_flag()
+
+
+def entra_live_flag() -> None:
+    """Marca o inicio de um request live (refcount: so' cria/remove na borda 0<->1)."""
+    global _LIVE_FLAG_REF, _LIVE_FLAG_STOP, _LIVE_FLAG_THREAD
+    with _LIVE_FLAG_LOCK:
+        _LIVE_FLAG_REF += 1
+        if _LIVE_FLAG_REF == 1:
+            _touch_live_flag()
+            stop = threading.Event()
+            _LIVE_FLAG_STOP = stop
+            t = threading.Thread(target=_heartbeat_live_flag, args=(stop,), daemon=True)
+            _LIVE_FLAG_THREAD = t
+            t.start()
+
+
+def sai_live_flag() -> None:
+    """Marca o fim de um request live; remove a flag quando o ultimo sai."""
+    global _LIVE_FLAG_REF, _LIVE_FLAG_STOP, _LIVE_FLAG_THREAD
+    with _LIVE_FLAG_LOCK:
+        if _LIVE_FLAG_REF > 0:
+            _LIVE_FLAG_REF -= 1
+        if _LIVE_FLAG_REF == 0:
+            stop = _LIVE_FLAG_STOP
+            _LIVE_FLAG_STOP = None
+            _LIVE_FLAG_THREAD = None
+            if stop is not None:
+                stop.set()
+            try:
+                os.remove(_cue_gate().flag_path())
+            except OSError:
+                pass
+
 
 def _set_proc(proc) -> None:
     global _PROC
@@ -884,17 +954,23 @@ class Handler(BaseHTTPRequestHandler):
                 return self._resp(413, {"error": "cue grande demais",
                                         "limit": MAX_CUE_BYTES}, cors=True)
         # Live adquire por request: espera no maximo o cue batch em andamento, nunca o job todo.
-        PRIORIDADE.acquire_live()
+        # A flag `.live-active` avisa o batch subprocesso para pausar entre cues; sai sempre
+        # no finally (inclusive em 502/503) e o heartbeat renova o mtime enquanto traduz.
+        entra_live_flag()
         try:
-            traduzidos = traduz_cues(cues, TRADUZ)
-        except ModeloIndisponivel as exc:
-            log(f"/cues 503: {exc}")
-            return self._resp(503, {"error": "model_not_loaded"}, cors=True)
-        except Exception as exc:      # traducao quebrou: o player mantem a legenda original
-            log(f"/cues 502: {type(exc).__name__}: {exc}")
-            return self._resp(502, {"error": "translate_failed"}, cors=True)
+            PRIORIDADE.acquire_live()
+            try:
+                traduzidos = traduz_cues(cues, TRADUZ)
+            except ModeloIndisponivel as exc:
+                log(f"/cues 503: {exc}")
+                return self._resp(503, {"error": "model_not_loaded"}, cors=True)
+            except Exception as exc:      # traducao quebrou: o player mantem a legenda original
+                log(f"/cues 502: {type(exc).__name__}: {exc}")
+                return self._resp(502, {"error": "translate_failed"}, cors=True)
+            finally:
+                PRIORIDADE.release()
         finally:
-            PRIORIDADE.release()
+            sai_live_flag()
         self._resp(200, {"cues": traduzidos, "model": MODELO_NOME}, cors=True)
 
     def do_OPTIONS(self) -> None:

@@ -557,6 +557,13 @@ com a legenda original); modelo ainda não carregado **503** (`model_not_loaded`
 contrato é `python3 translator/test-cues.py` (stdlib, sem modelo e sem rede: troca só a função de
 tradução por um dublê).
 
+Prioridade do live sobre o batch: enquanto há `/cues` ativo, o translator mantém a flag
+`.live-active` no diretório de rascunho (renovada por heartbeat e removida no `finally`), e o
+`translate-episode.sh` verifica a flag (mtime fresco, default 5 s) antes de cada cue, pausando o
+batch até o live terminar. Flag obsoleta de processo morto expira pelo mtime e não trava o batch;
+o contrato dessa pausa é coberto por `translator/test-cue-gate.py`, `translator/test-priority.py`
+e pelo Caso H de `translator/test-translate-script.sh`.
+
 ## Profiles por source (por que existe)
 
 Um anime licenciado pela Disney+ no BR nunca deve fetch release da CR, e
