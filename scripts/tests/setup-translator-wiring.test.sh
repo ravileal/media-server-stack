@@ -90,6 +90,7 @@ run_setup_as() { # run_setup_as <case-dir> <env assignments...> -- <args...>
     /usr/bin/env -u PIPELINE_PACKAGE_GPG_KEY_B64 -u PIPELINE_PACKAGE_GPG_PASSPHRASE \
       -u PIPELINE_PACKAGE_APK_KEY_B64 -u PIPELINE_PACKAGE_APK_PASSPHRASE \
       -u TRANSLATION_JOB_TOKEN -u ANIDECK_CALLBACK_URL -u NAME_PREFIX \
+      -u PLAYER_TRANSLATOR_URL -u TRANSLATOR_CONTAINER -u TRANSLATOR_GATE_PORT \
       PATH="$dir/bin:$SYSBIN" \
       SETUP_OS_RELEASE="$dir/os-release" \
       MEDIA_DIR="$root/animes" \
@@ -295,6 +296,41 @@ if [ -f "$D/stack/.env" ]; then
     "$D/stack/.env" "NAME_PREFIX=e2e-"
 else
   fail "named-project: .env missing"
+fi
+
+# --- 5c. legacy PLAYER_TRANSLATOR_URL in .env is migrated -----------------
+D=$(new_case legacy-player-url)
+out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=1 -- --yes --no-up)
+expect_rc "legacy-player-url: initial setup succeeds" "$out" 0
+if [ -f "$D/stack/.env" ]; then
+  sed -i 's|^PLAYER_TRANSLATOR_URL=.*|PLAYER_TRANSLATOR_URL=http://translator:8080|' "$D/stack/.env"
+  out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=1 -- --yes --no-up)
+  expect_rc "legacy-player-url: rerun succeeds" "$out" 0
+  expect_env_has "legacy-player-url: .env migrated to AniDeck" \
+    "$D/stack/.env" "PLAYER_TRANSLATOR_URL=http://anideck:8481/api/v1/translator"
+  expect_contains "legacy-player-url: rerun warns about migration" "$out" "PLAYER_TRANSLATOR_URL legado"
+  if grep -qxF "PLAYER_TRANSLATOR_URL=http://translator:8080" "$D/stack/.env"; then
+    fail "legacy-player-url: legacy URL still present in .env"
+  else
+    ok "legacy-player-url: legacy URL removed from .env"
+  fi
+else
+  fail "legacy-player-url: .env missing"
+fi
+
+# --- 5d. custom PLAYER_TRANSLATOR_URL is preserved on rerun ---------------
+D=$(new_case custom-player-url)
+out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=1 PLAYER_TRANSLATOR_URL=http://custom:1234 -- --yes --no-up)
+expect_rc "custom-player-url: initial setup succeeds" "$out" 0
+if [ -f "$D/stack/.env" ]; then
+  expect_env_has "custom-player-url: custom value stored" \
+    "$D/stack/.env" "PLAYER_TRANSLATOR_URL=http://custom:1234"
+  out=$(run_setup_as "$D" HUB=1 ANIME=1 PTBR_SUBS=1 PLAYER=1 -- --yes --no-up)
+  expect_rc "custom-player-url: rerun succeeds" "$out" 0
+  expect_env_has "custom-player-url: custom value preserved on rerun" \
+    "$D/stack/.env" "PLAYER_TRANSLATOR_URL=http://custom:1234"
+else
+  fail "custom-player-url: .env missing"
 fi
 
 # --- 6. docker-compose.player.yml rendered contract -----------------------

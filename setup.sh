@@ -1375,6 +1375,13 @@ if [ "${PLAYER:-0}" = "1" ]; then
   # Live passa pelo AniDeck (control plane): ele acorda o translator efemero pelo hub e encaminha
   # o POST /cues; um 503 mantem a legenda original no player.
   PLAYER_TRANSLATOR_URL="${PLAYER_TRANSLATOR_URL:-http://anideck:8481/api/v1/translator}"
+  # O default legado gravado em .env (http://translator:8080) aponta direto para o translator,
+  # que agora e' efemero (restart "no", parado pelo reaper do hub): connection refused em vez do
+  # 503 do AniDeck e sem wake. Migra para o AniDeck; valores customizados seguem preservados.
+  if [ "$PLAYER_TRANSLATOR_URL" = "http://translator:8080" ]; then
+    echo "   player: PLAYER_TRANSLATOR_URL legado http://translator:8080 migrado para http://anideck:8481/api/v1/translator" >&2
+    PLAYER_TRANSLATOR_URL="http://anideck:8481/api/v1/translator"
+  fi
   PLAYER_TRANSCODE="${PLAYER_TRANSCODE:-auto}"
   PLAYER_SUB_TRANSLATE="${PLAYER_SUB_TRANSLATE:-auto}"
   PLAYER_ALLOWED_ORIGINS="${PLAYER_ALLOWED_ORIGINS:-}"

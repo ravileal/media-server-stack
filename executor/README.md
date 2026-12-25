@@ -524,8 +524,10 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   `status=ok`, evento `subtitle.status ok` e faixa PT-BR sem temporario orfao) → `deploy` por artefato local sem pull
   (`DEPLOY_ARTIFACT_ALLOW_LOCAL=1`, health `http://translator:8080/health` exigindo `status=ok`,
   identidade pelo `local_image_id` e rollback automatico em falha); sem publish/promote/tag/prune.
-  Estado e rascunho vivem nos volumes nomeados `translator_state` (`/state/translator.db`) e
-  `translator_work` (`/work`), e o compose sincronizado nao usa IP fixo.
+  O estado/fila vivem no AniDeck (`translation_jobs`/lease); o translator e' executor efemero sem
+  fila propria, com rascunho no volume nomeado `translator_work` (`/work`), `restart: "no"`,
+  callback `ANIDECK_CALLBACK_URL` + `TRANSLATION_JOB_TOKEN` e sem IP fixo. O hub gerencia o ciclo
+  de vida efemero (wake/gate, idle 300 s) e o AniDeck publica `subtitle.status`.
   `wg-mock`, `liveplay:source` e `anideck-api:local` ficam fora do provision de producao (so
   overlays/opt-in dev).
 

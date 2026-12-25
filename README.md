@@ -404,10 +404,17 @@ request handler do Plex estiver travado (o log do Plex mostra `GET /` com token 
 
 ## translator — tradução automática da subtitle (EN→PT-BR)
 
-Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
-Fluxo: quem entrega é o hub — o subscriber `translator` do tópico `media.imported`
-(`scripts/events.json`) faz `POST http://translator:8080/events` (fire-and-forget) → o serviço
-enfileira em SQLite e o worker único roda `scripts/translate-episode.sh` (seleção/validação em
+Serviço **executor técnico** que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
+Não tem fila nem estado próprios: o control plane mora no **AniDeck** (`translation_jobs` + lease),
+que enfileira os arquivos importados, chama o executor por `POST /jobs` e recebe o desfecho por
+callback autenticado (`POST /api/v1/events/translation-job` com `X-Translation-Token`). O hub é o
+maestro do ciclo de vida: o translator é um **serviço efêmero** (`ephemeral_services`), acordado
+sob demanda pelo gate e parado pelo reaper após ~5 min ocioso (`idle_after_seconds=300`);
+`restart: "no"` no compose evita religar em loop fora do maestro. O AniDeck publica
+`subtitle.status` no hub (`ok`, `skipped`, `deferred`, `failure`, `translating`) para
+observabilidade — não há mais subscriber `translator` em `media.imported`.
+
+O executor único roda `scripts/translate-episode.sh` (seleção/validação em
 `translator/subtitle_source.py` + Argos `en→pb` + normalizador PT-PT→PT-BR + QA por fala) → mux
 com **ffmpeg** e **verificação antes de substituir** (duração, nº de trilhas, nenhuma trilha
 original perdida) — se a checagem falhar, o file fica intacto.
@@ -426,35 +433,38 @@ original perdida) — se a checagem falhar, o file fica intacto.
 Opt-in, porque o build baixa ~100 MB (ffmpeg estático + modelo Argos) e roda um
 smoke test de tradução no próprio build:
 
-    PTBR_SUBS=1 HUB=1 ./setup.sh     # ou: docker compose -f docker-compose.yml -f docker-compose.translator.yml up -d --build translator
+    ANIME=1 PTBR_SUBS=1 HUB=1 ./setup.sh
 
-- O serviço mora no overlay `docker-compose.translator.yml`, que o setup só passa com `PTBR_SUBS=1`
-  (`COMPOSE_FILE` no `.env`). Vale nos **dois flavors** — antes ele vivia no overlay do jellyfin e
-  não existia em stack Plex. Sem o `-f` do overlay, um `docker compose up -d` normal não o sobe.
-- `PTBR_SUBS=1` exige `HUB=1`: o translator publica `subtitle.status` no hub.
-- Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO` / `DEFERRED` / `FAILURES`);
-  status publicados em `subtitle.status` pelo produtor `translator` (`ok`, `skipped`, `deferred`,
+- O serviço mora no overlay `docker-compose.translator.yml`, que o setup só passa com `ANIME=1` e
+  `PTBR_SUBS=1` (`COMPOSE_FILE` no `.env`). Vale nos **dois flavors** — antes ele vivia no overlay
+  do jellyfin e não existia em stack Plex. Sem o `-f` do overlay, um `docker compose up -d` normal
+  não o sobe.
+- `PTBR_SUBS=1` exige `ANIME=1` e `HUB=1`: o control plane é o AniDeck e o hub gerencia o ciclo de
+  vida efêmero (gate/wake) e recebe `subtitle.status`.
+- Estado/log: `docker logs translator` (execução dos jobs/cues); fila, lease, retry/backoff e
+  status ficam no AniDeck e no hub. `GET /health` responde `{"status":"ok","busy":bool}`;
+  `POST /jobs` recebe um job batch do AniDeck e `POST /cues` atende o live (prioridade sobre o
+  batch). Status publicados em `subtitle.status` pelo AniDeck (`ok`, `skipped`, `deferred`,
   `failure`, `translating`): `ok` traz `reason` vazio ou `fallback_lines=N/M`; `skipped` traz
   `has_pt`, `no_translatable_subtitle` ou `original_replaced`; `deferred` traz `no_space` ou
   `retry_wait`; `failure` traz `qa_systemic`, `timeout`, `mux_failed` ou `unexpected`.
-- Fila persistente em SQLite (`/state/translator.db`, volume nomeado `translator_state`) e
-  rascunho de extração/QA em `/work` (volume nomeado `translator_work`): restart não perde pedido
-  pendente (`running` volta para `queued`), job `done`/`skipped` com mesmo arquivo/fingerprint não
-  re-enfileira, pedido repetido em job pendente (`queued`/`running`) ou em `deferred`/`failed` sobe
-  prioridade. `no_space` não conta tentativa
-  de falha e reagenda em 15 min → 1 h → 6 h → 12 h (indefinidamente); falha transitória tenta até
-  3 vezes (1 min e 10 min entre tentativas) e depois publica `failure`. Órfãos `.translate.tmp.mkv`
-  /`.translate.src.srt` com mais de 6 h na biblioteca e rascunhos com mais de 24 h são limpos no
-  boot e antes de cada job.
+- O estado de tradução vive no AniDeck (`translation_jobs`/lease): deduplica por fingerprint,
+  `no_space` não conta tentativa de falha e reagenda em 15 min → 1 h → 6 h → 12 h
+  (indefinidamente); falha transitória tenta até 3 vezes (1 min e 10 min entre tentativas) e
+  depois vira `failure`. O rascunho de extração/QA fica em `/work` (volume nomeado
+  `translator_work`); órfãos `.translate.tmp.mkv`/`.translate.src.srt` com mais de 6 h na biblioteca
+  e rascunhos com mais de 24 h são limpos no boot e antes de cada job.
 - A imagem e o deploy do translator saem **somente** pela pipeline `translator-release` do hub
   (disparo manual: `checkout` → `gates` → `build` local com tag única `translator:trace-<run>` →
   `smoke` com fixture MKV de ponta a ponta → `deploy` com health `http://translator:8080/health`
   exigindo `status=ok` e rollback automático para a imagem anterior em falha). Deploy em produção é
   só via hub, nunca `docker compose up --build` manual; `translator:local` é só dev/local e o
-  compose do translator (sem IP fixo, com alias `translator` e os volumes de estado/rascunho) é
-  sincronizado pelo `pipeline-sync-stack.sh`.
-- Testar o hook sem importar nada:
-  `docker exec translator curl -G --data-urlencode "path=/animes/.../ep.mkv" http://127.0.0.1:8080/translate`.
+  compose do translator (sem IP fixo, com alias `translator`, `restart: "no"`, callback
+  `ANIDECK_CALLBACK_URL` e `TRANSLATION_JOB_TOKEN`, e o volume de rascunho) é sincronizado pelo
+  `pipeline-sync-stack.sh`.
+- Testar o executor sem importar nada: `GET http://127.0.0.1:8080/health` responde
+  `{"status":"ok","busy":bool}`; o contrato de execução/callback é coberto por
+  `python3 translator/test-executor.py` (`POST /jobs`).
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
   e o file é pulado. Se um dia quiser converter PT-PT→PT-BR, dá pra olhar o título da trilha.
 
@@ -488,15 +498,18 @@ manual é apenas dev/test local, nunca o caminho de deploy (no e2e local o proje
 
 Player que toca o arquivo **enquanto ele baixa**: pega o torrent no Transmission, remuxa o parcial
 em HLS com o ffmpeg e serve a UI + os segmentos por HTTP. Ele **não** carrega modelo de tradução —
-a legenda ao vivo vem do `translator` pelo `POST /cues` (por isso a dependência abaixo).
+a legenda ao vivo passa pelo **AniDeck** (`TRANSLATOR_URL=http://anideck:8481/api/v1/translator`),
+que acorda o translator efêmero via hub e encaminha o `POST /cues`; o player não declara
+`depends_on` do translator e um 503 mantém a legenda original.
 
-Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
+Opt-in, e com as exigências que o setup checa **antes** de gravar o `.env`:
 
-    PTBR_SUBS=1 PLAYER=1 HUB=1 ./setup.sh     # PTBR_SUBS porque o /cues vem do translator
+    ANIME=1 PTBR_SUBS=1 PLAYER=1 HUB=1 ./setup.sh
 
 | exigência | por quê |
 |---|---|
-| `PTBR_SUBS=1` | `TRANSLATOR_MODE=http`: sem o translator a legenda fica só em inglês |
+| `ANIME=1` | tradução/player só existem no flavor com o AniDeck (control plane); o setup falha fechado sem ele |
+| `PTBR_SUBS=1` | `TRANSLATOR_MODE=http`: o player fala com o AniDeck; sem o translator a legenda fica só em inglês |
 | `PLAYER_TOKEN` (16+ chars) | é o único controle de acesso do serviço; o setup **gera** (48 hex) e grava no `.env` quando você não passa, e nunca imprime o valor |
 
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
@@ -541,9 +554,12 @@ Opt-in, e com duas exigências que o setup checa **antes** de gravar o `.env`:
 - Log/saúde: `docker logs player`, e o healthcheck bate em `http://127.0.0.1:8080/api/health`
   (com `python`, não `curl`: a imagem do player é `python:3.12-slim` sem curl).
 
-### O contrato do `/cues` (o que o player chama no translator)
+### O contrato do `/cues` (player → AniDeck → translator)
 
-    POST http://translator:8080/cues
+O player chama o AniDeck; ele registra atividade live, acorda o translator efêmero via hub e
+encaminha o request intacto para o `POST /cues` do translator:
+
+    POST http://anideck:8481/api/v1/translator/cues
     {"cues":[{"id":"0","start":"00:00:01.000","end":"00:00:03.500","text":"Hello\nworld"}]}
 
     200 {"cues":[{"id":"0","start":"00:00:01.000","end":"00:00:03.500","text":"Olá\nmundo"}],
@@ -553,9 +569,10 @@ Mesma quantidade e mesma ordem, `id`/`start`/`end` ecoados, `<i>`/`<b>` preserva
 entre as tags passa pelo modelo), quebras de linha mantidas e a tradução feita **por frase** — a
 mesma rotina da legenda. Limites: 500 cues por request e 4 KB por cue (acima disso **413**);
 JSON inválido ou sem `cues` **400**; tradução quebrada **502** (`translate_failed`, o player segue
-com a legenda original); modelo ainda não carregado **503** (`model_not_loaded`). O teste do
-contrato é `python3 translator/test-cues.py` (stdlib, sem modelo e sem rede: troca só a função de
-tradução por um dublê).
+com a legenda original); modelo ainda não carregado/translator indisponível **503**
+(`model_not_loaded`, o player mantém a legenda original). O teste do contrato do executor é
+`python3 translator/test-cues.py` (stdlib, sem modelo e sem rede: troca só a função de tradução
+por um dublê).
 
 Prioridade do live sobre o batch: enquanto há `/cues` ativo, o translator mantém a flag
 `.live-active` no diretório de rascunho (renovada por heartbeat e removida no `finally`), e o
@@ -663,7 +680,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 |---|---|
 | `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image pinada por digest imutável (`ghcr.io/ravileal/nervature@sha256:aea280f9…`), SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
-| `translator` → `POST /events` | torna o serviço **subscriber** de um tópico (o `GET /translate` continua igual) |
+| `scripts/events.json` (bloco `translator`) | opt-in: com o serviço `translator` no flavor, o render injeta `ephemeral_services` (namespace, `target_url`, `gate_port`, idle 300 s, wake 60 s, health `/health`) — o hub acorda o executor sob demanda e o para ocioso |
 | `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
 
 ### Como ligar/desligar (opt-in idempotente)
@@ -671,8 +688,9 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
     HUB=1 ./setup.sh     # puxa a image publicada do hub (GHCR) e applies o override
     HUB=0 ./setup.sh     # volta ao stack sem o hub
 
-Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import, refresh
-da biblioteca e translator são todos do hub), e o flavor `jellyfin` não roda sem hub (o setup implica `HUB=1`).
+Com `HUB=0` não há ação de event nenhuma (license-br, prioritize-episodes, progressive-import e
+refresh da biblioteca são todos do hub; o translator efêmero também depende dele), e o flavor
+`jellyfin` não roda sem hub (o setup implica `HUB=1`).
 
 - Ajustes por env: `HUB_VERSION` (tag de release exata do hub quando setada explicitamente; o default é o digest imutável da build publicada em `setup.sh`, nunca `latest`/`:local` implícito), `HUB_IMAGE` (override completo; para dev local
   explícito `HUB_IMAGE=nervature:local` builda do fonte em `HUB_DIR`), `HUB_PULL_POLICY` (`missing`
@@ -707,6 +725,10 @@ do pedido**, não inferido do histórico:
 - A página se atualiza a cada 10 s (pausa quando a aba está em segundo plano).
 
 ### Resultado medido no e2e (Sonarr real → hub → 2 subscribers)
+
+> Medição histórica da época em que o `translator` ainda era um subscriber webhook de
+> `media.imported`. Hoje ele é executor efêmero acionado pelo AniDeck; o mecanismo de retry do hub
+> medido abaixo continua o mesmo para qualquer subscriber webhook.
 
 | passo | medição |
 |---|---|
@@ -750,7 +772,8 @@ o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não exist
   antes de subir (ou ponha no `.env`) — `TRANSMISSION_USER`/`TRANSMISSION_PASS` são opcionais
   (vazios = sem auth). Variável missing no hub vira só um warning no log, sem derrubar a delivery.
 - No e2e: `event_id=2` → **3 consumidores de 2 tipos** (`executor-echo` entregue, `codigo=0`, saída
-  capturada; `translator` e `consumidor-de-test` por webhook).
+  capturada; dois consumidores de teste por webhook — medição da época em que o `translator` ainda
+  era um deles).
 
 ### Arquitetura de events (quem publica / quem consome)
 
@@ -758,7 +781,8 @@ o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não exist
   `POST /ingest?origem=sonarr` e o hub roteia por `eventType`. Tópicos: `media.imported` (Download/Upgrade),
   `episode.grabbed` (Grab), `media.added` (SeriesAdd), `series.removed` (SeriesDelete),
   `file.removed` (EpisodeFileDelete), `file.renamed` (Rename) e `subtitle.status`
-  (publicado pelo próprio `translator` depois de traduzir, ok ou failure).
+  (publicado pelo AniDeck depois do callback do translator, para observabilidade; sem subscriber
+  estático).
 - **A topologia mora em `scripts/events.json`** (seção `topics`) e o **hub applies no boot**
   (reconcile **aditivo**: creates o que falta, updates o que divergiu, **nunca remove** — um typo no
   file não pode apagar subscriber). Se o file citar tópico que não existe na seção `topics`,
@@ -767,17 +791,17 @@ o hub loga o diretório no boot e o `setup.sh` aborta o deploy se ele não exist
   event se perde (o producer é fire-and-forget).
 - **O path direto sai quando o hub entra:** com `HUB=1` as notifications diretas são removidas e
   nenhum script mora no container do Sonarr — quem delivery é o hub, com um subscriber
-  por ação (`translator` em `media.imported`; `progressive-import` em `import.tick`, relógio sempre
-  ativo a cada 20 s;
-  `license-br` em `media.added`; `prioritize-episodes` em `episode.grabbed`). Sem hub (`HUB=0`) essas ações
-  simplesmente não existem (o repo não tem mais a fonte delas), e o flavor `jellyfin` **exige**
-  `HUB=1` (o setup implica).
+  por ação (`progressive-import` em `import.tick`, relógio sempre ativo a cada 20 s;
+  `license-br` em `media.added`; `prioritize-episodes` em `episode.grabbed`). A tradução não é
+  mais um subscriber de `media.imported`: o AniDeck enfileira o job no seu control plane. Sem hub
+  (`HUB=0`) essas ações simplesmente não existem (o repo não tem mais a fonte delas), e o flavor
+  `jellyfin` **exige** `HUB=1` (o setup implica).
 - **E2E:** `scripts/e2e-events.sh` POSTA o payload nativo do Sonarr no `/ingest`, um por tipo de event, e confere o tópico
   de cada um, a delivery pelo hub e a ausência do path direto.
 
 **Pegadinhas (reproduzidas):** a delivery é **at-least-once** — o consumidor deve deduplicar por
-`X-Event-Hub-Event`; consumidor que só fala **GET** não pode assinar tópico (foi o caso do
-translator); **não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
+`X-Event-Hub-Event`; consumidor que só fala **GET** não pode assinar tópico;
+**não keep o path direto e o hub ativos ao mesmo tempo** (a ação roda duas vezes);
 e `docker compose up` no e2e exige **`-p e2e`**.
 
 ## Anime (anime-tracker) — o ciclo fechado dentro do stack (`ANIME=1`)
@@ -785,8 +809,10 @@ e `docker compose up` no e2e exige **`-p e2e`**.
 O stack de anime (repo `anime-tracker`) fecha o ciclo pelo **mesmo hub**: ele publica
 `download.queued`, o command `transmission-add` do executor adiciona o torrent, o Transmission
 avisa quando o torrent termina, a **api do anime (um service deste stack)** importa o arquivo e
-publica `media.imported` — que o hub entrega ao `jellyfin-refresh` (e ao `translator` com
-`PTBR_SUBS=1`). Tudo isso é opt-in: `ANIME=1`.
+publica `media.imported` — que o hub entrega ao `jellyfin-refresh`/`plex-refresh`. O próprio
+AniDeck enfileira o job de tradução no control plane (`translation_jobs`) e publica
+`subtitle.status`; o translator é o executor efêmero acionado via hub. Tudo isso é opt-in:
+`ANIME=1`.
 
 | peça | o que é |
 |---|---|
@@ -814,8 +840,9 @@ anime-tracker --POST /events/download.queued--> hub --command--> transmission-ad
      (torrent entra no Transmission) ... termina ...
 Transmission --/config/on-torrent-done.sh--> POST /ingest?origem=transmission
      --producer transmission/torrent-done--> tópico download.completed
-     --webhook--> api do anime (roda o importer e publica media.imported)
-     --webhook/command--> translator, jellyfin-refresh
+     --webhook--> api do anime (roda o importer, enfileira translation_jobs e publica media.imported)
+     --webhook/command--> jellyfin-refresh
+     api do anime --gate do hub--> translator efêmero (POST /jobs) --callback--> api (subtitle.status)
 ```
 
 **Progresso enquanto baixa** (opcional, ligado por consumo): a atividade `download-progress-tick`
@@ -857,7 +884,7 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 | `TRANSMISSION_USER` / `TRANSMISSION_PASS` | as mesmas chaves do hub (vazias = RPC sem auth, o default do `settings.template.json`) |
 | `IMPORT_MODE` | `ANIME_IMPORT_MODE`, default `copy` — `/downloads` e `/animes` são dois mounts, então hardlink cross-device falha |
 | `LOG_LEVEL` | `info` (lit do `ANIME_LOG_LEVEL` no ambiente) |
-| `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**, como o webhook do translator. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
+| `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
 
 - **Imagem:** `ANIME_IMAGE` (default de produção: digest imutável
   `ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140`).
@@ -1144,8 +1171,8 @@ O `fresh` também prepara o estado que o clique precisa, porque um banco recém-
 semeia uma série + episódio + fila e gera o vídeo (H.264/AAC com UMA faixa de legenda em inglês) com
 o ffmpeg da imagem do translator, sob `/tmp/journey-<id>/media` — nunca `/mnt/hdd`. O arquivo entra
 pela rota real da api (`POST /api/v1/library/scan`) e o `media.imported` é publicado no hub como o
-importer faria; o translator do próprio run traduz esse arquivo e publica `subtitle.status`, que é
-o que o hop 7 correlaciona. Consequência a saber: no run isolado os hops 5/6 observam a faixa
+importer faria; o AniDeck enfileira a tradução, o translator do próprio run traduz esse arquivo e
+o AniDeck publica `subtitle.status`, que é o que o hop 7 correlaciona. Consequência a saber: no run isolado os hops 5/6 observam a faixa
 `Português (PT-BR)` **embutida** (traduzida neste run), não a rendição ao vivo `Português (auto)`;
 essa continua sendo exercitada pelo driver e foi provada na stack real.
 
@@ -1266,12 +1293,13 @@ segunda cópia que envelheceria em silêncio.
   torrent sem UI nem import.
 - O setup **pula toda a seção de media server**: sem `PLEX_CLAIM`, sem senha de admin do Jellyfin,
   sem provisioning do Plex, sem wizard do Jellyfin, sem `seerr-setup.py` e sem a verificação de
-  claim. O que sobra de pós-up é o `translator` (com `PTBR_SUBS=1`).
+  claim. O que sobra de pós-up é o `translator` (com `PTBR_SUBS=1`), executor efêmero acionado
+  pelo AniDeck via gate do hub.
 - O `events.json` renderizado sai **sem os commands de media server**: `jellyfin-refresh` e
   `plex-refresh` caem porque o serviço que eles precisam não existe (`--stack headless` no
   `scripts/events-render.py`), e `license-br`/`prioritize-episodes`/`progressive-import` caem junto
   com o Sonarr. Ficam `transmission-add`, `transmission-remove`, `transmission-select-files` e
-  `anime-download-progress`, além dos webhooks do tracker e do translator.
+  `anime-download-progress`, além dos webhooks do tracker.
 - O conf do nginx sai com o `default_server` **movido para o bloco do anime-tracker**
   (`scripts/headless-render-conf.py`): no conf base o default é o Plex, que aqui não existe — o
   IP:porta sem Host cairia num `plex:32400` que nunca resolve (502). Com o movimento, o primeiro
