@@ -406,18 +406,22 @@ request handler do Plex estiver travado (o log do Plex mostra `GET /` com token 
 
 Serviço que injeta uma faixa **PT-BR** no próprio .mkv do episódio importado.
 Fluxo: quem entrega é o hub — o subscriber `translator` do tópico `media.imported`
-(`scripts/events.json`) faz `POST http://translator:8080/events` (fire-and-forget) → o serviço roda
-`scripts/translate-episode.sh` (Argos `en→pb` + normalizador PT-PT→PT-BR +
-porteiro de QA) → mux com **mkvmerge** e **verificação antes de substituir** (duração,
-nº de trilhas, nenhuma trilha original perdida) — se a checagem falhar, o file fica intacto.
+(`scripts/events.json`) faz `POST http://translator:8080/events` (fire-and-forget) → o serviço
+enfileira em SQLite e o worker único roda `scripts/translate-episode.sh` (seleção/validação em
+`translator/subtitle_source.py` + Argos `en→pb` + normalizador PT-PT→PT-BR + QA por fala) → mux
+com **ffmpeg** e **verificação antes de substituir** (duração, nº de trilhas, nenhuma trilha
+original perdida) — se a checagem falhar, o file fica intacto.
 
-**Só translate quando falta português E existe inglês:**
+**Escolha da fonte e terminais:**
 
 | Situação do file | Ação |
 |---|---|
-| já tem trilha `por`/`pt`/`pt-BR`/`pob`/`pb` | **pula** (idempotente — re-import não duplica) |
-| não tem nenhuma trilha `eng` | **pula** (release sem subtitle inglesa, ex.: só image) |
-| tem inglês e não tem português | **translate** e injeta a faixa chamada `PT-BR` |
+| já tem trilha `por`/`pt`/`pt-BR`/`pob`/`pb` (ou faixa `PT-BR` já gerada) | **pula** `skipped`/`has_pt` (idempotente; faixa `PT-BR` existente conta `ok`) |
+| sem fonte traduzível (só imagem, só letreiros/romaji, só forced, sem inglês) | **pula terminal** `skipped`/`no_translatable_subtitle` |
+| tem várias `eng`/`und` | pontua título/idioma/default (diálogo vence signs/romaji) e valida prosa inglesa; reprovada tenta a próxima |
+| sem embutida válida, mas legenda externa inglesa na pasta | usa a externa (`<stem>.en.srt` etc.), validada pelo mesmo critério |
+| original sumiu/trocou durante a tradução (upgrade) | descarta e publica `skipped`/`original_replaced` |
+| tem fonte válida e não tem português | **traduz** e injeta a faixa `PT-BR` |
 
 Opt-in, porque o build baixa ~100 MB (ffmpeg estático + modelo Argos) e roda um
 smoke test de tradução no próprio build:
@@ -428,12 +432,26 @@ smoke test de tradução no próprio build:
   (`COMPOSE_FILE` no `.env`). Vale nos **dois flavors** — antes ele vivia no overlay do jellyfin e
   não existia em stack Plex. Sem o `-f` do overlay, um `docker compose up -d` normal não o sobe.
 - `PTBR_SUBS=1` exige `HUB=1`: o translator publica `subtitle.status` no hub.
-- Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
+- Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO` / `DEFERRED` / `FAILURES`);
+  status publicados em `subtitle.status` pelo produtor `translator` (`ok`, `skipped`, `deferred`,
+  `failure`, `translating`): `ok` traz `reason` vazio ou `fallback_lines=N/M`; `skipped` traz
+  `has_pt`, `no_translatable_subtitle` ou `original_replaced`; `deferred` traz `no_space` ou
+  `retry_wait`; `failure` traz `qa_systemic`, `timeout`, `mux_failed` ou `unexpected`.
 - Fila persistente em SQLite (`/state/translator.db`, volume nomeado `translator_state`) e
   rascunho de extração/QA em `/work` (volume nomeado `translator_work`): restart não perde pedido
-  pendente, retry tem backoff (espaço e falha transitória) e temporários órfãos são limpos no boot.
-- A imagem e o deploy do translator saem da pipeline `translator-release` do hub (build local com
-  tag `translator:trace-<run>`, smoke e deploy); `translator:local` é só dev/local.
+  pendente (`running` volta para `queued`), job `done`/`skipped` com mesmo arquivo/fingerprint não
+  re-enfileira, pedido novo em `deferred`/`failed` sobe prioridade. `no_space` não conta tentativa
+  de falha e reagenda em 15 min → 1 h → 6 h → 12 h (indefinidamente); falha transitória tenta até
+  3 vezes (1 min e 10 min entre tentativas) e depois publica `failure`. Órfãos `.translate.tmp.mkv`
+  /`.translate.src.srt` com mais de 6 h na biblioteca e rascunhos com mais de 24 h são limpos no
+  boot e antes de cada job.
+- A imagem e o deploy do translator saem **somente** pela pipeline `translator-release` do hub
+  (disparo manual: `checkout` → `gates` → `build` local com tag única `translator:trace-<run>` →
+  `smoke` com fixture MKV de ponta a ponta → `deploy` com health `http://translator:8080/health`
+  exigindo `status=ok` e rollback automático para a imagem anterior em falha). Deploy em produção é
+  só via hub, nunca `docker compose up --build` manual; `translator:local` é só dev/local e o
+  compose do translator (sem IP fixo, com alias `translator` e os volumes de estado/rascunho) é
+  sincronizado pelo `pipeline-sync-stack.sh`.
 - Testar o hook sem importar nada:
   `docker exec translator curl -G --data-urlencode "path=/animes/.../ep.mkv" http://127.0.0.1:8080/translate`.
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**
@@ -441,26 +459,29 @@ smoke test de tradução no próprio build:
 
 ### Porteiro de QA (o que decide se a tradução vai pro file)
 
-Conta defeitos **no diálogo** — inglês cru, negação perdida, line encolhida, marca de PT-PT e line
-não traduzida — e aborta **sem tocar no file** se passar de `QA_LIMITE_PCT`% (default **15%**) das
-**falas de diálogo**. Letreiro/typeset (placa, cartela, maiúscula espaçada, line de música) é contado
-à parte e **não** entra no QA: release typeset-pesado (`[MTBB]` e vários grupos de anime) derrubava o
-portão com o diálogo traduzido corretamente (caso real: 796 "defeitos" que eram letreiro → **0** depois
-do ajuste; as falas seguem verificadas). Escapes: `QA_LIMITE_PCT=<n>` e `QA_FORCE=1` (segue mesmo com
-defeito — nada fica 100% bloqueado).
+Avalia só as **falas de diálogo** (prosa); letreiro/typeset/placa/música fica fora e não entra no
+total. Cada fala reprovada (vazia, inglês cru, negação perdida, linha < 45% do inglês, marca PT-PT
+remanescente ou texto igual ao inglês fora nome próprio curto) mantém a **original em inglês**
+naquela fala e o episódio continua: o `ok` sai com `reason=fallback_lines=N/M` quando há fallback
+(e vazio quando `N=0`).
+
+Aborto **sistêmico** (`rc=6`, sem alterar o MKV): só quando `0` falas foram traduzidas ou quando
+`fallback_lines > QA_ABORT_PCT%` das falas de diálogo **e** `fallback_lines >= 5`
+(`QA_ABORT_PCT` default **50**, aceita vírgula decimal). O serviço trata como falha transitória
+(retry com backoff; depois `failure`/`qa_systemic`). `QA_FORCE=1` escapa do portão sistêmico e
+segue com os fallbacks; `QA_LIMITE_PCT` legado é ignorado. O teste do porteiro é
+`python3 translator/test-qa-fallback.py`.
 
 O motor também limpa **tags HTML/source** (`<font ...>`, `<b>`, `<br/>`) e entidades (`&nbsp;`) antes de
 traduzir — era o que vazava como `Rudeus Greyrat` / `D i a ry` na saída — e translate **por frase**
 (o modelo en→pb engolia o fim de blocos com várias frases: `"Don't fight him? But he's tricking me."`
 saía como só `"Mas ele está me enganando."`).
 
-⚠️ O motor é copiado pra image **no build**: depois de editar `scripts/translate-episode.sh`,
-
-    docker compose -f docker-compose.yml -f docker-compose.translator.yml build translator
-    docker compose -p <projeto> -f docker-compose.yml -f docker-compose.translator.yml up -d --force-recreate --no-deps translator
-
-(flavor jellyfin: troque `docker-compose.yml` por `docker-compose.jellyfin.yml`. No e2e o projeto é
-`e2e` — sem `-p e2e` o `up` tenta create container duplicado e failure).
+⚠️ O motor é copiado pra image **no build**: em produção, mudanças em `scripts/translate-episode.sh`,
+`translator/app.py` ou `translator/subtitle_source.py` chegam só pela pipeline `translator-release`
+do hub (checkout → gates → build → smoke → deploy com health e rollback). `docker compose ... build/up`
+manual é apenas dev/test local, nunca o caminho de deploy (no e2e local o projeto é `e2e` — sem
+`-p e2e` o `up` tenta create container duplicado e falha).
 
 ## Player — HLS do torrent, dentro do stack (`PLAYER=1`)
 
@@ -857,6 +878,10 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   carrega os artefatos pelo `EVENT_HUB_ARTIFACT` (`image_artifact`/`smoke_artifact`); pré-release
   só emite tag exata e promote `skipped`, nunca move `latest`. `anideck-release`/`liveplay-release`
   têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
+  `translator-release` é local e manual (`checkout` → `gates`/`gate-translator.sh` → `build`
+  `translator/Dockerfile` com tag única `translator:trace-<run>` → `smoke` perfil `translator` com
+  fixture MKV e evento `ok` → `deploy` com artefato local sem pull, health `status=ok` e rollback),
+  sem publish/promote/tag/prune;
   a checagem de versão do health gate aceita prefixo `v` equivalente em ambos os lados
   (`v0.6.18` == `0.6.18`, para o artefato sem prefixo e o `PLAYER_VERSION` com prefixo do
   player), mantendo a mensagem de divergência com os valores originais;
