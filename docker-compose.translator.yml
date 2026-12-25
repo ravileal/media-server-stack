@@ -1,7 +1,9 @@
-# translator: opt-in, ligado por PTBR_SUBS=1 no setup.sh (que passa este -f).
-# Traduz a subtitle embutida (EN -> PT-BR) dos episodes importados: o service injeta a faixa
-# PT-BR NO PROPRIO file — so quando NAO existe trilha em portugues e existe ao menos uma em
-# ingles (senao pula). Publica `subtitle.status` no hub (por isso exige HUB=1).
+# translator: opt-in, ligado por ANIME=1 + PTBR_SUBS=1 no setup.sh (que passa este -f).
+# Executor tecnico sem estado: o control plane (fila, lease, retry e publicacao de
+# `subtitle.status`) mora no AniDeck. O translator so' recebe `POST /jobs` e `POST /cues`,
+# executa sob demanda e devolve o desfecho por callback autenticado em ANIDECK_CALLBACK_URL.
+# O hub/nerv e' o maestro do ciclo de vida (ephemeral_services: acorda no acesso, para apos
+# ~5 min ocioso), por isso `restart: "no"` — `compose up` nao deve religar em loop.
 #
 # Overlay proprio (nao mora mais no docker-compose.jellyfin.yml): vale nos DOIS flavors. Antes o
 # service vivia no overlay do jellyfin e por isso nao existia em stack Plex.
@@ -26,33 +28,29 @@ services:
       - TRADUZ_NOME=PT-BR
       - TZ=${TZ:-America/Fortaleza}
       # O translator usa isto para descobrir o `tvdbId` de cada arquivo traduzido (o trace
-      # correlaciona por tvdb, e o caminho do .mkv nao carrega esse id). Sem eles a traducao
-      # funciona igual — so' o `subtitle.status` sai sem a ancora de titulo.
+      # correlaciona por tvdb, e o caminho do .mkv nao carrega esse id).
       # SONARR_API_KEY e' SEGREDO: vem do .env do host, nunca do repo.
       - SONARR_URL=${SONARR_URL:-http://sonarr:8989}
       - SONARR_API_KEY=${SONARR_API_KEY:-}
-      - HUB_URL=${HUB_URL:-http://hub:8095}
-      # Nome de produtor com que o hub identifica o translator (`?origem=`). A tabela de rotas
-      # (scripts/events.json) tem o produtor `translator`, que manda `event=translation` para
-      # `subtitle.status`; sem isto o hub recusa a entrega quando ha mais de um produtor.
-      - HUB_PRODUCER=${TRANSLATOR_PRODUCER:-translator}
-      # Fila SQLite persistente: restart nao perde pedido pendente nem volta a traduzir o que ja
-      # terminou. O rascunho de extracao/QA fica em /work (volume nomeado, separado da biblioteca).
-      - TRANSLATOR_STATE_DB=/state/translator.db
+      # Callback autenticado do executor para o AniDeck (control plane): o token viaja so' no
+      # header X-Translation-Token e no env do container, nunca em URL, argv ou log.
+      - ANIDECK_CALLBACK_URL=${ANIDECK_CALLBACK_URL:-http://anideck:8481/api/v1/events/translation-job}
+      - TRANSLATION_JOB_TOKEN=${TRANSLATION_JOB_TOKEN:-}
+      # O rascunho de extracao/QA fica em /work (volume nomeado, separado da biblioteca).
       - TRANSLATOR_SCRATCH_DIR=/work
     volumes:
       - ${MEDIA_DIR}:/animes
-      - translator_state:/state
       - translator_work:/work
     networks:
       media_net:
-        # Alias de service: o player chama o translator por `translator` (TRANSLATOR_URL default
-        # e PLAYER_TRANSLATOR_URL do .env). Sem o alias o DNS so' conhece `<prefixo>translator` e
-        # a traducao de legenda ao vivo morre em ENOTFOUND.
+        # Alias de service: o AniDeck (gate do hub) e o player alcancam o translator por
+        # `translator` na media_net. Sem o alias o DNS so' conhece `<prefixo>translator`.
         aliases:
           - translator
-    restart: unless-stopped
+    # O ciclo de vida e' do hub (ephemeral_services): parado por padrao, acordado no acesso e
+    # parado pelo reaper apos o idle. `restart: "no"` evita que um `compose up` ou crash o
+    # religue em loop fora do maestro.
+    restart: "no"
 
 volumes:
-  translator_state:
   translator_work:

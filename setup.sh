@@ -710,25 +710,42 @@ if [ "$ANIME" = "1" ] && [ "${ANIME_IMAGE%%/*}" = "$ANIME_IMAGE" ]; then
     fi
   fi
 fi
-# PTBR_SUBS=1 exige HUB=1: o translator publica 'subtitle.status' no hub. Sem hub o evento nao tem
-# para onde ir — a traducao acontece e ninguem fica sabendo (o mesmo tipo de fiacao morta que o
-# guard do ANIME evita). Falha aqui, antes de gravar .env e antes do --no-up.
+# PTBR_SUBS=1 exige ANIME=1: o translator e' executor do control plane no AniDeck; em flavor sem
+# AniDeck nao ha' quem enfileire jobs, acorde o translator pelo hub nem publique subtitle.status.
+# Falha fechada aqui, antes de gravar .env e antes do --no-up.
+if [ "${PTBR_SUBS:-0}" = "1" ] && [ "$ANIME" != "1" ]; then
+  echo "!! PTBR_SUBS=1 exige ANIME=1: o translator so' existe no flavor com o AniDeck (control" >&2
+  echo "   plane da traducao). Ligue o anime-tracker (ANIME=1) ou desligue as legendas com" >&2
+  echo "   PTBR_SUBS=0." >&2
+  exit 1
+fi
+# PTBR_SUBS=1 exige HUB=1: o hub e' o maestro do translator efemero (gate/ephemeral_services) e o
+# caminho de publicacao do subtitle.status. Sem hub a fiacao morre em silencio (mesmo tipo de
+# fiacao morta que o guard do ANIME evita).
 if [ "${PTBR_SUBS:-0}" = "1" ] && [ "$HUB" != "1" ]; then
-  echo "!! PTBR_SUBS=1 exige HUB=1: o translator publica 'subtitle.status' no hub e o subscriber" >&2
-  echo "   que reage ao status fica la. Ligue o hub (responda 's' em 'Hub de eventos' ou rode" >&2
-  echo "   com HUB=1) ou desligue as legendas com PTBR_SUBS=0." >&2
+  echo "!! PTBR_SUBS=1 exige HUB=1: o translator e' efemero pelo hub e o subtitle.status passa" >&2
+  echo "   por ele. Ligue o hub (responda 's' em 'Hub de eventos' ou rode com HUB=1) ou desligue" >&2
+  echo "   as legendas com PTBR_SUBS=0." >&2
   exit 1
 fi
 
 # PLAYER=1 (opt-in): sobe o service `player` (o player de HLS do torrent-play-poc) atras do nginx,
-# sem porta publicada. O player NAO carrega modelo: a traducao ao vivo da legenda e' o `POST /cues`
-# do translator, entao sem PTBR_SUBS=1 a rota existiria e o player mostraria a legenda em ingles
+# sem porta publicada. O player NAO carrega modelo: a traducao ao vivo da legenda passa pelo
+# AniDeck (`/api/v1/translator`), que acorda o translator efemero via hub e encaminha o
+# `POST /cues`; sem ANIME=1/PTBR_SUBS=1 a rota existiria e o player mostraria a legenda em ingles
 # para sempre — o mesmo tipo de fiacao morta que os guards do ANIME/PTBR_SUBS evitam. Aborta AQUI,
 # antes de gravar o .env.
+if [ "${PLAYER:-0}" = "1" ] && [ "$ANIME" != "1" ]; then
+  echo "!! PLAYER=1 exige ANIME=1: a traducao ao vivo passa pelo AniDeck (control plane), que so'" >&2
+  echo "   existe com o anime-tracker. Ligue o anime-tracker (ANIME=1) ou desligue o player com" >&2
+  echo "   PLAYER=0." >&2
+  exit 1
+fi
 if [ "${PLAYER:-0}" = "1" ] && [ "${PTBR_SUBS:-0}" != "1" ]; then
-  echo "!! PLAYER=1 exige PTBR_SUBS=1: o player chama o translator (POST /cues) para traduzir a" >&2
-  echo "   legenda ao vivo — ele nao carrega modelo nenhum. Ligue as legendas (responda 's' em" >&2
-  echo "   'Legendas PT-BR' ou rode com PTBR_SUBS=1) ou desligue o player com PLAYER=0." >&2
+  echo "!! PLAYER=1 exige PTBR_SUBS=1: o player chama o AniDeck (POST /cues via /api/v1/translator)" >&2
+  echo "   para traduzir a legenda ao vivo — ele nao carrega modelo nenhum. Ligue as legendas" >&2
+  echo "   (responda 's' em 'Legendas PT-BR' ou rode com PTBR_SUBS=1) ou desligue o player com" >&2
+  echo "   PLAYER=0." >&2
   exit 1
 fi
 # PLAYER_TOKEN: segredo do player (16+ chars). Preserva o do .env anterior — reescrever o token a
@@ -748,6 +765,23 @@ if [ "${PLAYER:-0}" = "1" ]; then
     exit 1
   fi
 fi
+# TRANSLATION_JOB_TOKEN: segredo compartilhado entre o AniDeck e o translator executor
+# (X-Translation-Token no callback autenticado e no POST /jobs). Preserva o do .env anterior —
+# reescrever a cada rodada invalidaria o token que o translator/AniDeck ja' usam. Gera 48 hex
+# quando o translator esta habilitado (ANIME=1 e PTBR_SUBS=1); o print do .env mascara o valor e
+# ele nunca vai para argv/log. O callback padrao aponta para o AniDeck na media_net.
+if [ -z "${TRANSLATION_JOB_TOKEN:-}" ] && [ -f .env ]; then
+  TRANSLATION_JOB_TOKEN="$(sed -n 's/^TRANSLATION_JOB_TOKEN=//p' .env | head -1)"
+fi
+if [ "$ANIME" = "1" ] && [ "${PTBR_SUBS:-0}" = "1" ] && [ -z "${TRANSLATION_JOB_TOKEN:-}" ]; then
+  TRANSLATION_JOB_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+  echo "   translator: TRANSLATION_JOB_TOKEN gerado (48 chars, gravado no .env — nao aparece no resumo)"
+fi
+if [ -z "${ANIDECK_CALLBACK_URL:-}" ] && [ -f .env ]; then
+  ANIDECK_CALLBACK_URL="$(sed -n 's/^ANIDECK_CALLBACK_URL=//p' .env | head -1)"
+fi
+ANIDECK_CALLBACK_URL="${ANIDECK_CALLBACK_URL:-http://anideck:8481/api/v1/events/translation-job}"
+export TRANSLATION_JOB_TOKEN ANIDECK_CALLBACK_URL
 # PLAYER_IMAGE / PLAYER_VERSION / PLAYER_FROM_SOURCE: a imagem do player vem PUBLICADA
 # (ghcr.io/ravileal/liveplay:<PLAYER_VERSION>) — compilar do checkout virou override. Os tres
 # preservam o valor do .env anterior porque o setup reescreve o arquivo INTEIRO a cada rodada; sem
@@ -848,6 +882,38 @@ HUB_PROXY=""
 [ "$PROXY" = "1" ] && HUB_PROXY="/data/proxy.json"
 export PROXY HUB HUB_PROXY PROXY_SUBNET PROXY_HUB_IP PROXY_IP_RANGE
 
+# Idem para o projeto do compose: sem isto, um clone cujo projeto foi fixado na 1a rodada volta
+# a derivar do nome do diretorio na rodada seguinte (o e2e roda no diretorio 'stack' com projeto
+# 'e2e' — e o projeto errado faz o compose enxergar tudo como orfao).
+# NOMEADO = veio do ambiente ou do .env (alguem escolheu o nome). NAO nomeado = derivado do
+# diretorio, que e' o caso do prod. A distincao importa pro NAME_PREFIX logo abaixo.
+# Resolvido AQUI (antes do render do events.json) porque o ephemeral_services do translator
+# precisa do nome REAL do container (`<prefixo>translator`), que deriva deste projeto.
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+  PROJECT_NAMED=1
+elif [ -f .env ] && [ -n "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)" ]; then
+  COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
+  PROJECT_NAMED=1
+elif [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
+  # Zero-config (Frente H): em modo pipeline sem projeto explicito, o nome e'
+  # gerado por run — sufixo do EVENT_HUB_RUN_ID ou rand hex — em vez de derivar
+  # do diretorio (num clone /work todos os runs colidiriam no projeto "work").
+  # PROJECT_NAMED=1 abaixo faz o NAME_PREFIX derivar media-stack-<sufixo>-.
+  _auto_suffix="$(printf '%s' "${EVENT_HUB_RUN_ID:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
+  if [ -z "$_auto_suffix" ]; then
+    _auto_suffix="$(openssl rand -hex 3 2>/dev/null | tr -cd 'a-z0-9' || true)"
+  fi
+  [ -n "$_auto_suffix" ] || _auto_suffix="run$$"
+  COMPOSE_PROJECT_NAME="media-stack-${_auto_suffix}"
+  PROJECT_NAMED=1
+  echo "   projeto automatico (zero-config): COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
+  unset _auto_suffix
+else
+  COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')"
+  PROJECT_NAMED=0
+fi
+export COMPOSE_PROJECT_NAME
+
 # O hub monta ./events.json (a tabela de rotas do POST /ingest) e o arquivo vive versionado em
 # scripts/. O compose nao monta de scripts/ direto porque o ./events.json local e' o ponto de
 # customizacao do deploy — entao a copia e' responsabilidade do setup. Sem ela o Docker cria um
@@ -870,15 +936,38 @@ fi
 PIPELINE_FLAVORS="${PIPELINE_FLAVORS:-anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
 export PIPELINE_FLAVORS
 
+# TRANSLATOR_CONTAINER: nome real do container do translator (com NAME_PREFIX de instancia
+# secundaria). O render precisa dele para o ephemeral_services do hub. Espelha a resolucao do
+# bloco de isolamento mais abaixo (env/.env gravado tem prioridade; projeto nomeado sem prefixo
+# gravado deriva `<projeto>-`), sem antecipar as portas/zero-config que ficam no lugar delas.
+_translator_prefix="${NAME_PREFIX:-}"
+_translator_recorded=0
+if [ -f .env ] && grep -q '^NAME_PREFIX=' .env; then
+  _translator_recorded=1
+  if [ -z "$_translator_prefix" ]; then
+    _translator_prefix="$(sed -n 's/^NAME_PREFIX=//p' .env | head -1)"
+  fi
+fi
+if [ "$_translator_recorded" != "1" ] && [ -z "$_translator_prefix" ] && [ "${PROJECT_NAMED:-0}" = "1" ]; then
+  _translator_prefix="${COMPOSE_PROJECT_NAME}-"
+fi
+TRANSLATOR_CONTAINER="${_translator_prefix}translator"
+unset _translator_prefix _translator_recorded
+export TRANSLATOR_CONTAINER TRANSLATION_JOB_TOKEN ANIDECK_CALLBACK_URL
+
 if [ "$HUB" = "1" ]; then
   rm -rf ./events.json
-  # PTBR_SUBS resolvido aqui (o bloco dele vem depois): quem tem translator ganha o subscriber
+  # PTBR_SUBS resolvido aqui (o bloco dele vem depois): quem tem translator (ANIME=1 +
+  # PTBR_SUBS=1) declara o servico efemero no hub e o render injeta ephemeral_services.
   _ptbr="${PTBR_SUBS:-}"
   if [ -z "$_ptbr" ] && [ -f .env ]; then
     _ptbr="$(sed -n 's/^PTBR_SUBS=//p' .env | head -1)"
   fi
   _events_extra=()
-  [ "${_ptbr:-0}" = "1" ] && _events_extra=(--with translator)
+  if [ "${_ptbr:-0}" = "1" ] && [ "$ANIME" = "1" ]; then
+    _events_extra+=(--with translator --translator-container "$TRANSLATOR_CONTAINER" \
+      --translator-gate-port "${TRANSLATOR_GATE_PORT:-8091}")
+  fi
   # ANIME=1 acrescenta os topicos e o producer do anime + o subscriber webhook da api do
   # anideck (o render base fica byte a byte igual ao de antes). Sem a flag o events.json
   # renderizado nao cita download.* nem o servico `anideck` — e' o ANIME=0 que garante o
@@ -977,37 +1066,6 @@ fi
 VPN="${VPN_ESCOLHA:-gluetun}"
 NETNS=""
 TRANSMISSION_URL="${TRANSMISSION_URL:-http://transmission:9091/transmission/rpc}"
-
-
-# Idem para o projeto do compose: sem isto, um clone cujo projeto foi fixado na 1a rodada volta
-# a derivar do nome do diretorio na rodada seguinte (o e2e roda no diretorio 'stack' com projeto
-# 'e2e' — e o projeto errado faz o compose enxergar tudo como orfao).
-# NOMEADO = veio do ambiente ou do .env (alguem escolheu o nome). NAO nomeado = derivado do
-# diretorio, que e' o caso do prod. A distincao importa pro NAME_PREFIX logo abaixo.
-if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-  PROJECT_NAMED=1
-elif [ -f .env ] && [ -n "$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)" ]; then
-  COMPOSE_PROJECT_NAME="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | head -1)"
-  PROJECT_NAMED=1
-elif [ -n "${EVENT_HUB_PIPELINE:-}" ]; then
-  # Zero-config (Frente H): em modo pipeline sem projeto explicito, o nome e'
-  # gerado por run — sufixo do EVENT_HUB_RUN_ID ou rand hex — em vez de derivar
-  # do diretorio (num clone /work todos os runs colidiriam no projeto "work").
-  # PROJECT_NAMED=1 abaixo faz o NAME_PREFIX derivar media-stack-<sufixo>-.
-  _auto_suffix="$(printf '%s' "${EVENT_HUB_RUN_ID:-}" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')"
-  if [ -z "$_auto_suffix" ]; then
-    _auto_suffix="$(openssl rand -hex 3 2>/dev/null | tr -cd 'a-z0-9' || true)"
-  fi
-  [ -n "$_auto_suffix" ] || _auto_suffix="run$$"
-  COMPOSE_PROJECT_NAME="media-stack-${_auto_suffix}"
-  PROJECT_NAMED=1
-  echo "   projeto automatico (zero-config): COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME"
-  unset _auto_suffix
-else
-  COMPOSE_PROJECT_NAME="$(basename "$PWD" | tr 'A-Z' 'a-z' | sed 's/[^a-z0-9_-]//g')"
-  PROJECT_NAMED=0
-fi
-export COMPOSE_PROJECT_NAME
 
 # Deploy command (DEPLOY_AUTO=1): projeto e servico do compose que a etapa `deploy` atualiza
 # (sob comando/evento de release), e o directory do stack que o hub monta READ-ONLY em /stack
@@ -1220,8 +1278,8 @@ export INGRESS_TRACKER_ALIAS INGRESS_NGINX_ALIAS
 # DNS=1: resolver dos nomes de LAN (wildcard -> ingress). Servico proprio, independente do resto;
 # entra antes do -f do nginx-conf, que fica sempre por ultimo.
 [ "${DNS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.dns.yml"
-# PTBR_SUBS=1: overlay do translator (traduz a subtitle embutida EN->PT-BR no import). Vale nos
-# dois flavors: antes o service vivia no overlay do jellyfin e nao existia em stack Plex.
+# PTBR_SUBS=1 + ANIME=1: overlay do translator (executor efemero do control plane no AniDeck).
+# Vale nos dois flavors: antes o service vivia no overlay do jellyfin e nao existia em stack Plex.
 # ffmpeg externo: so' entra na cadeia quando ha' algum consumer (translator ou player); o service
 # one-shot popula o volume e os dois leem /opt/ffmpeg somente-leitura. Entra ANTES dos overlays
 # dos consumers para que o depends_on deles referencie um service ja' declarado.
@@ -1246,11 +1304,11 @@ else
   fi
 fi
 export COMPOSE_PROFILES
-[ "${PTBR_SUBS:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"
-# PLAYER=1: overlay do player (HLS atras do ingress, sem porta publicada). Entra depois do
-# translator porque o `depends_on` dele aponta para o service `translator`, que o overlay acima
-# garante existir (PLAYER=1 exige PTBR_SUBS=1, checado antes). Com PLAYER=0 o file nem e' passado,
-# entao o compose renderizado fica identico ao de antes.
+[ "${PTBR_SUBS:-0}" = "1" ] && [ "$ANIME" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.translator.yml"
+# PLAYER=1: overlay do player (HLS atras do ingress, sem porta publicada). A traducao ao vivo
+# passa pelo AniDeck (TRANSLATOR_URL default), que acorda o translator efemero via hub; o player
+# nao declara depends_on do translator (um 503 mantem a legenda original). Com PLAYER=0 o file nem
+# e' passado, entao o compose renderizado fica identico ao de antes.
 [ "${PLAYER:-0}" = "1" ] && COMPOSE_F="$COMPOSE_F -f docker-compose.player.yml"
 # PLAYER_FROM_SOURCE=1: build do CHECKOUT em vez da imagem publicada. O -f entra depois do overlay
 # do player (ele sobrescreve `build:` e o `image:` daquele service) e antes do nginx-conf, que fica
@@ -1314,7 +1372,9 @@ if [ "${PLAYER:-0}" = "1" ]; then
   fi
   PLAYER_BUILD_CONTEXT="${PLAYER_BUILD_CONTEXT:-../torrent-play-poc}"
   PLAYER_TRANSMISSION_URL="${PLAYER_TRANSMISSION_URL:-$TRANSMISSION_URL}"
-  PLAYER_TRANSLATOR_URL="${PLAYER_TRANSLATOR_URL:-http://translator:8080}"
+  # Live passa pelo AniDeck (control plane): ele acorda o translator efemero pelo hub e encaminha
+  # o POST /cues; um 503 mantem a legenda original no player.
+  PLAYER_TRANSLATOR_URL="${PLAYER_TRANSLATOR_URL:-http://anideck:8481/api/v1/translator}"
   PLAYER_TRANSCODE="${PLAYER_TRANSCODE:-auto}"
   PLAYER_SUB_TRANSLATE="${PLAYER_SUB_TRANSLATE:-auto}"
   PLAYER_ALLOWED_ORIGINS="${PLAYER_ALLOWED_ORIGINS:-}"
@@ -1664,6 +1724,19 @@ if [ "${PLAYER:-0}" = "1" ]; then
   )"
 fi
 
+# ANIME=1 + PTBR_SUBS=1: o translator efemero precisa do callback autenticado e do segredo
+# compartilhado com o AniDeck. O token e' segredo (o print do .env o mascara); com o bloco vazio
+# (translator desligado) o .env fica igual ao de antes.
+_translator_env=""
+if [ "$ANIME" = "1" ] && [ "${PTBR_SUBS:-0}" = "1" ]; then
+  _translator_env="$(
+    printf '%s\n' "" \
+      "# translator (ANIME=1 + PTBR_SUBS=1): callback autenticado e segredo compartilhado com o AniDeck" \
+      "ANIDECK_CALLBACK_URL=$ANIDECK_CALLBACK_URL" \
+      "TRANSLATION_JOB_TOKEN=$TRANSLATION_JOB_TOKEN"
+  )"
+fi
+
 cat > .env.tmp <<EOF
 # Gerado por setup.sh em $(date '+%Y-%m-%d %H:%M') — nao commitar
 PUID=$PUID
@@ -1696,7 +1769,7 @@ JELLYFIN_PORT=$JELLYFIN_PORT
 JELLYFIN_CONFIG=$JELLYFIN_CONFIG
 HUB=$HUB
 # fluxo do anideck (hook download.completed + topicos no events.json + service api); opt-in
-ANIME=$ANIME$_anime_env
+ANIME=$ANIME$_anime_env$_translator_env
 # 1 = torrent do anime baixa direto na pasta final da biblioteca, sem mover em /downloads/incomplete
 ANIME_INPLACE=$ANIME_INPLACE
 PROXY=$PROXY
@@ -1785,7 +1858,7 @@ EOF
 mv .env.tmp .env
 echo ""
 echo ".env gerado:"
-sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_KEY_B64=.*/PIPELINE_PACKAGE_GPG_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=.*/PIPELINE_PACKAGE_GPG_PASSPHRASE=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_KEY_B64=.*/PIPELINE_PACKAGE_APK_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=.*/PIPELINE_PACKAGE_APK_PASSPHRASE=<oculto>/' .env | sed 's/^/  /'
+sed -e 's/^PLEX_CLAIM=.*/PLEX_CLAIM=<oculto>/' -e 's/^JELLYFIN_PASSWORD=.*/JELLYFIN_PASSWORD=<oculto>/' -e 's/^PLEX_TOKEN=.*/PLEX_TOKEN=<oculto>/' -e 's/^PLAYER_TOKEN=.*/PLAYER_TOKEN=<oculto>/' -e 's/^TRANSLATION_JOB_TOKEN=.*/TRANSLATION_JOB_TOKEN=<oculto>/' -e 's/^DEPLOY_REGISTRY_TOKEN=.*/DEPLOY_REGISTRY_TOKEN=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_KEY_B64=.*/PIPELINE_PACKAGE_GPG_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_GPG_PASSPHRASE=.*/PIPELINE_PACKAGE_GPG_PASSPHRASE=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_KEY_B64=.*/PIPELINE_PACKAGE_APK_KEY_B64=<oculto>/' -e 's/^PIPELINE_PACKAGE_APK_PASSPHRASE=.*/PIPELINE_PACKAGE_APK_PASSPHRASE=<oculto>/' .env | sed 's/^/  /'
 
 # Plex (flavor plex): PLEX_URL/PLEX_TOKEN no .env — o hub os repassa ao executor por
 # --executor-env e o command plex-refresh fala com a API por eles. So' no plex: no jellyfin o

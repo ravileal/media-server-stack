@@ -24,8 +24,17 @@ e' identico ao de antes do bloco existir (as pipelines de release nao vazam para
 motor do hub; os topicos existem so' para observabilidade, sem subscriber estatico — dois donos
 da cadeia fariam capture/deploy rodarem duas vezes.
 
+O bloco `translator` tambem e' OPT-IN e NUNCA vai cru para o output: ele guarda a declaracao
+`ephemeral_services` do translator executor (namespace, target_url, idle/wake, health_path). So'
+com o servico `translator` presente no flavor (`--with translator`, que o setup liga quando
+ANIME=1 e PTBR_SUBS=1) a secao top-level `ephemeral_services` e' injetada, com `containers` e
+`gate_port` resolvidos pelos args `--translator-container` (default `translator`) e
+`--translator-gate-port` (default 8091). Sem o servico a secao e' omitida. Nenhum segredo entra
+no JSON (o token do callback vive so' no .env/compose).
+
 uso:
   scripts/events-render.py <in.json> <out.json> --stack plex|jellyfin|headless [--with translator]
+                           [--translator-container NAME] [--translator-gate-port PORT]
                            [--anime] [--deploy] [--without sonarr]
 
 example:
@@ -123,6 +132,8 @@ def parse_args(argv):
     positional = []
     anime = False
     deploy = False
+    translator_container = "translator"
+    translator_gate_port = 8091
     pipelines = ("anideck,media-stack,event-hub,anideck-release,translator-release,liveplay-release,nervature-release,nervature-packages-release")
     i = 0
     while i < len(argv):
@@ -141,6 +152,16 @@ def parse_args(argv):
             anime = True
         elif arg == "--deploy":
             deploy = True
+        elif arg == "--translator-container":
+            i += 1
+            translator_container = argv[i] if i < len(argv) else translator_container
+        elif arg.startswith("--translator-container="):
+            translator_container = arg.split("=", 1)[1]
+        elif arg == "--translator-gate-port":
+            i += 1
+            translator_gate_port = argv[i] if i < len(argv) else str(translator_gate_port)
+        elif arg.startswith("--translator-gate-port="):
+            translator_gate_port = arg.split("=", 1)[1]
         elif arg == "--pipelines":
             i += 1
             pipelines = argv[i] if i < len(argv) else pipelines
@@ -149,13 +170,21 @@ def parse_args(argv):
         else:
             positional.append(arg)
         i += 1
+    try:
+        translator_gate_port = int(translator_gate_port)
+        if translator_gate_port <= 0 or translator_gate_port > 65535:
+            raise ValueError
+    except (TypeError, ValueError):
+        print(f"ERRO: --translator-gate-port invalido: {translator_gate_port!r}")
+        return None
     pipeline_list = [p.strip() for p in pipelines.split(",") if p.strip()]
     if not pipeline_list:
         pipeline_list = ["anideck", "media-stack", "event-hub",
                          "anideck-release", "translator-release",
                          "liveplay-release", "nervature-release",
                          "nervature-packages-release"]
-    return positional, stack, extras, absent, anime, deploy, pipeline_list
+    return (positional, stack, extras, absent, anime, deploy, pipeline_list,
+            translator_container, translator_gate_port)
 
 
 def merge_block(data, block, pipelines_filter=None):
@@ -265,7 +294,11 @@ def prune_activity_hooks(data, slugs, dropped):
 
 
 def main(argv):
-    positional, stack, extras, absent, anime_flag, deploy_flag, pipeline_list = parse_args(argv[1:])
+    parsed = parse_args(argv[1:])
+    if parsed is None:
+        return 2
+    (positional, stack, extras, absent, anime_flag, deploy_flag, pipeline_list,
+     translator_container, translator_gate_port) = parsed
     if len(positional) != 2 or stack not in STACK_SERVICES:
         print(__doc__)
         return 2
@@ -280,6 +313,26 @@ def main(argv):
     # eles sao descartados e, com a flag, fundidos em topics/producers/activities.
     anime = data.pop("anime", None) or {}
     deploy = data.pop("deploy", None) or {}
+    translator = data.pop("translator", None) or {}
+    if "translator" in present:
+        services = []
+        for entry in translator.get("ephemeral_services") or []:
+            svc = dict(entry)
+            svc["containers"] = [translator_container]
+            svc["gate_port"] = translator_gate_port
+            services.append(svc)
+        if not services:
+            services = [{
+                "name": "translator",
+                "namespace": "anime2",
+                "containers": [translator_container],
+                "target_url": "http://translator:8080",
+                "gate_port": translator_gate_port,
+                "idle_after_seconds": 300,
+                "wake_timeout_ms": 60000,
+                "health_path": "/health",
+            }]
+        data["ephemeral_services"] = services
     if anime_flag:
         if anime:
             merge_block(data, anime)

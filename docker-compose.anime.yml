@@ -8,8 +8,9 @@
 #      on-seed-done.sh ja' usa em outro campo do settings.json — nenhum segundo mecanismo de hook.
 #   2. anideck entra como SERVICE do stack: e' o subscriber webhook de `download.completed`
 #      (rota POST /api/v1/events/download.completed), roda o importer sobre o torrent terminado e
-#      publica `media.imported` — que o hub entrega ao jellyfin-refresh (e ao translator com
-#      PTBR_SUBS=1), a mesma cadeia que o sandbox do anideck exercita.
+#      publica `media.imported` — que o hub entrega ao jellyfin-refresh/plex-refresh, a mesma
+#      cadeia que o sandbox do anideck exercita. O anideck tambem e' o control plane da traducao:
+#      enfileira os jobs, fala com o translator pelo gate efemero do hub e publica `subtitle.status`.
 #
 # Sem porta publicada: a UI + a API do tracker sao um single ingress (o bundle web vai dentro da
 # imagem em /web e o proprio node serve `/`), entao a rota entra pelo nginx do stack com
@@ -149,6 +150,12 @@ services:
       # a api chama o player sem X-Player-Token e o player, que roda com token, responde 401: ligar
       # o playback sem o segredo so troca o 503 por 401. O setup.sh gera o valor no .env com PLAYER=1.
       PLAYER_TOKEN: ${PLAYER_TOKEN:-}
+      # Traducao: o AniDeck e' o control plane e alcanca o translator pelo gate efemero do hub
+      # (acorda o container sob demanda; o hub sem ephemeral responde 404 e o AniDeck cai direto
+      # no translator). O token e' o segredo compartilhado do callback/`POST /jobs`.
+      TRANSLATOR_URL: ${ANIDECK_TRANSLATOR_URL:-http://hub:8091}
+      TRANSLATION_JOB_TOKEN: ${TRANSLATION_JOB_TOKEN:-}
+      TRANSLATION_EPHEMERAL_NAME: ${TRANSLATION_EPHEMERAL_NAME:-translator}
     volumes:
       - ${ANIME_DATA:-./anime-data}:/data
       # o importer le o torrent terminado em /downloads e escreve na biblioteca em /animes — os

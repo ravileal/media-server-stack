@@ -40,6 +40,7 @@ class EventsRenderTest(unittest.TestCase):
     def test_without_deploy_flag_is_identical_to_file_without_block(self):
         data = json.loads(BASE.read_text())
         data.pop("deploy")
+        data.pop("translator", None)
         with tempfile.TemporaryDirectory() as tmp:
             stripped = pathlib.Path(tmp) / "base.json"
             stripped.write_text(json.dumps(data))
@@ -56,6 +57,76 @@ class EventsRenderTest(unittest.TestCase):
             self.assertNotIn(slug, slugs)
         self.assertFalse(any(t in before["topics"] for t in OBSERVABILITY_TOPICS))
         self.assertFalse(any(a["slug"] == "pipeline-poll" for a in before.get("activities", [])))
+        # O bloco opt-in do translator nunca vaza cru e a secao efemera so' existe com o servico.
+        self.assertNotIn("translator", before)
+        self.assertNotIn("ephemeral_services", before)
+
+    def test_media_imported_has_no_translator_subscriber(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--with", "translator")
+        names = [s.get("name") for s in data["topics"]["media.imported"]["subscribers"]]
+        self.assertNotIn("translator", names)
+        urls = [s.get("url", "") for s in data["topics"]["media.imported"]["subscribers"]]
+        self.assertFalse(any("translator" in u for u in urls))
+
+    def test_subtitle_status_is_published_by_anideck_without_static_subscriber(self):
+        source = json.loads(BASE.read_text())
+        self.assertNotIn("translator", source.get("producers") or {})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out)
+        topic = data["topics"]["subtitle.status"]
+        self.assertEqual(topic.get("subscribers") or [], [])
+        self.assertNotIn("api-subtitle-status", json.dumps(topic))
+        self.assertNotIn("translator", data.get("producers") or {})
+        self.assertIn("anideck", topic["description"].lower())
+
+    def test_translator_absent_omits_ephemeral_services(self):
+        for args in ((), ("--deploy",), ("--anime", "--with", "anideck")):
+            with tempfile.TemporaryDirectory() as tmp:
+                out = pathlib.Path(tmp) / "out.json"
+                data = render(BASE, out, *args)
+            self.assertNotIn("ephemeral_services", data, f"args={args}")
+
+    def test_translator_present_injects_ephemeral_service(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--with", "translator")
+        self.assertNotIn("translator", data)
+        services = data.get("ephemeral_services")
+        self.assertEqual(services, [{
+            "name": "translator",
+            "namespace": "anime2",
+            "containers": ["translator"],
+            "target_url": "http://translator:8080",
+            "gate_port": 8091,
+            "idle_after_seconds": 300,
+            "wake_timeout_ms": 60000,
+            "health_path": "/health",
+        }])
+        self.assertNotIn("TRANSLATION_JOB_TOKEN", json.dumps(data))
+
+    def test_translator_container_and_gate_port_are_configurable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--stack", "headless", "--with", "translator",
+                          "--translator-container", "anime2-translator",
+                          "--translator-gate-port", "8099")
+        services = data.get("ephemeral_services") or []
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0]["containers"], ["anime2-translator"])
+        self.assertEqual(services[0]["gate_port"], 8099)
+        self.assertEqual(services[0]["idle_after_seconds"], 300)
+
+    def test_translator_without_anime_keeps_events_rendered(self):
+        # O flavor sem AniDeck nao chama --with translator; mesmo com o bloco opt-in no
+        # arquivo base, o render padrao omite a secao efemera e o bloco cru.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--stack", "plex")
+        self.assertNotIn("ephemeral_services", data)
+        self.assertNotIn("translator", data)
 
     def test_deploy_declares_common_and_release_pipelines(self):
         with tempfile.TemporaryDirectory() as tmp:

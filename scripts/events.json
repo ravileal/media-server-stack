@@ -4,13 +4,6 @@
       "description": "Media imported in Sonarr (Download/Upgrade)",
       "subscribers": [
         {
-          "name": "translator",
-          "kind": "webhook",
-          "url": "http://translator:8080/events",
-          "max_attempts": 4,
-          "backoff_ms": 5000
-        },
-        {
           "name": "jellyfin-refresh",
           "kind": "command",
           "command": "jellyfin-refresh",
@@ -80,15 +73,8 @@
       "subscribers": []
     },
     "subtitle.status": {
-      "description": "Subtitle translation result (translator)",
-      "subscribers": [
-        {
-          "name": "api-subtitle-status",
-          "kind": "webhook",
-          "url": "http://anideck:8481/api/v1/events/subtitle.status",
-          "timeout_ms": 30000
-        }
-      ]
+      "description": "Subtitle translation result published by AniDeck (control plane); kept for observability, no static subscriber",
+      "subscribers": []
     },
     "unclassified": {
       "description": "Event received on /ingest with no route in the table",
@@ -253,23 +239,6 @@
         "season": "/episodes/0/seasonNumber",
         "episodes": "/episodes/0/episodeNumber",
         "download_id": "/downloadId"
-      }
-    },
-    "translator": {
-      "selector": "/event",
-      "routes": {
-        "translation": [
-          "subtitle.status"
-        ]
-      },
-      "fields": {
-        "event": "/event",
-        "status": "/status",
-        "file": "/file",
-        "path": "/path",
-        "reason": "/reason",
-        "seconds": "/seconds",
-        "tvdb_id": "/tvdb_id"
       }
     }
   },
@@ -2212,6 +2181,22 @@
       }
     ],
     "activities": []
+  },
+  "translator": {
+    "ephemeral_services": [
+      {
+        "name": "translator",
+        "namespace": "anime2",
+        "containers": [
+          "translator"
+        ],
+        "target_url": "http://translator:8080",
+        "gate_port": 8091,
+        "idle_after_seconds": 300,
+        "wake_timeout_ms": 60000,
+        "health_path": "/health"
+      }
+    ]
   },
   "default_topic": "unclassified",
   "nerv_sources": {

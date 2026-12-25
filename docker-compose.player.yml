@@ -1,7 +1,8 @@
-# player: opt-in, ligado por PLAYER=1 no setup.sh (que passa este -f) — e SO' com PTBR_SUBS=1,
-# porque a traducao ao vivo da legenda nao mora aqui: o player chama o `POST /cues` do translator
-# (TRANSLATOR_MODE=http). O setup aborta se PLAYER=1 sem PTBR_SUBS=1, entao o overlay do translator
-# esta' sempre no COMPOSE_FILE junto com este.
+# player: opt-in, ligado por PLAYER=1 no setup.sh (que passa este -f) — e SO' com ANIME=1 e
+# PTBR_SUBS=1, porque a traducao ao vivo da legenda nao mora aqui: o player chama o `POST /cues`
+# do AniDeck (TRANSLATOR_MODE=http), que acorda o translator efemero pelo hub e encaminha o cue.
+# Se o translator/AniDeck responder 503, o player mantem a legenda original (EN) em vez de falhar.
+# O setup aborta se PLAYER=1 sem ANIME=1 ou sem PTBR_SUBS=1.
 #
 # Overlay proprio (mesma mecanica do docker-compose.translator.yml): sem o `-f` deste arquivo o
 # service nem e' renderizado, entao nao ha' profile para desligar.
@@ -40,10 +41,11 @@ services:
       # Segredo do player (16+ chars): o setup gera e grava no .env. Vazio desliga a exigencia de
       # token — por isso o PLAYER=1 do setup nunca deixa vazio.
       - PLAYER_TOKEN=${PLAYER_TOKEN:-}
-      # A traducao live e' SEMPRE por HTTP (o modelo nao e' carregado no player): quem tem o
-      # pacote Argos carregado e' o translator, via `POST /cues`.
+      # A traducao live e' SEMPRE por HTTP (o modelo nao e' carregado no player): o player fala
+      # com o AniDeck (`/api/v1/translator`), que acorda o translator efemero via hub e encaminha
+      # o `POST /cues`. Um 503 (translator acordando/indisponivel) mantem a legenda original.
       - TRANSLATOR_MODE=http
-      - TRANSLATOR_URL=${PLAYER_TRANSLATOR_URL:-http://translator:8080}
+      - TRANSLATOR_URL=${PLAYER_TRANSLATOR_URL:-http://anideck:8481/api/v1/translator}
       # auto = traduz quando a legenda nao esta' em portugues; 0 desliga (so' a legenda original)
       - SUB_TRANSLATE=${PLAYER_SUB_TRANSLATE:-auto}
       # CORS do player: vazio = o default dele (mesma origem). O ingress do nginx ja' serve a UI.
@@ -62,10 +64,8 @@ services:
       # subindo (ele reconecta) e a VPN ja' segura o transmission antes.
       transmission:
         condition: service_started
-      # O /cues vem do translator: esperar o healthcheck dele evita a primeira traducao cair em
-      # 503 (o player mostraria a legenda em ingles ate' o modelo carregar).
-      translator:
-        condition: service_healthy
+      # Sem depends_on do translator: ele e' efemero (o hub o acorda sob demanda via AniDeck) e
+      # um 503 durante o wake mantem a legenda original no player.
     # A imagem do player e' python:3.12-slim SEM curl (so' ffmpeg + python): o check usa o proprio
     # python, como o healthcheck do translator. Com curl a rota existiria mas o service ficaria
     # "unhealthy" para sempre.
