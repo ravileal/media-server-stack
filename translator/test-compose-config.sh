@@ -1,0 +1,67 @@
+#!/bin/bash
+# test-compose-config.sh — contrato de imagem/compose do translator (estado + rascunho).
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+FAILS=0
+CHECKS=0
+ok() { CHECKS=$((CHECKS + 1)); printf 'ok - %s\n' "$1"; }
+fail() { CHECKS=$((CHECKS + 1)); FAILS=$((FAILS + 1)); printf 'FAIL - %s\n' "$1"; }
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/translator-compose-test.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+
+# ---------- compose: render real (base + overlay do translator) ----------
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  if MEDIA_DIR=/tmp/animes DOWNLOAD_DIR=/tmp/downloads TRANSLATOR_IMAGE=translator:trace-test \
+    docker compose -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.translator.yml" \
+      config >"$TMP/config.yml" 2>"$TMP/config.err"; then
+    ok "compose config sai 0"
+    CFG=$(cat "$TMP/config.yml")
+    printf '%s\n' "$CFG" | grep -q "image: translator:trace-test" \
+      && ok "imagem TRANSLATOR_IMAGE respeitada" || fail "imagem TRANSLATOR_IMAGE ausente"
+    printf '%s\n' "$CFG" | grep -q "pull_policy: missing" \
+      && ok "pull_policy missing" || fail "pull_policy missing ausente"
+    printf '%s\n' "$CFG" | grep -q "target: /state" \
+      && ok "volume /state" || fail "volume /state ausente"
+    printf '%s\n' "$CFG" | grep -q "target: /work" \
+      && ok "volume /work" || fail "volume /work ausente"
+    printf '%s\n' "$CFG" | grep -q "TRANSLATOR_STATE_DB: /state/translator.db" \
+      && ok "env TRANSLATOR_STATE_DB" || fail "env TRANSLATOR_STATE_DB ausente"
+    printf '%s\n' "$CFG" | grep -q "TRANSLATOR_SCRATCH_DIR: /work" \
+      && ok "env TRANSLATOR_SCRATCH_DIR" || fail "env TRANSLATOR_SCRATCH_DIR ausente"
+    printf '%s\n' "$CFG" | grep -q -- "- translator" \
+      && ok "alias translator na rede" || fail "alias translator ausente"
+  else
+    fail "compose config falhou: $(head -3 "$TMP/config.err" | tr '\n' ' ')"
+  fi
+else
+  fail "docker compose indisponivel"
+fi
+
+# ---------- compose: sem IP fixo ----------
+if grep -v '^[[:space:]]*#' "$ROOT/docker-compose.translator.yml" | grep -q "ipv4_address"; then
+  fail "compose contem ipv4_address"
+else
+  ok "compose sem ipv4_address"
+fi
+
+# ---------- Dockerfile ----------
+DF="$ROOT/translator/Dockerfile"
+grep -Eq '^COPY[[:space:]]+translator/subtitle_source\.py[[:space:]]+/app/subtitle_source\.py' "$DF" \
+  && ok "Dockerfile copia subtitle_source.py" || fail "Dockerfile nao copia subtitle_source.py"
+grep -Eq 'mkdir -p /state /work' "$DF" \
+  && ok "Dockerfile cria /state e /work" || fail "Dockerfile nao cria /state /work"
+grep -Eq 'chmod 0755 /app/translate-episode\.sh /app/subtitle_source\.py' "$DF" \
+  && ok "Dockerfile chmod script+helper" || fail "Dockerfile sem chmod do script+helper"
+grep -Eq 'TRANSLATOR_STATE_DB=/state/translator\.db' "$DF" \
+  && ok "Dockerfile ENV TRANSLATOR_STATE_DB" || fail "Dockerfile sem ENV TRANSLATOR_STATE_DB"
+grep -Eq 'TRANSLATOR_SCRATCH_DIR=/work' "$DF" \
+  && ok "Dockerfile ENV TRANSLATOR_SCRATCH_DIR" || fail "Dockerfile sem ENV TRANSLATOR_SCRATCH_DIR"
+
+echo
+if [ "$FAILS" -ne 0 ]; then
+  echo "FALHOU: $FAILS/$CHECKS checks falharam"
+  exit 1
+fi
+echo "OK: $CHECKS/$CHECKS checks passaram"

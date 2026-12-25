@@ -59,17 +59,21 @@ COPY --from=fetch /out/bin/ffmpeg /out/bin/ffprobe /usr/local/bin/
 WORKDIR /app
 COPY scripts/translate-episode.sh /app/translate-episode.sh
 COPY translator/app.py /app/app.py
+COPY translator/subtitle_source.py /app/subtitle_source.py
 # 0755 explicito, nao "chmod +x": o arquivo vem do contexto de build e pode chegar com
 # modo restritivo (a copia no NTFS do e2e ficou 0711). Sobre 0711 o "+x" nao muda nada e
 # o script fica EXECUTAVEL mas ILEGIVEL pro uid nao-root — o bash entao falha com
 # "Permission denied" (RC=126) mesmo com o arquivo em maos.
-RUN chmod 0755 /app/translate-episode.sh
+RUN chmod 0755 /app/translate-episode.sh /app/subtitle_source.py
 
 # Roda como o mesmo PUID/PGID dos outros servicos: o que ele escreve na biblioteca
 # nasce com o dono certo. Daqui pra baixo tudo executa como esse usuario, inclusive
 # o smoke test abaixo (se a limpeza quebrar a LEITURA como nao-root, o build falha).
 ARG PUID=1000
 ARG PGID=1000
+# Fila SQLite persistente (/state) e rascunhos de traducao (/work), montados como volumes
+# nomeados no compose. O diretorio nasce com o dono do processo nao-root.
+RUN mkdir -p /state /work && chown ${PUID}:${PGID} /state /work
 USER ${PUID}:${PGID}
 
 # SMOKE TEST do build: prova que o motor translate de verdade depois da limpeza e do strip.
@@ -88,6 +92,8 @@ assert out and 'Ceifador' in out, 'translation inesperada: ' + repr(out)"
 ENV TRADUZ_PY=/usr/local/bin/python3 \
     TRADUZ_EP=/app/translate-episode.sh \
     TRADUZ_NOME=PT-BR \
+    TRANSLATOR_STATE_DB=/state/translator.db \
+    TRANSLATOR_SCRATCH_DIR=/work \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8080

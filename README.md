@@ -429,6 +429,11 @@ smoke test de tradução no próprio build:
   não existia em stack Plex. Sem o `-f` do overlay, um `docker compose up -d` normal não o sobe.
 - `PTBR_SUBS=1` exige `HUB=1`: o translator publica `subtitle.status` no hub.
 - Estado/log: `docker logs translator` (`RECEBIDO` / `TRADUZINDO` / `OK` / `PULADO (ja tem PT: ...)`).
+- Fila persistente em SQLite (`/state/translator.db`, volume nomeado `translator_state`) e
+  rascunho de extração/QA em `/work` (volume nomeado `translator_work`): restart não perde pedido
+  pendente, retry tem backoff (espaço e falha transitória) e temporários órfãos são limpos no boot.
+- A imagem e o deploy do translator saem da pipeline `translator-release` do hub (build local com
+  tag `translator:trace-<run>`, smoke e deploy); `translator:local` é só dev/local.
 - Testar o hook sem importar nada:
   `docker exec translator curl -G --data-urlencode "path=/animes/.../ep.mkv" http://127.0.0.1:8080/translate`.
 - Nota: a tag ISO não distingue PT-BR de PT-PT — **qualquer `por` conta como "já tem português"**

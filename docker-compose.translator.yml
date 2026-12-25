@@ -36,8 +36,14 @@ services:
       # (scripts/events.json) tem o produtor `translator`, que manda `event=translation` para
       # `subtitle.status`; sem isto o hub recusa a entrega quando ha mais de um produtor.
       - HUB_PRODUCER=${TRANSLATOR_PRODUCER:-translator}
+      # Fila SQLite persistente: restart nao perde pedido pendente nem volta a traduzir o que ja
+      # terminou. O rascunho de extracao/QA fica em /work (volume nomeado, separado da biblioteca).
+      - TRANSLATOR_STATE_DB=/state/translator.db
+      - TRANSLATOR_SCRATCH_DIR=/work
     volumes:
       - ${MEDIA_DIR}:/animes
+      - translator_state:/state
+      - translator_work:/work
     networks:
       media_net:
         # Alias de service: o player chama o translator por `translator` (TRANSLATOR_URL default
@@ -46,3 +52,7 @@ services:
         aliases:
           - translator
     restart: unless-stopped
+
+volumes:
+  translator_state:
+  translator_work:

@@ -515,8 +515,11 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   dispatch de um command no container executor; a tag fixada `hub-executor:trace-95538a3` e'
   preservada e nunca removida por cleanup/prune (o capture gated do anime2 depende dela).
 - `translator` e' dev-only local (`translator:local`, `pull_policy: missing`, build/smoke no
-  `up --build`; sem `translator:latest`/registry). `wg-mock`, `liveplay:source` e
-  `anideck-api:local` ficam fora do provision de producao (so overlays/opt-in dev).
+  `up --build`; sem `translator:latest`/registry). A pipeline `translator-release` constroi a
+  imagem local com a tag `translator:trace-<run>`, roda o smoke e deploya pelo compose; estado e
+  rascunho vivem nos volumes nomeados `translator_state` (`/state`) e `translator_work` (`/work`).
+  `wg-mock`, `liveplay:source` e `anideck-api:local` ficam fora do provision de producao (so
+  overlays/opt-in dev).
 
 ## Pacotes das distros assinados (GPG/RSA)
 
