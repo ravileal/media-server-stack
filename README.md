@@ -918,8 +918,19 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   têm estágio `deploy` por artefato remoto/digest com health/verify e rollback do `deploy.sh`;
   `translator-release` é local e manual (`checkout` → `gates`/`gate-translator.sh` → `build`
   `translator/Dockerfile` com tag única `translator:trace-<run>` → `smoke` perfil `translator` com
-  fixture MKV e evento `ok` → `deploy` com artefato local sem pull, health `status=ok` e rollback),
-  sem publish/promote/tag/prune;
+  fixture MKV e evento `ok` → `deploy` com artefato local sem pull, health `status=ok` e rollback
+  → `local-prune` depois do deploy),
+  sem publish/promote/tag/prune de imagens no registry;
+  depois do `prune` verde, `anideck-release`/`liveplay-release`/`nervature-release` rodam o stage
+  `local-prune` (`executor/scripts/pipeline-prune-local.sh`) no daemon local: `docker builder prune -af`
+  e `docker image prune -f --filter until=24h` (a janela de 24h preserva a imagem de rollback recente).
+  O stage nunca usa `image prune -a`, `system prune` ou `rmi`, então bases, imagens em uso e stacks
+  vizinhos ficam intactos, e as tags protegidas (`hub-executor:local`, `hub-executor:trace-95538a3`,
+  `ffmpeg-tools:local`, `translator:latest`) nunca são alvo. Flags no env `release` e no stage:
+  `PIPELINE_LOCAL_PRUNE` (mestra, default `1`; `0` desliga tudo), `PIPELINE_LOCAL_PRUNE_BUILD_CACHE`,
+  `PIPELINE_LOCAL_PRUNE_DANGLING`, `PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL` (`24h`), `PIPELINE_DOCKER` e
+  `PIPELINE_NAME`; falha de limpeza vira warning e nunca derruba o release verde (saída
+  `pruned`/`disabled`/`noop`/`partial`, exit 0; configuração inválida sai 64 sem chamar o Docker);
   a checagem de versão do health gate aceita prefixo `v` equivalente em ambos os lados
   (`v0.6.18` == `0.6.18`, para o artefato sem prefixo e o `PLAYER_VERSION` com prefixo do
   player), mantendo a mensagem de divergência com os valores originais;

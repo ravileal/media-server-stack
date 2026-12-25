@@ -154,7 +154,8 @@ check("events.json common build pipelines never invoke publish/smoke/promote/pru
       all(all(s.get("command") not in (
           "pipeline-publish-image", "pipeline-smoke-image",
           "pipeline-promote-image", "pipeline-prune-images",
-          "pipeline-package-publish", "pipeline-package-prune")
+          "pipeline-package-publish", "pipeline-package-prune",
+          "pipeline-prune-local")
           for s in pipes[slug]["stages"])
           for slug in ("anideck", "media-stack", "event-hub")))
 check("events.json has no periodic pipeline-poll or publish-promote-prune activity",
@@ -188,6 +189,42 @@ for slug in ("anideck-release", "liveplay-release", "nervature-release"):
           all((i.get("name") in (s.get("env") or [])) == (s.get("name") == "tag")
               for s in p.get("stages") or []
               for i in p.get("inputs") or []))
+LOCAL_PRUNE_STAGE_ENVS = {
+    "PIPELINE_LOCAL_PRUNE", "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+    "PIPELINE_LOCAL_PRUNE_DANGLING", "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+    "PIPELINE_DOCKER", "PIPELINE_NAME",
+}
+LOCAL_PRUNE_RELEASE_ENV = {
+    "PIPELINE_LOCAL_PRUNE": "1",
+    "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+    "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+    "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h",
+}
+for slug, dep in (("anideck-release", "prune"), ("liveplay-release", "prune"),
+                  ("nervature-release", "prune"), ("translator-release", "deploy")):
+    p = pipes.get(slug, {})
+    by_name = {s.get("name"): s for s in p.get("stages") or []}
+    st = by_name.get("local-prune") or {}
+    check(f"{slug} declares local-prune stage after {dep}",
+          st.get("command") == "pipeline-prune-local"
+          and st.get("timeout_ms") == 300000
+          and st.get("max_attempts") == 1
+          and st.get("docker") is True
+          and st.get("depends_on") == [dep],
+          f"stage={st!r}")
+    check(f"{slug} local-prune stage declares its env flags",
+          set(st.get("env") or []) == LOCAL_PRUNE_STAGE_ENVS,
+          f"env={st.get('env')!r}")
+    rel_env = (p.get("environments") or {}).get("release") or {}
+    check(f"{slug} release env configures local-prune flags",
+          all(rel_env.get(k) == v for k, v in LOCAL_PRUNE_RELEASE_ENV.items()),
+          f"env={rel_env!r}")
+for slug in ("anideck", "media-stack", "event-hub", "nervature-packages-release"):
+    p = pipes.get(slug, {})
+    check(f"{slug} has no local-prune stage",
+          all(s.get("name") != "local-prune"
+              and s.get("command") != "pipeline-prune-local"
+              for s in p.get("stages") or []))
 pkgs = pipes.get("nervature-packages-release", {})
 check("nervature-packages-release uses checkout+gates before package scripts",
       [s.get("command") for s in pkgs.get("stages") or []] == [
@@ -271,13 +308,19 @@ for needle in (
     "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_GPG_PASSPHRASE",
     "PIPELINE_PACKAGE_APK_KEY_B64", "PIPELINE_PACKAGE_APK_PASSPHRASE",
     "keys/", "apk/x86_64/", "signed-by=", "Rotação", "rebuild",
+    "pipeline-prune-local", "local-prune", "PIPELINE_LOCAL_PRUNE",
+    "PIPELINE_LOCAL_PRUNE_BUILD_CACHE", "PIPELINE_LOCAL_PRUNE_DANGLING",
+    "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL", "24h", "image prune -a",
 ):
     check(f"executor/README.md documents {needle}", needle in exec_doc)
 readme = read("README.md")
 for needle in ("Pins de produção", "digest", "hub-deploy.sh", "translator:local",
                "ffmpeg-tools:local", "hub-executor:local",
                "PIPELINE_PACKAGE_GPG_KEY_B64", "PIPELINE_PACKAGE_APK_KEY_B64",
-               "keys/", "apk/x86_64/", "assinad", "Rotação", "rebuild"):
+               "keys/", "apk/x86_64/", "assinad", "Rotação", "rebuild",
+               "pipeline-prune-local", "local-prune", "PIPELINE_LOCAL_PRUNE",
+               "PIPELINE_LOCAL_PRUNE_BUILD_CACHE", "PIPELINE_LOCAL_PRUNE_DANGLING",
+               "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL", "24h", "image prune -a"):
     check(f"README.md documents {needle}", needle in readme)
 
 # ---------- integracao F1.6 / smoke / sync / prune (spec 44) ----------

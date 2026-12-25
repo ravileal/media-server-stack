@@ -27,6 +27,20 @@ RELEASE_INPUTS = [
     "PIPELINE_RELEASE_COMMIT",
     "PIPELINE_RELEASE_REF",
 ]
+LOCAL_PRUNE_ENVS = [
+    "PIPELINE_LOCAL_PRUNE",
+    "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+    "PIPELINE_LOCAL_PRUNE_DANGLING",
+    "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+    "PIPELINE_DOCKER",
+    "PIPELINE_NAME",
+]
+LOCAL_PRUNE_RELEASE_ENV = {
+    "PIPELINE_LOCAL_PRUNE": "1",
+    "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+    "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+    "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h",
+}
 OBSERVABILITY_TOPICS = ("pipeline.requested", "pipeline.deployable", "pipeline.run.finished")
 
 
@@ -203,6 +217,16 @@ class EventsRenderTest(unittest.TestCase):
             self.assertEqual(stage_by_name["tag"]["command"], "pipeline-git-tag")
             self.assertFalse(stage_by_name["tag"].get("docker"))
             self.assertEqual(stage_by_name["tag"]["depends_on"], ["prune"])
+            local_prune = stage_by_name["local-prune"]
+            self.assertEqual(local_prune["command"], "pipeline-prune-local")
+            self.assertEqual(local_prune["timeout_ms"], 300000)
+            self.assertEqual(local_prune["max_attempts"], 1)
+            self.assertTrue(local_prune["docker"])
+            self.assertEqual(local_prune["depends_on"], ["prune"])
+            self.assertEqual(set(local_prune["env"]), set(LOCAL_PRUNE_ENVS))
+            for key, value in LOCAL_PRUNE_RELEASE_ENV.items():
+                self.assertEqual(p["environments"]["release"].get(key), value,
+                                 f"{slug} release env {key}")
             input_names = [i["name"] for i in p["inputs"]]
             for env in ("PIPELINE_RELEASE_VERSION", "PIPELINE_RELEASE_CHANNEL",
                         "PIPELINE_RELEASE_COMMIT"):
@@ -241,6 +265,8 @@ class EventsRenderTest(unittest.TestCase):
         self.assertEqual(pkg_by_name["publish"]["depends_on"], ["build"])
         self.assertEqual(pkg_by_name["tag"]["depends_on"], ["prune"])
         self.assertEqual(pkg_by_name["prune"]["depends_on"], ["publish"])
+        self.assertNotIn("local-prune", pkg_by_name)
+        self.assertNotIn("pipeline-prune-local", [s["command"] for s in packages["stages"]])
         for name in RELEASE_INPUTS:
             self.assertIn(name, pkg_by_name["tag"]["env"])
         self.assertFalse(pkg_by_name["tag"].get("docker"))
@@ -249,8 +275,9 @@ class EventsRenderTest(unittest.TestCase):
         # e compat matrix antes de promote (latest x develop bloqueia promoção).
         hub_release = next(p for p in data["pipelines"] if p["slug"] == "nervature-release")
         hub_stage_names = [s["name"] for s in hub_release["stages"]]
-        self.assertEqual(hub_stage_names[-7:],
-                         ["compat", "promote", "tag", "hub-gate", "hub-snapshot", "hub-apply", "prune"])
+        self.assertEqual(hub_stage_names[-8:],
+                         ["compat", "promote", "tag", "hub-gate", "hub-snapshot", "hub-apply",
+                          "prune", "local-prune"])
         hub_by_name = {s["name"]: s for s in hub_release["stages"]}
         self.assertEqual(hub_by_name["compat"]["command"], "pipeline-hub-manifest-compat")
         self.assertEqual(hub_by_name["compat"]["depends_on"], ["smoke"])
@@ -277,7 +304,9 @@ class EventsRenderTest(unittest.TestCase):
                 "pipeline-publish-image", "pipeline-smoke-image",
                 "pipeline-promote-image", "pipeline-prune-images",
                 "pipeline-package-publish", "pipeline-package-prune",
+                "pipeline-prune-local",
             ) for s in p["stages"]))
+            self.assertNotIn("local-prune", [s["name"] for s in p["stages"]])
 
     def test_media_stack_pipeline_runs_in_anime2_environment_with_stack_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -326,6 +355,7 @@ class EventsRenderTest(unittest.TestCase):
             "PIPELINE_PRUNE_REFERENCE_CMD": (
                 "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
             ),
+            **LOCAL_PRUNE_RELEASE_ENV,
         }
         for key, value in expected.items():
             self.assertEqual(rel.get(key), value, f"translator-release env {key}")
@@ -339,19 +369,26 @@ class EventsRenderTest(unittest.TestCase):
 
         stages = p["stages"]
         self.assertEqual([s["name"] for s in stages],
-                         ["checkout", "gates", "build", "smoke", "deploy"])
+                         ["checkout", "gates", "build", "smoke", "deploy", "local-prune"])
         self.assertEqual([s["command"] for s in stages], [
             "pipeline-source-github",
             "pipeline-gates",
             "pipeline-build",
             "pipeline-smoke-image",
             "deploy",
+            "pipeline-prune-local",
         ])
         by_name = {s["name"]: s for s in stages}
         self.assertEqual(by_name["gates"]["depends_on"], ["checkout"])
         self.assertEqual(by_name["build"]["depends_on"], ["gates"])
         self.assertEqual(by_name["smoke"]["depends_on"], ["build"])
         self.assertEqual(by_name["deploy"]["depends_on"], ["smoke"])
+        local_prune = by_name["local-prune"]
+        self.assertEqual(local_prune["timeout_ms"], 300000)
+        self.assertEqual(local_prune["max_attempts"], 1)
+        self.assertTrue(local_prune["docker"])
+        self.assertEqual(local_prune["depends_on"], ["deploy"])
+        self.assertEqual(set(local_prune["env"]), set(LOCAL_PRUNE_ENVS))
         for name in ("REPO_URL", "SOURCE_REF", "SOURCE_CHECKOUT", "GITHUB_TOKEN", "PIPELINE_NAME"):
             self.assertIn(name, by_name["checkout"]["env"])
         for name in ("PIPELINE_NAME", "GITHUB_TOKEN", "PIPELINE_GATES_IMAGE",

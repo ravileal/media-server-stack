@@ -728,7 +728,11 @@
             "DEPLOY_HEALTH_REQUIRE": "status=ok,db=ok,hub=ok",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
             "DEPLOY_HEALTH_URL": "http://anideck:8481/health",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1025,6 +1029,24 @@
                 "topic": "pipeline.deployable"
               }
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
@@ -1050,7 +1072,11 @@
             "DEPLOY_HEALTH_REQUIRE": "status=ok",
             "DEPLOY_HEALTH_RETRIES": "20",
             "DEPLOY_HEALTH_DELAY": "2",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1198,6 +1224,24 @@
               "DEPLOY_ARTIFACT_ENV",
               "DEPLOY_ARTIFACT_ALLOW_LOCAL"
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "deploy"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
@@ -1221,7 +1265,11 @@
             "DEPLOY_HEALTH_REQUIRE": "ok=true",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
             "DEPLOY_HEALTH_URL": "http://player:8080/api/health",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1531,6 +1579,24 @@
                 "topic": "pipeline.deployable"
               }
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
@@ -1552,6 +1618,10 @@
             "HUB_DEPLOY_SKIP_PRERELEASE": "1",
             "PIPELINE_REQUIRE_COMPAT": "1",
             "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h",
             "HUB_DEPLOY_STATE_DIR": "/data/.hub-deploy",
             "HUB_DEPLOY_ANIME2_DATA_DIR": "/data/hub-data",
             "HUB_DEPLOY_PRECONDITIONED": "1"
@@ -1936,6 +2006,24 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
+            ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
             ]
           }
         ]
