@@ -516,15 +516,14 @@ esac
 # sem ele a imagem do executor nao tem command nenhum e o setup aborta avisando.
 # 1.12.0 e' o primeiro com `outputs` declarativo (o events.json declara `{kind:event|stream}` por
 # command): antes disso o campo e' ignorado e o stdout do command nao publica nada.
-# O default e' o digest imutavel da build publicada 1.1.0 atual (a tag `1.1.0` antiga ficou
-# presa a um build anterior ao mdns.template); HUB_VERSION explicito continua escolhendo a tag
+# O default e' o digest imutavel da build publicada 1.18.5; HUB_VERSION explicito continua escolhendo a tag
 # `ghcr.io/ravileal/nervature:<versao>`, e HUB_IMAGE de registro/vizinho vence tudo.
 # >>> hub-image-env >>>
 _HUB_VERSION_EXPLICIT="${HUB_VERSION:-}"
-HUB_VERSION="${HUB_VERSION:-1.1.0}"
+HUB_VERSION="${HUB_VERSION:-1.18.5}"
 # HUB_IMAGE volta do .env APENAS quando o valor gravado e' uma tag LOCAL (sem "/"), como
 # `nervature:local` (build do fonte, opt-in dev): essa escolha precisa sobreviver entre rodadas.
-# Uma referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.1.0) NAO e' lida de volta,
+# Uma referencia de registro (com "/", ex.: ghcr.io/ravileal/nervature:1.18.5) NAO e' lida de volta,
 # senao bumpar HUB_VERSION aqui no script nunca teria efeito.
 if [ -f .env ] && [ -z "${HUB_IMAGE:-}" ]; then
   _hub_image_env="$(sed -n 's/^HUB_IMAGE=//p' .env | head -1)"
@@ -540,7 +539,7 @@ if [ -n "${HUB_IMAGE:-}" ]; then
 elif [ -n "$_HUB_VERSION_EXPLICIT" ]; then
   HUB_IMAGE="ghcr.io/ravileal/nervature:${HUB_VERSION}"
 else
-  HUB_IMAGE="ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
+  HUB_IMAGE="ghcr.io/ravileal/nervature@sha256:c8543eab18cc5f21be33ec55e8046f5fd5886212a0bad689df69da62cf81f983"
 fi
 # Politica de pull coerente com o pin (docker-compose.hub.yml usa
 # ${HUB_PULL_POLICY:-missing}): digest (@sha256:) e tag imutavel de versao exata
@@ -601,7 +600,7 @@ if [ -f .env ]; then
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
   [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
-ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140}"
+ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774}"
 case "$ANIME_IMAGE" in
   *:latest)
     echo "!! ANIME_IMAGE='$ANIME_IMAGE' usa tag mutavel ':latest' — pine versao exata ou digest @sha256:." >&2
@@ -797,11 +796,11 @@ PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
 # A tag e' VERBATIM a publicada no GHCR. O player versiona com prefixo `v` (v0.3.11, v0.3.10, ...),
 # entao `PLAYER_VERSION=0.3.11` aponta para uma tag que nao existe e o deploy morre num pull — o
 # mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
-PLAYER_VERSION="${PLAYER_VERSION:-v0.6.17}"
+PLAYER_VERSION="${PLAYER_VERSION:-v0.6.21}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
 case "$PLAYER_VERSION" in
   latest|local)
-    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.17)." >&2
+    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.21)." >&2
     exit 1
     ;;
 esac

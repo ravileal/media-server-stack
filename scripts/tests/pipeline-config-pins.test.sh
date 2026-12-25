@@ -34,9 +34,9 @@ def read(rel):
     return pathlib.Path(rel).read_text(encoding="utf-8")
 
 ANIDECK_PIN = ("ghcr.io/ravileal/anideck-api@sha256:"
-               "77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140")
-HUB_PIN = "ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7"
-PLAYER_PIN = "v0.6.17"
+               "244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774")
+HUB_PIN = "ghcr.io/ravileal/nervature@sha256:c8543eab18cc5f21be33ec55e8046f5fd5886212a0bad689df69da62cf81f983"
+PLAYER_PIN = "v0.6.21"
 
 # ---------- provision.yaml: pins de producao ----------
 prov_text = read("provision.yaml")
@@ -57,7 +57,7 @@ check("provision.yaml keeps wg-mock/liveplay:source/anideck-api:local out of pro
 # ---------- setup.sh: defaults e guards ----------
 setup_text = read("setup.sh")
 check("setup.sh HUB_VERSION default is exact published version",
-      'HUB_VERSION="${HUB_VERSION:-1.1.0}"' in setup_text and
+      'HUB_VERSION="${HUB_VERSION:-1.18.5}"' in setup_text and
       f'HUB_IMAGE="{HUB_PIN}"' in setup_text)
 check("setup.sh ANIME_IMAGE default is the immutable digest pin",
       f'ANIME_IMAGE="${{ANIME_IMAGE:-{ANIDECK_PIN}}}"' in setup_text)
@@ -105,7 +105,7 @@ check("docker-compose.anime.yml pull_policy is coherent with immutable pin (miss
       "pull_policy: missing" in _anideck_block and "pull_policy: always" not in _anideck_block)
 
 player = read("docker-compose.player.yml")
-check("docker-compose.player.yml default player pin is exact v0.6.17",
+check("docker-compose.player.yml default player pin is exact v0.6.21",
       f"PLAYER_VERSION:-{PLAYER_PIN}" in player)
 check("docker-compose.player.yml has no latest/local mutable fallback",
       "latest" not in player.split("services:")[1].split("image:", 1)[1].splitlines()[0]

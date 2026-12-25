@@ -39,7 +39,7 @@ profiles:
     # o engine generico do hub consome exatamente este campo.
     # PIN DE PRODUCAO: digest imutavel (nunca :latest/:local mutavel). Trocar a
     # imagem de producao exige atualizar este digest (ou uma tag exata de release).
-    image: ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140
+    image: ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774
     compose_files:
       - docker-compose.yml
       - docker-compose.headless.yml

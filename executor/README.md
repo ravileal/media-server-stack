@@ -505,8 +505,8 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
 ## Imagens locais/dev-only e pins de producao
 
 - Producao usa pins imutaveis: `provision.yaml` referencia o digest publicado da
-  `ghcr.io/ravileal/anideck-api@sha256:...`; o hub default e' a versao exata `1.1.0`; o player
-  default e' `ghcr.io/ravileal/liveplay:v0.6.17`. `:latest`/`:local` sao rejeitados no provision
+  `ghcr.io/ravileal/anideck-api@sha256:...`; o hub default e' a versao exata `1.18.5`; o player
+  default e' `ghcr.io/ravileal/liveplay:v0.6.21`. `:latest`/`:local` sao rejeitados no provision
   de producao (e aceitos so como override dev explicito). `HUB_PULL_POLICY` acompanha o pin:
   `missing` para digest/tag exata, `always` para tag mutavel.
 - `ffmpeg-tools:local` e `hub-executor:local` sao imagens locais, nunca publicadas. Smoke de

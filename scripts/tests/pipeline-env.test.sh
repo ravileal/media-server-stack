@@ -191,7 +191,7 @@ expect_field "no HUB_IMAGE in .env pull policy" "$out" HUB_PULL_POLICY missing
 out="$(run_block "$HUB_FILE" "")"
 expect_rc "default HUB_IMAGE (sem env nem .env)" "$out" 0
 expect_field "default HUB_IMAGE (sem env nem .env)" "$out" HUB_IMAGE \
-  ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7
+  ghcr.io/ravileal/nervature@sha256:c8543eab18cc5f21be33ec55e8046f5fd5886212a0bad689df69da62cf81f983
 expect_field "default HUB_IMAGE pull policy" "$out" HUB_PULL_POLICY missing
 
 out="$(run_block "$HUB_FILE" "" \

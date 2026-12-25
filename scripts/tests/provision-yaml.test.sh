@@ -88,7 +88,7 @@ check("plex profile requires the plex_claim secret",
 # Per-profile data the generic engine consumes (names are a contract with the
 # nervature engine: exact values and order, nothing extra).
 ANIDECK_PIN = ("ghcr.io/ravileal/anideck-api@sha256:"
-               "77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140")
+               "244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774")
 FLAVOR_FIELDS = {
     "anideck": {
         "media_server": "anideck", "anime": True,

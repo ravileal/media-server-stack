@@ -12,7 +12,7 @@
 
 services:
   hub:
-    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature@sha256:aea280f9fbf03ca418ba3843266edf6a22db6faf42f4730b2721e6783f8211d7}
+    image: ${HUB_IMAGE:-ghcr.io/ravileal/nervature@sha256:c8543eab18cc5f21be33ec55e8046f5fd5886212a0bad689df69da62cf81f983}
     # PIN DE PRODUCAO: default e' uma tag de release exata; setup.sh exporta
     # HUB_PULL_POLICY=missing para digest/tag imutavel e always para tag mutavel
     # (latest/:local/alias). Sem pull sempre num cache local velho de tag local,

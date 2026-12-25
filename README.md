@@ -518,10 +518,10 @@ Opt-in, e com as exigências que o setup checa **antes** de gravar o `.env`:
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
   publicada pinada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:v0.6.17`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
+  `ghcr.io/ravileal/liveplay:v0.6.21`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
   `latest`/`:local`). A tag é
   a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
-  `GET /api/health` responde `{"ok":true,"version":"v0.6.17","contract":1}` e nomeia a versão que o
+  `GET /api/health` responde `{"ok":true,"version":"v0.6.21","contract":1}` e nomeia a versão que o
   `PLAYER_VERSION` prometeu.
 - **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
   de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag
@@ -681,7 +681,7 @@ log de tentativas e **retenção de 30 days** com limpeza automática. O código
 
 | peça | o que é |
 |---|---|
-| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image pinada por digest imutável (`ghcr.io/ravileal/nervature@sha256:aea280f9…`), SQLite em `./hub-data`) |
+| `docker-compose.hub.yml` | override **opt-in** com o serviço `hub` (image pinada por digest imutável (`ghcr.io/ravileal/nervature@sha256:c8543eab…`), SQLite em `./hub-data`) |
 | route `hub.localhost` | em `nginx/nginx.conf` e `nginx/nginx.conf.jellyfin`, com **upstream por variável** (`set $hub_upstream hub:8095`): com `HUB=0` a route devolve 502 em vez de o nginx não subir |
 | `scripts/events.json` (bloco `translator`) | opt-in: com o serviço `translator` no flavor, o render injeta `ephemeral_services` (namespace, `target_url`, `gate_port`, idle 300 s, wake 60 s, health `/health`) — o hub acorda o executor sob demanda e o para ocioso |
 | `scripts/events.json` | **a config do fluxo de events num file só**: seção `topics` (tópicos + subscribers) e `producers` (routes de input + mapa de fields do `POST /ingest`) — o provisioner applies essa table |
@@ -890,7 +890,7 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 | `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
 
 - **Imagem:** `ANIME_IMAGE` (default de produção: digest imutável
-  `ghcr.io/ravileal/anideck-api@sha256:77c13432e9fa065d3205b5da216653e9738489faf32f9749a0179de543a14140`).
+  `ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774`).
   Com `/` é referência de registro e o setup faz `pull`; sem `/` é tag local e o setup faz
   `docker compose build` com o contexto em `ANIME_DIR` — build local é dev-only explícito
   (override `ANIME_IMAGE` com tag local); o compose exige `ANIME_IMAGE` sem fallback silencioso e
