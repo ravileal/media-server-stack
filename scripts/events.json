@@ -1060,6 +1060,179 @@
         ]
       },
       {
+        "slug": "translator-release",
+        "name": "Translator release (local)",
+        "description": "Build local da imagem do translator (translator/Dockerfile), gate do translator, smoke com fixture MKV de ponta a ponta e deploy local pelo hub com rollback. Imagem local por run (translator:trace-<run>), sem publish/promote/tag em registry.",
+        "environments": {
+          "release": {
+            "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
+            "SOURCE_CHECKOUT": "1",
+            "BUILD_CONTEXT": ".",
+            "BUILD_DOCKERFILE": "translator/Dockerfile",
+            "BUILD_TAG": "translator:trace-{run_id}",
+            "PIPELINE_NAME": "translator-release",
+            "PIPELINE_SMOKE_PROFILE": "translator",
+            "PIPELINE_SMOKE_LOCAL_ARTIFACT": "1",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "translator",
+            "DEPLOY_ARTIFACT_ENV": "TRANSLATOR_IMAGE",
+            "DEPLOY_ARTIFACT_ALLOW_LOCAL": "1",
+            "DEPLOY_HEALTH_URL": "http://translator:8080/health",
+            "DEPLOY_HEALTH_REQUIRE": "status=ok",
+            "DEPLOY_HEALTH_RETRIES": "20",
+            "DEPLOY_HEALTH_DELAY": "2",
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+          }
+        },
+        "default_environment": "release",
+        "inputs": [
+          {
+            "name": "SOURCE_REF",
+            "label": "Source ref",
+            "kind": "text",
+            "required": false,
+            "default": "main",
+            "help": "Branch/tag/ref to check out; defaults to main."
+          }
+        ],
+        "stages": [
+          {
+            "name": "checkout",
+            "command": "pipeline-source-github",
+            "timeout_ms": 120000,
+            "docker": false,
+            "env": [
+              "REPO_URL",
+              "SOURCE_REF",
+              "SOURCE_CHECKOUT",
+              "GITHUB_TOKEN",
+              "PIPELINE_NAME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "gates",
+            "command": "pipeline-gates",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "checkout"
+            ],
+            "env": [
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN",
+              "PIPELINE_GATES_IMAGE",
+              "PIPELINE_GATES_GIT_IMAGE",
+              "PIPELINE_GATES_VOLUME"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "build",
+            "command": "pipeline-build",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "gates"
+            ],
+            "env": [
+              "BUILD_CONTEXT",
+              "BUILD_DOCKERFILE",
+              "BUILD_TAG",
+              "BUILD_ARGS",
+              "BUILD_LABELS",
+              "BUILD_VERSION",
+              "PIPELINE_NAME",
+              "GITHUB_TOKEN"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "smoke",
+            "command": "pipeline-smoke-image",
+            "timeout_ms": 1800000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "build"
+            ],
+            "env": [
+              "PIPELINE_SMOKE_TAG",
+              "PIPELINE_SMOKE_CONTAINER_PORT",
+              "PIPELINE_SMOKE_BASE_URL",
+              "PIPELINE_SMOKE_RUN_ARGS",
+              "PIPELINE_SMOKE_PROFILE",
+              "PIPELINE_SMOKE_LOCAL_ARTIFACT",
+              "PIPELINE_SMOKE_WAIT_SECS",
+              "PIPELINE_SMOKE_POLL_INTERVAL",
+              "PIPELINE_SMOKE_HTTP_TIMEOUT",
+              "PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS",
+              "PIPELINE_SMOKE_FFMPEG",
+              "PIPELINE_SMOKE_FFPROBE",
+              "PIPELINE_NAME",
+              "PIPELINE_DOCKER",
+              "PIPELINE_CURL"
+            ],
+            "outputs": [
+              {
+                "kind": "event",
+                "topic": "pipeline.deployable"
+              }
+            ]
+          },
+          {
+            "name": "deploy",
+            "command": "deploy",
+            "timeout_ms": 900000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "smoke"
+            ],
+            "env": [
+              "DEPLOY_PROJECT",
+              "DEPLOY_SERVICE",
+              "DEPLOY_DIR",
+              "DEPLOY_FILES",
+              "DEPLOY_STACK_DIR",
+              "DEPLOY_REGISTRY",
+              "DEPLOY_REGISTRY_USER",
+              "DEPLOY_REGISTRY_TOKEN",
+              "INGRESS_TRACKER_ALIAS",
+              "INGRESS_NETWORK",
+              "DEPLOY_HEALTH_URL",
+              "DEPLOY_HEALTH_RETRIES",
+              "DEPLOY_HEALTH_DELAY",
+              "DEPLOY_HEALTH_REQUIRE",
+              "DEPLOY_HEALTH_EXPECT_VERSION",
+              "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT",
+              "DEPLOY_PRUNE_OLD_IMAGES",
+              "DEPLOY_KEEP_PREVIOUS_IMAGES",
+              "DEPLOY_USE_ARTIFACT",
+              "DEPLOY_ARTIFACT_ENV",
+              "DEPLOY_ARTIFACT_ALLOW_LOCAL"
+            ]
+          }
+        ]
+      },
+      {
         "slug": "liveplay-release",
         "name": "Liveplay release",
         "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",

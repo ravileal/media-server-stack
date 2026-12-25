@@ -123,7 +123,7 @@ def parse_args(argv):
     positional = []
     anime = False
     deploy = False
-    pipelines = ("anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release")
+    pipelines = ("anideck,media-stack,event-hub,anideck-release,translator-release,liveplay-release,nervature-release,nervature-packages-release")
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -152,8 +152,9 @@ def parse_args(argv):
     pipeline_list = [p.strip() for p in pipelines.split(",") if p.strip()]
     if not pipeline_list:
         pipeline_list = ["anideck", "media-stack", "event-hub",
-                         "anideck-release", "liveplay-release",
-                         "nervature-release", "nervature-packages-release"]
+                         "anideck-release", "translator-release",
+                         "liveplay-release", "nervature-release",
+                         "nervature-packages-release"]
     return positional, stack, extras, absent, anime, deploy, pipeline_list
 
 

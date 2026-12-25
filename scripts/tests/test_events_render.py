@@ -10,7 +10,17 @@ RELEASE_SLUGS = [
     "nervature-release",
     "nervature-packages-release",
 ]
-DEPLOY_SLUGS = ["anideck", "media-stack", "event-hub"] + RELEASE_SLUGS
+LOCAL_DEPLOY_SLUGS = ["translator-release"]
+DEPLOY_SLUGS = [
+    "anideck",
+    "media-stack",
+    "event-hub",
+    "anideck-release",
+    "translator-release",
+    "liveplay-release",
+    "nervature-release",
+    "nervature-packages-release",
+]
 RELEASE_INPUTS = [
     "PIPELINE_RELEASE_CHANNEL",
     "PIPELINE_RELEASE_VERSION",
@@ -217,6 +227,91 @@ class EventsRenderTest(unittest.TestCase):
         sync = next(s for s in media_stack["stages"] if s["name"] == "sync")
         self.assertEqual(sync.get("data_dir"), "/opt/stacks/anime2")
         self.assertNotIn("DEPLOY_FILES", sync.get("env") or [])
+
+    def test_translator_release_pipeline_is_local_build_smoke_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pathlib.Path(tmp) / "out.json"
+            data = render(BASE, out, "--deploy")
+        p = next(p for p in data["pipelines"] if p["slug"] == "translator-release")
+        self.assertEqual(p.get("default_environment"), "release")
+        rel = p["environments"]["release"]
+        expected = {
+            "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
+            "SOURCE_CHECKOUT": "1",
+            "BUILD_CONTEXT": ".",
+            "BUILD_DOCKERFILE": "translator/Dockerfile",
+            "BUILD_TAG": "translator:trace-{run_id}",
+            "PIPELINE_NAME": "translator-release",
+            "PIPELINE_SMOKE_PROFILE": "translator",
+            "PIPELINE_SMOKE_LOCAL_ARTIFACT": "1",
+            "DEPLOY_USE_ARTIFACT": "1",
+            "DEPLOY_SERVICE": "translator",
+            "DEPLOY_ARTIFACT_ENV": "TRANSLATOR_IMAGE",
+            "DEPLOY_ARTIFACT_ALLOW_LOCAL": "1",
+            "DEPLOY_HEALTH_URL": "http://translator:8080/health",
+            "DEPLOY_HEALTH_REQUIRE": "status=ok",
+            "DEPLOY_HEALTH_RETRIES": "20",
+            "DEPLOY_HEALTH_DELAY": "2",
+            "PIPELINE_PRUNE_REFERENCE_CMD": (
+                "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            ),
+        }
+        for key, value in expected.items():
+            self.assertEqual(rel.get(key), value, f"translator-release env {key}")
+
+        inputs = p.get("inputs") or []
+        source_inputs = [i for i in inputs if i.get("name") == "SOURCE_REF"]
+        self.assertEqual(len(source_inputs), 1)
+        self.assertEqual(source_inputs[0].get("kind"), "text")
+        self.assertEqual(source_inputs[0].get("default"), "main")
+        self.assertFalse(source_inputs[0].get("required", False))
+
+        stages = p["stages"]
+        self.assertEqual([s["name"] for s in stages],
+                         ["checkout", "gates", "build", "smoke", "deploy"])
+        self.assertEqual([s["command"] for s in stages], [
+            "pipeline-source-github",
+            "pipeline-gates",
+            "pipeline-build",
+            "pipeline-smoke-image",
+            "deploy",
+        ])
+        by_name = {s["name"]: s for s in stages}
+        self.assertEqual(by_name["gates"]["depends_on"], ["checkout"])
+        self.assertEqual(by_name["build"]["depends_on"], ["gates"])
+        self.assertEqual(by_name["smoke"]["depends_on"], ["build"])
+        self.assertEqual(by_name["deploy"]["depends_on"], ["smoke"])
+        for name in ("REPO_URL", "SOURCE_REF", "SOURCE_CHECKOUT", "GITHUB_TOKEN", "PIPELINE_NAME"):
+            self.assertIn(name, by_name["checkout"]["env"])
+        for name in ("PIPELINE_NAME", "GITHUB_TOKEN", "PIPELINE_GATES_IMAGE",
+                     "PIPELINE_GATES_GIT_IMAGE", "PIPELINE_GATES_VOLUME"):
+            self.assertIn(name, by_name["gates"]["env"])
+        for name in ("BUILD_CONTEXT", "BUILD_DOCKERFILE", "BUILD_TAG",
+                     "BUILD_ARGS", "BUILD_LABELS", "BUILD_VERSION",
+                     "PIPELINE_NAME", "GITHUB_TOKEN"):
+            self.assertIn(name, by_name["build"]["env"])
+        for name in ("PIPELINE_SMOKE_TAG", "PIPELINE_SMOKE_CONTAINER_PORT",
+                     "PIPELINE_SMOKE_BASE_URL", "PIPELINE_SMOKE_RUN_ARGS",
+                     "PIPELINE_SMOKE_PROFILE", "PIPELINE_SMOKE_LOCAL_ARTIFACT",
+                     "PIPELINE_SMOKE_WAIT_SECS", "PIPELINE_SMOKE_POLL_INTERVAL",
+                     "PIPELINE_SMOKE_HTTP_TIMEOUT",
+                     "PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS",
+                     "PIPELINE_SMOKE_FFMPEG", "PIPELINE_SMOKE_FFPROBE",
+                     "PIPELINE_NAME", "PIPELINE_DOCKER", "PIPELINE_CURL"):
+            self.assertIn(name, by_name["smoke"]["env"])
+        anideck = next(p for p in data["pipelines"] if p["slug"] == "anideck")
+        anideck_deploy_env = next(
+            s for s in anideck["stages"] if s["name"] == "deploy")["env"]
+        self.assertEqual(set(by_name["deploy"]["env"]), set(anideck_deploy_env))
+        self.assertIn("DEPLOY_ARTIFACT_ALLOW_LOCAL", by_name["deploy"]["env"])
+        self.assertIn("DEPLOY_ARTIFACT_ENV", by_name["deploy"]["env"])
+
+        dumped = json.dumps(p)
+        self.assertNotIn("PIPELINE_PUBLISH", dumped)
+        self.assertNotIn("GHCR_TOKEN", dumped)
+        for forbidden in ("pipeline-publish-image", "pipeline-promote-image",
+                          "pipeline-git-tag"):
+            self.assertNotIn(forbidden, [s["command"] for s in stages])
 
     def test_deploy_has_no_periodic_publish_activity(self):
         with tempfile.TemporaryDirectory() as tmp:
