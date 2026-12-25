@@ -168,6 +168,8 @@ case "${1:-}" in
           target="$HUB_IMAGE"
         elif [ -n "${ANIME_IMAGE:-}" ]; then
           target="$ANIME_IMAGE"
+        elif [ -n "${TRANSLATOR_IMAGE:-}" ]; then
+          target="$TRANSLATOR_IMAGE"
         fi
         [ -n "$target" ] || target="$(cat "$state/next-ref" 2>/dev/null || true)"
         mapped=""
@@ -315,7 +317,7 @@ run_deploy() {
       DEPLOY_HEALTH_REQUIRE DEPLOY_HEALTH_EXPECT_VERSION DEPLOY_HEALTH_VERSION_FROM_ARTIFACT \
       DEPLOY_USE_ARTIFACT EVENT_HUB_ARTIFACT DEPLOY_ARTIFACT_ENV DEPLOY_ARTIFACT_ALLOW_LOCAL \
       DEPLOY_PRUNE_OLD_IMAGES DEPLOY_KEEP_PREVIOUS_IMAGES \
-      ANIME_IMAGE HUB_IMAGE PLAYER_IMAGE PLAYER_VERSION
+      ANIME_IMAGE HUB_IMAGE PLAYER_IMAGE PLAYER_VERSION TRANSLATOR_IMAGE
     export DEPLOY_DIR="$DIR"
     export DEPLOY_STACK_DIR="$HOST_DIR"
     export DEPLOY_FILES="$FILES"
@@ -890,6 +892,74 @@ run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="$SERVICE" \
   DEPLOY_HEALTH_URL="http://svc/health" DEPLOY_HEALTH_REQUIRE="broken-entry"
 expect_rc "health-require-bad" 64
 expect_no_docker "health-require-bad"
+
+# ---------- 30. local artifact (translator): skip pull, identity by local id, rollback keeps old tag ----------
+ART_LOCAL_TRANSLATOR='{"kind":"image","ref":"translator:trace-42","local_image_id":"'"$IMG_AFTER"'","version":"","commit":"","published":false,"tags":[],"remote_digest":"","status":"found","pipeline":"translator-release","run_id":"42"}'
+set_state "$IMG_BEFORE" "$IMG_AFTER" "translator:trace-41"
+set_ref_map "translator:trace-42" "$IMG_AFTER" "translator:trace-41" "$IMG_BEFORE"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="translator" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_LOCAL_TRANSLATOR" \
+  DEPLOY_ARTIFACT_ENV=TRANSLATOR_IMAGE
+expect_rc "artifact-local-translator" 0
+expect_stdout "artifact-local-translator" "deploy: recreated $(printf '%s' "${IMG_AFTER#sha256:}" | cut -c1-12)"
+if grep -Eq -- 'argv compose .* pull ' "$STATE/argv.log"; then
+  fail "artifact-local-translator: compose pull ran for local artifact"
+else
+  ok "artifact-local-translator: compose pull skipped for local artifact"
+fi
+if grep -Fq -- " up -d --no-deps translator" "$STATE/argv.log"; then
+  ok "artifact-local-translator: compose up targets translator with --no-deps"
+else
+  fail "artifact-local-translator: up argv: $(cat "$STATE/argv.log")"
+fi
+if [ "$(sed -n '1p' "$STATE/up-refs.log")" = "translator:trace-42" ]; then
+  ok "artifact-local-translator: compose up received TRANSLATOR_IMAGE=artifact.ref"
+else
+  fail "artifact-local-translator: up ref '$(sed -n '1p' "$STATE/up-refs.log")'"
+fi
+expect_err_contains "artifact-local-translator" "artifact identity ok (translator:trace-42)"
+expect_err_contains "artifact-local-translator" "TRANSLATOR_IMAGE=translator:trace-42"
+
+# published artifact still pulls before up
+set_state "$IMG_BEFORE" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST"
+printf '%s\n' "$ANIDEK_REPO@$REMOTE_DIGEST" >"$STATE/repo-digests-$IMG_AFTER"
+printf '%s\n' "$ANIDEK_REPO@$PREV_DIGEST" >"$STATE/repo-digests-$IMG_BEFORE"
+set_ref_map "$ANIDEK_REPO@$REMOTE_DIGEST" "$IMG_AFTER" "$ANIDEK_REPO@$PREV_DIGEST" "$IMG_BEFORE"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="$SERVICE" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_PUB"
+expect_rc "artifact-published-pulls" 0
+if grep -qx pull "$STATE/calls.log"; then
+  ok "artifact-published-pulls: published artifact still runs compose pull"
+else
+  fail "artifact-published-pulls: pull missing from calls '$(calls | tr '\n' ' ')'"
+fi
+
+# health red on local artifact rolls back to previous tag/image and keeps old tag
+set_state "$IMG_BEFORE" "$IMG_AFTER" "translator:trace-41"
+set_ref_map "translator:trace-42" "$IMG_AFTER" "translator:trace-41" "$IMG_BEFORE"
+printf '{"status":"ok"}\n' >"$STATE/health-body"
+printf '{"status":"down"}\n' >"$STATE/health-down-body"
+printf '1\n' >"$STATE/health-down-count"
+write_images_preset "translator"
+run_deploy DEPLOY_PROJECT="$PROJECT" DEPLOY_SERVICE="translator" \
+  DEPLOY_USE_ARTIFACT=1 EVENT_HUB_ARTIFACT="$ART_LOCAL_TRANSLATOR" \
+  DEPLOY_ARTIFACT_ENV=TRANSLATOR_IMAGE \
+  DEPLOY_HEALTH_URL="http://translator/health" DEPLOY_HEALTH_RETRIES=1 DEPLOY_HEALTH_DELAY=0 \
+  DEPLOY_HEALTH_REQUIRE="status=ok"
+expect_rc "artifact-local-translator-rollback" 21
+expect_empty_stdout "artifact-local-translator-rollback"
+expect_err_contains "artifact-local-translator-rollback" "rolled back to translator:trace-41"
+if [ "$(sed -n '2p' "$STATE/up-refs.log")" = "translator:trace-41" ]; then
+  ok "artifact-local-translator-rollback: rollback up used previous tag translator:trace-41"
+else
+  fail "artifact-local-translator-rollback: rollback ref '$(sed -n '2p' "$STATE/up-refs.log")'"
+fi
+if [ "$(cat "$STATE/image")" = "$IMG_BEFORE" ]; then
+  ok "artifact-local-translator-rollback: previous image restored"
+else
+  fail "artifact-local-translator-rollback: image $(cat "$STATE/image")"
+fi
+expect_no_rmi "artifact-local-translator-rollback: prune blocked" "$IMG_OLD"
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

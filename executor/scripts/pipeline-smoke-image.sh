@@ -128,62 +128,122 @@ if [ "$kind" != "image" ]; then
   exit 1
 fi
 published=$(printf '%s' "$ARTIFACT" | jq -r '.published // false')
-if [ "$published" != "true" ]; then
-  log "smoke requires a published image artifact (published:true with remote_digest)"
+LOCAL_ARTIFACT=0
+if [ "$published" = "true" ]; then
+  LOCAL_ARTIFACT=0
+elif [ "$published" = "false" ]; then
+  if [ "${PIPELINE_SMOKE_LOCAL_ARTIFACT:-0}" != "1" ]; then
+    log "smoke requires a published image artifact (published:true with remote_digest); unpublished local artifacts require PIPELINE_SMOKE_LOCAL_ARTIFACT=1"
+    exit 64
+  fi
+  LOCAL_ARTIFACT=1
+else
+  log "invalid artifact .published (must be boolean)"
   exit 64
 fi
-DIGEST=$(printf '%s' "$ARTIFACT" | jq -r '.remote_digest // empty')
-if ! ip_is_sha256 "$DIGEST"; then
-  log "invalid or missing artifact remote_digest"
-  exit 64
-fi
+ARTIFACT_REF=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
 VERSION=$(printf '%s' "$ARTIFACT" | jq -r '.version // empty')
 COMMIT=$(printf '%s' "$ARTIFACT" | jq -r '.commit // empty')
 ARTIFACT_CHANNEL=$(printf '%s' "$ARTIFACT" | jq -r '.channel // empty')
-if [ -z "$VERSION" ] || [[ "$VERSION" == *[[:space:]]* ]]; then
-  log "invalid or missing artifact version"
-  exit 64
-fi
-if [ -z "$COMMIT" ] || [[ "$COMMIT" == *[[:space:]]* ]]; then
-  log "invalid or missing artifact commit"
-  exit 64
-fi
-case "$ARTIFACT_CHANNEL" in
-  stable|prerelease) ;;
-  *)
-    log "invalid artifact channel '${ARTIFACT_CHANNEL}' (want stable or prerelease)"
+if [ "$LOCAL_ARTIFACT" = "1" ]; then
+  LOCAL_IMAGE_ID=$(printf '%s' "$ARTIFACT" | jq -r '.local_image_id // empty')
+  if ! ip_is_sha256 "$LOCAL_IMAGE_ID"; then
+    log "local artifact missing/invalid local_image_id"
     exit 64
-    ;;
-esac
-ARTIFACT_REF=$(printf '%s' "$ARTIFACT" | jq -r '.ref // empty')
-REF_REPO="${ARTIFACT_REF%%@*}"
-if [ -n "${PIPELINE_IMAGE_REPO:-}" ]; then
-  REPO="$PIPELINE_IMAGE_REPO"
-  if [ -n "$REF_REPO" ] && [ "$REF_REPO" != "$PIPELINE_IMAGE_REPO" ]; then
+  fi
+  if [ -z "$ARTIFACT_REF" ] || [[ "$ARTIFACT_REF" == *[[:space:][:cntrl:]]* ]]; then
+    log "local artifact missing/malformed ref"
+    exit 64
+  fi
+  case "$ARTIFACT_REF" in
+    *@*)
+      log "local artifact ref must be repo:tag (got '$ARTIFACT_REF')"
+      exit 64
+      ;;
+    *:*)
+      REF_REPO="${ARTIFACT_REF%:*}"
+      TAG="${ARTIFACT_REF##*:}"
+      ;;
+    *)
+      log "local artifact ref must be repo:tag (got '$ARTIFACT_REF')"
+      exit 64
+      ;;
+  esac
+  if [ -n "${PIPELINE_IMAGE_REPO:-}" ] && [ "$PIPELINE_IMAGE_REPO" != "$REF_REPO" ]; then
     log "PIPELINE_IMAGE_REPO ($PIPELINE_IMAGE_REPO) does not match artifact ref repo ($REF_REPO)"
     exit 64
   fi
-else
   REPO="$REF_REPO"
+  DIGEST="$LOCAL_IMAGE_ID"
+  if [ -n "$VERSION" ] && [[ "$VERSION" == *[[:space:]]* ]]; then
+    log "invalid artifact version"
+    exit 64
+  fi
+  if [ -z "$COMMIT" ] || [[ "$COMMIT" == *[[:space:]]* ]]; then
+    log "invalid or missing artifact commit"
+    exit 64
+  fi
+  case "$ARTIFACT_CHANNEL" in
+    ""|stable|prerelease) ;;
+    *)
+      log "invalid artifact channel '${ARTIFACT_CHANNEL}' (want empty, stable or prerelease)"
+      exit 64
+      ;;
+  esac
+else
+  DIGEST=$(printf '%s' "$ARTIFACT" | jq -r '.remote_digest // empty')
+  if ! ip_is_sha256 "$DIGEST"; then
+    log "invalid or missing artifact remote_digest"
+    exit 64
+  fi
+  if [ -z "$VERSION" ] || [[ "$VERSION" == *[[:space:]]* ]]; then
+    log "invalid or missing artifact version"
+    exit 64
+  fi
+  if [ -z "$COMMIT" ] || [[ "$COMMIT" == *[[:space:]]* ]]; then
+    log "invalid or missing artifact commit"
+    exit 64
+  fi
+  case "$ARTIFACT_CHANNEL" in
+    stable|prerelease) ;;
+    *)
+      log "invalid artifact channel '${ARTIFACT_CHANNEL}' (want stable or prerelease)"
+      exit 64
+      ;;
+  esac
+  REF_REPO="${ARTIFACT_REF%%@*}"
+  if [ -n "${PIPELINE_IMAGE_REPO:-}" ]; then
+    REPO="$PIPELINE_IMAGE_REPO"
+    if [ -n "$REF_REPO" ] && [ "$REF_REPO" != "$PIPELINE_IMAGE_REPO" ]; then
+      log "PIPELINE_IMAGE_REPO ($PIPELINE_IMAGE_REPO) does not match artifact ref repo ($REF_REPO)"
+      exit 64
+    fi
+  else
+    REPO="$REF_REPO"
+  fi
+  if ! ip_parse_repo "$REPO"; then
+    log "invalid image repo '$REPO' (want registry/owner/package)"
+    exit 64
+  fi
+  if ! printf '%s' "$ARTIFACT" | jq -e --arg digest "$DIGEST" '
+        if (.tags | type) == "object" then ([.tags[]] | all(. == $digest))
+        elif (.tags | type) == "array" then true
+        else false end' >/dev/null 2>&1; then
+    log "invalid artifact tags (tags must list immutable tags mapping to remote_digest)"
+    exit 64
+  fi
+  mapfile -t ARTIFACT_TAGS < <(printf '%s' "$ARTIFACT" | jq -r '
+    if (.tags | type) == "object" then (.tags | keys[])
+    elif (.tags | type) == "array" then (.tags[])
+    else empty end')
+  TAG="${PIPELINE_SMOKE_TAG:-${ARTIFACT_TAGS[0]:-}}"
+  if [ -z "$TAG" ]; then
+    log "no exact tag to smoke (artifact has no tags and PIPELINE_SMOKE_TAG is empty)"
+    exit 64
+  fi
 fi
-if ! ip_parse_repo "$REPO"; then
-  log "invalid image repo '$REPO' (want registry/owner/package)"
-  exit 64
-fi
-if ! printf '%s' "$ARTIFACT" | jq -e --arg digest "$DIGEST" '
-      if (.tags | type) == "object" then ([.tags[]] | all(. == $digest))
-      elif (.tags | type) == "array" then true
-      else false end' >/dev/null 2>&1; then
-  log "invalid artifact tags (tags must list immutable tags mapping to remote_digest)"
-  exit 64
-fi
-mapfile -t ARTIFACT_TAGS < <(printf '%s' "$ARTIFACT" | jq -r '
-  if (.tags | type) == "object" then (.tags | keys[])
-  elif (.tags | type) == "array" then (.tags[])
-  else empty end')
-TAG="${PIPELINE_SMOKE_TAG:-${ARTIFACT_TAGS[0]:-}}"
-if [ -z "$TAG" ]; then
-  log "no exact tag to smoke (artifact has no tags and PIPELINE_SMOKE_TAG is empty)"
+if [ "$LOCAL_ARTIFACT" = "1" ] && [ -n "${PIPELINE_SMOKE_TAG:-}" ] && [ "$PIPELINE_SMOKE_TAG" != "$TAG" ]; then
+  log "PIPELINE_SMOKE_TAG ($PIPELINE_SMOKE_TAG) does not match local artifact ref tag ($TAG)"
   exit 64
 fi
 case "$TAG" in
@@ -203,13 +263,20 @@ if [ -z "$PROFILE" ]; then
     nervature) PROFILE="nervature" ;;
     anideck-api|anideck) PROFILE="anideck" ;;
     liveplay) PROFILE="liveplay" ;;
+    translator) PROFILE="translator" ;;
+    *) PROFILE="" ;;
+  esac
+fi
+if [ -z "$PROFILE" ]; then
+  case "${REPO:-}" in
+    *translator*) PROFILE="translator" ;;
     *) PROFILE="generic" ;;
   esac
 fi
 case "$PROFILE" in
-  nervature|anideck|liveplay|generic) ;;
+  nervature|anideck|liveplay|translator|generic) ;;
   *)
-    log "invalid PIPELINE_SMOKE_PROFILE '$PROFILE' (want nervature|anideck|liveplay|generic)"
+    log "invalid PIPELINE_SMOKE_PROFILE '$PROFILE' (want nervature|anideck|liveplay|translator|generic)"
     exit 64
     ;;
 esac
@@ -224,6 +291,10 @@ case "$PROFILE" in
     ;;
   liveplay)
     HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/api/health}"
+    CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8080}"
+    ;;
+  translator)
+    HEALTH_PATH="${PIPELINE_SMOKE_HEALTH_PATH:-/health}"
     CONTAINER_PORT="${PIPELINE_SMOKE_CONTAINER_PORT:-8080}"
     ;;
   generic)
@@ -269,8 +340,17 @@ if ! [[ "$HLS_MIN_SEGMENTS" =~ ^[0-9]+$ ]] || [ "$HLS_MIN_SEGMENTS" -lt 1 ]; the
   log "invalid PIPELINE_SMOKE_HLS_MIN_SEGMENTS '$HLS_MIN_SEGMENTS'"
   exit 64
 fi
+TRANSLATOR_WAIT_SECS="${PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS:-180}"
+if ! [[ "$TRANSLATOR_WAIT_SECS" =~ ^[0-9]+$ ]]; then
+  log "invalid PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS '$TRANSLATOR_WAIT_SECS'"
+  exit 64
+fi
 
-REF="${REPO}@${DIGEST}"
+if [ "$LOCAL_ARTIFACT" = "1" ]; then
+  REF="$ARTIFACT_REF"
+else
+  REF="${REPO}@${DIGEST}"
+fi
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-smoke.XXXXXX")
 CHECKS_FILE="$TMP_DIR/checks.jsonl"
 : >"$CHECKS_FILE"
@@ -330,32 +410,44 @@ smoke_fail() { # name detail
   exit 1
 }
 
-USER_NAME="${PIPELINE_PUBLISH_USER:-$IP_OWNER}"
-if [ -n "$TOKEN" ]; then
-  if ! ip_docker_login "$DOCKER" "$IP_REGISTRY" "$USER_NAME" "$TOKEN" smoke-image; then
-    smoke_fail "registry_login" "docker login to $IP_REGISTRY failed"
+if [ "$LOCAL_ARTIFACT" = "1" ]; then
+  local_id=$("$DOCKER" image inspect --format '{{.Id}}' "$REF" 2>/dev/null || true)
+  local_id=$(printf '%s' "$local_id" | tr -d '[:space:]')
+  if [ -z "$local_id" ]; then
+    smoke_fail "local_image" "local image $REF not present in daemon"
   fi
-  record_check "registry_login" true "logged in to $IP_REGISTRY via stdin"
-fi
+  if [ "$local_id" != "$LOCAL_IMAGE_ID" ]; then
+    smoke_fail "local_image" "local image $REF id $local_id != artifact local_image_id $LOCAL_IMAGE_ID"
+  fi
+  record_check "local_image" true "local image $REF id matches local_image_id $LOCAL_IMAGE_ID"
+else
+  USER_NAME="${PIPELINE_PUBLISH_USER:-$IP_OWNER}"
+  if [ -n "$TOKEN" ]; then
+    if ! ip_docker_login "$DOCKER" "$IP_REGISTRY" "$USER_NAME" "$TOKEN" smoke-image; then
+      smoke_fail "registry_login" "docker login to $IP_REGISTRY failed"
+    fi
+    record_check "registry_login" true "logged in to $IP_REGISTRY via stdin"
+  fi
 
-if ! "$DOCKER" pull "$REF" >/dev/null 2>&1; then
-  smoke_fail "pull_digest" "docker pull $REF failed"
-fi
-if ! "$DOCKER" image inspect "$REF" >/dev/null 2>&1; then
-  smoke_fail "pull_digest" "pulled digest image $REF not present in daemon"
-fi
-record_check "pull_digest" true "pulled $REF"
+  if ! "$DOCKER" pull "$REF" >/dev/null 2>&1; then
+    smoke_fail "pull_digest" "docker pull $REF failed"
+  fi
+  if ! "$DOCKER" image inspect "$REF" >/dev/null 2>&1; then
+    smoke_fail "pull_digest" "pulled digest image $REF not present in daemon"
+  fi
+  record_check "pull_digest" true "pulled $REF"
 
-if ! "$DOCKER" pull "${REPO}:${TAG}" >/dev/null 2>&1; then
-  smoke_fail "pull_tag" "docker pull ${REPO}:${TAG} failed"
-fi
-record_check "pull_tag" true "pulled ${REPO}:${TAG}"
+  if ! "$DOCKER" pull "${REPO}:${TAG}" >/dev/null 2>&1; then
+    smoke_fail "pull_tag" "docker pull ${REPO}:${TAG} failed"
+  fi
+  record_check "pull_tag" true "pulled ${REPO}:${TAG}"
 
-REPO_DIGESTS=$("$DOCKER" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${REPO}:${TAG}" 2>/dev/null || true)
-if ! printf '%s\n' "$REPO_DIGESTS" | tr -d '\r' | grep -Fxq "${REPO}@${DIGEST}"; then
-  smoke_fail "tag_digest" "tag ${REPO}:${TAG} does not resolve to ${DIGEST} (stale tag or digest mismatch)"
+  REPO_DIGESTS=$("$DOCKER" image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${REPO}:${TAG}" 2>/dev/null || true)
+  if ! printf '%s\n' "$REPO_DIGESTS" | tr -d '\r' | grep -Fxq "${REPO}@${DIGEST}"; then
+    smoke_fail "tag_digest" "tag ${REPO}:${TAG} does not resolve to ${DIGEST} (stale tag or digest mismatch)"
+  fi
+  record_check "tag_digest" true "${REPO}:${TAG} resolves to ${DIGEST}"
 fi
-record_check "tag_digest" true "${REPO}:${TAG} resolves to ${DIGEST}"
 
 # BASE is the URL INSIDE the target container namespace (probed via docker
 # exec in lib/container-probe.sh; no host port publish is needed).
@@ -368,10 +460,24 @@ fi
 LIVE_FIXTURE_HOST=""
 LIVE_FIXTURE_CONTAINER="/tmp/smoke-fixture.mkv"
 LIVE_REF=""
+TRANSLATOR_FIXTURE_HOST=""
+TRANSLATOR_FIXTURE_CONTAINER="/tmp/smoke-ep.mkv"
 FFMPEG_RESOLVED=""
 FFPROBE_RESOLVED=""
-if [ "$PROFILE" = "liveplay" ]; then
-  FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-40}"
+resolve_tool() {
+  local candidate="$1"
+  if [[ "$candidate" == */* ]]; then
+    if [ -x "$candidate" ]; then printf '%s' "$candidate"; fi
+  else
+    command -v "$candidate" 2>/dev/null || true
+  fi
+}
+if [ "$PROFILE" = "liveplay" ] || [ "$PROFILE" = "translator" ]; then
+  if [ "$PROFILE" = "translator" ]; then
+    FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-4}"
+  else
+    FIXTURE_SECONDS="${PIPELINE_SMOKE_FIXTURE_SECONDS:-40}"
+  fi
   FIXTURE_SIZE="${PIPELINE_SMOKE_FIXTURE_SIZE:-320x240}"
   FIXTURE_RATE="${PIPELINE_SMOKE_FIXTURE_RATE:-15}"
   if ! [[ "$FIXTURE_SECONDS" =~ ^[0-9]+$ ]] || [ "$FIXTURE_SECONDS" -lt 1 ] || [ "$FIXTURE_SECONDS" -gt 120 ]; then
@@ -386,14 +492,6 @@ if [ "$PROFILE" = "liveplay" ]; then
     log "invalid PIPELINE_SMOKE_FIXTURE_RATE '$FIXTURE_RATE' (want 1..60)"
     exit 64
   fi
-  resolve_tool() {
-    local candidate="$1"
-    if [[ "$candidate" == */* ]]; then
-      if [ -x "$candidate" ]; then printf '%s' "$candidate"; fi
-    else
-      command -v "$candidate" 2>/dev/null || true
-    fi
-  }
   # Explicit PIPELINE_SMOKE_FFMPEG is authoritative (a missing explicit path
   # stays fail-closed). FFMPEG_BIN comes from the stack .env and may point to a
   # host-only path (e.g. /opt/ffmpeg/ffmpeg): if it is not executable in this
@@ -408,43 +506,95 @@ if [ "$PROFILE" = "liveplay" ]; then
     [ -n "$FFMPEG_RESOLVED" ] || FFMPEG_RESOLVED=$(resolve_tool ffmpeg || true)
   fi
   if [ -z "$FFMPEG_RESOLVED" ]; then
-    smoke_fail "liveplay_fixture" "external ffmpeg not found or not executable (${PIPELINE_SMOKE_FFMPEG:-${FFMPEG_BIN:-ffmpeg}})"
+    smoke_fail "${PROFILE}_fixture" "external ffmpeg not found or not executable (${PIPELINE_SMOKE_FFMPEG:-${FFMPEG_BIN:-ffmpeg}})"
   fi
-  FFPROBE_RESOLVED=""
-  if [ -n "${PIPELINE_SMOKE_FFPROBE:-}" ]; then
-    FFPROBE_RESOLVED=$(resolve_tool "$PIPELINE_SMOKE_FFPROBE" || true)
-  else
-    if [ -n "${FFPROBE_BIN:-}" ]; then
-      FFPROBE_RESOLVED=$(resolve_tool "$FFPROBE_BIN" || true)
+  if [ "$PROFILE" = "liveplay" ]; then
+    FFPROBE_RESOLVED=""
+    if [ -n "${PIPELINE_SMOKE_FFPROBE:-}" ]; then
+      FFPROBE_RESOLVED=$(resolve_tool "$PIPELINE_SMOKE_FFPROBE" || true)
+    else
+      if [ -n "${FFPROBE_BIN:-}" ]; then
+        FFPROBE_RESOLVED=$(resolve_tool "$FFPROBE_BIN" || true)
+      fi
+      if [ -z "$FFPROBE_RESOLVED" ]; then
+        case "$FFMPEG_RESOLVED" in
+          */ffmpeg)
+            if [ -x "${FFMPEG_RESOLVED%/*}/ffprobe" ]; then
+              FFPROBE_RESOLVED="${FFMPEG_RESOLVED%/*}/ffprobe"
+            fi
+            ;;
+        esac
+      fi
+      [ -n "$FFPROBE_RESOLVED" ] || FFPROBE_RESOLVED=$(resolve_tool ffprobe || true)
     fi
     if [ -z "$FFPROBE_RESOLVED" ]; then
-      case "$FFMPEG_RESOLVED" in
-        */ffmpeg)
-          if [ -x "${FFMPEG_RESOLVED%/*}/ffprobe" ]; then
-            FFPROBE_RESOLVED="${FFMPEG_RESOLVED%/*}/ffprobe"
-          fi
-          ;;
-      esac
+      smoke_fail "liveplay_fixture" "external ffprobe not found or not executable (${PIPELINE_SMOKE_FFPROBE:-${FFPROBE_BIN:-ffprobe}})"
     fi
-    [ -n "$FFPROBE_RESOLVED" ] || FFPROBE_RESOLVED=$(resolve_tool ffprobe || true)
-  fi
-  if [ -z "$FFPROBE_RESOLVED" ]; then
-    smoke_fail "liveplay_fixture" "external ffprobe not found or not executable (${PIPELINE_SMOKE_FFPROBE:-${FFPROBE_BIN:-ffprobe}})"
-  fi
-  LIVE_FIXTURE_HOST="$TMP_DIR/smoke-fixture.mkv"
-  fixture_cmd=("$FFMPEG_RESOLVED" -hide_banner -loglevel error -y \
-    -f lavfi -i "testsrc=size=${FIXTURE_SIZE}:rate=${FIXTURE_RATE}:duration=${FIXTURE_SECONDS}" \
-    -f lavfi -i "sine=frequency=440:duration=${FIXTURE_SECONDS}" \
-    -map 0:v:0 -map 1:a:0 \
-    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
-    "$LIVE_FIXTURE_HOST")
-  if ! "${fixture_cmd[@]}" >/dev/null 2>&1 || [ ! -s "$LIVE_FIXTURE_HOST" ]; then
-    smoke_fail "liveplay_fixture" "external ffmpeg failed to generate the smoke fixture ($FFMPEG_RESOLVED)"
-  fi
-  chmod 644 "$LIVE_FIXTURE_HOST" 2>/dev/null || true
-  LIVE_REF=$(printf '%s' "$LIVE_FIXTURE_CONTAINER" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
-  if [ -z "$LIVE_REF" ]; then
-    smoke_fail "liveplay_fixture" "could not encode fixture ref"
+    LIVE_FIXTURE_HOST="$TMP_DIR/smoke-fixture.mkv"
+    fixture_cmd=("$FFMPEG_RESOLVED" -hide_banner -loglevel error -y \
+      -f lavfi -i "testsrc=size=${FIXTURE_SIZE}:rate=${FIXTURE_RATE}:duration=${FIXTURE_SECONDS}" \
+      -f lavfi -i "sine=frequency=440:duration=${FIXTURE_SECONDS}" \
+      -map 0:v:0 -map 1:a:0 \
+      -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac \
+      "$LIVE_FIXTURE_HOST")
+    if ! "${fixture_cmd[@]}" >/dev/null 2>&1 || [ ! -s "$LIVE_FIXTURE_HOST" ]; then
+      smoke_fail "liveplay_fixture" "external ffmpeg failed to generate the smoke fixture ($FFMPEG_RESOLVED)"
+    fi
+    chmod 644 "$LIVE_FIXTURE_HOST" 2>/dev/null || true
+    LIVE_REF=$(printf '%s' "$LIVE_FIXTURE_CONTAINER" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
+    if [ -z "$LIVE_REF" ]; then
+      smoke_fail "liveplay_fixture" "could not encode fixture ref"
+    fi
+  else
+    TRANSLATOR_FIXTURE_HOST="$TMP_DIR/smoke-ep.mkv"
+    cat >"$TMP_DIR/signs.srt" <<'EOF'
+1
+00:00:00,000 --> 00:00:00,500
+Episode One
+
+2
+00:00:00,500 --> 00:00:01,000
+Next Episode
+EOF
+    cat >"$TMP_DIR/dialogue.srt" <<'EOF'
+1
+00:00:00,000 --> 00:00:00,500
+Where are you going tonight?
+
+2
+00:00:00,500 --> 00:00:01,000
+I do not know what happened.
+
+3
+00:00:01,000 --> 00:00:01,500
+We should leave this place now.
+
+4
+00:00:01,500 --> 00:00:02,000
+She told me the truth yesterday.
+
+5
+00:00:02,000 --> 00:00:02,500
+They are waiting for us outside.
+
+6
+00:00:02,500 --> 00:00:03,000
+Please do not forget your promise.
+EOF
+    fixture_cmd=("$FFMPEG_RESOLVED" -hide_banner -loglevel error -y \
+      -f lavfi -i "color=c=black:s=${FIXTURE_SIZE}:r=${FIXTURE_RATE}:d=${FIXTURE_SECONDS}" \
+      -f lavfi -i "anullsrc=r=44100:cl=mono" \
+      -i "$TMP_DIR/signs.srt" -i "$TMP_DIR/dialogue.srt" \
+      -map 0:v:0 -map 1:a:0 -map 2:s:0 -map 3:s:0 \
+      -t "$FIXTURE_SECONDS" \
+      -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -c:s srt \
+      -metadata:s:s:0 language=eng -metadata:s:s:0 title="Letreiro" \
+      -metadata:s:s:1 language=eng -metadata:s:s:1 title="Dialogue" \
+      "$TRANSLATOR_FIXTURE_HOST")
+    if ! "${fixture_cmd[@]}" >/dev/null 2>&1 || [ ! -s "$TRANSLATOR_FIXTURE_HOST" ]; then
+      smoke_fail "translator_fixture" "external ffmpeg failed to generate the translator smoke fixture ($FFMPEG_RESOLVED)"
+    fi
+    chmod 644 "$TRANSLATOR_FIXTURE_HOST" 2>/dev/null || true
   fi
 fi
 
@@ -469,6 +619,12 @@ elif [ "$PROFILE" = "anideck" ]; then
   # A clean AniDeck container needs a hub for /health to report hub=ok. If the
   # caller did not supply HUB_URL in RUN_ARGS, point it at the loopback fake
   # hub sidecar started below (same network namespace, port 8095).
+  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
+    run_cmd+=(-e HUB_URL=http://127.0.0.1:8095)
+  fi
+elif [ "$PROFILE" = "translator" ]; then
+  # The translator publishes subtitle.status to HUB_URL; point it at the
+  # loopback fake hub sidecar started below unless RUN_ARGS overrides it.
   if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
     run_cmd+=(-e HUB_URL=http://127.0.0.1:8095)
   fi
@@ -513,6 +669,56 @@ if [ "$PROFILE" = "anideck" ] && [ "${PIPELINE_SMOKE_HUB_SIDECAR:-1}" != "0" ] \
   fi
   record_check "hub_sidecar" true "fake hub sidecar answered /health 200 on 127.0.0.1:8095"
 fi
+if [ "$PROFILE" = "translator" ] && [ "${PIPELINE_SMOKE_HUB_SIDECAR:-1}" != "0" ] \
+   && ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
+  HUB_SIDECAR_NAME="pipeline-smoke-hub-$$-${RANDOM:-0}"
+  HUB_SIDECAR_CODE='import http.server
+class _Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        data = self.rfile.read(n)
+        with open("/tmp/hub-events.jsonl", "ab") as fh:
+            fh.write(data + b"\n")
+        self.send_response(202)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b"{}")
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b"{\"status\":\"ok\"}")
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", 8095), _Handler).serve_forever()'
+  if ! sidecar_out=$("$DOCKER" run -d --rm --name "$HUB_SIDECAR_NAME" \
+       --network "container:$CONTAINER_NAME" --entrypoint python3 "$REF" -c "$HUB_SIDECAR_CODE" 2>&1); then
+    smoke_fail "hub_sidecar" "failed to start fake hub sidecar from $REF: $sidecar_out"
+  fi
+  HUB_WAIT_SECS="${PIPELINE_SMOKE_HUB_WAIT_SECS:-15}"
+  if ! [[ "$HUB_WAIT_SECS" =~ ^[0-9]+$ ]]; then
+    log "invalid PIPELINE_SMOKE_HUB_WAIT_SECS '$HUB_WAIT_SECS'"
+    exit 64
+  fi
+  hub_deadline_at=$(( $(date +%s) + HUB_WAIT_SECS ))
+  hub_ready=0
+  while :; do
+    if "$DOCKER" exec "$HUB_SIDECAR_NAME" python3 -c \
+        'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8095/health", timeout=1)' \
+        >/dev/null 2>&1; then
+      hub_ready=1
+      break
+    fi
+    if [ "$(date +%s)" -ge "$hub_deadline_at" ]; then
+      break
+    fi
+    sleep 0.2
+  done
+  if [ "$hub_ready" != "1" ]; then
+    smoke_fail "hub_sidecar" "fake hub sidecar $HUB_SIDECAR_NAME did not answer /health within ${HUB_WAIT_SECS}s"
+  fi
+  record_check "hub_sidecar" true "fake hub sidecar answered /health 200 on 127.0.0.1:8095"
+fi
 if [ "$PROFILE" = "liveplay" ]; then
   if ! "$DOCKER" cp "$LIVE_FIXTURE_HOST" "$CONTAINER_NAME:${LIVE_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
     smoke_fail "liveplay_fixture" "docker cp fixture into container failed"
@@ -523,12 +729,19 @@ if [ "$PROFILE" = "liveplay" ]; then
   fi
   record_check "liveplay_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied external tools into container"
 fi
+if [ "$PROFILE" = "translator" ]; then
+  if ! "$DOCKER" cp "$TRANSLATOR_FIXTURE_HOST" "$CONTAINER_NAME:${TRANSLATOR_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
+    smoke_fail "translator_fixture" "docker cp fixture into container failed"
+  fi
+  record_check "translator_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied to ${TRANSLATOR_FIXTURE_CONTAINER}"
+fi
 
 PROBE_PREFERRED=""
 case "$PROFILE" in
   nervature) PROBE_PREFERRED="curl" ;;
   anideck) PROBE_PREFERRED="node" ;;
   liveplay) PROBE_PREFERRED="python3" ;;
+  translator) PROBE_PREFERRED="python3" ;;
   generic) PROBE_PREFERRED="" ;;
 esac
 if ! container_probe_detect "$DOCKER" "$CONTAINER_NAME" "$PROBE_PREFERRED"; then
@@ -765,6 +978,58 @@ case "$PROFILE" in
       require_2xx3xx route "$PIPELINE_SMOKE_ROUTE"
       record_check route true "GET $PIPELINE_SMOKE_ROUTE status $PROBE_STATUS"
     fi
+    ;;
+  translator)
+    require_200 health /health
+    check_json health "$PROBE_BODY" '.status == "ok"' \
+      "GET /health status is not ok"
+    record_check health true "GET /health 200 status=ok"
+
+    if ! translate_status=$(http_status POST "/translate?path=${TRANSLATOR_FIXTURE_CONTAINER}"); then
+      smoke_fail "translate" "POST /translate?path=${TRANSLATOR_FIXTURE_CONTAINER} failed"
+    fi
+    if [ "$translate_status" != "202" ]; then
+      smoke_fail "translate" "POST /translate returned HTTP ${translate_status:-?} (want 202)"
+    fi
+    record_check translate true "POST /translate?path=${TRANSLATOR_FIXTURE_CONTAINER} accepted 202"
+
+    event_deadline_at=$(( $(date +%s) + TRANSLATOR_WAIT_SECS ))
+    event_ok=0
+    while :; do
+      events=$("$DOCKER" exec "$HUB_SIDECAR_NAME" cat /tmp/hub-events.jsonl 2>/dev/null || true)
+      if [ -n "$events" ] && printf '%s\n' "$events" | jq -e -s \
+          --arg path "$TRANSLATOR_FIXTURE_CONTAINER" \
+          'any(.[]; .status == "ok" and (.path == $path or .file == $path))' >/dev/null 2>&1; then
+        event_ok=1
+        break
+      fi
+      if [ "$(date +%s)" -ge "$event_deadline_at" ]; then
+        break
+      fi
+      sleep 0.5
+    done
+    if [ "$event_ok" != "1" ]; then
+      smoke_fail "translator_event" "no subtitle.status ok event for ${TRANSLATOR_FIXTURE_CONTAINER} within ${TRANSLATOR_WAIT_SECS}s"
+    fi
+    record_check translator_event true "hub received subtitle.status ok for ${TRANSLATOR_FIXTURE_CONTAINER}"
+
+    if ! container_streams=$("$DOCKER" exec "$CONTAINER_NAME" ffprobe -v error -print_format json -show_streams "$TRANSLATOR_FIXTURE_CONTAINER" 2>/dev/null); then
+      smoke_fail "translator_pt_track" "ffprobe inside container failed for ${TRANSLATOR_FIXTURE_CONTAINER}"
+    fi
+    if ! printf '%s' "$container_streams" | jq -e '
+        [ .streams[]? | select(.codec_type == "subtitle") | (.tags // {}) |
+          select((((.language // "") | ascii_downcase) as $l |
+                  $l == "por" or $l == "pt" or $l == "pt-br" or $l == "pob" or $l == "pb")
+                 or ((.title // "") | test("PT[- ]?BR|Portugu"; "i"))) ] | length >= 1' >/dev/null 2>&1; then
+      smoke_fail "translator_pt_track" "no PT-BR subtitle track found in ${TRANSLATOR_FIXTURE_CONTAINER}"
+    fi
+    record_check translator_pt_track true "container ffprobe shows a PT-BR subtitle track"
+
+    if ! "$DOCKER" exec "$CONTAINER_NAME" python3 -c \
+        'import os,sys; sys.exit(1 if os.path.exists("/tmp/.translate.tmp.mkv") else 0)' >/dev/null 2>&1; then
+      smoke_fail "translator_tmp_clean" "leftover /tmp/.translate.tmp.mkv inside container"
+    fi
+    record_check translator_tmp_clean true "no leftover .translate.tmp.mkv inside container"
     ;;
   generic)
     require_200 health "$HEALTH_PATH"

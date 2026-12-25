@@ -103,11 +103,29 @@ def main():
             counts = os.path.join(STATE, "ffmpeg-counts")
             sys.stdout.write(open(counts).read() if os.path.exists(counts) else "1 0\n")
             sys.exit(0)
+        if "translate.tmp.mkv" in script:
+            sys.exit(1 if os.path.exists(os.path.join(STATE, "leftover-tmp")) else 0)
         if "urllib.request" in script:
             allowed("python3")
             if len(rest) >= 4 and "open(out" in script:
                 perform(rest[0], rest[1], rest[2], rest[3])
+            if "urlopen" in script and os.path.exists(os.path.join(STATE, "sidecar-unready")):
+                sys.exit(1)
             sys.exit(0)
+    if tool == "cat":
+        if len(CMD) > 1 and CMD[1] == "/tmp/hub-events.jsonl":
+            path = os.path.join(STATE, "hub-events.jsonl")
+            if os.path.exists(path):
+                sys.stdout.write(open(path).read())
+                sys.exit(0)
+        sys.exit(1)
+    if tool == "ffprobe":
+        path = os.path.join(STATE, "container-ffprobe.json")
+        if os.path.exists(path):
+            sys.stdout.write(open(path).read())
+        else:
+            sys.stdout.write('{"streams":[]}')
+        sys.exit(0)
     if tool == "node" and "-e" in CMD:
         idx = CMD.index("-e")
         script = CMD[idx + 1]

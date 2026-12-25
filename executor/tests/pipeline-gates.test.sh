@@ -364,5 +364,44 @@ else
   ok "layout-npm-fails: gate skipped after npm failure"
 fi
 
+# translator layout: no scripts/gate.sh, has scripts/gate-translator.sh
+TREPO="$STATE/layout/translator"
+mkdir -p "$TREPO/scripts"
+cat >"$TREPO/scripts/gate-translator.sh" <<'EOF'
+#!/bin/bash
+printf 'gate-translator %s\n' "$*" >>"${LAYOUT_LOG:?}"
+exit "${GATE_TRANSLATOR_RC:-0}"
+EOF
+chmod +x "$TREPO/scripts/gate-translator.sh"
+TLOG="$STATE/layout/translator.log"
+run_layout_translator() { # <rc>
+  local want_rc="$1"
+  : >"$TLOG"
+  set +e
+  (
+    cd "$TREPO" || exit 1
+    export PATH="$LAYOUT_BIN:/usr/bin:/bin"
+    export LAYOUT_LOG="$TLOG"
+    export GATE_TRANSLATOR_RC="$want_rc"
+    sh -c "$(cat "$STATE/gate-script")"
+  ) >"$STATE/layout/translator-out" 2>"$STATE/layout/translator-err"
+  LAYOUT_RC=$?
+  set -e
+}
+run_layout_translator 0
+if [ "$LAYOUT_RC" = 0 ]; then ok "layout-translator: exit 0"; else fail "layout-translator: exit $LAYOUT_RC (wanted 0)"; fi
+if grep -Fq -- "gate-translator" "$TLOG"; then
+  ok "layout-translator: scripts/gate-translator.sh ran"
+else
+  fail "layout-translator: gate-translator did not run: $(cat "$TLOG")"
+fi
+if grep -Fq -- "node scripts/gate.sh" "$TLOG"; then
+  fail "layout-translator: node scripts/gate.sh ran without scripts/gate.sh"
+else
+  ok "layout-translator: node scripts/gate.sh skipped when absent"
+fi
+run_layout_translator 7
+if [ "$LAYOUT_RC" = 7 ]; then ok "layout-translator: gate exit 7 propagated"; else fail "layout-translator: exit $LAYOUT_RC (wanted 7)"; fi
+
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

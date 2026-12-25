@@ -127,7 +127,8 @@ run_build() { # run_build [VAR=value ...]
       PIPELINE_NAME PIPELINE_DOCKER PIPELINE_GIT PIPELINE_BUILD_TMP \
       BUILD_ARGS BUILD_LABELS BUILD_VERSION PIPELINE_RELEASE_VERSION \
       PIPELINE_RELEASE_COMMIT PIPELINE_PUBLISH PIPELINE_PUBLISH_TAG \
-      PIPELINE_PUBLISH_TOKEN PIPELINE_PUBLISH_USER GHCR_TOKEN
+      PIPELINE_PUBLISH_TOKEN PIPELINE_PUBLISH_USER GHCR_TOKEN \
+      EVENT_HUB_EVENT_ID EVENT_HUB_RUN_ID
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_GIT="$STATE/bin/git"
     for assignment in "$@"; do
@@ -319,6 +320,38 @@ run_build EVENT_HUB_ARTIFACT="$ART_SRC" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKE
   BUILD_ARGS="NO_EQUALS"
 expect_rc "malformed-arg" 64
 expect_empty_stdout "malformed-arg"
+
+# ---------- 14. BUILD_TAG {run_id} placeholder ----------
+ART_NORUN=$(printf '%s' "$ART_SRC" | jq -c 'del(.run_id)')
+run_build EVENT_HUB_ARTIFACT="$ART_NORUN" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" \
+  BUILD_TAG="translator:trace-{run_id}" EVENT_HUB_EVENT_ID=42
+expect_rc "run-id-placeholder" 0
+if grep -Fq -- "build -t translator:trace-42 " "$STATE/docker-argv.log"; then
+  ok "run-id-placeholder: docker build uses substituted translator:trace-42"
+else
+  fail "run-id-placeholder: build argv: $(cat "$STATE/docker-argv.log")"
+fi
+check_json "run-id-placeholder: artifact ref carries substituted tag" \
+  '.ref=="translator:trace-42" and .local_image_id==$id' --arg id "$IMAGE_ID"
+
+run_build EVENT_HUB_ARTIFACT="$ART_NORUN" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" \
+  BUILD_TAG="translator:trace-{run_id}" EVENT_HUB_EVENT_ID="bad/run"
+expect_rc "run-id-invalid" 64
+expect_empty_stdout "run-id-invalid"
+if [ -s "$STATE/docker-argv.log" ]; then
+  fail "run-id-invalid: docker invoked with invalid run id"
+else
+  ok "run-id-invalid: docker never invoked"
+fi
+
+run_build EVENT_HUB_ARTIFACT="$ART_NORUN" BUILD_CONTEXT=. BUILD_DOCKERFILE="$DOCKERFILE" \
+  BUILD_TAG="$TAG" EVENT_HUB_EVENT_ID=42
+expect_rc "run-id-no-placeholder" 0
+if grep -Fq -- "build -t $TAG " "$STATE/docker-argv.log"; then
+  ok "run-id-no-placeholder: tag without placeholder stays unchanged"
+else
+  fail "run-id-no-placeholder: build argv: $(cat "$STATE/docker-argv.log")"
+fi
 
 printf '\n%d/%d checks passed\n' "$((CHECKS - FAILS))" "$CHECKS"
 [ "$FAILS" -eq 0 ] || exit 1

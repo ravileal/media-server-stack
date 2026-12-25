@@ -315,7 +315,10 @@ for _meta in Dockerfile runner.py; do
   fi
 done
 cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR_FS/docker-compose.hub.yml"
-log "synced executor scripts/package + hub compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
+if [ -f "$src_root/repo/docker-compose.translator.yml" ]; then
+  cp "$src_root/repo/docker-compose.translator.yml" "$STACK_DIR_FS/docker-compose.translator.yml"
+fi
+log "synced executor scripts/package + hub/translator compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
 
 # Promotion (Frente C): files the provision generated in its writable work copy
 # (.env, rendered events.json, nginx confs, transmission settings) return to the
@@ -366,7 +369,7 @@ elif [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
   exit 1
 else
-  render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release}"
+  render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release,translator-release}"
   # shellcheck disable=SC2086
   python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
     "$STACK_DIR_FS/events.json" $render_args 2>&1 | tail -1 >&2

@@ -71,7 +71,7 @@ case "${1:-}" in
       echo "fake docker: run failed" >&2
       exit 1
     fi
-    if [[ " $* " == *" --entrypoint node "* ]] && [ -e "$state/fail-sidecar" ]; then
+    if { [[ " $* " == *" --entrypoint node "* ]] || [[ " $* " == *" --entrypoint python3 "* ]]; } && [ -e "$state/fail-sidecar" ]; then
       echo "fake docker: sidecar run failed" >&2
       exit 1
     fi
@@ -82,7 +82,7 @@ case "${1:-}" in
       prev="$a"
     done
     ref="${!#}"
-    if [ -n "$name" ] && ! printf ' %s ' "$*" | grep -q -- ' --entrypoint node '; then
+    if [ -n "$name" ] && ! printf ' %s ' "$*" | grep -Eq -- ' --entrypoint (node|python3) '; then
       mkdir -p "$state/refs"
       printf '%s' "$ref" >"$state/refs/$name"
     fi
@@ -122,6 +122,7 @@ case "${1:-}" in
         *nervature*) tools="curl" ;;
         *anideck*) tools="node" ;;
         *liveplay*) tools="python3" ;;
+        *translator*) tools="python3" ;;
         *) tools="curl python3 node wget" ;;
       esac
     fi
@@ -206,6 +207,15 @@ make_artifact() { # repo version commit digest tag channel
      pipeline:"release", run_id:"evt-smoke-1"}'
 }
 
+make_local_artifact() { # ref [local_id]
+  jq -nc --arg ref "$1" --arg local "${2:-$LOCAL_ID}" --arg commit "$COMMIT" '
+    {kind:"image", ref:$ref, digest:$local, local_image_id:$local,
+     version:"", commit:$commit,
+     source_ref:"https://github.com/ravileal/media-server-stack.git",
+     channel:"", tags:[], remote_digest:"", published:false, status:"found",
+     pipeline:"translator-release", run_id:"42"}'
+}
+
 OUT="$STATE/out"; ERR="$STATE/err"; ALL="$STATE/all-output.log"; RC=0
 run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-ffmpeg
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/login-stdin"
@@ -213,6 +223,10 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
   rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready" "$STATE/force-tools"
   rm -rf "$STATE/refs" "$STATE/cfiles"
   printf '1 0\n' >"$STATE/ffmpeg-counts"
+  printf '%s\n' "$LOCAL_ID" >"$STATE/local-id"
+  rm -f "$STATE/leftover-tmp"
+  printf '%s\n' '{"status":"ok","path":"/tmp/smoke-ep.mkv","file":"/tmp/smoke-ep.mkv"}' >"$STATE/hub-events.jsonl"
+  printf '%s\n' '{"streams":[{"codec_type":"subtitle","tags":{"language":"por","title":"PT-BR"}}]}' >"$STATE/container-ffprobe.json"
   for a in "$@"; do
     case "$a" in
       fail-pull) touch "$STATE/fail-pull" ;;
@@ -224,6 +238,10 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       fail-sidecar) touch "$STATE/fail-sidecar" ;;
       sidecar-unready) touch "$STATE/sidecar-unready" ;;
       no-tools) : >"$STATE/force-tools" ;;
+      local-id-mismatch) printf 'sha256:%064d\n' 9 >"$STATE/local-id" ;;
+      event-missing) : >"$STATE/hub-events.jsonl" ;;
+      pt-track-missing) printf '{"streams":[]}\n' >"$STATE/container-ffprobe.json" ;;
+      leftover-tmp) touch "$STATE/leftover-tmp" ;;
     esac
   done
   set +e
@@ -243,6 +261,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       PIPELINE_SMOKE_HLS_PRESET PIPELINE_SMOKE_THROTTLE_WAIT_SECS \
       PIPELINE_SMOKE_STOP_WAIT_SECS FFMPEG_BIN FFPROBE_BIN \
       PIPELINE_SMOKE_HUB_SIDECAR PIPELINE_SMOKE_HUB_WAIT_SECS \
+      PIPELINE_SMOKE_LOCAL_ARTIFACT PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS \
       GHCR_TOKEN PIPELINE_DOCKER PIPELINE_CURL PIPELINE_NAME EVENT_HUB_EVENT_ID
     export PIPELINE_DOCKER="$STATE/bin/docker"
     export PIPELINE_CURL="$STATE/bin/curl"
@@ -257,10 +276,11 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
     export PIPELINE_SMOKE_HLS_MIN_SEGMENTS=2
     export PIPELINE_SMOKE_THROTTLE_WAIT_SECS=0
     export PIPELINE_SMOKE_STOP_WAIT_SECS=0
+    export PIPELINE_SMOKE_TRANSLATOR_WAIT_SECS=0
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools|local-id-mismatch|event-missing|pt-track-missing|leftover-tmp) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -658,6 +678,158 @@ run_smoke EVENT_HUB_ARTIFACT="$NERVE_ART" fail-run
 expect_rc "run-fail" 1
 estic "run-fail: red with container_start failure" \
   '.passed==false and (.failures | index("container_start")) != null'
+
+# ---------- 3b. translator profile (published + local artifact) ----------
+translator_http_ok() {
+  reset_http
+  set_http /health 200 '{"status":"ok","queue":0}'
+  set_http "POST /translate?path=/tmp/smoke-ep.mkv" 202 '{"aceito":"/tmp/smoke-ep.mkv","queue":1}'
+}
+
+TRANSLATOR_REPO="ghcr.io/ravileal/translator"
+TRANSLATOR_ART=$(make_artifact "$TRANSLATOR_REPO" "1.0.0" "$COMMIT" "$DIGEST" "v1.0.0" stable)
+set_digests "$TRANSLATOR_REPO" "$DIGEST"
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_ART"
+expect_rc "translator-published-ok" 0
+estic "translator-published-ok: profile auto-detected and passed" \
+  '.passed==true and .profile=="translator" and .failures==[]'
+if grep -Fq -- "pull $TRANSLATOR_REPO@$DIGEST" "$STATE/docker-argv.log"; then
+  ok "translator-published-ok: published artifact pulled by digest"
+else
+  fail "translator-published-ok: pull argv: $(cat "$STATE/docker-argv.log")"
+fi
+
+TRANSLATOR_LOCAL=$(make_local_artifact "translator:trace-42")
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator
+expect_rc "translator-local-refused" 64
+expect_empty_stdout "translator-local-refused"
+expect_stderr_names "translator-local-refused" "PIPELINE_SMOKE_LOCAL_ARTIFACT"
+if [ -s "$STATE/docker-argv.log" ]; then
+  fail "translator-local-refused: docker invoked"
+else
+  ok "translator-local-refused: docker never invoked"
+fi
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1
+expect_rc "translator-ok" 0
+estic "translator-ok: local artifact profile passed with all checks" \
+  '.passed==true and .profile=="translator" and .failures==[]
+   and .image=="translator:trace-42" and .digest==$id and .tag=="trace-42"
+   and ([.checks[] | select(.name=="health" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="local_image" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="hub_sidecar" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_fixture" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translate" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_event" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_pt_track" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_tmp_clean" and .passed==true)] | length)==1' \
+  --arg id "$LOCAL_ID"
+if grep -Eq -- 'argv pull ' "$STATE/docker-argv.log"; then
+  fail "translator-ok: pull ran for local artifact"
+else
+  ok "translator-ok: pull skipped for local artifact"
+fi
+if grep -Fq -- "image inspect --format {{.Id}} translator:trace-42" "$STATE/docker-argv.log"; then
+  ok "translator-ok: local image inspected by artifact.ref"
+else
+  fail "translator-ok: image inspect argv: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "run -d --rm --name pipeline-smoke-" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e HUB_URL=http://127.0.0.1:8095" "$STATE/docker-argv.log"; then
+  ok "translator-ok: container gets HUB_URL pointing at loopback sidecar"
+else
+  fail "translator-ok: HUB_URL missing from container run: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "--network container:pipeline-smoke-" "$STATE/docker-argv.log" &&
+   grep -Fq -- "--entrypoint python3" "$STATE/docker-argv.log"; then
+  ok "translator-ok: python3 hub sidecar shares the app netns"
+else
+  fail "translator-ok: sidecar wiring missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "cp " "$STATE/docker-argv.log" &&
+   grep -Fq -- "smoke-ep.mkv" "$STATE/docker-argv.log"; then
+  ok "translator-ok: fixture copied into /tmp/smoke-ep.mkv"
+else
+  fail "translator-ok: docker cp fixture missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "signs.srt" "$STATE/ffmpeg-argv.log" &&
+   grep -Fq -- "dialogue.srt" "$STATE/ffmpeg-argv.log" &&
+   grep -Fq -- "title=Letreiro" "$STATE/ffmpeg-argv.log" &&
+   grep -Fq -- "title=Dialogue" "$STATE/ffmpeg-argv.log"; then
+  ok "translator-ok: external ffmpeg generated fixture with signs and dialogue tracks"
+else
+  fail "translator-ok: ffmpeg argv: $(cat "$STATE/ffmpeg-argv.log")"
+fi
+if grep -Fq -- "POST http://127.0.0.1:8080/translate?path=/tmp/smoke-ep.mkv" "$STATE/docker-argv.log"; then
+  ok "translator-ok: POST /translate issued inside container"
+else
+  fail "translator-ok: POST /translate missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "ffprobe -v error -print_format json -show_streams /tmp/smoke-ep.mkv" "$STATE/docker-argv.log"; then
+  ok "translator-ok: ffprobe run inside container"
+else
+  fail "translator-ok: container ffprobe missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Eq -- 'rm -f pipeline-smoke-hub-' "$STATE/docker-argv.log"; then
+  ok "translator-ok: hub sidecar cleanup invoked"
+else
+  fail "translator-ok: no hub sidecar cleanup"
+fi
+docker_cleanup_called "translator-ok"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 local-id-mismatch
+expect_rc "translator-local-id-mismatch" 1
+estic "translator-local-id-mismatch: named local_image failure" \
+  '.passed==false and (.failures | index("local_image")) != null'
+if grep -Eq -- 'argv run ' "$STATE/docker-argv.log"; then
+  fail "translator-local-id-mismatch: container ran despite id mismatch"
+else
+  ok "translator-local-id-mismatch: container never run"
+fi
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 event-missing
+expect_rc "translator-event-missing" 1
+estic "translator-event-missing: named translator_event failure" \
+  '.passed==false and (.failures | index("translator_event")) != null'
+expect_stderr_names "translator-event-missing" "translator_event"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 pt-track-missing
+expect_rc "translator-pt-missing" 1
+estic "translator-pt-missing: named translator_pt_track failure" \
+  '.passed==false and (.failures | index("translator_pt_track")) != null'
+expect_stderr_names "translator-pt-missing" "translator_pt_track"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 leftover-tmp
+expect_rc "translator-leftover-tmp" 1
+estic "translator-leftover-tmp: named translator_tmp_clean failure" \
+  '.passed==false and (.failures | index("translator_tmp_clean")) != null'
+expect_stderr_names "translator-leftover-tmp" "translator_tmp_clean"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 fail-sidecar
+expect_rc "translator-sidecar-fail" 1
+estic "translator-sidecar-fail: named hub_sidecar failure" \
+  '.passed==false and (.failures | index("hub_sidecar")) != null'
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 fail-ffmpeg
+expect_rc "translator-ffmpeg-fail" 1
+estic "translator-ffmpeg-fail: named translator_fixture failure" \
+  '.passed==false and (.failures | index("translator_fixture")) != null'
 
 # ---------- 6. input rejects ----------
 run_smoke

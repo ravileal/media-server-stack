@@ -76,6 +76,7 @@ if [ "${1:-}" = "clone" ]; then
   printf 'executor-dockerfile\n' >"$dest/executor/Dockerfile"
   printf 'runner-py\n' >"$dest/executor/runner.py"
   printf 'compose-hub\n' >"$dest/docker-compose.hub.yml"
+  printf 'compose-translator\n' >"$dest/docker-compose.translator.yml"
   printf '{"topics":{}}\n' >"$dest/scripts/events.json"
   cat >"$dest/scripts/events-render.py" <<'PY'
 import os, sys
@@ -262,10 +263,15 @@ if grep -Fq "EXPECT_IMAGE=ghcr.io/ravileal/nervature:1.1.0 HUB_EXPECT_VERSION=1.
 else
   fail "ok: restart env missing derived EXPECT_IMAGE/HUB_EXPECT_VERSION: $(cat "$STATE/calls.log")"
 fi
-if grep -Fq -- "--stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release" "$STATE/render-argv.log"; then
+if grep -Fq -- "--stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release,translator-release" "$STATE/render-argv.log"; then
   ok "ok: default render args use current anideck name and pipelines"
 else
   fail "ok: default render args stale: $(cat "$STATE/render-argv.log")"
+fi
+if grep -Fxq "compose-translator" "$STACK/docker-compose.translator.yml" 2>/dev/null; then
+  ok "ok: translator compose overlay synced into the stack"
+else
+  fail "ok: docker-compose.translator.yml missing from stack"
 fi
 if grep -Fq "HUB_DEPLOY_FORCE_SWAP=1" "$STATE/calls.log"; then
   ok "ok: production sync passes HUB_DEPLOY_FORCE_SWAP=1 to restart"
@@ -550,7 +556,8 @@ else
 fi
 if grep -Fxq "executor-dockerfile" "$CONTAINER_STACK/executor/Dockerfile" 2>/dev/null \
   && grep -Fxq "runner-py" "$CONTAINER_STACK/executor/runner.py" 2>/dev/null \
-  && grep -Fxq "compose-hub" "$CONTAINER_STACK/docker-compose.hub.yml" 2>/dev/null; then
+  && grep -Fxq "compose-hub" "$CONTAINER_STACK/docker-compose.hub.yml" 2>/dev/null \
+  && grep -Fxq "compose-translator" "$CONTAINER_STACK/docker-compose.translator.yml" 2>/dev/null; then
   ok "container-mount: Dockerfile/runner.py/compose synced into container mount"
 else
   fail "container-mount: Dockerfile/runner.py/compose missing in container mount"

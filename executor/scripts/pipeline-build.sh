@@ -100,6 +100,17 @@ if [ -z "$RUN_ID" ]; then
   log "missing run id (EVENT_HUB_EVENT_ID/EVENT_HUB_RUN_ID or artifact.run_id)"
   exit 64
 fi
+if [[ "$BUILD_TAG" == *"{run_id}"* ]]; then
+  if ! [[ "$RUN_ID" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    log "invalid run id '$RUN_ID' for BUILD_TAG {run_id} placeholder (allowed: A-Za-z0-9_.-)"
+    exit 64
+  fi
+  BUILD_TAG="${BUILD_TAG//\{run_id\}/$RUN_ID}"
+fi
+if [ -z "$BUILD_TAG" ] || [[ "$BUILD_TAG" == *[[:space:][:cntrl:]]* ]]; then
+  log "invalid BUILD_TAG (must be a non-empty single token)"
+  exit 64
+fi
 if [ -n "${PIPELINE_RELEASE_COMMIT:-}" ] && [ -n "$source_commit" ] && [ "$source_commit" != "$PIPELINE_RELEASE_COMMIT" ]; then
   log "source artifact commit $source_commit does not match release commit ${PIPELINE_RELEASE_COMMIT}"
   exit 64

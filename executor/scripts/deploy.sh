@@ -206,6 +206,7 @@ artifact_repo=""
 artifact_expected_digest=""
 artifact_expected_digest_entry=""
 artifact_expected_local_id=""
+artifact_local=0
 artifact_target="image-var"   # image-var | player
 artifact_image_var=""
 artifact_service_repo=""
@@ -368,6 +369,7 @@ if [ "${DEPLOY_USE_ARTIFACT:-0}" = "1" ] || { [ -n "${DEPLOY_ARTIFACT_ENV:-}" ] 
     art_remote="$(printf '%s' "$EVENT_HUB_ARTIFACT" | jq -r '.remote_digest // empty')"
     if ref_guard_valid_digest "$art_local"; then
       artifact_expected_local_id="$art_local"
+      artifact_local=1
       artifact_service_repo="$(ref_guard_repo_of "$art_ref")"
       if [ "$artifact_target" = "player" ]; then
         local_tag="$(ref_guard_tag_of "$art_ref" 2>/dev/null || true)"
@@ -698,7 +700,11 @@ if [ -n "${DEPLOY_REGISTRY_USER:-}" ] && [ -n "${DEPLOY_REGISTRY_TOKEN:-}" ]; th
         --username "$DEPLOY_REGISTRY_USER" --password-stdin >&2
 fi
 
-compose pull "$SERVICE"
+if [ "$artifact_local" = "1" ]; then
+  echo "deploy: local artifact; skipping pull" >&2
+else
+  compose pull "$SERVICE"
+fi
 compose up -d --no-deps "$SERVICE"
 
 after_container="$(compose ps -q "$SERVICE")"

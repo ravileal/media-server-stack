@@ -23,7 +23,13 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HELPER="${TRANSLATOR_SUBTITLE_SOURCE:-$SCRIPT_DIR/../translator/subtitle_source.py}"
+HELPER="${TRANSLATOR_SUBTITLE_SOURCE:-}"
+if [ -z "$HELPER" ]; then
+  for _cand in "$SCRIPT_DIR/../translator/subtitle_source.py" "$SCRIPT_DIR/subtitle_source.py"; do
+    if [ -f "$_cand" ]; then HELPER="$_cand"; break; fi
+  done
+  HELPER="${HELPER:-$SCRIPT_DIR/../translator/subtitle_source.py}"
+fi
 VENV="${TRADUZ_VENV:-$HOME/.argos-venv}"
 FFMPEG="${FFMPEG_BIN:-ffmpeg}"
 FFPROBE="${FFPROBE_BIN:-ffprobe}"

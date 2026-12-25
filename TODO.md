@@ -1047,10 +1047,10 @@ translator atualizado pela pipeline `translator-release` do hub. Design:
 plano: `docs/superpowers/plans/2026-12-25-background-episode-translation.md`.
 
 ## Plan
-- [ ] Task 1: Helper `translator/subtitle_source.py` (pontuação, validação, externa, `has_pt`) + testes
-- [ ] Task 2: `translate-episode.sh` — seleção, rascunho, preflight de espaço, QA por fala, exit codes + testes
-- [ ] Task 3: Fila SQLite persistente, worker, backoff, prioridade, órfãos e status no `translator/app.py` + testes
-- [ ] Task 4: Dockerfile, compose (volumes estado/rascunho), `.env.example` e docs + teste
-- [ ] Task 5: `deploy.sh` local sem pull, smoke `translator`, build com `{run_id}`, sync do compose e gates + testes
+- [done] Task 1: Helper `translator/subtitle_source.py` (pontuação, validação, externa, `has_pt`) + testes — prova: RED `python3 translator/test-subtitle-source.py` exit 1 (`ModuleNotFoundError: No module named 'subtitle_source'`); GREEN 24/24 testes OK exit 0
+- [done] Task 2: `translate-episode.sh` — seleção, rascunho, preflight de espaço, QA por fala, exit codes + testes — prova: RED `test-qa-fallback.py` 7/7 falhas e `test-translate-script.sh` 17/28 checks falharam; GREEN 7/7 OK e 28/28 checks OK
+- [done] Task 3: Fila SQLite persistente, worker, backoff, prioridade, órfãos e status no `translator/app.py` + testes — prova: RED `AttributeError: module 'app' has no attribute 'Outcome'`; GREEN `test-queue.py` 15/15 OK + `test-cues.py`/`test-ffprobe-env.py`/`test-subtitle-source.py`/`test-qa-fallback.py` OK + `test-translate-script.sh` 28/28 + `translator-contract.test.sh` OK
+- [done] Task 4: Dockerfile, compose (volumes estado/rascunho), `.env.example` e docs + teste — prova: RED `test-compose-config.sh` 9/14 checks falharam; GREEN 14/14 checks passaram
+- [done] Task 5: `deploy.sh` local sem pull, smoke `translator`, build com `{run_id}`, sync do compose e gates + testes — prova: RED `deploy` 193/194 (1 falha), `pipeline-build` 49/54, `pipeline-smoke-image` 109/137, `pipeline-sync-stack` 3 falhas, `pipeline-gates` 3 falhas; GREEN `deploy` 194/194, `pipeline-build` 54/54, `pipeline-smoke-image` 137/137, `pipeline-sync-stack` 95/95, `pipeline-gates` 42/42; `bash scripts/gate-translator.sh` exit 0 com `GATE: PASS`
 - [ ] Task 6: Pipeline `translator-release` no `events.json` e testes de render
 - [ ] Task 7: Spec `~/projects/specs/media-stack/translation.md`, docs, gate completo, reviewer e rollout
