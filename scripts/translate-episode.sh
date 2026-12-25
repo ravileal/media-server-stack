@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # translate-episode.sh - translate a subtitle embutida de um video e injeta a faixa traduzida NO PROPRIO ARQUIVO.
 #
-#   uso:  translate-episode.sh <file.mkv> [--name "PT-BR"] [--track N] [--style NOME] [--backup] [--verify]
+#   uso:  translate-episode.sh <file.mkv> [--name "PT-BR"] [--track N] [--subtitle-file PATH] [--style NOME] [--backup] [--verify]
 #
+#   --track N          override manual: trilha de legenda N (indice relativo entre as legendas).
+#   --subtitle-file P  override manual: usa um arquivo de legenda externo como fonte.
 #   --style limita a traducao aos eventos Dialogue daquele(s) estilo(s) ASS (lista separada por virgula).
 #   Necessario em releases cuja trilha "Dialogue" tambem carrega letreiro/typeset evento-por-frame:
 #   sem o filtro, cada fragmento de placa vira uma linha de SRT e a tela enche de retalho.
+#
+# Selecao automatica: translator/subtitle_source.py pontua as trilhas de texto, descarta
+# forcadas/imagem, respeita faixa PT existente e valida conteudo (prosa inglesa x letreiro).
+#
+# Exit codes: 0 ok | 2 pulado terminal (PULADO:<reason>:<detalhe>) | 5 NO_SPACE |
+#             6 qa_systemic | 7 mux_failed | 1 erro inesperado.
 #
 # Estrategia: Argos Translate (pacote en->pb = portugues do BRASIL) + normalizador de regras PT-PT->PT-BR.
 # Sem LLM, sem GPU, sem dicionario de obra -> generaliza para qualquer episode.
@@ -14,56 +22,169 @@
 # Mux de legenda feito com ffmpeg (sem mkvmerge).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HELPER="${TRANSLATOR_SUBTITLE_SOURCE:-$SCRIPT_DIR/../translator/subtitle_source.py}"
 VENV="${TRADUZ_VENV:-$HOME/.argos-venv}"
-ARQ=""; NAME="PT-BR"; TRACK=""; STYLE=""; BACKUP=0; VERIFY=0
+FFMPEG="${FFMPEG_BIN:-ffmpeg}"
+FFPROBE="${FFPROBE_BIN:-ffprobe}"
+ARQ=""; NAME="PT-BR"; TRACK=""; SUBTITLE_FILE=""; STYLE=""; BACKUP=0; VERIFY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2;;
     --track) TRACK="$2"; shift 2;;
+    --subtitle-file) SUBTITLE_FILE="$2"; shift 2;;
     --style) STYLE="$2"; shift 2;;
     --backup) BACKUP=1; shift;;
     --verify) VERIFY=1; shift;;
-    -h|--help) sed -n '2,14p' "$0"; exit 0;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0;;
     *) ARQ="$1"; shift;;
   esac
 done
-[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--style NOME] [--backup] [--verify]" >&2; exit 1; }
+[ -n "$ARQ" ] && [ -f "$ARQ" ] || { echo "uso: $0 <file.mkv> [--name \"PT-BR\"] [--track N] [--subtitle-file PATH] [--style NOME] [--backup] [--verify]" >&2; exit 1; }
+if [ -n "$SUBTITLE_FILE" ] && [ ! -f "$SUBTITLE_FILE" ]; then
+  echo "error: --subtitle-file nao encontrado: $SUBTITLE_FILE" >&2; exit 1
+fi
 
 DIR="$(cd "$(dirname "$ARQ")" && pwd)"; BASE="$(basename "$ARQ")"
-TMP="$(mktemp -d)"
+T0=$(date +%s)
+
+# ---------- preflight de espaco: nunca comeca sem margem para o mux ----------
+free_bytes() {
+  if [ -n "${TRANSLATE_TEST_FREE_BYTES:-}" ]; then
+    printf '%s\n' "$TRANSLATE_TEST_FREE_BYTES"
+    return 0
+  fi
+  python3 - "$1" <<'PY'
+import os, sys
+st = os.statvfs(sys.argv[1])
+print(st.f_bavail * st.f_frsize)
+PY
+}
+preflight_space() {
+  local dir="$1" size req free
+  size=$(stat -c %s "$ARQ" 2>/dev/null || echo 0)
+  req=$(python3 -c 'import sys; size=int(sys.argv[1]); print(int(size*1.05) + 100*1024*1024)' "$size")
+  free=$(free_bytes "$dir")
+  if [ "$free" -lt "$req" ]; then
+    echo "NO_SPACE: livre=${free} requerido=${req} em $dir" >&2
+    exit 5
+  fi
+}
+preflight_space "$DIR"
+
+# ---------- diretorio de rascunho + limpeza ----------
+SCRATCH="${TRANSLATOR_SCRATCH_DIR:-/work}"
+if [ ! -d "$SCRATCH" ] || [ ! -w "$SCRATCH" ]; then
+  if ! mkdir -p "$SCRATCH" 2>/dev/null || [ ! -w "$SCRATCH" ]; then
+    SCRATCH="${TMPDIR:-/tmp}"
+  fi
+fi
+TMP="$(mktemp -d "$SCRATCH/translate.XXXXXX")"
 # MV_DONE=1 so depois de o tmp do mux virar o file final: garante que uma saida no meio
 # (ex.: o Sonarr substituiu o file e o ffprobe do DUR_A falhou) nao deixe .translate.tmp.mkv orfao.
 MV_DONE=0
-trap 'rm -rf "$TMP"; rm -f "$DIR/.translate.src.srt"; [ "$MV_DONE" = "1" ] || rm -f "$DIR/.translate.tmp.mkv"' EXIT
-T0=$(date +%s)
+cleanup() {
+  rm -rf "$TMP"
+  rm -f "$DIR/.translate.src.srt"
+  [ "$MV_DONE" = "1" ] || rm -f "$DIR/.translate.tmp.mkv"
+}
+on_signal() {
+  cleanup
+  exit 143
+}
+trap cleanup EXIT
+trap on_signal INT TERM HUP
+
+"$FFPROBE" -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ" > "$TMP/antes.txt"
+N_SUBS_ANTES=$(wc -l < "$TMP/antes.txt")
 
 # ---------- 1. escolher/extrair a trilha de subtitle (inglesa de preferencia) ----------
-if [ -n "$TRACK" ]; then REL="$TRACK"; else
-  # candidatos: "index,idioma,titulo" de cada trilha de subtitle
-  CAND="$(ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ")"
-  # regra geral p/ releases com varias trilhas: preferir a de DIALOGO COMPLETO
-  # (titulo com Full/Caption/Complete/Dialogue); senao a 1a inglesa; senao a 1a subtitle
-  ALVO="$(printf '%s\n' "$CAND" | awk -F, '$2=="eng" && tolower($3) ~ /full|caption|complete|dialogue/ {print $1; exit}')"
-  [ -n "$ALVO" ] || ALVO="$(printf '%s\n' "$CAND" | awk -F, '$2=="eng"{print $1; exit}')"
-  [ -n "$ALVO" ] || ALVO="$(printf '%s\n' "$CAND" | head -1 | cut -d, -f1)"
-  [ -n "$ALVO" ] || { echo "error: nao ha trilha de subtitle em $BASE" >&2; exit 1; }
-  REL="$(printf '%s\n' "$CAND" | awk -F, -v a="$ALVO" '{n++; if ($1==a) print n-1}')"
-fi
-TITULO_SRC="$(printf '%s\n' "${CAND:-$(ffprobe -v error -select_streams s:$REL -show_entries stream_tags=title -of csv=p=0 "$ARQ")}" | awk -F, -v a="${ALVO:-}" '$1==a{print $3}')"
-LANG_SRC="$(ffprobe -v error -select_streams s:$REL -show_entries stream_tags=language -of csv=p=0 "$ARQ" | head -1)"
-ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$ARQ" > "$TMP/antes.txt"
-N_SUBS_ANTES=$(wc -l < "$TMP/antes.txt")
-echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
-echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NAME'"
-
-T=$(date +%s)
-if [ -n "$STYLE" ]; then
-  ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" -f ass "$TMP/en.ass"
+TITULO_SRC=""; LANG_SRC=""; REL=""
+if [ -n "$TRACK" ]; then
+  REL="$TRACK"
+  TITULO_SRC="$("$FFPROBE" -v error -select_streams "s:$REL" -show_entries stream_tags=title -of csv=p=0 "$ARQ" | head -1)"
+  LANG_SRC="$("$FFPROBE" -v error -select_streams "s:$REL" -show_entries stream_tags=language -of csv=p=0 "$ARQ" | head -1)"
+  if [ -n "$STYLE" ]; then
+    "$FFMPEG" -y -loglevel error -i "$ARQ" -map "0:s:$REL" -f ass "$TMP/en.ass"
+  else
+    "$FFMPEG" -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
+  fi
+  echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
+  echo "== fonte   : subtitle s:$REL (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NAME'"
+elif [ -n "$SUBTITLE_FILE" ]; then
+  TITULO_SRC="$(basename "$SUBTITLE_FILE")"; LANG_SRC="external"
+  if [ -n "$STYLE" ]; then
+    "$FFMPEG" -y -loglevel error -i "$SUBTITLE_FILE" -f ass "$TMP/en.ass"
+  else
+    "$FFMPEG" -y -loglevel error -i "$SUBTITLE_FILE" "$TMP/en.srt"
+  fi
+  echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
+  echo "== fonte   : arquivo externo '$SUBTITLE_FILE'  |  new faixa: '$NAME'"
 else
-  ffmpeg -y -loglevel error -i "$ARQ" -map "0:s:$REL" "$TMP/en.srt"
+  [ -f "$HELPER" ] || { echo "error: helper de selecao ausente: $HELPER" >&2; exit 1; }
+  SEL_JSON="$(python3 "$HELPER" select --video "$ARQ" --ffprobe "$FFPROBE")"
+  SEL_STATUS="$(printf '%s' "$SEL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status") or "")')"
+  case "$SEL_STATUS" in
+    has_pt)
+      echo "PULADO:has_pt: ja existe legenda PT-BR em $BASE" >&2; exit 2;;
+    none)
+      DETAIL="$(printf '%s' "$SEL_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("detail") or "sem legenda traduzivel")')"
+      echo "PULADO:no_translatable_subtitle: $DETAIL" >&2; exit 2;;
+    candidates) ;;
+    *)
+      echo "error: selecao de legenda retornou status inesperado: '$SEL_STATUS'" >&2; exit 1;;
+  esac
+
+  FOUND=0
+  while IFS=$'\x1f' read -r KIND SIDX CPATH CLANG CTITLE; do
+    [ "$FOUND" = "1" ] && break
+    if [ "$KIND" = "embedded" ]; then
+      if [ -n "$STYLE" ]; then
+        "$FFMPEG" -y -loglevel error -i "$ARQ" -map "0:$SIDX" -f ass "$TMP/try.ass" || continue
+        TRY="$TMP/try.ass"
+      else
+        "$FFMPEG" -y -loglevel error -i "$ARQ" -map "0:$SIDX" "$TMP/try.srt" || continue
+        TRY="$TMP/try.srt"
+      fi
+      if python3 "$HELPER" validate --file "$TRY" >/dev/null 2>&1; then
+        if [ -n "$STYLE" ]; then mv -f "$TRY" "$TMP/en.ass"; else mv -f "$TRY" "$TMP/en.srt"; fi
+        REL="$SIDX"; TITULO_SRC="$CTITLE"; LANG_SRC="$CLANG"; FOUND=1
+        echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
+        echo "== fonte   : subtitle stream $SIDX (idioma '${LANG_SRC:-?}'${TITULO_SRC:+, titulo '$TITULO_SRC'})  |  new faixa: '$NAME'"
+      fi
+    elif [ "$KIND" = "external" ]; then
+      [ -f "$CPATH" ] || continue
+      if python3 "$HELPER" validate --file "$CPATH" >/dev/null 2>&1; then
+        if [ -n "$STYLE" ]; then
+          "$FFMPEG" -y -loglevel error -i "$CPATH" -f ass "$TMP/en.ass" || continue
+        else
+          "$FFMPEG" -y -loglevel error -i "$CPATH" "$TMP/en.srt" || continue
+        fi
+        REL=""; TITULO_SRC="$(basename "$CPATH")"; LANG_SRC="$CLANG"; FOUND=1
+        echo "== input : $BASE (subtitles antes: $N_SUBS_ANTES)"
+        echo "== fonte   : externa '$CPATH'  |  new faixa: '$NAME'"
+      fi
+    fi
+  done < <(printf '%s' "$SEL_JSON" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for c in data.get("candidates", []):
+    fields = [
+        str(c.get("kind") or ""),
+        "" if c.get("stream_index") is None else str(c.get("stream_index")),
+        str(c.get("path") or ""),
+        str(c.get("lang") or ""),
+        str(c.get("title") or "").replace("\x1f", " ").replace("\n", " "),
+    ]
+    print("\x1f".join(fields))
+')
+  if [ "$FOUND" != "1" ]; then
+    echo "PULADO:no_translatable_subtitle: nenhuma legenda com dialogo ingles em $BASE" >&2
+    exit 2
+  fi
 fi
-echo "== [1/4] extracao                     : $(($(date +%s)-T))s"
+echo "== [1/4] extracao                     : $(($(date +%s)-T0))s"
 
 # ---------- 2. traduzir (Argos pb) + normalizar PT-PT->PT-BR, mantendo os tempos ----------
 T=$(date +%s)
@@ -191,8 +312,9 @@ PY
 read -r N_EV N_CARDS N_VAZ S_TRAD < "$TMP/resumo.txt"
 echo "== [2/4] Argos pb + normalizacao        : $(($(date +%s)-T))s ($N_EV blocos, $N_VAZ vazios, $N_CARDS cards)"
 
-# ---------- 3. checagem line-a-line contra o ingles (porteiro) ----------
+# ---------- 3. checagem line-a-line contra o ingles (porteiro por fala) ----------
 T=$(date +%s)
+# QA_BLOCK_BEGIN
 TRADUZ_TMP="$TMP" TRADUZ_STYLE="$STYLE" "${TRADUZ_PY:-$VENV/bin/python}" - <<'PY'
 import os, re, sys
 import pysubs2
@@ -219,64 +341,83 @@ def prosa(t):
     return True
 
 en = [_limpa(e.text) for e in ev(f"{D}/en.srt")]
-pt = [_limpa(e.text) for e in ev(f"{D}/ptbr.srt")]
+subs_pt = pysubs2.load(f"{D}/ptbr.srt", encoding="utf-8")
+evs_pt = [e for e in subs_pt if e.type == "Dialogue"]
+pt = [_limpa(e.text) for e in evs_pt]
 EN_SO = re.compile(r"\b(the|and|you|your|what|are|is|don't|it's|with|from|they|hey|yeah|okay)\b", re.I)
 EN_NEG = re.compile(r"\b(not|no|don't|doesn't|didn't|can't|won't|never|nothing|nobody)\b", re.I)
 PT_NEG = re.compile(r"\b(n[ãa]o|nunca|jamais|sem|nem|nada|nenhum|nenhuma|ningu[ée]m|tampouco)\b", re.I)
 PT_PT = re.compile(r"\b(queres|est[áa]s|tens|podes|vais|fazes|achas|sabes|preciso de|estou a|contigo|connosco|a minha|o meu|equipa)\b", re.I)
-# names proprios / cards curtos nao contam como "nao traduzida"
 def name(t): return len(t.split()) <= 3 and all(w[:1].isupper() or w.isupper() for w in t.split() if w)
 PROSA = [i for i, a in enumerate(en) if prosa(a)]
-ingles = [i for i in PROSA if i < len(pt) and EN_SO.search(pt[i])]
-negs = [i for i in PROSA if i < len(pt) and EN_NEG.search(en[i]) and pt[i] and not PT_NEG.search(pt[i])]
-enc = [i for i in PROSA if i < len(pt) and pt[i] and len(pt[i]) < 0.45 * len(en[i])]
-ptpt = [i for i in PROSA if i < len(pt) and PT_PT.search(pt[i])]
-idn = [i for i in PROSA if i < len(pt) and en[i].strip().lower() == pt[i].strip().lower() and not name(en[i])]
-print(f"  blocos={len(en)} | dialogo={len(PROSA)} | letreiro/typeset (fora do QA)={len(en)-len(PROSA)}")
-print(f"  defeitos no dialogo: ingles_cru={len(ingles)} | negacao_perdida={len(negs)} | lines_encolhidas={len(enc)} | marcadores_PT-PT={len(ptpt)} | nao_traduzidas={len(idn)}")
-for rot, lst in (("ingles_cru", ingles), ("negacao_perdida", negs), ("lines_encolhidas", enc), ("PT-PT", ptpt), ("nao_traduzidas", idn)):
-    for i in lst[:3]:
-        print(f"    [{rot}] {pt[i][:60]!r}   <- EN: {en[i][:48]!r}")
-falhas = len(ingles) + len(negs) + len(enc) + len(ptpt) + len(idn)
-pct = float(os.environ.get("QA_LIMITE_PCT", "15").replace(",", "."))
-limite = max(5, int(pct / 100.0 * max(1, len(PROSA))))
-if os.environ.get("QA_FORCE", "").strip().lower() in ("1", "true", "sim", "yes"):
-    print(f"  QA_FORCE active: seguindo com {falhas} defeito(s) no dialogo (limite {limite})")
-elif falhas > limite:
-    print(f"  ERRO: {falhas} defeitos no dialogo (limite {limite} = {pct}% de {len(PROSA)} falas) - translation suspeita, abortando sem alterar o file")
-    sys.exit(3)
-else:
-    print(f"  ok: {falhas} defeitos <= limite {limite} ({pct}% de {len(PROSA)} falas)")
+fallback = 0
+for i in PROSA:
+    if i >= len(pt):
+        fallback += 1
+        continue
+    p = pt[i]
+    bad = (
+        not p
+        or bool(EN_SO.search(p))
+        or bool(EN_NEG.search(en[i]) and not PT_NEG.search(p))
+        or len(p) < 0.45 * len(en[i])
+        or bool(PT_PT.search(p))
+        or (en[i].strip().lower() == p.strip().lower() and not name(en[i]))
+    )
+    if bad:
+        evs_pt[i].text = en[i]
+        fallback += 1
+subs_pt.save(f"{D}/ptbr.qa.srt", encoding="utf-8", format_="srt")
+total_prosa = len(PROSA)
+traduzidas = total_prosa - fallback
+pct = float(os.environ.get("QA_ABORT_PCT", "50").replace(",", "."))
+limite = int(pct / 100.0 * total_prosa)
+force = os.environ.get("QA_FORCE", "").strip().lower() in ("1", "true", "sim", "yes")
+print(f"QA fallback_lines={fallback}/{total_prosa}")
+if not force and (traduzidas == 0 or (fallback > limite and fallback >= 5)):
+    print(f"qa_systemic: {fallback}/{total_prosa} falas em fallback (limite {limite} = {pct}% de {total_prosa}); traducao suspeita, abortando sem alterar o file")
+    sys.exit(6)
+if fallback > 0:
+    os.replace(f"{D}/ptbr.qa.srt", f"{D}/ptbr.srt")
+print(f"  ok: {traduzidas}/{total_prosa} falas traduzidas, {fallback} em fallback (limite {limite})")
 PY
+# QA_BLOCK_END
 echo "== [3/4] checagem (porteiro)           : $(($(date +%s)-T))s"
 
 # ---------- 4. mux: writes temp, VERIFICA, e so entao substitui ----------
 T=$(date +%s)
-if ffprobe -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 "$ARQ" | grep -qix "$NAME"; then
-  echo "error: ja existe faixa chamada '$NAME' neste file (use --name para outra)" >&2; exit 2
+# O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
+# melhor): nesse caso o mv ressuscitaria a versao velha como file fantasma, fora do
+# controle do Sonarr. Se o original sumiu, descarta o resultado e marca como pulado.
+# rc=2 = "pulado" no app.py: registra no log como skip, sem alerta e sem status de falha.
+if [ ! -f "$ARQ" ]; then
+  echo "PULADO:original_replaced: original sumiu durante a traducao (upgrade no Sonarr); resultado descartado" >&2
+  exit 2
+fi
+preflight_space "$DIR"
+if "$FFPROBE" -v error -select_streams s -show_entries stream_tags=title -of csv=p=0 "$ARQ" | grep -qix "$NAME"; then
+  echo "PULADO:has_pt: ja existe faixa chamada '$NAME' neste file (use --name para outra)" >&2; exit 2
 fi
 [ "$BACKUP" = "1" ] && cp -n "$ARQ" "$DIR/.${BASE}.bak-$(date +%Y%m%d%H%M%S)" && echo "   backup criado"
 # injecao da trilha new via ffmpeg (mux copy).
 # -max_interleave_delta 0 evita quebra de render de ASS em MKV (mpv desenhava so o 1o bloco sem isso).
-NSUB=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
-if ! ffmpeg -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
+NSUB=$("$FFPROBE" -v error -select_streams s -show_entries stream=index -of csv=p=0 "$ARQ" | wc -l)
+if ! "$FFMPEG" -y -loglevel error -i "$ARQ" -i "$TMP/ptbr.srt" -map 0 -map 1:0 -c copy \
   -max_interleave_delta 0 \
   -metadata:s:s:$NSUB language=por -metadata:s:s:$NSUB title="$NAME" -disposition:s:$NSUB default \
   "$DIR/.translate.tmp.mkv"; then
-  echo "error: ffmpeg mux falhou" >&2; exit 3
+  echo "MUX_FAILED: ffmpeg mux falhou" >&2; exit 7
 fi
 
-# O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
-# melhor): se o original sumiu, o ffprobe do DUR_A abaixo falharia e o script sairia com
-# erro generico. Checando aqui, o desfecho e "pulado" (rc=2), e o trap limpa o tmp do mux.
 if [ ! -f "$ARQ" ]; then
-  echo "pulado: original sumiu durante a translation (upgrade no Sonarr); resultado descartado" >&2
+  rm -f "$DIR/.translate.tmp.mkv"
+  echo "PULADO:original_replaced: original sumiu durante a traducao (upgrade no Sonarr); resultado descartado" >&2
   exit 2
 fi
 
-DUR_A=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$ARQ")
-DUR_B=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$DIR/.translate.tmp.mkv")
-ffprobe -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$DIR/.translate.tmp.mkv" > "$TMP/depois.txt"
+DUR_A=$("$FFPROBE" -v error -show_entries format=duration -of csv=p=0 "$ARQ")
+DUR_B=$("$FFPROBE" -v error -show_entries format=duration -of csv=p=0 "$DIR/.translate.tmp.mkv")
+"$FFPROBE" -v error -select_streams s -show_entries stream=index:stream_tags=language,title -of csv=p=0 "$DIR/.translate.tmp.mkv" > "$TMP/depois.txt"
 N_SUBS_DEP=$(wc -l < "$TMP/depois.txt")
 # todas as subtitles originais continuam la?
 FALTANDO=$(comm -23 <(sed 's/^[0-9]*,//' "$TMP/antes.txt" | sort) <(sed 's/^[0-9]*,//' "$TMP/depois.txt" | sort) | wc -l)
@@ -285,23 +426,13 @@ awk -v a="$DUR_A" -v b="$DUR_B" 'BEGIN{d=a-b; if (d<0) d=-d; exit (d>0.5)}' && :
 [ "$N_SUBS_DEP" -eq "$((N_SUBS_ANTES+1))" ] || { echo "   FALHA: subtitles $N_SUBS_ANTES -> $N_SUBS_DEP (esperado $((N_SUBS_ANTES+1)))"; OK=0; }
 [ "$FALTANDO" -eq 0 ] || { echo "   FALHA: $FALTANDO subtitles originais desapareceram"; OK=0; }
 
-# O Sonarr pode substituir o file enquanto a translation roda (upgrade para um release
-# melhor): nesse caso o mv ressuscitaria a versao velha como file fantasma, fora do
-# controle do Sonarr. Se o original sumiu, descarta o resultado e marca como pulado.
-# rc=2 = "pulado" no app.py: registra no log como skip, sem alerta e sem status de falha.
-if [ ! -f "$ARQ" ]; then
-  rm -f "$DIR/.translate.tmp.mkv"
-  echo "pulado: original sumiu durante a translation (upgrade no Sonarr); resultado descartado" >&2
-  exit 2
-fi
-
 if [ "$OK" = "1" ]; then
   mv -f "$DIR/.translate.tmp.mkv" "$ARQ"
   MV_DONE=1
   echo "== [4/4] mux (verificado antes)        : $(($(date +%s)-T))s"
 else
   rm -f "$DIR/.translate.tmp.mkv"
-  echo "error: verificacao falhou; o file original NAO foi alterado" >&2; exit 4
+  echo "MUX_FAILED: verificacao falhou; o file original NAO foi alterado" >&2; exit 7
 fi
 
 if [ "$VERIFY" = "1" ]; then
