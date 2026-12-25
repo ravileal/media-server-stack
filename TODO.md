@@ -1036,3 +1036,21 @@ Spec: `spec/44-pipeline-integration-fixes.md`; plano/contrato em `~/projects/spe
 - [done] PR1 — teste RED primeiro em `executor/tests/pipeline-prune-images.test.sh` (`ref-foreign-repo` com `liveplay:v1.2.0` e `ghcr.io/other/service:v1.2.0` não bloqueia), rodar contra `pipeline-prune-images.sh` de `77b3401` em cópia temporária e registrar contagem/falhas — prova: RED medido `91/95 checks passed`, 4 failures, exit 1 (`ref-foreign-repo` saiu 1 com `reference in use: v1.2.0 (version id 102)`; `ref-own-repo-tag` já bloqueava)
 - [done] PR2 — restringir o match de tag em `executor/scripts/pipeline-prune-images.sh` a tag nua ou `$REPO:$tag`, docs + spec com provas — prova: matcher compara o token sem prefixo `VAR=` com a tag nua ou `$REPO:$tag` (casos `ref-tag-env`/`ref-tag-file`/`ref-own-repo-tag`/`ref-tag-cmd` continuam bloqueando; `ref-foreign-repo` não bloqueia; digest inalterado); `README.md`, `executor/README.md` e spec 51 atualizados
 - [done] PR3 — GREEN medido, `bash -n`, `git diff --check` e commit único explícito na branch `fix/prune-reference-repo` (sem push/merge/deploy) — prova: GREEN `95/95 checks passed`, 0 failures, exit 0; `bash -n` limpo nos 2 scripts; `git diff --check` limpo; commit único com os 6 owner paths
+
+# Task 16: Tradução em background do episódio (lado media-stack, spec 71)
+
+## Goal
+Selecionar a legenda de diálogo certa (embutida ou externa), nunca abortar por falha isolada de
+fala, adiar sem espaço, persistir a fila SQLite com retry/backoff e limpar órfãos, e entregar o
+translator atualizado pela pipeline `translator-release` do hub. Design:
+`/home/ravi/projects/AniDeck/docs/superpowers/specs/2026-12-25-background-episode-translation-design.md`;
+plano: `docs/superpowers/plans/2026-12-25-background-episode-translation.md`.
+
+## Plan
+- [ ] Task 1: Helper `translator/subtitle_source.py` (pontuação, validação, externa, `has_pt`) + testes
+- [ ] Task 2: `translate-episode.sh` — seleção, rascunho, preflight de espaço, QA por fala, exit codes + testes
+- [ ] Task 3: Fila SQLite persistente, worker, backoff, prioridade, órfãos e status no `translator/app.py` + testes
+- [ ] Task 4: Dockerfile, compose (volumes estado/rascunho), `.env.example` e docs + teste
+- [ ] Task 5: `deploy.sh` local sem pull, smoke `translator`, build com `{run_id}`, sync do compose e gates + testes
+- [ ] Task 6: Pipeline `translator-release` no `events.json` e testes de render
+- [ ] Task 7: Spec `~/projects/specs/media-stack/translation.md`, docs, gate completo, reviewer e rollout
