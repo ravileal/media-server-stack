@@ -36,7 +36,29 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     fail "compose config falhou: $(head -3 "$TMP/config.err" | tr '\n' ' ')"
   fi
 else
-  fail "docker compose indisponivel"
+  # CI gates container has no docker daemon/binary: validate the compose contract
+  # structurally instead of skipping the checks.
+  CFG=$(cat "$ROOT/docker-compose.translator.yml")
+  printf '%s\n' "$CFG" | grep -q 'image: ${TRANSLATOR_IMAGE:-translator:local}' \
+    && ok "imagem TRANSLATOR_IMAGE respeitada" || fail "imagem TRANSLATOR_IMAGE ausente"
+  printf '%s\n' "$CFG" | grep -q 'pull_policy: missing' \
+    && ok "pull_policy missing" || fail "pull_policy missing ausente"
+  printf '%s\n' "$CFG" | grep -Eq '^[[:space:]]*-[[:space:]]+translator_state:/state' \
+    && ok "volume /state" || fail "volume /state ausente"
+  printf '%s\n' "$CFG" | grep -Eq '^[[:space:]]*-[[:space:]]+translator_work:/work' \
+    && ok "volume /work" || fail "volume /work ausente"
+  printf '%s\n' "$CFG" | grep -q 'TRANSLATOR_STATE_DB=/state/translator.db' \
+    && ok "env TRANSLATOR_STATE_DB" || fail "env TRANSLATOR_STATE_DB ausente"
+  printf '%s\n' "$CFG" | grep -q 'TRANSLATOR_SCRATCH_DIR=/work' \
+    && ok "env TRANSLATOR_SCRATCH_DIR" || fail "env TRANSLATOR_SCRATCH_DIR ausente"
+  printf '%s\n' "$CFG" | grep -q -- '- translator' \
+    && ok "alias translator na rede" || fail "alias translator ausente"
+  if printf '%s\n' "$CFG" | grep -Eq '^[[:space:]]+translator_state:' && \
+     printf '%s\n' "$CFG" | grep -Eq '^[[:space:]]+translator_work:'; then
+    ok "volumes nomeados declarados"
+  else
+    fail "volumes nomeados ausentes"
+  fi
 fi
 
 # ---------- compose: sem IP fixo ----------
