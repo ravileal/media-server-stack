@@ -76,6 +76,7 @@ Variaveis opcionais de cada command:
 | `pipeline-capture` | `PIPELINE_IMAGE` (obrigatoria: `registry/owner/repo[:tag]`), `EVENT_HUB_EVENT_ID` (obrigatoria: id do `pipeline.requested`, vira `run_id`), `PIPELINE_NAME` (`anime-tracker`), `DEPLOY_REGISTRY` (default: primeiro segmento de `PIPELINE_IMAGE`), `DEPLOY_REGISTRY_USER`/`DEPLOY_REGISTRY_TOKEN` (login opcional; o token só vai no stdin do `curl`) |
 | `pipeline-capture-multi` | `CAPTURE_PREFER` (`local`; `registry` prefere o registry), `EVENT_HUB_EVENT_ID` (obrigatoria), `PIPELINE_CAPTURE_REGISTRY_CMD`/`PIPELINE_CAPTURE_LOCAL_CMD` (default: os coletores ao lado do script) — se a fonte preferida falhar, usa a outra (`reason=fallback`) |
 | `pipeline-gates` | `PIPELINE_GATES_IMAGE` (`node:26-slim`), `PIPELINE_GATES_GIT_IMAGE` (`alpine/git:latest`), `PIPELINE_GATES_VOLUME` (`event-hub-gates-work`) |
+| `pipeline-prune-local` | `PIPELINE_LOCAL_PRUNE` (`1`: chave mestra; `0` desliga tudo), `PIPELINE_LOCAL_PRUNE_BUILD_CACHE` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL` (`24h`; `^[0-9]+(s\|m\|h)$`), `PIPELINE_DOCKER` (`docker`), `PIPELINE_NAME`, `EVENT_HUB_EVENT_ID`/`EVENT_HUB_RUN_ID` |
 
 `ANIME_DOWNLOAD_DIR` e `ANIME_DOWNLOAD_LABEL` sao o **filtro** do fluxo de anime: `transmission-add`
 grava o torrent com esses dois e `anime-download-progress` seleciona a fila por eles (label OU
@@ -115,10 +116,12 @@ foi feita, sai 0 com uma line explicando.
 | `pipeline-package-publish` | stage `publish` da pipeline de release de pacotes | monta o tree `apt/`/`rpm/`/`apk/`/`pacman/` + `index.html`, exige SHA256 dos 4 artefatos + indices e validacao local; registra o commit anterior do `gh-pages` como backup, faz commit normal e `git push` com `GITHUB_TOKEN` via env `GIT_CONFIG_*` (header escopado ao host, nunca URL/argv/log), smoke pos-push pela URL (download + SHA256 + instalacao) e rollback `--force-with-lease` ao commit anterior em falha. `prerelease` so publica subtree versionado sem tocar o estavel; `stable` empurra artefatos, roda smoke e so entao promove os indices estaveis num commit separado. Env: `PIPELINE_PACKAGE_DIR`, `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH`, `PIPELINE_PACKAGE_URL_BASE`, `PIPELINE_CURL`/`PIPELINE_PACKAGE_DOCKER` e overrides de ferramentas |
 | `pipeline-package-prune` | stage `prune` pos-verde (F2.4) | mantem so a versao publicada mais recente (default: ultimo estavel; `PIPELINE_RELEASE_VERSION` explicito; `PIPELINE_PACKAGE_KEEP_PREVIOUS=1` guarda o anterior a pedido do operador), remove artefatos antigos dos 4 formatos e diretorios de pre-release, exige ao menos uma fonte de referencia nao vazia (fail closed como prune de imagens; `PIPELINE_PACKAGE_REFERENCES_FILE`/`PIPELINE_PACKAGE_REFERENCE_FILES`/`PIPELINE_PACKAGE_REFERENCES_CMD`) e bloqueia se versao removida aparecer em referencia em uso, regenera indices/SHA256SUMS e faz commit/push normal listando removidos. Env: `GITHUB_TOKEN`, `PIPELINE_PACKAGE_PAGES_URL`/`PIPELINE_PACKAGE_PAGES_BRANCH` |
 | `pipeline-hub-manifest-compat` | stage `compat` da release do hub (F1.6; sob comando/release) | roda a matriz fixa `{hub prod, latest, candidato} x {manifest develop, prod}` (6 celulas) com cada hub pinado por digest: pull + create + `docker cp` do events.json renderizado + start e prova `/health`/`/ready`/`/status`; devolve o artefato de entrada (smoke) com `compat.matrix`/`passed`/`promotion_blocked`; `latest x develop` vermelho marca `blocking_cell=latestxdevelop` e bloqueia `promote`. Env: `HUB_COMPAT_PROD_REF`/`HUB_COMPAT_LATEST_REF`, `HUB_COMPAT_PROD_MANIFEST_DIR`/`HUB_COMPAT_MANIFEST_DEVELOP_DIR` (ou clone develop), `PIPELINE_IMAGE_REPO`, `PIPELINE_DOCKER`/`PIPELINE_CURL`, `HUB_COMPAT_WAIT_SECS`. Sem activity/cron/actions; manifest prod e' copia/fixture read-only (`/stack` nunca /opt/stacks) |
+| `pipeline-prune-local` | stage `local-prune` das releases (depois de `prune`; depois de `deploy` no `translator-release`) | limpeza best-effort do daemon local depois do release verde: `docker builder prune -af` e `docker image prune -f --filter until=24h` (a janela de 24h preserva a imagem de rollback recente). Nunca usa `image prune -a`, `system prune` ou `rmi`, então bases, imagens em uso e stacks vizinhos ficam intactos, e as tags protegidas (`hub-executor:local`, `hub-executor:trace-95538a3`, `ffmpeg-tools:local`, `translator:latest`) nunca são alvo. Emite uma linha JSON no stdout (`kind:"local_prune"`, `result:"pruned\|disabled\|noop\|partial"`, `build_cache`, `dangling`, `warnings`, `pipeline`, `run_id`); falha de cada ação vira warning no JSON/stderr e não aborta a outra nem o release verde (exit 0), e config inválida sai 64 sem chamar o Docker. Env: `PIPELINE_LOCAL_PRUNE` (mestra, `1`), `PIPELINE_LOCAL_PRUNE_BUILD_CACHE` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING` (`1`), `PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL` (`24h`), `PIPELINE_DOCKER` (`docker`), `PIPELINE_NAME`, `EVENT_HUB_EVENT_ID`/`EVENT_HUB_RUN_ID` |
 
-O command `deploy` e' o unico que precisa do Docker: o hub monta o socket (rw) e o directory do
-stack (ro, em `/stack`) **so'** no container descartavel do subscriber que declara `docker: true`.
-Por isso a image carrega `docker` + `compose`, e nenhum outro command herda esses mounts.
+Os commands que declaram `docker: true` (como `deploy`, `pipeline-prune-images` e
+`pipeline-prune-local`) recebem do hub o socket (rw) e o directory do stack (ro, em `/stack`)
+**so'** no container descartavel do subscriber. Por isso a image carrega `docker` + `compose`,
+e nenhum outro command herda esses mounts.
 
 ### `transmission-add`
 
@@ -659,6 +662,7 @@ bash executor/tests/pipeline-package-publish.test.sh  # 133/133
 bash executor/tests/pipeline-package-prune.test.sh    # 104/104
 bash executor/tests/pipeline-hub-manifest-compat.test.sh # 20/20
 bash executor/tests/pipeline-release-runtime.test.sh  # 54/54
+bash executor/tests/pipeline-prune-local.test.sh      # 66/66
 ```
 
 Contrato local deles: `pipeline-package-build` consome o `nervature` pinado e gera os 4

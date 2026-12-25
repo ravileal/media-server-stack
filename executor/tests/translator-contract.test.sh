@@ -146,13 +146,15 @@ errors = [f"{k}={rel.get(k)!r} (want {v!r})"
           for k, v in expected.items() if rel.get(k) != v]
 stages = pipe.get("stages") or []
 names = [s.get("name") for s in stages]
-if names != ["checkout", "gates", "build", "smoke", "deploy"]:
+if names != ["checkout", "gates", "build", "smoke", "deploy", "local-prune"]:
     errors.append(f"stage order {names!r}")
 by_name = {s.get("name"): s for s in stages}
 if (by_name.get("build") or {}).get("depends_on") != ["gates"]:
     errors.append("build does not depend on gates")
 if (by_name.get("smoke") or {}).get("command") != "pipeline-smoke-image":
     errors.append("smoke command is not pipeline-smoke-image")
+if (by_name.get("local-prune") or {}).get("depends_on") != ["deploy"]:
+    errors.append("local-prune does not depend on deploy")
 if errors:
     sys.exit("; ".join(errors))
 PY

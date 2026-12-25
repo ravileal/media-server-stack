@@ -711,7 +711,7 @@
       {
         "slug": "anideck-release",
         "name": "AniDeck release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/anideck-api: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/AniDeck.git",
@@ -728,7 +728,11 @@
             "DEPLOY_HEALTH_REQUIRE": "status=ok,db=ok,hub=ok",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
             "DEPLOY_HEALTH_URL": "http://anideck:8481/health",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1025,13 +1029,31 @@
                 "topic": "pipeline.deployable"
               }
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
       {
         "slug": "translator-release",
         "name": "Translator release (local)",
-        "description": "Build local da imagem do translator (translator/Dockerfile), gate do translator, smoke com fixture MKV de ponta a ponta e deploy local pelo hub com rollback. Imagem local por run (translator:trace-<run>), sem publish/promote/tag em registry.",
+        "description": "Build local da imagem do translator (translator/Dockerfile), gate do translator, smoke com fixture MKV de ponta a ponta, deploy local pelo hub com rollback e local-prune do build cache/dangling. Imagem local por run (translator:trace-<run>), sem publish/promote/tag em registry.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/media-server-stack.git",
@@ -1050,7 +1072,11 @@
             "DEPLOY_HEALTH_REQUIRE": "status=ok",
             "DEPLOY_HEALTH_RETRIES": "20",
             "DEPLOY_HEALTH_DELAY": "2",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1198,13 +1224,31 @@
               "DEPLOY_ARTIFACT_ENV",
               "DEPLOY_ARTIFACT_ALLOW_LOCAL"
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "deploy"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
       {
         "slug": "liveplay-release",
         "name": "Liveplay release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/liveplay: build local -> publish imutavel -> smoke -> promote (so stable) -> deploy -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/liveplay.git",
@@ -1221,7 +1265,11 @@
             "DEPLOY_HEALTH_REQUIRE": "ok=true",
             "DEPLOY_HEALTH_VERSION_FROM_ARTIFACT": "1",
             "DEPLOY_HEALTH_URL": "http://player:8080/api/health",
-            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)"
+            "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h"
           }
         },
         "default_environment": "release",
@@ -1531,13 +1579,31 @@
                 "topic": "pipeline.deployable"
               }
             ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
+            ]
           }
         ]
       },
       {
         "slug": "nervature-release",
         "name": "Nervature hub release",
-        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect.",
+        "description": "Release explicita (inputs PIPELINE_RELEASE_CHANNEL/VERSION/COMMIT/REF) de ghcr.io/ravileal/nervature: build local -> publish imutavel -> smoke -> compat hub x manifesto -> promote (so stable) -> self-deploy hub -> prune -> local-prune. Build comum fica somente local. Prune exige referencia de imagens em uso via docker inspect; local-prune limpa build cache e imagens dangling com mais de 24h.",
         "environments": {
           "release": {
             "REPO_URL": "https://github.com/ravileal/nervature.git",
@@ -1552,6 +1618,10 @@
             "HUB_DEPLOY_SKIP_PRERELEASE": "1",
             "PIPELINE_REQUIRE_COMPAT": "1",
             "PIPELINE_PRUNE_REFERENCE_CMD": "docker inspect --format '{{.Config.Image}} {{.Image}}' $(docker ps -aq)",
+            "PIPELINE_LOCAL_PRUNE": "1",
+            "PIPELINE_LOCAL_PRUNE_BUILD_CACHE": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING": "1",
+            "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL": "24h",
             "HUB_DEPLOY_STATE_DIR": "/data/.hub-deploy",
             "HUB_DEPLOY_ANIME2_DATA_DIR": "/data/hub-data",
             "HUB_DEPLOY_PRECONDITIONED": "1"
@@ -1936,6 +2006,24 @@
                 "kind": "event",
                 "topic": "pipeline.deployable"
               }
+            ]
+          },
+          {
+            "name": "local-prune",
+            "command": "pipeline-prune-local",
+            "timeout_ms": 300000,
+            "max_attempts": 1,
+            "docker": true,
+            "depends_on": [
+              "prune"
+            ],
+            "env": [
+              "PIPELINE_LOCAL_PRUNE",
+              "PIPELINE_LOCAL_PRUNE_BUILD_CACHE",
+              "PIPELINE_LOCAL_PRUNE_DANGLING",
+              "PIPELINE_LOCAL_PRUNE_DANGLING_UNTIL",
+              "PIPELINE_DOCKER",
+              "PIPELINE_NAME"
             ]
           }
         ]
