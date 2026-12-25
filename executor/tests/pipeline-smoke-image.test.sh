@@ -113,7 +113,9 @@ case "${1:-}" in
     exit 0
     ;;
   exec)
-    ctr="$2"; shift 2
+    shift
+    while [ "${1:-}" = "-u" ]; do shift 2; done
+    ctr="$1"; shift
     if [ -f "$state/force-tools" ]; then
       tools="$(cat "$state/force-tools")"
     else
@@ -217,10 +219,10 @@ make_local_artifact() { # ref [local_id]
 }
 
 OUT="$STATE/out"; ERR="$STATE/err"; ALL="$STATE/all-output.log"; RC=0
-run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-ffmpeg
+run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-cp fail-chown fail-ffmpeg
   : >"$OUT"; : >"$ERR"; : >"$STATE/docker-argv.log"; : >"$STATE/login-stdin"
   : >"$STATE/ffmpeg-argv.log"
-  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready" "$STATE/force-tools"
+  rm -f "$STATE/fail-pull" "$STATE/fail-run" "$STATE/fail-inspect" "$STATE/fail-login" "$STATE/fail-cp" "$STATE/fail-chown" "$STATE/fail-ffmpeg" "$STATE/fail-sidecar" "$STATE/sidecar-unready" "$STATE/force-tools"
   rm -rf "$STATE/refs" "$STATE/cfiles"
   printf '1 0\n' >"$STATE/ffmpeg-counts"
   printf '%s\n' "$LOCAL_ID" >"$STATE/local-id"
@@ -234,6 +236,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       fail-inspect) touch "$STATE/fail-inspect" ;;
       fail-login) touch "$STATE/fail-login" ;;
       fail-cp) touch "$STATE/fail-cp" ;;
+      fail-chown) touch "$STATE/fail-chown" ;;
       fail-ffmpeg) touch "$STATE/fail-ffmpeg" ;;
       fail-sidecar) touch "$STATE/fail-sidecar" ;;
       sidecar-unready) touch "$STATE/sidecar-unready" ;;
@@ -280,7 +283,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools|local-id-mismatch|event-missing|pt-track-missing|leftover-tmp) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-chown|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools|local-id-mismatch|event-missing|pt-track-missing|leftover-tmp) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -756,6 +759,11 @@ if grep -Fq -- "cp " "$STATE/docker-argv.log" &&
 else
   fail "translator-ok: docker cp fixture missing: $(cat "$STATE/docker-argv.log")"
 fi
+if grep -Eq -- 'argv exec -u 0 pipeline-smoke-[^ ]+ chown 1000:1000 /tmp/smoke-ep\.mkv' "$STATE/docker-argv.log"; then
+  ok "translator-ok: fixture chowned to translator uid inside container"
+else
+  fail "translator-ok: fixture chown missing: $(cat "$STATE/docker-argv.log")"
+fi
 if grep -Fq -- "signs.srt" "$STATE/ffmpeg-argv.log" &&
    grep -Fq -- "dialogue.srt" "$STATE/ffmpeg-argv.log" &&
    grep -Fq -- "title=Letreiro" "$STATE/ffmpeg-argv.log" &&
@@ -830,6 +838,14 @@ run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translat
 expect_rc "translator-ffmpeg-fail" 1
 estic "translator-ffmpeg-fail: named translator_fixture failure" \
   '.passed==false and (.failures | index("translator_fixture")) != null'
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 fail-chown
+expect_rc "translator-chown-fail" 1
+estic "translator-chown-fail: named translator_fixture failure" \
+  '.passed==false and (.failures | index("translator_fixture")) != null'
+expect_stderr_names "translator-chown-fail" "translator_fixture"
 
 # ---------- 6. input rejects ----------
 run_smoke

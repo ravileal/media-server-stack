@@ -519,8 +519,9 @@ inputs `PIPELINE_RELEASE_CHANNEL` (`stable|prerelease`), `PIPELINE_RELEASE_VERSI
   `translator-release` do hub, disparada manualmente: `checkout` (`pipeline-source-github`) →
   `gates` (`scripts/gate-translator.sh`) → `build` (`translator/Dockerfile`, tag unica
   `translator:trace-<run>` com `{run_id}` validado) → `smoke` perfil `translator` com artefato
-  local (`PIPELINE_SMOKE_LOCAL_ARTIFACT=1`, fixture MKV, `/health` `status=ok`, evento
-  `subtitle.status ok` e faixa PT-BR sem temporario orfao) → `deploy` por artefato local sem pull
+  local (`PIPELINE_SMOKE_LOCAL_ARTIFACT=1`, fixture MKV copiada para `/tmp/smoke-ep.mkv` e
+  `chown 1000:1000` via `docker exec -u 0` para o `mv` atomico do uid 1000 funcionar, `/health`
+  `status=ok`, evento `subtitle.status ok` e faixa PT-BR sem temporario orfao) → `deploy` por artefato local sem pull
   (`DEPLOY_ARTIFACT_ALLOW_LOCAL=1`, health `http://translator:8080/health` exigindo `status=ok`,
   identidade pelo `local_image_id` e rollback automatico em falha); sem publish/promote/tag/prune.
   Estado e rascunho vivem nos volumes nomeados `translator_state` (`/state/translator.db`) e

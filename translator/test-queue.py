@@ -150,7 +150,23 @@ class BootAndDedupeTest(QueueBase):
         self.assertFalse(app_mod.enfileira(arq, dedup=True, now=200, conn=self.conn))
         count = self.conn.execute("SELECT COUNT(*) FROM jobs WHERE path=?", (arq,)).fetchone()[0]
         self.assertEqual(count, 1)
-        self.assertEqual(self.row(arq)["status"], "running")
+        row = self.row(arq)
+        self.assertEqual(row["status"], "running")
+        self.assertEqual(row["priority"], 2)
+
+    def test_duplicate_queued_bumps_priority(self):
+        arq = "/animes/queued.mkv"
+        self.assertTrue(app_mod.enfileira(arq, now=100, conn=self.conn))
+        self.assertFalse(app_mod.enfileira(arq, dedup=True, now=150, conn=self.conn))
+        row = self.row(arq)
+        self.assertEqual(row["status"], "queued")
+        self.assertEqual(row["priority"], 1)
+        self.assertEqual(row["next_attempt_at"], 100)
+        self.assertFalse(app_mod.enfileira(arq, dedup=False, now=160, conn=self.conn))
+        row = self.row(arq)
+        self.assertEqual(row["priority"], 2)
+        count = self.conn.execute("SELECT COUNT(*) FROM jobs WHERE path=?", (arq,)).fetchone()[0]
+        self.assertEqual(count, 1)
 
 
 class PriorityAndBackoffTest(QueueBase):

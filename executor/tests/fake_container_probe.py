@@ -112,6 +112,15 @@ def main():
             if "urlopen" in script and os.path.exists(os.path.join(STATE, "sidecar-unready")):
                 sys.exit(1)
             sys.exit(0)
+    if tool == "chown":
+        if os.path.exists(os.path.join(STATE, "fail-chown")):
+            sys.stderr.write("fake-container: chown failed\n")
+            sys.exit(1)
+        if len(CMD) >= 3 and CMD[1] == "1000:1000" and CMD[2] == "/tmp/smoke-ep.mkv":
+            with open(os.path.join(STATE, "chown.log"), "a") as fh:
+                fh.write(" ".join(CMD) + "\n")
+            sys.exit(0)
+        sys.exit(1)
     if tool == "cat":
         if len(CMD) > 1 and CMD[1] == "/tmp/hub-events.jsonl":
             path = os.path.join(STATE, "hub-events.jsonl")

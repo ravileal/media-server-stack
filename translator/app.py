@@ -189,6 +189,9 @@ def enfileira(arq: str, dedup: bool = False, now: "float | None" = None,
                     (arq, fp, "queued", "", 0, 0, now, 0, now, now, ""))
                 inserted = True
             elif row["status"] in ("queued", "running"):
+                conn.execute(
+                    "UPDATE jobs SET priority=priority+1, updated_at=? WHERE path=?",
+                    (now, arq))
                 inserted = False
             elif row["status"] in ("done", "skipped"):
                 if row["fingerprint"] == fp:

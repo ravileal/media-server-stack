@@ -440,7 +440,8 @@ smoke test de tradução no próprio build:
 - Fila persistente em SQLite (`/state/translator.db`, volume nomeado `translator_state`) e
   rascunho de extração/QA em `/work` (volume nomeado `translator_work`): restart não perde pedido
   pendente (`running` volta para `queued`), job `done`/`skipped` com mesmo arquivo/fingerprint não
-  re-enfileira, pedido novo em `deferred`/`failed` sobe prioridade. `no_space` não conta tentativa
+  re-enfileira, pedido repetido em job pendente (`queued`/`running`) ou em `deferred`/`failed` sobe
+  prioridade. `no_space` não conta tentativa
   de falha e reagenda em 15 min → 1 h → 6 h → 12 h (indefinidamente); falha transitória tenta até
   3 vezes (1 min e 10 min entre tentativas) e depois publica `failure`. Órfãos `.translate.tmp.mkv`
   /`.translate.src.srt` com mais de 6 h na biblioteca e rascunhos com mais de 24 h são limpos no

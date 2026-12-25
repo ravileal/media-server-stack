@@ -733,7 +733,13 @@ if [ "$PROFILE" = "translator" ]; then
   if ! "$DOCKER" cp "$TRANSLATOR_FIXTURE_HOST" "$CONTAINER_NAME:${TRANSLATOR_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
     smoke_fail "translator_fixture" "docker cp fixture into container failed"
   fi
-  record_check "translator_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied to ${TRANSLATOR_FIXTURE_CONTAINER}"
+  # docker cp as root leaves the fixture root-owned; the translator runs as
+  # uid/gid 1000 and its atomic `mv -f` over a root-owned file in sticky /tmp
+  # fails with EPERM. Hand the fixture to the translator user before starting.
+  if ! "$DOCKER" exec -u 0 "$CONTAINER_NAME" chown 1000:1000 "$TRANSLATOR_FIXTURE_CONTAINER" >/dev/null 2>&1; then
+    smoke_fail "translator_fixture" "could not chown ${TRANSLATOR_FIXTURE_CONTAINER} to 1000:1000 inside container"
+  fi
+  record_check "translator_fixture" true "generated fixture with $FFMPEG_RESOLVED and copied to ${TRANSLATOR_FIXTURE_CONTAINER} as 1000:1000"
 fi
 
 PROBE_PREFERRED=""
