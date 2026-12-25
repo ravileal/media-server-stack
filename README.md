@@ -461,7 +461,10 @@ smoke test de tradução no próprio build:
   só via hub, nunca `docker compose up --build` manual; `translator:local` é só dev/local e o
   compose do translator (sem IP fixo, com alias `translator`, `restart: "no"`, callback
   `ANIDECK_CALLBACK_URL` e `TRANSLATION_JOB_TOKEN`, e o volume de rascunho) é sincronizado pelo
-  `pipeline-sync-stack.sh`.
+  `pipeline-sync-stack.sh`, que também sincroniza `docker-compose.anime.yml` e
+  `docker-compose.player.yml` e migra o `.env` do stack: gera `TRANSLATION_JOB_TOKEN` quando
+  ausente (preservando o existente) e troca o `PLAYER_TRANSLATOR_URL` legado
+  `http://translator:8080` pelo prefixo do AniDeck (`http://anideck:8481/api/v1/translator`).
 - Testar o executor sem importar nada: `GET http://127.0.0.1:8080/health` responde
   `{"status":"ok","busy":bool}`; o contrato de execução/callback é coberto por
   `python3 translator/test-executor.py` (`POST /jobs`).

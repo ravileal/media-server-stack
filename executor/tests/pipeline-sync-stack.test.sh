@@ -77,6 +77,8 @@ if [ "${1:-}" = "clone" ]; then
   printf 'runner-py\n' >"$dest/executor/runner.py"
   printf 'compose-hub\n' >"$dest/docker-compose.hub.yml"
   printf 'compose-translator\n' >"$dest/docker-compose.translator.yml"
+  printf 'compose-anime\n' >"$dest/docker-compose.anime.yml"
+  printf 'compose-player\n' >"$dest/docker-compose.player.yml"
   printf '{"topics":{}}\n' >"$dest/scripts/events.json"
   cat >"$dest/scripts/events-render.py" <<'PY'
 import os, sys
@@ -277,6 +279,16 @@ if grep -Fxq "compose-translator" "$STACK/docker-compose.translator.yml" 2>/dev/
   ok "ok: translator compose overlay synced into the stack"
 else
   fail "ok: docker-compose.translator.yml missing from stack"
+fi
+if grep -Fxq "compose-anime" "$STACK/docker-compose.anime.yml" 2>/dev/null; then
+  ok "ok: anime compose synced into the stack"
+else
+  fail "ok: docker-compose.anime.yml missing from stack"
+fi
+if grep -Fxq "compose-player" "$STACK/docker-compose.player.yml" 2>/dev/null; then
+  ok "ok: player compose synced into the stack"
+else
+  fail "ok: docker-compose.player.yml missing from stack"
 fi
 if grep -Fq "HUB_DEPLOY_FORCE_SWAP=1" "$STATE/calls.log"; then
   ok "ok: production sync passes HUB_DEPLOY_FORCE_SWAP=1 to restart"
@@ -759,6 +771,60 @@ if [ "$RC" = 0 ] && grep -Fq -- "--translator-container=custom-translator" "$STA
   fi
 else
   fail "translator-name: --translator-container= override not preserved (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
+fi
+
+# ---------- stack .env translation wiring migration ----------
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\nPTBR_SUBS=1\nPLAYER=1\nPLAYER_TRANSLATOR_URL=http://translator:8080\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ]; then
+  ok "env-wiring: exit 0"
+else
+  fail "env-wiring: exit $RC ($(tr '\n' '|' <"$ERR"))"
+fi
+_generated_token=$(sed -n 's/^TRANSLATION_JOB_TOKEN=//p' "$STACK/.env" | head -1)
+if [[ "$_generated_token" =~ ^[0-9a-f]{48}$ ]]; then
+  ok "env-wiring: generated 48-hex TRANSLATION_JOB_TOKEN in stack .env"
+else
+  fail "env-wiring: generated token missing or malformed (len=${#_generated_token})"
+fi
+if [ -n "$_generated_token" ] && ! grep -Fq "$_generated_token" "$OUT" "$ERR"; then
+  ok "env-wiring: generated token never printed"
+else
+  fail "env-wiring: generated token leaked to output"
+fi
+if grep -Fxq 'PLAYER_TRANSLATOR_URL=http://anideck:8481/api/v1/translator' "$STACK/.env"; then
+  ok "env-wiring: legacy PLAYER_TRANSLATOR_URL migrated to AniDeck prefix"
+else
+  fail "env-wiring: PLAYER_TRANSLATOR_URL not migrated"
+fi
+if [ "$(grep -c '^TRANSLATION_JOB_TOKEN=' "$STACK/.env")" = 1 ]; then
+  ok "env-wiring: single TRANSLATION_JOB_TOKEN key"
+else
+  fail "env-wiring: duplicate TRANSLATION_JOB_TOKEN keys"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\nPTBR_SUBS=1\nPLAYER=1\nPLAYER_TRANSLATOR_URL=http://custom-translator:9000\nTRANSLATION_JOB_TOKEN=preserved-token\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ] && grep -Fxq 'TRANSLATION_JOB_TOKEN=preserved-token' "$STACK/.env"; then
+  ok "env-wiring: existing token preserved across sync"
+else
+  fail "env-wiring: existing token was replaced"
+fi
+if grep -Fxq 'PLAYER_TRANSLATOR_URL=http://custom-translator:9000' "$STACK/.env"; then
+  ok "env-wiring: custom PLAYER_TRANSLATOR_URL preserved"
+else
+  fail "env-wiring: custom PLAYER_TRANSLATOR_URL was overwritten"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nANIME=1\nPTBR_SUBS=0\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ] && ! grep -q '^TRANSLATION_JOB_TOKEN=' "$STACK/.env"; then
+  ok "env-wiring: no token generated when translator is disabled"
+else
+  fail "env-wiring: token generated with PTBR_SUBS=0"
 fi
 reset_fixture
 

@@ -315,10 +315,56 @@ for _meta in Dockerfile runner.py; do
   fi
 done
 cp "$src_root/repo/docker-compose.hub.yml" "$STACK_DIR_FS/docker-compose.hub.yml"
-if [ -f "$src_root/repo/docker-compose.translator.yml" ]; then
-  cp "$src_root/repo/docker-compose.translator.yml" "$STACK_DIR_FS/docker-compose.translator.yml"
+for _compose in docker-compose.translator.yml docker-compose.anime.yml docker-compose.player.yml; do
+  if [ -f "$src_root/repo/$_compose" ]; then
+    cp "$src_root/repo/$_compose" "$STACK_DIR_FS/$_compose"
+  fi
+done
+# Translation wiring lives in the stack .env (shared job token, player pointing at the
+# AniDeck prefix). Preserve an existing token and custom URLs; only generate the missing
+# token and migrate the legacy direct translator URL. The token never reaches stdout.
+if [ -f "$STACK_DIR_FS/.env" ]; then
+  python3 - "$STACK_DIR_FS/.env" <<'PY'
+import secrets
+import sys
+
+path = sys.argv[1]
+with open(path, "r", encoding="utf-8") as fh:
+    raw = fh.read()
+lines = raw.splitlines()
+
+def value_of(key):
+    for line in lines:
+        if line.startswith(key + "="):
+            value = line.split("=", 1)[1].strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            return value
+    return ""
+
+def set_key(key, value):
+    prefix = key + "="
+    for idx, line in enumerate(lines):
+        if line.startswith(prefix):
+            lines[idx] = prefix + value
+            return
+    lines.append(prefix + value)
+
+changed = False
+if value_of("ANIME") == "1" and value_of("PTBR_SUBS") == "1" and not value_of("TRANSLATION_JOB_TOKEN"):
+    set_key("TRANSLATION_JOB_TOKEN", secrets.token_hex(24))
+    changed = True
+    print("sync-stack: translation job token generated in stack .env", file=sys.stderr)
+if value_of("PLAYER") == "1" and value_of("PLAYER_TRANSLATOR_URL") == "http://translator:8080":
+    set_key("PLAYER_TRANSLATOR_URL", "http://anideck:8481/api/v1/translator")
+    changed = True
+    print("sync-stack: migrated PLAYER_TRANSLATOR_URL to AniDeck prefix", file=sys.stderr)
+if changed:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+PY
 fi
-log "synced executor scripts/package + hub/translator compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
+log "synced executor scripts/package + hub/translator/anime/player compose to $STACK_DIR (image target $EXECUTOR_IMAGE)"
 
 # Promotion (Frente C): files the provision generated in its writable work copy
 # (.env, rendered events.json, nginx confs, transmission settings) return to the
