@@ -268,6 +268,11 @@ if grep -Fq -- "--stack headless --with translator --with anideck --anime --with
 else
   fail "ok: default render args stale: $(cat "$STATE/render-argv.log")"
 fi
+if grep -Fq -- "--translator-container translator" "$STATE/render-argv.log"; then
+  ok "ok: default render passes --translator-container translator"
+else
+  fail "ok: default render missing --translator-container translator: $(cat "$STATE/render-argv.log")"
+fi
 if grep -Fxq "compose-translator" "$STACK/docker-compose.translator.yml" 2>/dev/null; then
   ok "ok: translator compose overlay synced into the stack"
 else
@@ -713,6 +718,35 @@ if ls "$STACK/executor"/.scripts-stage.* >/dev/null 2>&1; then
 else
   ok "atomic-sync: staging directory cleaned"
 fi
+
+# ---------- translator container name follows the stack .env prefix ----------
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nNAME_PREFIX=anime2-\nCOMPOSE_PROJECT_NAME=anime2\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ] && grep -Fq -- "--translator-container anime2-translator" "$STATE/render-argv.log"; then
+  ok "translator-name: NAME_PREFIX from stack .env flows to --translator-container"
+else
+  fail "translator-name: NAME_PREFIX missing (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nCOMPOSE_PROJECT_NAME=e2e\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ] && grep -Fq -- "--translator-container e2e-translator" "$STATE/render-argv.log"; then
+  ok "translator-name: COMPOSE_PROJECT_NAME derives prefix when NAME_PREFIX is unrecorded"
+else
+  fail "translator-name: project-derived prefix missing (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
+fi
+
+reset_fixture
+printf 'HUB_IMAGE=ghcr.io/ravileal/nervature:1.1.0\nNAME_PREFIX=\nCOMPOSE_PROJECT_NAME=e2e\n' >"$STATE/stack-env-override"
+run_sync EVENT_HUB_ARTIFACT="$ART_SRC"
+if [ "$RC" = 0 ] && grep -Fq -- "--translator-container translator" "$STATE/render-argv.log"; then
+  ok "translator-name: recorded empty NAME_PREFIX keeps unprefixed translator"
+else
+  fail "translator-name: empty recorded prefix was not preserved (rc=$RC argv: $(cat "$STATE/render-argv.log"))"
+fi
+reset_fixture
 
 printf '\n%d checks, %d failures\n' "$CHECKS" "$FAILS"
 [ "$FAILS" -eq 0 ] || exit 1

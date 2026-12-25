@@ -24,6 +24,16 @@
 #                   lifecycle (DELETE /api/local/hls stops ffmpeg + idempotent
 #                   204, DELETE /api/local/session 204). Fail-closed if the
 #                   external binaries or fixture are missing.
+#       translator: GET /health 200 + JSON status == ok, busy == false; a fake
+#                   AniDeck sidecar shares the netns on 127.0.0.1:8481 and
+#                   records authenticated callbacks in
+#                   /tmp/anideck-callbacks.jsonl; POST /jobs 202 for the
+#                   external ffmpeg MKV fixture (/tmp/smoke-ep.mkv, tracks
+#                   Letreiro and Dialogue), wait for the callback with
+#                   job_id/lease_token/status ok and valid
+#                   X-Translation-Token, ffprobe inside the container for a
+#                   PT-BR subtitle track, no /tmp/.translate.tmp.mkv, and
+#                   legacy POST /events and /translate must return 404.
 #       generic   : GET health 200 (+ version when expect-version=1)
 #     Optional PIPELINE_SMOKE_ROUTE and PIPELINE_SMOKE_EXTRA_CMD hook (gets
 #     BASE_URL/REF/REPO/TAG/DIGEST/VERSION/COMMIT in env) cover additional
@@ -52,6 +62,8 @@
 #                             container network namespace, so /health can prove
 #                             db=ok+hub=ok without a real hub or a local daemon.
 #   PIPELINE_SMOKE_HUB_WAIT_SECS (default 15) sidecar /health readiness window
+#                             (used by the anideck hub sidecar and the
+#                             translator AniDeck callback sidecar)
 #   PIPELINE_SMOKE_WAIT_SECS  (default 30) readiness window
 #   PIPELINE_SMOKE_POLL_INTERVAL (default 1)
 #   PIPELINE_SMOKE_HTTP_TIMEOUT (default 5)
@@ -356,9 +368,13 @@ CHECKS_FILE="$TMP_DIR/checks.jsonl"
 : >"$CHECKS_FILE"
 CONTAINER_NAME=""
 HUB_SIDECAR_NAME=""
+ANIDECK_SIDECAR_NAME=""
 cleanup() {
   local rc=$?
   trap - EXIT
+  if [ -n "$ANIDECK_SIDECAR_NAME" ]; then
+    "$DOCKER" rm -f "$ANIDECK_SIDECAR_NAME" >/dev/null 2>&1 || true
+  fi
   if [ -n "$HUB_SIDECAR_NAME" ]; then
     "$DOCKER" rm -f "$HUB_SIDECAR_NAME" >/dev/null 2>&1 || true
   fi
@@ -623,10 +639,17 @@ elif [ "$PROFILE" = "anideck" ]; then
     run_cmd+=(-e HUB_URL=http://127.0.0.1:8095)
   fi
 elif [ "$PROFILE" = "translator" ]; then
-  # The translator publishes subtitle.status to HUB_URL; point it at the
-  # loopback fake hub sidecar started below unless RUN_ARGS overrides it.
-  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
-    run_cmd+=(-e HUB_URL=http://127.0.0.1:8095)
+  # The translator is a stateless executor: it posts the outcome back to the
+  # AniDeck callback URL with the per-job token. Point both at the loopback
+  # fake AniDeck sidecar started below unless RUN_ARGS overrides them.
+  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'ANIDECK_CALLBACK_URL'; then
+    run_cmd+=(-e ANIDECK_CALLBACK_URL=http://127.0.0.1:8481/api/v1/events/translation-job)
+  fi
+  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'TRANSLATION_JOB_TOKEN'; then
+    run_cmd+=(-e TRANSLATION_JOB_TOKEN=smoke-token)
+  fi
+  if ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'TRANSLATOR_SCRATCH_DIR'; then
+    run_cmd+=(-e TRANSLATOR_SCRATCH_DIR=/work)
   fi
 fi
 if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
@@ -669,55 +692,69 @@ if [ "$PROFILE" = "anideck" ] && [ "${PIPELINE_SMOKE_HUB_SIDECAR:-1}" != "0" ] \
   fi
   record_check "hub_sidecar" true "fake hub sidecar answered /health 200 on 127.0.0.1:8095"
 fi
-if [ "$PROFILE" = "translator" ] && [ "${PIPELINE_SMOKE_HUB_SIDECAR:-1}" != "0" ] \
-   && ! printf ' %s ' "${PIPELINE_SMOKE_RUN_ARGS:-}" | grep -q 'HUB_URL'; then
-  HUB_SIDECAR_NAME="pipeline-smoke-hub-$$-${RANDOM:-0}"
-  HUB_SIDECAR_CODE='import http.server
-class _Handler(http.server.BaseHTTPRequestHandler):
+if [ "$PROFILE" = "translator" ]; then
+  ANIDECK_SIDECAR_NAME="pipeline-smoke-anideck-$$-${RANDOM:-0}"
+  ANIDECK_SIDECAR_CODE='import http.server, json
+TOKEN = "smoke-token"
+LOG = "/tmp/anideck-callbacks.jsonl"
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, payload):
+        body = json.dumps(payload).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == "/health":
+            self._send(200, {"status": "ok"})
+        else:
+            self._send(404, {})
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
-        data = self.rfile.read(n)
-        with open("/tmp/hub-events.jsonl", "ab") as fh:
-            fh.write(data + b"\n")
-        self.send_response(202)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(b"{}")
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(b"{\"status\":\"ok\"}")
+        raw = self.rfile.read(n) if n else b""
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            body = {}
+        token_ok = self.headers.get("X-Translation-Token", "") == TOKEN
+        rec = {"method": "POST", "path": self.path, "token_valid": token_ok, "body": body}
+        with open(LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        if not token_ok:
+            self._send(401, {"ok": False})
+        else:
+            self._send(200, {"ok": True})
     def log_message(self, *args):
         pass
-http.server.HTTPServer(("127.0.0.1", 8095), _Handler).serve_forever()'
-  if ! sidecar_out=$("$DOCKER" run -d --rm --name "$HUB_SIDECAR_NAME" \
-       --network "container:$CONTAINER_NAME" --entrypoint python3 "$REF" -c "$HUB_SIDECAR_CODE" 2>&1); then
-    smoke_fail "hub_sidecar" "failed to start fake hub sidecar from $REF: $sidecar_out"
+http.server.HTTPServer(("127.0.0.1", 8481), H).serve_forever()'
+  if ! sidecar_out=$("$DOCKER" run -d --rm --name "$ANIDECK_SIDECAR_NAME" \
+       --network "container:$CONTAINER_NAME" --entrypoint python3 "$REF" -c "$ANIDECK_SIDECAR_CODE" 2>&1); then
+    smoke_fail "anideck_sidecar" "failed to start fake AniDeck sidecar from $REF: $sidecar_out"
   fi
-  HUB_WAIT_SECS="${PIPELINE_SMOKE_HUB_WAIT_SECS:-15}"
-  if ! [[ "$HUB_WAIT_SECS" =~ ^[0-9]+$ ]]; then
-    log "invalid PIPELINE_SMOKE_HUB_WAIT_SECS '$HUB_WAIT_SECS'"
+  ANIDECK_WAIT_SECS="${PIPELINE_SMOKE_HUB_WAIT_SECS:-15}"
+  if ! [[ "$ANIDECK_WAIT_SECS" =~ ^[0-9]+$ ]]; then
+    log "invalid PIPELINE_SMOKE_HUB_WAIT_SECS '$ANIDECK_WAIT_SECS'"
     exit 64
   fi
-  hub_deadline_at=$(( $(date +%s) + HUB_WAIT_SECS ))
-  hub_ready=0
+  anideck_deadline_at=$(( $(date +%s) + ANIDECK_WAIT_SECS ))
+  anideck_ready=0
   while :; do
-    if "$DOCKER" exec "$HUB_SIDECAR_NAME" python3 -c \
-        'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8095/health", timeout=1)' \
+    if "$DOCKER" exec "$ANIDECK_SIDECAR_NAME" python3 -c \
+        'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8481/health", timeout=1)' \
         >/dev/null 2>&1; then
-      hub_ready=1
+      anideck_ready=1
       break
     fi
-    if [ "$(date +%s)" -ge "$hub_deadline_at" ]; then
+    if [ "$(date +%s)" -ge "$anideck_deadline_at" ]; then
       break
     fi
     sleep 0.2
   done
-  if [ "$hub_ready" != "1" ]; then
-    smoke_fail "hub_sidecar" "fake hub sidecar $HUB_SIDECAR_NAME did not answer /health within ${HUB_WAIT_SECS}s"
+  if [ "$anideck_ready" != "1" ]; then
+    smoke_fail "anideck_sidecar" "fake AniDeck sidecar $ANIDECK_SIDECAR_NAME did not answer /health within ${ANIDECK_WAIT_SECS}s"
   fi
-  record_check "hub_sidecar" true "fake hub sidecar answered /health 200 on 127.0.0.1:8095"
+  record_check "anideck_sidecar" true "fake AniDeck sidecar answered /health 200 on 127.0.0.1:8481"
 fi
 if [ "$PROFILE" = "liveplay" ]; then
   if ! "$DOCKER" cp "$LIVE_FIXTURE_HOST" "$CONTAINER_NAME:${LIVE_FIXTURE_CONTAINER}" >/dev/null 2>&1; then
@@ -807,16 +844,17 @@ check_json() { # name file filter detail [jq args...]
     smoke_fail "$name" "$detail (body: $actual)"
   fi
 }
-http_status() { # method path [outfile]
+http_status() { # method path [outfile] [body]
   local method="$1"
   local path="$2"
   local out="${3:-$TMP_DIR/http-status.body}"
+  local body="${4:-}"
   if [ "$out" = "/dev/null" ]; then
     out="$TMP_DIR/http-status.body"
   fi
   local status
   if ! status=$(container_probe_request "$DOCKER" "$CONTAINER_NAME" "$PROBE_TOOL" "$method" \
-      "${BASE}${path}" "$out" "$HTTP_TIMEOUT" 2>/dev/null); then
+      "${BASE}${path}" "$out" "$HTTP_TIMEOUT" "$body" 2>/dev/null); then
     return 1
   fi
   printf '%s' "$status"
@@ -987,37 +1025,42 @@ case "$PROFILE" in
     ;;
   translator)
     require_200 health /health
-    check_json health "$PROBE_BODY" '.status == "ok"' \
-      "GET /health status is not ok"
-    record_check health true "GET /health 200 status=ok"
+    check_json health "$PROBE_BODY" '.status == "ok" and .busy == false' \
+      "GET /health status/busy not ok (want status=ok busy=false)"
+    record_check health true "GET /health 200 status=ok busy=false"
 
-    if ! translate_status=$(http_status POST "/translate?path=${TRANSLATOR_FIXTURE_CONTAINER}"); then
-      smoke_fail "translate" "POST /translate?path=${TRANSLATOR_FIXTURE_CONTAINER} failed"
+    TRANSLATOR_JOB_BODY='{"job_id":"smoke","lease_token":"smoke-lease","path":"/tmp/smoke-ep.mkv","fingerprint":"smoke"}'
+    if ! job_status=$(http_status POST "/jobs" "$TMP_DIR/jobs.body" "$TRANSLATOR_JOB_BODY"); then
+      smoke_fail "translator_job" "POST /jobs failed inside container"
     fi
-    if [ "$translate_status" != "202" ]; then
-      smoke_fail "translate" "POST /translate returned HTTP ${translate_status:-?} (want 202)"
+    if [ "$job_status" != "202" ]; then
+      smoke_fail "translator_job" "POST /jobs returned HTTP ${job_status:-?} (want 202)"
     fi
-    record_check translate true "POST /translate?path=${TRANSLATOR_FIXTURE_CONTAINER} accepted 202"
+    record_check translator_job true "POST /jobs accepted 202 for ${TRANSLATOR_FIXTURE_CONTAINER}"
 
-    event_deadline_at=$(( $(date +%s) + TRANSLATOR_WAIT_SECS ))
-    event_ok=0
+    callback_deadline_at=$(( $(date +%s) + TRANSLATOR_WAIT_SECS ))
+    callback_ok=0
     while :; do
-      events=$("$DOCKER" exec "$HUB_SIDECAR_NAME" cat /tmp/hub-events.jsonl 2>/dev/null || true)
-      if [ -n "$events" ] && printf '%s\n' "$events" | jq -e -s \
-          --arg path "$TRANSLATOR_FIXTURE_CONTAINER" \
-          'any(.[]; .status == "ok" and (.path == $path or .file == $path))' >/dev/null 2>&1; then
-        event_ok=1
+      callbacks=$("$DOCKER" exec "$ANIDECK_SIDECAR_NAME" cat /tmp/anideck-callbacks.jsonl 2>/dev/null || true)
+      if [ -n "$callbacks" ] && printf '%s\n' "$callbacks" | jq -e -s \
+          'any(.[]; .method == "POST"
+              and .path == "/api/v1/events/translation-job"
+              and .token_valid == true
+              and .body.job_id == "smoke"
+              and .body.lease_token == "smoke-lease"
+              and .body.status == "ok")' >/dev/null 2>&1; then
+        callback_ok=1
         break
       fi
-      if [ "$(date +%s)" -ge "$event_deadline_at" ]; then
+      if [ "$(date +%s)" -ge "$callback_deadline_at" ]; then
         break
       fi
       sleep 0.5
     done
-    if [ "$event_ok" != "1" ]; then
-      smoke_fail "translator_event" "no subtitle.status ok event for ${TRANSLATOR_FIXTURE_CONTAINER} within ${TRANSLATOR_WAIT_SECS}s"
+    if [ "$callback_ok" != "1" ]; then
+      smoke_fail "translator_callback" "no authenticated ok callback for smoke job (${TRANSLATOR_FIXTURE_CONTAINER}) within ${TRANSLATOR_WAIT_SECS}s"
     fi
-    record_check translator_event true "hub received subtitle.status ok for ${TRANSLATOR_FIXTURE_CONTAINER}"
+    record_check translator_callback true "AniDeck sidecar received authenticated ok callback for ${TRANSLATOR_FIXTURE_CONTAINER}"
 
     if ! container_streams=$("$DOCKER" exec "$CONTAINER_NAME" ffprobe -v error -print_format json -show_streams "$TRANSLATOR_FIXTURE_CONTAINER" 2>/dev/null); then
       smoke_fail "translator_pt_track" "ffprobe inside container failed for ${TRANSLATOR_FIXTURE_CONTAINER}"
@@ -1036,6 +1079,22 @@ case "$PROFILE" in
       smoke_fail "translator_tmp_clean" "leftover /tmp/.translate.tmp.mkv inside container"
     fi
     record_check translator_tmp_clean true "no leftover .translate.tmp.mkv inside container"
+
+    if ! events_status=$(http_status POST "/events"); then
+      smoke_fail "translator_events_404" "POST /events probe failed inside container"
+    fi
+    if [ "$events_status" != "404" ]; then
+      smoke_fail "translator_events_404" "POST /events returned HTTP ${events_status:-?} (want 404)"
+    fi
+    record_check translator_events_404 true "POST /events returned 404"
+
+    if ! translate_status=$(http_status POST "/translate"); then
+      smoke_fail "translator_translate_404" "POST /translate probe failed inside container"
+    fi
+    if [ "$translate_status" != "404" ]; then
+      smoke_fail "translator_translate_404" "POST /translate returned HTTP ${translate_status:-?} (want 404)"
+    fi
+    record_check translator_translate_404 true "POST /translate returned 404"
     ;;
   generic)
     require_200 health "$HEALTH_PATH"

@@ -10,7 +10,8 @@
 #
 # Single owner of:
 #   - tool detection (curl, python3, node, wget) with a preferred tool/fallback;
-#   - GET/DELETE probes returning the HTTP status and body file;
+#   - HTTP probes (GET/DELETE/POST with optional JSON body) returning the
+#     HTTP status and body file;
 #   - fail-closed when no tool is available or docker exec/cp fails.
 # Source this file; it writes nothing on its own.
 # ============================================================
@@ -59,8 +60,9 @@ container_probe_detect() { # <docker> <container> [preferred] -> sets CONTAINER_
   return 1
 }
 
-container_probe_request() { # <docker> <container> <tool> <method> <url> <outfile> <timeout> -> prints HTTP status
+container_probe_request() { # <docker> <container> <tool> <method> <url> <outfile> <timeout> [body] -> prints HTTP status
   local docker="$1" container="$2" tool="$3" method="$4" url="$5" outfile="$6" timeout="$7"
+  local body="${8:-}"
   local tmp="/tmp/.pipeline-probe.$$.${RANDOM:-0}"
   local status=""
   case "$tool" in
@@ -68,7 +70,9 @@ container_probe_request() { # <docker> <container> <tool> <method> <url> <outfil
       status=$("$docker" exec "$container" python3 -c '
 import sys, urllib.request, urllib.error
 method, url, out, timeout = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
-req = urllib.request.Request(url, method=method)
+body = sys.argv[5].encode() if len(sys.argv) > 5 and sys.argv[5] else None
+headers = {"Content-Type": "application/json"} if body is not None else {}
+req = urllib.request.Request(url, data=body, method=method, headers=headers)
 try:
     resp = urllib.request.urlopen(req, timeout=timeout)
     code, data = resp.getcode(), resp.read()
@@ -80,15 +84,17 @@ except Exception as exc:
 with open(out, "wb") as fh:
     fh.write(data)
 print(code)
-' "$method" "$url" "$tmp" "$timeout") || return 1
+' "$method" "$url" "$tmp" "$timeout" "$body") || return 1
       ;;
     node)
       status=$("$docker" exec "$container" node -e '
 const fs = require("node:fs");
-const [method, url, out, timeout] = process.argv.slice(1);
+const [method, url, out, timeout, body] = process.argv.slice(1);
 (async () => {
   try {
-    const res = await fetch(url, { method, signal: AbortSignal.timeout(Math.round(parseFloat(timeout) * 1000)) });
+    const opts = { method, signal: AbortSignal.timeout(Math.round(parseFloat(timeout) * 1000)) };
+    if (body) { opts.body = body; opts.headers = { "Content-Type": "application/json" }; }
+    const res = await fetch(url, opts);
     fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
     console.log(res.status);
   } catch (err) {
@@ -96,23 +102,30 @@ const [method, url, out, timeout] = process.argv.slice(1);
     process.exit(1);
   }
 })();
-' "$method" "$url" "$tmp" "$timeout") || return 1
+' "$method" "$url" "$tmp" "$timeout" "$body") || return 1
       ;;
     curl)
-      status=$("$docker" exec "$container" curl -sS --max-time "$timeout" -X "$method" -o "$tmp" -w '%{http_code}' "$url") || return 1
+      if [ -n "$body" ]; then
+        status=$("$docker" exec "$container" curl -sS --max-time "$timeout" -X "$method" \
+          -H 'Content-Type: application/json' --data-binary "$body" -o "$tmp" -w '%{http_code}' "$url") || return 1
+      else
+        status=$("$docker" exec "$container" curl -sS --max-time "$timeout" -X "$method" -o "$tmp" -w '%{http_code}' "$url") || return 1
+      fi
       ;;
     wget)
       status=$("$docker" exec "$container" sh -c '
-        out=$1; method=$2; timeout=$3; url=$4; hdr="${out}.hdr"
+        out=$1; method=$2; timeout=$3; url=$4; body=$5; hdr="${out}.hdr"
         rm -f "$out" "$hdr"
         if [ "$method" = "GET" ]; then
           wget -q -S -O "$out" -T "$timeout" "$url" 2>"$hdr" || true
+        elif [ -n "$body" ]; then
+          wget -q -S --method="$method" --header="Content-Type: application/json" --body-data="$body" -O "$out" -T "$timeout" "$url" 2>"$hdr" || true
         else
           wget -q -S --method="$method" -O "$out" -T "$timeout" "$url" 2>"$hdr" || true
         fi
         code=$(awk "/HTTP\\// {c=\\$2} END{print c}" "$hdr" 2>/dev/null)
         echo "${code:-000}"
-      ' sh "$tmp" "$method" "$timeout" "$url") || return 1
+      ' sh "$tmp" "$method" "$timeout" "$url" "$body") || return 1
       ;;
     *)
       return 1

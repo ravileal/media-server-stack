@@ -122,8 +122,12 @@ def main():
             sys.exit(0)
         sys.exit(1)
     if tool == "cat":
-        if len(CMD) > 1 and CMD[1] == "/tmp/hub-events.jsonl":
-            path = os.path.join(STATE, "hub-events.jsonl")
+        cat_files = {
+            "/tmp/hub-events.jsonl": "hub-events.jsonl",
+            "/tmp/anideck-callbacks.jsonl": "anideck-callbacks.jsonl",
+        }
+        if len(CMD) > 1 and CMD[1] in cat_files:
+            path = os.path.join(STATE, cat_files[CMD[1]])
             if os.path.exists(path):
                 sys.stdout.write(open(path).read())
                 sys.exit(0)

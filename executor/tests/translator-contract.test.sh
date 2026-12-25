@@ -1,26 +1,22 @@
 #!/bin/bash
 # ============================================================
-# translator-contract.test.sh — the three-way contract of the `subtitle.status` event.
+# translator-contract.test.sh — executor contract of the translator service.
 #
-# The event has three ends and, until now, nothing checked that they meet:
-#   producer  translator/app.py      the keys of the `json.dumps({...})` inside `publica_status`
-#   hub map   scripts/events.json    `producers.translator.fields` — what the hub forwards
-#   schema    anime-tracker/contracts/hub/topics/subtitle.status.v1.schema.json
-#                                    what `POST /api/v1/events/subtitle.status` accepts
+# The translator is no longer a hub event producer: AniDeck owns the queue/state
+# and the authenticated callback (`POST /api/v1/events/translation-job` with
+# `X-Translation-Token`). This test pins the new contract at the three points
+# that can drift apart:
+#   app     translator/app.py            POST /jobs, callback header/env, /health busy,
+#                                        no legacy /events or /translate routes
+#   hub map scripts/events.json          no translator producer/subscriber, subtitle.status
+#                                        kept only for observability, ephemeral service declared
+#   smoke   executor/scripts/pipeline-smoke-image.sh
+#                                        fake AniDeck sidecar on 8481, POST /jobs 202,
+#                                        callback wait, /health busy=false, PT-BR track,
+#                                        legacy routes 404
 #
-# The payload key set is read with `ast`, never with a grep: `publica_status`'s docstring and its
-# inline comments also spell field names out (`tvdb_id`, `progress`), so `grep tvdb_id app.py`
-# matches the prose and would pass no matter what the dict actually publishes. ast walks to the
-# Dict that is the first argument of the `json.dumps` call and reads only real keys.
-#
-# The api leg is optional: when the anime-tracker repo is not next to this one (a fresh clone of
-# media-stack, or a worktree), the test prints a loud `SKIP:` line and exits 0, so it still guards
-# producer <-> hub on its own. Point ANIME_TRACKER_DIR at the repo to run the full three-way check.
-#
-# Cases: every field the schema `required` lists is mapped and published; every map key is really
-# published (no phantom mapping); every published key is either mapped or in
-# TRANSLATOR_DROPPED_FIELDS with a reason (no field vanishes silently); `tvdb_id` — the anchor the
-# trace correlates on — is mapped, published and declared by the schema.
+# The hub-map checks always run; only the old `publica_status` producer leg was
+# removed with the move to the AniDeck control plane.
 # ============================================================
 set -euo pipefail
 
@@ -28,62 +24,16 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 APP="$ROOT/translator/app.py"
 MAP="$ROOT/scripts/events.json"
-ANIME_TRACKER_DIR=${ANIME_TRACKER_DIR:-$ROOT/../anime-tracker}
-SCHEMA="$ANIME_TRACKER_DIR/contracts/hub/topics/subtitle.status.v1.schema.json"
-
-# Published keys the hub map does not forward, and why dropping them is allowed. A name only
-# belongs here when no consumer reads it; anything a consumer needs must be mapped instead.
-declare -A TRANSLATOR_DROPPED_FIELDS=(
-  [source]="the hub names the producer that delivered the event (?origem=); no consumer reads a copy inside the payload"
-  [eventType]="legacy alias of event; the hub routes on the producer selector, which is /event"
-)
+SMOKE="$ROOT/executor/scripts/pipeline-smoke-image.sh"
+GATE="$ROOT/scripts/gate-translator.sh"
 
 RET=0
 ok()   { printf 'ok   %s\n' "$1"; }
 FAIL() { printf 'FAIL %s\n' "$1"; RET=1; }
 
-# minus <json-array> <json-array> -> elements of the first that are not in the second, one per line
-minus() {
-  python3 -c '
-import json, sys
-a = json.loads(sys.argv[1])
-b = set(json.loads(sys.argv[2]))
-print("\n".join(x for x in a if x not in b))
-' "$1" "$2"
-}
-
-# has <name> <json-array>
-has() {
-  python3 -c '
-import json, sys
-sys.exit(0 if sys.argv[1] in json.loads(sys.argv[2]) else 1)
-' "$1" "$2"
-}
-
-# words <list> -> the newline list on one line, for messages
-words() { printf '%s' "$1" | tr '\n' ' ' | sed 's/ *$//'; }
-
-# ---------- the producer: keys of the dict publica_status publishes ----------
-# Task 7 (translator executor) removed publica_status: subtitle.status is now published by the
-# AniDeck from the authenticated callback. The callback contract lives in
-# translator/test-executor.py; the three-way producer contract will be re-pointed in Task 11.
-if ! python3 - "$APP" <<'PY'
+# ---------- app: executor endpoints, callback auth and /health busy ----------
+if python3 - "$APP" <<'PY'
 import ast
-import sys
-tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
-has = any(isinstance(n, ast.FunctionDef) and n.name == "publica_status"
-          for n in ast.walk(tree))
-sys.exit(0 if has else 1)
-PY
-then
-  ok "producer: subtitle.status moved to AniDeck (callback covered by test-executor.py)"
-  printf '\nproducer leg skipped; callback contract checked by translator/test-executor.py\n'
-  exit 0
-fi
-
-if ! PUBLISHED=$(python3 - "$APP" <<'PY'
-import ast
-import json
 import sys
 
 src = open(sys.argv[1], encoding="utf-8").read()
@@ -92,126 +42,190 @@ try:
 except SyntaxError as exc:
     sys.exit(f"cannot parse {sys.argv[1]}: {exc}")
 
-fn = next((n for n in ast.walk(tree)
-           if isinstance(n, ast.FunctionDef) and n.name == "publica_status"), None)
-if fn is None:
-    sys.exit("publica_status not found")
+strings = {n.value for n in ast.walk(tree)
+           if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
 
+missing = []
+for needle in ("/jobs", "/cues", "/health", "X-Translation-Token",
+               "ANIDECK_CALLBACK_URL", "TRANSLATION_JOB_TOKEN", "busy"):
+    if needle not in strings:
+        missing.append(needle)
+if not any("api/v1/events/translation-job" in s for s in strings):
+    missing.append("api/v1/events/translation-job")
+if missing:
+    sys.exit("app contract missing: " + ", ".join(missing))
+
+obsolete = [s for s in ("/events", "/translate") if s in strings]
+if obsolete:
+    sys.exit("obsolete route string(s) still in app: " + ", ".join(obsolete))
+if "publica_status" in funcs:
+    sys.exit("legacy publica_status producer still defined")
+
+fn = next((n for n in ast.walk(tree)
+           if isinstance(n, ast.FunctionDef) and n.name == "callback_payload"), None)
+if fn is None:
+    sys.exit("callback_payload not found")
 keys = None
-for call in ast.walk(fn):
-    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-            and call.func.attr == "dumps" and call.args
-            and isinstance(call.args[0], ast.Dict)):
-        keys = [k.value for k in call.args[0].keys
+for node in ast.walk(fn):
+    if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict):
+        keys = [k.value for k in node.value.keys
                 if isinstance(k, ast.Constant) and isinstance(k.value, str)]
         break
-if not keys:
-    sys.exit("no json.dumps({...}) literal in publica_status")
-
-print(json.dumps(keys))
+if not keys or not {"job_id", "lease_token", "status"} <= set(keys):
+    sys.exit("callback_payload does not return job_id/lease_token/status")
 PY
-); then
-  FAIL "producer: could not read the payload keys out of translator/app.py"
-  exit 1
+then
+  ok "app: POST /jobs, authenticated callback and /health busy contract present"
+else
+  FAIL "app: executor contract missing or obsolete routes still present"
 fi
-ok "producer: payload keys read from publica_status's json.dumps literal"
 
-# ---------- the hub: producers.translator.fields ----------
-if ! MAP_KEYS=$(python3 - "$MAP" <<'PY'
+# ---------- hub map: translator removed from producers/subscribers ----------
+if python3 - "$MAP" <<'PY'
 import json
 import sys
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-try:
-    fields = cfg["producers"]["translator"]["fields"]
-except KeyError:
-    sys.exit("producers.translator.fields not found")
-print(json.dumps(sorted(fields)))
+errors = []
+
+producers = cfg.get("producers") or {}
+if "translator" in producers:
+    errors.append("producers.translator still present (callback moved to AniDeck)")
+
+media = (cfg.get("topics") or {}).get("media.imported") or {}
+for sub in media.get("subscribers") or []:
+    url = str(sub.get("url") or "")
+    if sub.get("name") == "translator" or "translator" in url or url.rstrip("/").endswith("/events"):
+        errors.append("media.imported still routes to translator: " + url)
+
+subtitle = (cfg.get("topics") or {}).get("subtitle.status")
+if subtitle is None:
+    errors.append("topics.subtitle.status missing")
+else:
+    if subtitle.get("subscribers"):
+        errors.append("subtitle.status still declares static subscribers")
+    if "anideck" not in str(subtitle.get("description") or "").lower():
+        errors.append("subtitle.status description does not name AniDeck as publisher")
+
+services = (cfg.get("translator") or {}).get("ephemeral_services") or []
+if not any(s.get("name") == "translator" and s.get("health_path") == "/health"
+           for s in services):
+    errors.append("translator ephemeral_services entry missing/health_path != /health")
+
+if errors:
+    sys.exit("; ".join(errors))
 PY
-); then
-  FAIL "hub map: could not read producers.translator.fields from scripts/events.json"
-  exit 1
-fi
-ok "hub map: producers.translator.fields read from scripts/events.json"
-
-# ---------- producer <-> hub, no api needed ----------
-PHANTOM=$(minus "$MAP_KEYS" "$PUBLISHED")
-if [ -z "$PHANTOM" ]; then
-  ok "hub maps only fields the translator publishes"
+then
+  ok "hub map: translator producer/subscriber removed; subtitle.status owned by AniDeck"
 else
-  FAIL "hub maps field(s) the translator never publishes: $(words "$PHANTOM")"
+  FAIL "hub map: scripts/events.json still carries the old translator topology"
 fi
 
-DROPPED=$(minus "$PUBLISHED" "$MAP_KEYS")
-SILENT=""
-while IFS= read -r campo; do
-  [ -n "$campo" ] || continue
-  [ -n "${TRANSLATOR_DROPPED_FIELDS[$campo]:-}" ] || SILENT+="$campo "
-done <<< "$DROPPED"
-if [ -z "$SILENT" ]; then
-  ok "every published field is mapped or dropped on purpose ($(words "$DROPPED"))"
-else
-  FAIL "published but neither mapped nor in TRANSLATOR_DROPPED_FIELDS: ${SILENT% }"
-fi
-
-if has tvdb_id "$MAP_KEYS"; then
-  ok "hub map forwards tvdb_id"
-else
-  FAIL "hub map drops tvdb_id, the id the trace anchors on"
-fi
-if has tvdb_id "$PUBLISHED"; then
-  ok "producer publishes tvdb_id"
-else
-  FAIL "producer does not publish tvdb_id"
-fi
-
-# ---------- the api schema (optional leg) ----------
-if [ ! -f "$SCHEMA" ]; then
-  printf 'SKIP: no api schema at %s — set ANIME_TRACKER_DIR to run the three-way leg\n' "$SCHEMA"
-  printf '\nproducer <-> hub checked; api schema not present\n'
-  exit "$RET"
-fi
-
-if ! SCHEMA_FACTS=$(python3 - "$SCHEMA" <<'PY'
+# ---------- pipeline: translator-release gates before build + deploy health ----------
+if python3 - "$MAP" <<'PY'
 import json
 import sys
 
-schema = json.load(open(sys.argv[1], encoding="utf-8"))
-print(json.dumps(schema.get("required", [])))
-print(json.dumps(sorted((schema.get("properties") or {}).keys())))
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+all_pipelines = list(cfg.get("pipelines", []))
+for section in cfg.values():
+    if isinstance(section, dict):
+        all_pipelines.extend(section.get("pipelines", []))
+pipe = next((p for p in all_pipelines if p.get("slug") == "translator-release"), None)
+if pipe is None:
+    sys.exit("translator-release pipeline not found")
+rel = (pipe.get("environments") or {}).get("release") or {}
+expected = {
+    "PIPELINE_SMOKE_PROFILE": "translator",
+    "PIPELINE_SMOKE_LOCAL_ARTIFACT": "1",
+    "DEPLOY_HEALTH_URL": "http://translator:8080/health",
+    "DEPLOY_HEALTH_REQUIRE": "status=ok",
+}
+errors = [f"{k}={rel.get(k)!r} (want {v!r})"
+          for k, v in expected.items() if rel.get(k) != v]
+stages = pipe.get("stages") or []
+names = [s.get("name") for s in stages]
+if names != ["checkout", "gates", "build", "smoke", "deploy"]:
+    errors.append(f"stage order {names!r}")
+by_name = {s.get("name"): s for s in stages}
+if (by_name.get("build") or {}).get("depends_on") != ["gates"]:
+    errors.append("build does not depend on gates")
+if (by_name.get("smoke") or {}).get("command") != "pipeline-smoke-image":
+    errors.append("smoke command is not pipeline-smoke-image")
+if errors:
+    sys.exit("; ".join(errors))
 PY
-); then
-  FAIL "api schema: could not parse $SCHEMA"
-  exit 1
+then
+  ok "pipeline: translator-release runs gates before build and keeps deploy health contract"
+else
+  FAIL "pipeline: translator-release gates/smoke/deploy contract drifted"
 fi
 
-REQUIRED=$(printf '%s\n' "$SCHEMA_FACTS" | sed -n 1p)
-PROPS=$(printf '%s\n' "$SCHEMA_FACTS" | sed -n 2p)
-ok "api schema: required/properties read from $(basename "$SCHEMA")"
+# ---------- gate: every translator suite runs ----------
+if python3 - "$GATE" <<'PY'
+import sys
 
-UNMAPPED=$(minus "$REQUIRED" "$MAP_KEYS")
-if [ -z "$UNMAPPED" ]; then
-  ok "every schema-required field is forwarded by the hub map"
+src = open(sys.argv[1], encoding="utf-8").read()
+required = [
+    "test-executor.py", "test-priority.py", "test-cue-gate.py", "test-cues.py",
+    "test-qa-fallback.py", "test-subtitle-source.py", "test-ffprobe-env.py",
+    "test-compose-config.sh", "test-translate-script.sh", "translator-contract.test.sh",
+]
+missing = [name for name in required if name not in src]
+if missing:
+    sys.exit("gate missing: " + ", ".join(missing))
+PY
+then
+  ok "gate: scripts/gate-translator.sh runs all translator suites"
 else
-  FAIL "schema requires field(s) the hub map does not forward: $(words "$UNMAPPED")"
+  FAIL "gate: scripts/gate-translator.sh is missing required translator suites"
 fi
 
-UNPUBLISHED=$(minus "$REQUIRED" "$PUBLISHED")
-if [ -z "$UNPUBLISHED" ]; then
-  ok "every schema-required field is published by the translator"
-else
-  FAIL "schema requires field(s) the translator never publishes: $(words "$UNPUBLISHED")"
-fi
+# ---------- smoke: fake AniDeck sidecar, POST /jobs, callback, legacy routes 404 ----------
+if python3 - "$SMOKE" <<'PY'
+import sys
 
-if has tvdb_id "$PROPS"; then
-  ok "api schema declares tvdb_id in properties"
+src = open(sys.argv[1], encoding="utf-8").read()
+required = [
+    "ANIDECK_CALLBACK_URL=http://127.0.0.1:8481/api/v1/events/translation-job",
+    "TRANSLATION_JOB_TOKEN=smoke-token",
+    "TRANSLATOR_SCRATCH_DIR=/work",
+    "127.0.0.1:8481",
+    "/tmp/anideck-callbacks.jsonl",
+    "X-Translation-Token",
+    "/jobs",
+    "job_id",
+    "lease_token",
+    "smoke-lease",
+    "fingerprint",
+    ".status == \"ok\"",
+    ".busy == false",
+    "/events",
+    "/translate",
+    "404",
+    "anideck_sidecar",
+    "translator_job",
+    "translator_callback",
+    "translator_events_404",
+    "translator_translate_404",
+]
+missing = [needle for needle in required if needle not in src]
+if missing:
+    sys.exit("smoke contract missing: " + ", ".join(missing))
+for obsolete in ("translate?path", "subtitle.status"):
+    if obsolete in src:
+        sys.exit(f"smoke still contains obsolete contract: {obsolete}")
+PY
+then
+  ok "smoke: translator profile exercises /jobs, callback and legacy 404 routes"
 else
-  FAIL "api schema does not declare tvdb_id, so the anchor the translator publishes is undocumented"
+  FAIL "smoke: translator profile still uses the old /translate + hub event contract"
 fi
 
 if [ "$RET" -ne 0 ]; then
-  printf '\nthe three ends of subtitle.status disagree\n'
+  printf '\ntranslator executor contract is broken\n'
 else
-  printf '\ntranslator, hub map and api schema agree\n'
+  printf '\ntranslator app, hub map, gate and smoke agree on the executor contract\n'
 fi
 exit "$RET"

@@ -228,6 +228,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
   printf '%s\n' "$LOCAL_ID" >"$STATE/local-id"
   rm -f "$STATE/leftover-tmp"
   printf '%s\n' '{"status":"ok","path":"/tmp/smoke-ep.mkv","file":"/tmp/smoke-ep.mkv"}' >"$STATE/hub-events.jsonl"
+  printf '%s\n' '{"method":"POST","path":"/api/v1/events/translation-job","token_valid":true,"body":{"job_id":"smoke","lease_token":"smoke-lease","status":"ok"}}' >"$STATE/anideck-callbacks.jsonl"
   printf '%s\n' '{"streams":[{"codec_type":"subtitle","tags":{"language":"por","title":"PT-BR"}}]}' >"$STATE/container-ffprobe.json"
   for a in "$@"; do
     case "$a" in
@@ -242,7 +243,10 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
       sidecar-unready) touch "$STATE/sidecar-unready" ;;
       no-tools) : >"$STATE/force-tools" ;;
       local-id-mismatch) printf 'sha256:%064d\n' 9 >"$STATE/local-id" ;;
-      event-missing) : >"$STATE/hub-events.jsonl" ;;
+      callback-missing) : >"$STATE/anideck-callbacks.jsonl" ;;
+      callback-bad-token) printf '%s\n' '{"method":"POST","path":"/api/v1/events/translation-job","token_valid":false,"body":{"job_id":"smoke","lease_token":"smoke-lease","status":"ok"}}' >"$STATE/anideck-callbacks.jsonl" ;;
+      busy) set_http /health 200 '{"status":"ok","busy":true}' ;;
+      legacy-route-200) set_http "POST /events" 200 '{}' ;;
       pt-track-missing) printf '{"streams":[]}\n' >"$STATE/container-ffprobe.json" ;;
       leftover-tmp) touch "$STATE/leftover-tmp" ;;
     esac
@@ -283,7 +287,7 @@ run_smoke() { # VAR=value... | fail-pull fail-run fail-inspect fail-login fail-c
     export PIPELINE_NAME="release-test"
     export EVENT_HUB_EVENT_ID="evt-smoke-1"
     for a in "$@"; do
-      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-chown|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools|local-id-mismatch|event-missing|pt-track-missing|leftover-tmp) continue ;; esac
+      case "$a" in fail-pull|fail-run|fail-inspect|fail-login|fail-cp|fail-chown|fail-ffmpeg|fail-sidecar|sidecar-unready|no-tools|local-id-mismatch|callback-missing|callback-bad-token|busy|legacy-route-200|pt-track-missing|leftover-tmp) continue ;; esac
       export "$a"
     done
     bash "$SCRIPT"
@@ -685,8 +689,10 @@ estic "run-fail: red with container_start failure" \
 # ---------- 3b. translator profile (published + local artifact) ----------
 translator_http_ok() {
   reset_http
-  set_http /health 200 '{"status":"ok","queue":0}'
-  set_http "POST /translate?path=/tmp/smoke-ep.mkv" 202 '{"aceito":"/tmp/smoke-ep.mkv","queue":1}'
+  set_http /health 200 '{"status":"ok","busy":false}'
+  set_http "POST /jobs" 202 '{"accepted":true,"job_id":"smoke"}'
+  set_http "POST /events" 404 '{"error":"route desconhecida"}'
+  set_http "POST /translate" 404 '{"error":"route desconhecida"}'
 }
 
 TRANSLATOR_REPO="ghcr.io/ravileal/translator"
@@ -724,12 +730,14 @@ estic "translator-ok: local artifact profile passed with all checks" \
    and .image=="translator:trace-42" and .digest==$id and .tag=="trace-42"
    and ([.checks[] | select(.name=="health" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="local_image" and .passed==true)] | length)==1
-   and ([.checks[] | select(.name=="hub_sidecar" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="anideck_sidecar" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="translator_fixture" and .passed==true)] | length)==1
-   and ([.checks[] | select(.name=="translate" and .passed==true)] | length)==1
-   and ([.checks[] | select(.name=="translator_event" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_job" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_callback" and .passed==true)] | length)==1
    and ([.checks[] | select(.name=="translator_pt_track" and .passed==true)] | length)==1
-   and ([.checks[] | select(.name=="translator_tmp_clean" and .passed==true)] | length)==1' \
+   and ([.checks[] | select(.name=="translator_tmp_clean" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_events_404" and .passed==true)] | length)==1
+   and ([.checks[] | select(.name=="translator_translate_404" and .passed==true)] | length)==1' \
   --arg id "$LOCAL_ID"
 if grep -Eq -- 'argv pull ' "$STATE/docker-argv.log"; then
   fail "translator-ok: pull ran for local artifact"
@@ -742,14 +750,23 @@ else
   fail "translator-ok: image inspect argv: $(cat "$STATE/docker-argv.log")"
 fi
 if grep -Fq -- "run -d --rm --name pipeline-smoke-" "$STATE/docker-argv.log" &&
-   grep -Fq -- "-e HUB_URL=http://127.0.0.1:8095" "$STATE/docker-argv.log"; then
-  ok "translator-ok: container gets HUB_URL pointing at loopback sidecar"
+   grep -Fq -- "-e ANIDECK_CALLBACK_URL=http://127.0.0.1:8481/api/v1/events/translation-job" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e TRANSLATION_JOB_TOKEN=smoke-token" "$STATE/docker-argv.log" &&
+   grep -Fq -- "-e TRANSLATOR_SCRATCH_DIR=/work" "$STATE/docker-argv.log"; then
+  ok "translator-ok: container gets AniDeck callback URL, smoke token and scratch dir"
 else
-  fail "translator-ok: HUB_URL missing from container run: $(cat "$STATE/docker-argv.log")"
+  fail "translator-ok: translator env missing from container run: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "HUB_URL" "$STATE/docker-argv.log"; then
+  fail "translator-ok: legacy HUB_URL still passed to translator"
+else
+  ok "translator-ok: no legacy HUB_URL passed to translator"
 fi
 if grep -Fq -- "--network container:pipeline-smoke-" "$STATE/docker-argv.log" &&
-   grep -Fq -- "--entrypoint python3" "$STATE/docker-argv.log"; then
-  ok "translator-ok: python3 hub sidecar shares the app netns"
+   grep -Fq -- "--entrypoint python3" "$STATE/docker-argv.log" &&
+   grep -Fq -- "8481" "$STATE/docker-argv.log" &&
+   grep -Fq -- "/tmp/anideck-callbacks.jsonl" "$STATE/docker-argv.log"; then
+  ok "translator-ok: fake AniDeck sidecar shares the app netns on 8481"
 else
   fail "translator-ok: sidecar wiring missing: $(cat "$STATE/docker-argv.log")"
 fi
@@ -772,20 +789,35 @@ if grep -Fq -- "signs.srt" "$STATE/ffmpeg-argv.log" &&
 else
   fail "translator-ok: ffmpeg argv: $(cat "$STATE/ffmpeg-argv.log")"
 fi
-if grep -Fq -- "POST http://127.0.0.1:8080/translate?path=/tmp/smoke-ep.mkv" "$STATE/docker-argv.log"; then
-  ok "translator-ok: POST /translate issued inside container"
+if grep -Fq -- "POST http://127.0.0.1:8080/jobs" "$STATE/docker-argv.log" &&
+   grep -Fq -- '"job_id":"smoke"' "$STATE/docker-argv.log" &&
+   grep -Fq -- '"lease_token":"smoke-lease"' "$STATE/docker-argv.log" &&
+   grep -Fq -- '"path":"/tmp/smoke-ep.mkv"' "$STATE/docker-argv.log" &&
+   grep -Fq -- '"fingerprint"' "$STATE/docker-argv.log"; then
+  ok "translator-ok: POST /jobs issued inside container with job payload"
 else
-  fail "translator-ok: POST /translate missing: $(cat "$STATE/docker-argv.log")"
+  fail "translator-ok: POST /jobs missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "POST http://127.0.0.1:8080/events" "$STATE/docker-argv.log" &&
+   grep -Fq -- "POST http://127.0.0.1:8080/translate" "$STATE/docker-argv.log"; then
+  ok "translator-ok: legacy POST /events and /translate checked"
+else
+  fail "translator-ok: legacy 404 route checks missing: $(cat "$STATE/docker-argv.log")"
+fi
+if grep -Fq -- "translate?path=" "$STATE/docker-argv.log"; then
+  fail "translator-ok: obsolete POST /translate?path still called"
+else
+  ok "translator-ok: obsolete POST /translate?path not called"
 fi
 if grep -Fq -- "ffprobe -v error -print_format json -show_streams /tmp/smoke-ep.mkv" "$STATE/docker-argv.log"; then
   ok "translator-ok: ffprobe run inside container"
 else
   fail "translator-ok: container ffprobe missing: $(cat "$STATE/docker-argv.log")"
 fi
-if grep -Eq -- 'rm -f pipeline-smoke-hub-' "$STATE/docker-argv.log"; then
-  ok "translator-ok: hub sidecar cleanup invoked"
+if grep -Eq -- 'rm -f pipeline-smoke-anideck-' "$STATE/docker-argv.log"; then
+  ok "translator-ok: AniDeck sidecar cleanup invoked"
 else
-  fail "translator-ok: no hub sidecar cleanup"
+  fail "translator-ok: no AniDeck sidecar cleanup"
 fi
 docker_cleanup_called "translator-ok"
 
@@ -803,11 +835,35 @@ fi
 
 translator_http_ok
 run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
-  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 event-missing
-expect_rc "translator-event-missing" 1
-estic "translator-event-missing: named translator_event failure" \
-  '.passed==false and (.failures | index("translator_event")) != null'
-expect_stderr_names "translator-event-missing" "translator_event"
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 callback-missing
+expect_rc "translator-callback-missing" 1
+estic "translator-callback-missing: named translator_callback failure" \
+  '.passed==false and (.failures | index("translator_callback")) != null'
+expect_stderr_names "translator-callback-missing" "translator_callback"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 callback-bad-token
+expect_rc "translator-callback-bad-token" 1
+estic "translator-callback-bad-token: token_valid=false is rejected" \
+  '.passed==false and (.failures | index("translator_callback")) != null'
+expect_stderr_names "translator-callback-bad-token" "translator_callback"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 busy
+expect_rc "translator-busy" 1
+estic "translator-busy: /health busy=true is rejected" \
+  '.passed==false and (.failures | index("health")) != null'
+expect_stderr_names "translator-busy" "health"
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 legacy-route-200
+expect_rc "translator-legacy-route" 1
+estic "translator-legacy-route: non-404 /events is rejected" \
+  '.passed==false and (.failures | index("translator_events_404")) != null'
+expect_stderr_names "translator-legacy-route" "translator_events_404"
 
 translator_http_ok
 run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
@@ -829,8 +885,15 @@ translator_http_ok
 run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
   PIPELINE_SMOKE_LOCAL_ARTIFACT=1 fail-sidecar
 expect_rc "translator-sidecar-fail" 1
-estic "translator-sidecar-fail: named hub_sidecar failure" \
-  '.passed==false and (.failures | index("hub_sidecar")) != null'
+estic "translator-sidecar-fail: named anideck_sidecar failure" \
+  '.passed==false and (.failures | index("anideck_sidecar")) != null'
+
+translator_http_ok
+run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \
+  PIPELINE_SMOKE_LOCAL_ARTIFACT=1 sidecar-unready PIPELINE_SMOKE_HUB_WAIT_SECS=0
+expect_rc "translator-sidecar-unready" 1
+estic "translator-sidecar-unready: named anideck_sidecar failure" \
+  '.passed==false and (.failures | index("anideck_sidecar")) != null'
 
 translator_http_ok
 run_smoke EVENT_HUB_ARTIFACT="$TRANSLATOR_LOCAL" PIPELINE_SMOKE_PROFILE=translator \

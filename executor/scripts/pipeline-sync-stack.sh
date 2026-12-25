@@ -369,7 +369,34 @@ elif [ "$SYNC_MODE" = "explicit" ] || [ "$SYNC_MODE" = "writable-host" ]; then
   log "modo explicito/local sem events.json promovido: recusando renderizar com os flags do anime2 num destino que nao e o dele"
   exit 1
 else
+  # Translator container name follows the stack instance naming (same rule as
+  # setup.sh): NAME_PREFIX from env/.env wins; a recorded empty NAME_PREFIX is
+  # kept unprefixed; a named project without a recorded prefix derives
+  # `<COMPOSE_PROJECT_NAME>-`.
+  _translator_prefix="${NAME_PREFIX:-}"
+  _translator_recorded=0
+  if [ -f "$STACK_DIR_FS/.env" ] && grep -q '^NAME_PREFIX=' "$STACK_DIR_FS/.env"; then
+    _translator_recorded=1
+    if [ -z "$_translator_prefix" ]; then
+      _translator_prefix="$(sed -n 's/^NAME_PREFIX=//p' "$STACK_DIR_FS/.env" | head -1)"
+    fi
+  fi
+  if [ "$_translator_recorded" != "1" ] && [ -z "$_translator_prefix" ]; then
+    _translator_project="${COMPOSE_PROJECT_NAME:-}"
+    if [ -z "$_translator_project" ] && [ -f "$STACK_DIR_FS/.env" ]; then
+      _translator_project="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$STACK_DIR_FS/.env" | head -1)"
+    fi
+    if [ -n "$_translator_project" ]; then
+      _translator_prefix="${_translator_project}-"
+    fi
+  fi
+  TRANSLATOR_CONTAINER="${_translator_prefix}translator"
+  unset _translator_prefix _translator_recorded _translator_project
   render_args="${PIPELINE_STACK_RENDER_ARGS:---stack headless --with translator --with anideck --anime --without sonarr --deploy --pipelines anideck,media-stack,event-hub,anideck-release,liveplay-release,nervature-release,nervature-packages-release,translator-release}"
+  case " $render_args " in
+    *" --translator-container "*) ;;
+    *) render_args="$render_args --translator-container $TRANSLATOR_CONTAINER" ;;
+  esac
   # shellcheck disable=SC2086
   python3 "$src_root/repo/scripts/events-render.py" "$src_root/repo/scripts/events.json" \
     "$STACK_DIR_FS/events.json" $render_args 2>&1 | tail -1 >&2
