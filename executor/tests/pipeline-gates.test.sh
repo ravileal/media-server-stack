@@ -19,7 +19,7 @@
 #   gates-fail    1, empty stdout
 #   token-by-name GITHUB_TOKEN reaches argv only as named GIT_CONFIG_* env
 #                 entries (extraheader, never in URL/argv); GIT_TERMINAL_PROMPT=0
-#   gates-tools   gate container apt baseline includes python3-pytest, git, ffmpeg
+#   gates-tools   gate container apt baseline includes python3-pytest, python3-pysubs2, git, ffmpeg
 #   gates-identity gate run exports fixed GIT_AUTHOR_*/GIT_COMMITTER_* identity
 #   layout-*      gate shell script installs per repo layout: liveplay
 #                 (packages/player-ui only), root package.json (pnpm), neither,
@@ -204,8 +204,8 @@ fi
 # ---------- gates container tools + git identity envs ----------
 run_gates EVENT_HUB_ARTIFACT="$ART_SRC"
 expect_rc "gates-tools" 0
-if grep -Fq -- "apt-get install -y -qq sqlite3 python3 python3-pytest jq curl git ffmpeg" "$STATE/gate-script"; then
-  ok "gates-tools: apt baseline includes sqlite3 python3 python3-pytest jq curl git ffmpeg"
+if grep -Fq -- "apt-get install -y -qq sqlite3 python3 python3-pytest python3-pysubs2 jq curl git ffmpeg" "$STATE/gate-script"; then
+  ok "gates-tools: apt baseline includes sqlite3 python3 python3-pytest python3-pysubs2 jq curl git ffmpeg"
 else
   fail "gates-tools: apt baseline missing required packages: $(cat "$STATE/gate-script")"
 fi

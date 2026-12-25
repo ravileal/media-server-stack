@@ -898,7 +898,7 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
   container, nunca curl no loopback do executor em `media_net`), com cleanup e falha fechada.
   O estágio `gates` (`executor/scripts/pipeline-gates.sh`) suporta o layout do liveplay: sem
   `package.json` raiz não roda `pnpm install` e instala só `packages/player-ui` via npm; o
-  container de gates traz `sqlite3 python3 python3-pytest jq curl git ffmpeg` e identidade git
+  container de gates traz `sqlite3 python3 python3-pytest python3-pysubs2 jq curl git ffmpeg` e identidade git
   fixa não-secreta para os testes.
 - **Compatibilidade hub × manifesto (F1.6):** estágio `compat` da `nervature-release` (antes do
   `promote`) roda a matriz fixa `{hub prod, latest, candidato} × {manifest develop, prod}` por

@@ -12,7 +12,7 @@
 # package.json (pnpm install) and with the liveplay layout, which has no root
 # package.json and keeps Node deps in packages/player-ui (npm --prefix install,
 # no pnpm install). The container installs the apt baseline sqlite3 python3
-# python3-pytest jq curl git ffmpeg and exports a fixed non-secret git identity
+# python3-pytest python3-pysubs2 jq curl git ffmpeg and exports a fixed non-secret git identity
 # (GIT_AUTHOR_*/GIT_COMMITTER_*) for tests that create throwaway commits.
 #
 # The checkout from the previous stage lives in that stage's disposable
@@ -113,7 +113,7 @@ fi
 # Gates: install per repository layout and run the same script CI runs. All
 # output to stderr so stdout stays exactly the artifact object. The gate
 # container carries the apt baseline needed by Python/shell/ffmpeg test suites
-# (sqlite3, python3, python3-pytest, jq, curl, git, ffmpeg) and a fixed,
+# (sqlite3, python3, python3-pytest, python3-pysubs2, jq, curl, git, ffmpeg) and a fixed,
 # non-secret git identity for tests that create throwaway commits. Node deps:
 # a root package.json keeps the pnpm path (packageManager version or 10.33.2);
 # repos without a root package.json (liveplay) install only
@@ -124,7 +124,7 @@ if ! "$DOCKER" run --rm -v "$VOLUME:/work" -w /work/src \
       -e "GIT_AUTHOR_EMAIL=pipeline-gate@localhost" \
       -e "GIT_COMMITTER_NAME=Pipeline Gate" \
       -e "GIT_COMMITTER_EMAIL=pipeline-gate@localhost" "$NODE_IMAGE" \
-      sh -c 'apt-get update >/dev/null 2>&1; apt-get install -y -qq sqlite3 python3 python3-pytest jq curl git ffmpeg >/dev/null 2>&1; if [ -f package.json ]; then v=$(node -p "require(\"./package.json\").packageManager||\"\"" 2>/dev/null | sed -n "s/^pnpm@//p"); [ -z "$v" ] && v=10.33.2; npm install -g "pnpm@$v" >/dev/null 2>&1; pnpm install --frozen-lockfile --reporter=silent 2>&1 || { echo "pnpm install failed" >&2; exit 1; }; elif [ -f packages/player-ui/package.json ]; then npm --prefix packages/player-ui install --no-audit --no-fund >/dev/null 2>&1 || { echo "npm install packages/player-ui failed" >&2; exit 1; }; fi; if [ -f scripts/gate.sh ]; then node scripts/gate.sh > /tmp/gate.out 2>&1; elif [ -f scripts/gate-translator.sh ]; then bash scripts/gate-translator.sh > /tmp/gate.out 2>&1; else node scripts/gate.sh > /tmp/gate.out 2>&1; fi; rc=$?; tail -200 /tmp/gate.out; exit $rc' >&2; then
+      sh -c 'apt-get update >/dev/null 2>&1; apt-get install -y -qq sqlite3 python3 python3-pytest python3-pysubs2 jq curl git ffmpeg >/dev/null 2>&1; if [ -f package.json ]; then v=$(node -p "require(\"./package.json\").packageManager||\"\"" 2>/dev/null | sed -n "s/^pnpm@//p"); [ -z "$v" ] && v=10.33.2; npm install -g "pnpm@$v" >/dev/null 2>&1; pnpm install --frozen-lockfile --reporter=silent 2>&1 || { echo "pnpm install failed" >&2; exit 1; }; elif [ -f packages/player-ui/package.json ]; then npm --prefix packages/player-ui install --no-audit --no-fund >/dev/null 2>&1 || { echo "npm install packages/player-ui failed" >&2; exit 1; }; fi; if [ -f scripts/gate.sh ]; then node scripts/gate.sh > /tmp/gate.out 2>&1; elif [ -f scripts/gate-translator.sh ]; then bash scripts/gate-translator.sh > /tmp/gate.out 2>&1; else node scripts/gate.sh > /tmp/gate.out 2>&1; fi; rc=$?; tail -200 /tmp/gate.out; exit $rc' >&2; then
   log "gates failed"
   exit 1
 fi
