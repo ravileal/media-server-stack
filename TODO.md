@@ -1071,6 +1071,6 @@ plano: `docs/superpowers/plans/2026-12-25-background-episode-translation.md`.
 
 # Pin default do player para v0.6.23 (spec 53, branch `fix/player-pin-0.6.23`)
 
-- [pending] PP1 — testes RED: atualizar `PLAYER_PIN`/check em `scripts/tests/pipeline-config-pins.test.sh` para `v0.6.23` e medir a falha contra os arquivos ainda em `v0.6.21`.
-- [pending] PP2 — trocar o pin default do player para `v0.6.23` em `setup.sh`, `docker-compose.player.yml`, `.env.example`, `scripts/journey-lib/env.mjs`, `README.md` e `executor/README.md`.
-- [pending] PP3 — GREEN focado + `gate-translator.sh` + checagens estáticas; `TODO.md` e spec com evidências; commit no branch.
+- [done] PP1 — testes RED: `pipeline-config-pins.test.sh` com `PLAYER_PIN=v0.6.23` falhou contra os arquivos no pin antigo — prova: `CHECKS=157 FAILS=1` (só `docker-compose.player.yml default player pin is exact v0.6.23`), exit 1; `player-version.test.sh` verde no mesmo momento — `7 checks, 0 failed` (compose e setup concordando no pin antigo).
+- [done] PP2 — pin default do player trocado para `v0.6.23` em `setup.sh` (default e exemplo do guard), `docker-compose.player.yml` (comentário, imagem e env), `.env.example`, `scripts/journey-lib/env.mjs`, `README.md` e `executor/README.md` — prova: `grep -rn 'v0\.6\.21'` (fora `.git`/`node_modules`) sem ocorrências; `v0.6.23` presente nos 7 arquivos.
+- [done] PP3 — GREEN focado + `gate-translator.sh` + checagens estáticas; `TODO.md` e spec com evidências; commit no branch — prova: `player-version.test.sh` 7 checks/0 failed com `v0.6.23`; `pipeline-config-pins.test.sh` `CHECKS=157 FAILS=0`; `pipeline-env.test.sh` 41 checks/0 failed; `provision-yaml.test.sh` `CHECKS=78 FAILS=2` (2 falhas pré-existentes no `HEAD`, medidas em cópia limpa, em `provision.yaml`/`nerv.json` fora dos owner paths); `gate-translator.sh` `GATE: PASS` exit 0; `bash -n setup.sh`, `node --check scripts/journey-lib/env.mjs` e `git diff --check` limpos.

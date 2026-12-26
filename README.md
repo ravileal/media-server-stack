@@ -518,10 +518,10 @@ Opt-in, e com as exigências que o setup checa **antes** de gravar o `.env`:
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
   publicada pinada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:v0.6.21`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
+  `ghcr.io/ravileal/liveplay:v0.6.23`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
   `latest`/`:local`). A tag é
   a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
-  `GET /api/health` responde `{"ok":true,"version":"v0.6.21","contract":1}` e nomeia a versão que o
+  `GET /api/health` responde `{"ok":true,"version":"v0.6.23","contract":1}` e nomeia a versão que o
   `PLAYER_VERSION` prometeu.
 - **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
   de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag

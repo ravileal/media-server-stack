@@ -367,7 +367,7 @@ async function bootStack({ sourceDir, tmpRoot, pointer, pointerState, keep }) {
     ANIME_DIR: path.resolve(sourceDir, '..', 'AniDeck'),
     // The local player build, so a run never pulls a release just to prove the click.
     PLAYER_IMAGE: process.env.JOURNEY_PLAYER_IMAGE || 'ghcr.io/ravileal/liveplay',
-    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'v0.6.21',
+    PLAYER_VERSION: process.env.JOURNEY_PLAYER_VERSION || 'v0.6.23',
     PLAYER_TOKEN: '',
   });
   const compose = new DockerComposeEnvironment(stackDir, COMPOSE_FILES)
