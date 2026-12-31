@@ -36,7 +36,7 @@ def read(rel):
 ANIDECK_PIN = ("ghcr.io/ravileal/anideck-api@sha256:"
                "cd05178f7b12e0901dadc3630666974dfff7c2bc45da91110649c413cd4da0f6")
 HUB_PIN = "ghcr.io/ravileal/nervature@sha256:c8543eab18cc5f21be33ec55e8046f5fd5886212a0bad689df69da62cf81f983"
-PLAYER_PIN = "v0.6.34"
+PLAYER_PIN = "v0.6.35"
 
 # ---------- provision.yaml: pins de producao ----------
 prov_text = read("provision.yaml")
@@ -105,7 +105,7 @@ check("docker-compose.anime.yml pull_policy is coherent with immutable pin (miss
       "pull_policy: missing" in _anideck_block and "pull_policy: always" not in _anideck_block)
 
 player = read("docker-compose.player.yml")
-check("docker-compose.player.yml default player pin is exact v0.6.34",
+check("docker-compose.player.yml default player pin is exact v0.6.35",
       f"PLAYER_VERSION:-{PLAYER_PIN}" in player)
 check("docker-compose.player.yml has no latest/local mutable fallback",
       "latest" not in player.split("services:")[1].split("image:", 1)[1].splitlines()[0]
