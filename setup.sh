@@ -600,7 +600,7 @@ if [ -f .env ]; then
   [ -z "${ANIME_IMPORT_MODE:-}" ] && ANIME_IMPORT_MODE="$(sed -n 's/^ANIME_IMPORT_MODE=//p' .env | head -1)"
   [ -z "${ANIME_REPO:-}" ] && ANIME_REPO="$(sed -n 's/^ANIME_REPO=//p' .env | head -1)"
 fi
-ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774}"
+ANIME_IMAGE="${ANIME_IMAGE:-ghcr.io/ravileal/anideck-api@sha256:cd05178f7b12e0901dadc3630666974dfff7c2bc45da91110649c413cd4da0f6}"
 case "$ANIME_IMAGE" in
   *:latest)
     echo "!! ANIME_IMAGE='$ANIME_IMAGE' usa tag mutavel ':latest' — pine versao exata ou digest @sha256:." >&2
@@ -796,11 +796,11 @@ PLAYER_IMAGE="${PLAYER_IMAGE:-ghcr.io/ravileal/liveplay}"
 # A tag e' VERBATIM a publicada no GHCR. O player versiona com prefixo `v` (v0.3.11, v0.3.10, ...),
 # entao `PLAYER_VERSION=0.3.11` aponta para uma tag que nao existe e o deploy morre num pull — o
 # mesmo buraco que a 0.1.0 sem o `v` deixou aberto no job `journey`. Copie a tag da lista do pacote.
-PLAYER_VERSION="${PLAYER_VERSION:-v0.6.33}"
+PLAYER_VERSION="${PLAYER_VERSION:-v0.6.34}"
 PLAYER_FROM_SOURCE="${PLAYER_FROM_SOURCE:-0}"
 case "$PLAYER_VERSION" in
   latest|local)
-    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.33)." >&2    exit 1
+    echo "!! PLAYER_VERSION='$PLAYER_VERSION' e' mutavel — pine uma versao exata publicada (ex.: v0.6.34)." >&2    exit 1
     ;;
 esac
 case "${PLAYER_IMAGE##*/}" in

@@ -518,10 +518,10 @@ Opt-in, e com as exigências que o setup checa **antes** de gravar o `.env`:
 - O serviço mora no overlay `docker-compose.player.yml`, que o setup só passa com `PLAYER=1`
   (`COMPOSE_FILE` no `.env`). O código **não mora neste repo** e o container roda uma **release
   publicada pinada**: `image: ${PLAYER_IMAGE}:${PLAYER_VERSION}` (default
-  `ghcr.io/ravileal/liveplay:v0.6.26`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
+  `ghcr.io/ravileal/liveplay:v0.6.34`; o `v` faz parte da tag — o player publica `vX.Y.Z`; nunca
   `latest`/`:local`). A tag é
   a verdade sobre o que está no ar — o setup repassa o mesmo valor ao container, então
-  `GET /api/health` responde `{"ok":true,"version":"v0.6.26","contract":1}` e nomeia a versão que o
+  `GET /api/health` responde `{"ok":true,"version":"v0.6.34","contract":1}` e nomeia a versão que o
   `PLAYER_VERSION` prometeu.
 - **Atualizar o player = uma variável.** `PLAYER_VERSION=v0.4.0 ./setup.sh --yes` (ou, com o stack já
   de pé, `PLAYER_VERSION=v0.4.0 docker compose up -d player`). Voltar é a mesma linha com a tag
@@ -890,7 +890,7 @@ porta (o stack já tem o ingress; uma porta a mais seria a mesma coisa por fora)
 | `HUB_SUBSCRIBER_SECRET` | vazio: **HMAC desligado**. O hub só assina quando o subscriber declara `secret` no `events.json`; preencher a variável sem isso gera 401 |
 
 - **Imagem:** `ANIME_IMAGE` (default de produção: digest imutável
-  `ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774`).
+  `ghcr.io/ravileal/anideck-api@sha256:cd05178f7b12e0901dadc3630666974dfff7c2bc45da91110649c413cd4da0f6`).
   Com `/` é referência de registro e o setup faz `pull`; sem `/` é tag local e o setup faz
   `docker compose build` com o contexto em `ANIME_DIR` — build local é dev-only explícito
   (override `ANIME_IMAGE` com tag local); o compose exige `ANIME_IMAGE` sem fallback silencioso e

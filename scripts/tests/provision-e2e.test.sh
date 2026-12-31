@@ -25,7 +25,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 LANE="$ROOT/scripts/e2e-provision.sh"
-PIN_IMAGE="ghcr.io/ravileal/anideck-api@sha256:244a12697ed1529e87824f08d2e7dc11fb0b5a39bd1688742d1f10a4d8f78774"
+PIN_IMAGE="ghcr.io/ravileal/anideck-api@sha256:cd05178f7b12e0901dadc3630666974dfff7c2bc45da91110649c413cd4da0f6"
 export PIN_IMAGE
 CI_LOCAL="$ROOT/scripts/ci-local.sh"
 GUARD_LIB="$ROOT/scripts/e2e-provision-guard.sh"
